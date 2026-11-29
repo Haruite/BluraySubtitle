@@ -499,10 +499,7 @@ class EncodeAssistant(QObject):
         self.chat_clients = StyledComboBox(panel)
         self.chat_clients.setAccessibleName(self.gui.t('AI client'))
         self.chat_clients.setPlaceholderText(self.gui.t('No connected MCP clients'))
-        self.chat_clients.setToolTip('\n'.join((
-            self.gui.t('Connect the BluraySubtitle MCP server in your AI client to show it here.'),
-            self.gui.t('MCP configuration directory: {path}').format(path=self.directory),
-        )))
+        self.chat_clients.view().setTextElideMode(Qt.TextElideMode.ElideMiddle)
         for selector in (self.profile, self.chat_clients):
             selector.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             selector.setMinimumContentsLength(12)
@@ -590,6 +587,12 @@ class EncodeAssistant(QObject):
         if client is not None:
             self.preferred_client = client
         key = client[0] if client else ''
+        executable = client[2] if client else ''
+        self.chat_clients.setToolTip('\n'.join(filter(None, (
+            self.gui.t('Connect the BluraySubtitle MCP server in your AI client to show it here.'),
+            self.gui.t('MCP configuration directory: {path}').format(path=self.directory),
+            executable,
+        ))))
         self.selected_client = chat_client(key)
         error = ''
         try:
@@ -803,7 +806,10 @@ class EncodeAssistant(QObject):
                 name = ' '.join(request['name'].split())[:128]
                 title = ' '.join(request.get('title', '').split())[:128]
                 version = ' '.join(request['version'].split())[:48]
-                self.client_peers[client] = (name, title, version)
+                executable = request.get('executable', '')
+                if not isinstance(executable, str) or not os.path.isabs(executable):
+                    executable = ''
+                self.client_peers[client] = (name, title, version, executable)
                 self._refresh_connected_clients()
                 result = {}
             else:
@@ -826,14 +832,18 @@ class EncodeAssistant(QObject):
         combo = self.chat_clients
         previous = combo.currentData()
         clients = {}
-        for name, title, version in self.client_peers.values():
+        for name, title, version, executable in self.client_peers.values():
             key = mcp_chat_client_key(name, title)
             label = MCP_CLIENT_DISPLAY_NAMES[key] if key else ' '.join(filter(None, (title or name, version)))
             label = label or self.gui.t('Unnamed MCP client')
+            if key == 'chatgpt' and (detail := executable or version):
+                label = f'{label} ({detail})'
+            executable = executable if key == 'chatgpt' else ''
+            identity = (key, os.path.normcase(executable)) if executable else label
             # Prefer a known chat adapter when multiple connections report the same label.
-            if label not in clients or (key and not clients[label]):
-                clients[label] = key
-        options = [(key, label) for label, key in clients.items()]
+            if identity not in clients or (key and not clients[identity][0]):
+                clients[identity] = (key, label, executable)
+        options = list(clients.values())
         if options == [combo.itemData(index) for index in range(combo.count())]:
             return False
         preferred = previous if previous in options else self.preferred_client
@@ -841,13 +851,15 @@ class EncodeAssistant(QObject):
             selected = options.index(preferred)
         else:
             selected = next(
-                (index for index, (key, _) in enumerate(options) if key and self._chat_path(key).is_file()),
+                (index for index, (key, _, _) in enumerate(options) if key and self._chat_path(key).is_file()),
                 0 if options else -1,
             )
         with QSignalBlocker(combo):
             combo.clear()
-            for key, label in options:
-                combo.addItem(label, (key, label))
+            for key, label, executable in options:
+                combo.addItem(label, (key, label, executable))
+                if executable:
+                    combo.setItemData(combo.count() - 1, executable, Qt.ItemDataRole.ToolTipRole)
             combo.setCurrentIndex(selected)
         if previous != combo.currentData():
             self._refresh_chat()

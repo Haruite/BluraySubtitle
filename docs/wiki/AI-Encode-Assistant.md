@@ -20,7 +20,7 @@ The setup scripts install the MCP dependencies. Standard packages can start the 
 
 | Client | Conversation interface |
 | --- | --- |
-| ChatGPT desktop | Uses a saved Codex conversation. [Codex App Server](https://learn.chatgpt.com/docs/app-server) |
+| Codex | Uses the shared Codex App Server when available or starts one with the installed Codex CLI. [Codex App Server](https://learn.chatgpt.com/docs/app-server) |
 | OpenCode | Uses the OpenCode CLI supplied with the desktop app or installed separately. [OpenCode ACP](https://opencode.ai/docs/cli/acp/) |
 | DeepSeek Harness | Uses `dsh` to start and resume conversations. The assistant retains the messages exchanged here. [DeepSeek Harness ACP](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/acp/acp) |
 | VS Code / GitHub Copilot | Requires the GitHub Copilot CLI. [Copilot CLI ACP](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) |
@@ -37,7 +37,7 @@ When a connected client provides MCP tools but lacks a conversation interface fo
 
 To view a conversation started in a supported client, select the client and choose **Link conversation** from the **…** menu beside **AI client**. Paste its conversation ID. On Windows, use `Ctrl+Alt+L` in a ChatGPT desktop conversation to copy a link you can paste here. Use **Continue conversation** to refresh its saved messages after a reply in the client. [ChatGPT desktop commands](https://learn.chatgpt.com/docs/app/commands#chats)
 
-Connections appear in **AI client** during the MCP handshake or tool discovery and disappear on disconnect. Hover over the selector to see the configuration directory. If a tool can be listed but cannot access the Encode session, open the assistant in the instance using that directory or copy the configuration again from the intended instance.
+Connections appear in **AI client** during the MCP handshake or tool discovery and disappear on disconnect. Each connected Codex executable has its own entry with its path when the bridge can retrieve it. Hover over the selector to see the configuration directory and the selected Codex path. If a tool can be listed but cannot access the Encode session, open the assistant in the instance using that directory or copy the configuration again from the intended instance.
 
 To configure a separate Python environment for the bridge, install the [dependencies in the README](../../README.md#python-packages). Put its interpreter on `PATH` or set `BLURAYSUBTITLE_MCP_PYTHON` to its executable path before starting BluraySubtitle. The application can also reuse the interpreter from an existing BluraySubtitle MCP registration in Codex.
 

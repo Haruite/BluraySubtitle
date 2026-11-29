@@ -4,8 +4,11 @@ import argparse
 import asyncio
 import base64
 from contextlib import asynccontextmanager
+import ctypes
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 from threading import Event, Thread
 from typing import Literal
@@ -62,6 +65,48 @@ def _request(connection_file: Path, tool: str, arguments: dict) -> dict:
         socket.abort()
 
 
+def _windows_process_executable(pid: int) -> str:
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL('kernel32')
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+    )
+    kernel.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+
+    process = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        return ''
+    try:
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = wintypes.DWORD(len(buffer))
+        return buffer.value if kernel.QueryFullProcessImageNameW(process, 0, buffer, ctypes.byref(length)) else ''
+    finally:
+        kernel.CloseHandle(process)
+
+
+def _parent_executable() -> str:
+    pid = os.getppid()
+    try:
+        if sys.platform == 'win32':
+            return _windows_process_executable(pid)
+        if sys.platform == 'darwin':
+            buffer = ctypes.create_string_buffer(4096)
+            size = ctypes.CDLL('/usr/lib/libproc.dylib').proc_pidpath(pid, buffer, len(buffer))
+            return os.fsdecode(buffer.value) if size > 0 else ''
+        if sys.platform.startswith('freebsd'):
+            value = subprocess.check_output(['/sbin/sysctl', '-n', f'kern.proc.pathname.{pid}'],
+                                            stderr=subprocess.DEVNULL, timeout=1)
+            return os.fsdecode(value.rstrip(b'\n'))
+        return os.readlink(f'/proc/{pid}/exe')
+    except (AttributeError, OSError, subprocess.SubprocessError):
+        return ''
+
+
 class _ClientPresence:
     """Keep a local socket open while the stdio client is available."""
 
@@ -92,6 +137,7 @@ class _ClientPresence:
                 await asyncio.to_thread(self.thread.join)
 
     def _watch(self):
+        executable = _parent_executable()
         while not self.stopping.is_set():
             try:
                 connection = _read_connection(self.connection_file)
@@ -101,7 +147,7 @@ class _ClientPresence:
                     try:
                         _exchange(socket, connection, {
                             'operation': 'client_presence', 'name': identity[0], 'title': identity[1],
-                            'version': identity[2],
+                            'version': identity[2], 'executable': executable,
                         }, timeout_ms=1000)
                         while (socket.state() == QLocalSocket.LocalSocketState.ConnectedState
                                and not self.stopping.is_set() and self.identity == identity):

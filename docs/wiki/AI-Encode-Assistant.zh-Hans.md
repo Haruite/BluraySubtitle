@@ -20,7 +20,7 @@ Windows 7 不支持 AI 压制助手。
 
 | 客户端 | 对话接口 |
 | --- | --- |
-| ChatGPT 桌面端 | 使用已保存的 Codex 对话。[Codex App Server](https://learn.chatgpt.com/docs/app-server) |
+| Codex | 优先使用共享 Codex App Server，也可以用已安装的 Codex CLI 启动服务。[Codex App Server](https://learn.chatgpt.com/docs/app-server) |
 | OpenCode | 使用桌面版自带或单独安装的 OpenCode CLI。[OpenCode ACP](https://opencode.ai/docs/cli/acp/) |
 | DeepSeek Harness | 使用 `dsh` 开始和继续对话。助手保存从这个窗口收发的消息。[DeepSeek Harness ACP](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/acp/acp) |
 | VS Code / GitHub Copilot | 需要安装 GitHub Copilot CLI。[Copilot CLI ACP](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) |
@@ -37,7 +37,7 @@ Windows 7 不支持 AI 压制助手。
 
 要在助手中显示已有对话，选择对应客户端，在 **AI 客户端**旁的 **…** 菜单中选择**绑定已有对话**，然后粘贴对话 ID。Windows 上可在 ChatGPT 桌面对话中用 `Ctrl+Alt+L` 复制可直接粘贴的链接。在客户端收到回复后，点**继续对话**可刷新已保存的消息。[ChatGPT 桌面端命令](https://learn.chatgpt.com/docs/app/commands#chats)
 
-客户端握手或发现工具时会出现在 **AI 客户端**下拉框中，断开后会移除。悬停在下拉框上可查看配置目录。如果客户端能列出工具，却读不到压制会话，请打开使用该配置目录的助手，或从想连接的实例重新复制配置。
+客户端握手或发现工具时会出现在 **AI 客户端**下拉框中，断开后会移除。桥接能读取路径时，每个已连接的 Codex 可执行文件各占一项，并显示其路径。悬停在下拉框上可查看配置目录和所选 Codex 的路径。如果客户端能列出工具，却读不到压制会话，请打开使用该配置目录的助手，或从想连接的实例重新复制配置。
 
 为桥接进程单独配置 Python 环境时，安装 [README 中的依赖](../../README.zh-Hans.md#python-依赖)。将解释器加入 `PATH`，或在启动 BluraySubtitle 前用 `BLURAYSUBTITLE_MCP_PYTHON` 指定其可执行文件。程序也可以复用 Codex 中已注册的 BluraySubtitle MCP 所用的 Python。
 

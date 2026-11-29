@@ -21,8 +21,10 @@ from src.runtime.encode_codex import codex_command, prepare_encode_mcp_configura
 MCP_CLIENT_FAMILIES = {
     'codex': 'chatgpt',
     'codex cli': 'chatgpt',
+    'codex desktop': 'chatgpt',
     'codex mcp client': 'chatgpt',
     'chatgpt': 'chatgpt',
+    'chatgpt desktop': 'chatgpt',
     'opencode': 'opencode',
     'copilot': 'vscode',
     'copilot cli': 'vscode',
