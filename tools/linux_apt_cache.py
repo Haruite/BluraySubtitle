@@ -108,7 +108,8 @@ def package_paths(paths: list[str]) -> set[str]:
         if not name:
             continue
         for path in (name, str(Path(name).resolve())):
-            if path.startswith(("/usr/bin/", "/usr/lib/", "/bin/", "/lib/", "/usr/share/pipewire/")):
+            if path.startswith(("/usr/bin/", "/usr/lib/", "/bin/", "/lib/",
+                                "/usr/share/doc/", "/usr/share/pipewire/")):
                 candidates.add(path)
                 if path.startswith(("/usr/lib/", "/usr/bin/")):
                     candidates.add(path[4:])
@@ -205,6 +206,36 @@ def missing_runtime_packages(cache, native):
             yield name if architecture == "all" else f"{name}:{architecture}"
 
 
+def upgrade_installed_packages(downloads, cache, native):
+    """Bring older runner packages up to the cache's compatible revision."""
+    if not (cache / "packages.json").is_file():
+        return
+    records = status_records()
+    upgrades = {}
+    for name, architecture, version, _ in cached_packages(cache, native):
+        fields, _ = records.get((name, architecture), ({}, ""))
+        if not fields.get("Status", "").endswith(" ok installed"):
+            continue
+        installed = fields["Version"]
+        if can_reuse_revision(version, installed):
+            continue
+        if not can_reuse_revision(installed, version):
+            return  # The normal restoration will reject an incompatible snapshot.
+        upgrades[name if architecture == "all" else f"{name}:{architecture}"] = version
+    if not upgrades:
+        return
+
+    downloads.mkdir(parents=True, exist_ok=True)
+    command = ["sudo", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get",
+               "-o", f"Dir::Cache::archives={downloads}", "-o", "APT::Keep-Downloaded-Packages=true"]
+    options = ["install", "-y", "--only-upgrade", "--no-install-recommends", "--no-remove", "--"]
+    cached_versions = [f"{name}={version}" for name, version in upgrades.items()]
+    if subprocess.run([*command, "--no-download", *options, *cached_versions]).returncode == 0:
+        return
+    subprocess.run(["sudo", "apt-get", "update"], check=True)
+    subprocess.run([*command, *options, *upgrades], check=True)
+
+
 def restore(downloads, cache, state, restored_packages=None):
     if restored_packages is not None:
         restored_packages.unlink(missing_ok=True)
@@ -255,11 +286,12 @@ def restore(downloads, cache, state, restored_packages=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("save", "restore", "native-abis", "missing-runtime"))
+    parser.add_argument("operation", choices=("save", "restore", "native-abis", "missing-runtime", "upgrade-installed"))
     parser.add_argument("cache", type=Path)
     parser.add_argument("argument", help="paths file, temporary dpkg directory, or native architecture")
     args = parser.parse_args()
     try:
+        downloads = args.cache / "apt"
         runtime = args.cache / "apt-runtime"
         if args.operation == "native-abis":
             for rows in native_version_sets(runtime, args.argument):
@@ -269,10 +301,13 @@ def main():
             for package in missing_runtime_packages(runtime, args.argument):
                 print(package)
             return
+        if args.operation == "upgrade-installed":
+            upgrade_installed_packages(downloads, runtime, args.argument)
+            return
         operation = save if args.operation == "save" else restore
         restored_packages = os.environ.get("BLURAY_APT_RESTORED_PACKAGES")
         operation(
-            args.cache / "apt", runtime, Path(args.argument),
+            downloads, runtime, Path(args.argument),
             Path(restored_packages) if restored_packages else None,
         )
     except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:

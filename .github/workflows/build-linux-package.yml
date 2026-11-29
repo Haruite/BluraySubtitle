@@ -144,7 +144,9 @@ jobs:
           set -euo pipefail
           output=$(mktemp -d "$RUNNER_TEMP/linux-cached-package.XXXXXXXX")
           trap 'rm -rf -- "$output"' EXIT
-          if bash setup_linux_environment.sh --mode Build --restore-only &&
+          if /usr/bin/python3 -B tools/linux_apt_cache.py upgrade-installed \
+              "$BLURAY_SETUP_CACHE_DIR" "$(dpkg --print-architecture)" &&
+              bash setup_linux_environment.sh --mode Build --restore-only &&
               bash tools/build_linux_package.sh "$output" &&
               /usr/bin/python3 -B tools/verify_linux_package.py "$output/$PACKAGE_ARCHIVE"; then
             mkdir -p dist

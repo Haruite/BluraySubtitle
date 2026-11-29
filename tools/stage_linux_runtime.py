@@ -305,7 +305,7 @@ def stage(support: Path, uosc_bundle: Path) -> None:
         support / "legal/ffmpeg-hardware.txt",
     )
     if MULTIARCH == "x86_64-linux-gnu":
-        vpl_copyright = Path("/usr/share/doc/libvpl-dev/copyright")
+        vpl_copyright = Path("/usr/share/doc/libvpl2/copyright")
         shutil.copy2(vpl_copyright, support / "legal/onevpl-copyright")
         used_paths.add(vpl_copyright)
     # Strip the staged copies after comparing them for deduplication.
