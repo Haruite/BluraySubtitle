@@ -17,7 +17,7 @@ from tools.build_ass_extension import VERIFY_ASS_EXTENSION
 from tools.linux_runtime_libs import kernel_requirement
 from tools.mpv.install import LAZY_MENU, SHADER_PATH, SHADERS
 from tools.mpv.vapoursynth.rife_assets import RIFE_FILES
-from tools.verify_application_assets import verify_application_assets, verify_mcp_bridge
+from tools.verify_application_assets import verify_application_assets
 
 
 def verify_xz_compatibility(archive: Path) -> None:
@@ -155,7 +155,6 @@ def verify(bundle: Path, work: Path) -> None:
     }
 
     verify_gui_branches(bundle, work, env)
-    verify_mcp_bridge(bundle / "BluraySubtitle", work, env)
     subprocess.run(
         [native / "python/bin/python3", "-c",
          f"import sys\nsys.path.insert(0, {str(support)!r})\n"

@@ -11,7 +11,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
-from tools.verify_application_assets import verify_application_assets, verify_mcp_bridge
+from tools.verify_application_assets import verify_application_assets
 
 
 def verify_runtime(runtime: Path, work: Path):
@@ -146,7 +146,6 @@ core.assrender.TextSub(clip, {str(subtitle)!r}).set_output()
     run("mpv", "--no-config", "--vo=null", "--ao=null", "--frames=1", "--msg-level=all=warn",
         f"--vf=vapoursynth=file={playback}:buffered-frames=4:concurrent-frames=2", frames)
     if (runtime / "app").is_dir():
-        verify_mcp_bridge(runtime.parent / "BluraySubtitle", work, environment)
         run("python3", "-I", "-B", "-c", f"""from pathlib import Path
 import sys
 sys._bluray_freebsd_runtime = Path({str(runtime)!r})

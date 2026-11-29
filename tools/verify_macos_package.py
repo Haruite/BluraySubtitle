@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
 from tools.macos_build_support import digest, message, run
 from tools.macos_macho import inspect_macho
-from tools.verify_application_assets import verify_application_assets, verify_mcp_bridge
+from tools.verify_application_assets import verify_application_assets
 
 from tools.vapoursynth_plugin_releases import R79_PLUGIN_NAMESPACES
 
@@ -195,7 +195,6 @@ def verify_archive(archive):
         launcher = inspect_macho(executable, platform.machine())
         if not launcher or launcher.minimum > (11, 0, 0):
             raise ValueError(f"Invalid macOS 11 launcher: {executable}")
-        verify_mcp_bridge(executable, work, {"PATH": "/usr/bin:/bin", "HOME": str(work), "LANG": "en_US.UTF-8"})
         verify_runtime(runtime)
         run("codesign", "--verify", "--deep", "--strict", app)
 

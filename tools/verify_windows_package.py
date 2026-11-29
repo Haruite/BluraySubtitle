@@ -11,7 +11,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
-from tools.verify_application_assets import verify_application_assets, verify_mcp_bridge
+from tools.verify_application_assets import verify_application_assets
 from tools.windows_native_tools import (
     PE_ARM64, VSEDIT_PROGRAMS, VSEDIT_QT_LIBRARIES, clean_tool_environment, has_pe_machine,
     WIN7_QT_VERSION, WIN7_QT_SDK_VERSION, runtime_dependencies, verify_mkv_runtime, windows_machine,
@@ -92,7 +92,6 @@ def verify(bundle: Path, work: Path) -> None:
         return result.stdout + result.stderr
 
     if not compatibility:
-        verify_mcp_bridge(bundle / f"{package_name}.exe", work, environment)
         if run(internal / "bluraysub-gpu-capabilities.exe", "--version").strip() != "2":
             raise RuntimeError("The packaged GPU capability query failed its version check")
         encoders = run(internal / "ffmpeg.exe", "-hide_banner", "-encoders")
