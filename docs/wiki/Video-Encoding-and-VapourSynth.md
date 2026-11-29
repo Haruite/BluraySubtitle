@@ -176,9 +176,11 @@ It does not encode video by itself. In this project, `vspipe` evaluates the sele
 
 ### VPy templates
 
-Under **Settings > VPy templates**, select an entry in the list and click **Set as default**, then save or apply the settings. The built-in template is read-only. You can create, import, edit, or delete your own templates. In the Encode tables, right-click a main video or an independent SP and choose **VPy template** to assign a template to that row.
+Manage templates under **Settings > VPy templates**. The built-in template is read-only. You can create, import, edit, or delete your own templates. To choose the initial template for the Encode page, select a template, click **Set as default**, then save or apply the settings.
 
-Loading a source creates a separate `.vpy` for each video. A Blu-ray row uses the planned Remux MKV. Its path is based on the selected output folder and the row's output name, under `<output folder>/_encode_remux_stage/<source folder>/`. An independent SP includes its relative output subfolder. A Remux source row uses the existing MKV. Changing a Blu-ray row's output name or folder updates its script's source path. A new default applies on the next source load. Choosing a template from the row menu replaces that row's script immediately. Use the row’s **Edit** action to open the current file that Encode will use.
+Choose **Batch VPy template** on the Encode page. Switching it regenerates the script for every main video and independent SP that follows the batch. Use a video's **VPy template** context menu to assign its own template or choose **Follow batch setting** to regenerate it from the batch template. A script imported through the row's file selector belongs to that video.
+
+Loading a source creates a separate `.vpy` for each video. A Blu-ray row uses the planned Remux MKV. Its path is based on the selected output folder and the row's output name, under `<output folder>/_encode_remux_stage/<source folder>/`. An independent SP includes its relative output subfolder. A Remux source row uses the existing MKV. Changing a Blu-ray row's output name or folder updates its script's source path. Use the row’s **Edit** action to open the current file that Encode will use.
 
 A template uses one top-level string assignment to `a` for the input path, opens that path, and exposes the processed video at output `0`. Use absolute paths for other files the template needs. The built-in template's text hardsub step uses the selected ASS, SSA, or SRT path. The Encode job prepares its own working copy for the selected output format and optional getnative processing.
 

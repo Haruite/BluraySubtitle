@@ -17,6 +17,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolE
 from configparser import ConfigParser
 from contextvars import ContextVar
 from dataclasses import replace
+from functools import partial
 from importlib import import_module
 from pathlib import Path
 from typing import Optional
@@ -101,6 +102,7 @@ _ENCODE_CANCEL_EVENT: ContextVar[Optional[threading.Event]] = ContextVar(
     '_ENCODE_CANCEL_EVENT',
     default=None,
 )
+_GETNATIVE_WORKER_CANCEL_EVENT = ContextVar('_GETNATIVE_WORKER_CANCEL_EVENT', default=None)
 
 _GETNATIVE_DEBUG_DIR_ENV = str(os.getenv("BLURAYSUB_GETNATIVE_DEBUG_DIR", "") or "").strip()
 GETNATIVE_DEBUG_DIR = os.path.abspath(_GETNATIVE_DEBUG_DIR_ENV) if _GETNATIVE_DEBUG_DIR_ENV else None
@@ -767,7 +769,17 @@ def _write_vpy_video_source_a(vpy_path: str, video_path: str) -> bool:
     return True
 
 
-def _run_getnative_batch(image_progress, height_range, vspipe_path, plugin_path, threads):
+def _check_getnative_canceled(cancel_event) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise TaskCancelled()
+
+
+def _initialize_getnative_worker(cancel_event) -> None:
+    # A multiprocessing event can be shared at process startup, before submitting work.
+    _GETNATIVE_WORKER_CANCEL_EVENT.set(cancel_event)
+
+
+def _run_getnative_batch(image_progress, height_range, vspipe_path, plugin_path, threads, *, cancel_event=None):
     lo, hi = height_range
     options = {
         "src_heights": list(range(lo, hi + 1)),
@@ -777,7 +789,8 @@ def _run_getnative_batch(image_progress, height_range, vspipe_path, plugin_path,
     directory = Path(vspipe_path).resolve().parent
     private_runtime = directory / "python-runtime.ini"
     if sysconfig.get_platform() != "win-arm64" or not private_runtime.is_file():
-        return auto_getnative_batch(image_progress, **options)
+        check_canceled = partial(_check_getnative_canceled, cancel_event) if cancel_event is not None else None
+        return auto_getnative_batch(image_progress, check_canceled=check_canceled, **options)
 
     # A Classic installation on ARM64 supplies a private x64 interpreter.
     configuration = ConfigParser(interpolation=None)
@@ -798,6 +811,7 @@ def _run_getnative_batch(image_progress, height_range, vspipe_path, plugin_path,
     result = run_command(
         [str(python), "-I", "-c", command, str(root), json.dumps(image_progress), json.dumps(options)],
         env=environment, capture_output=True, encoding="utf-8", errors="replace",
+        cancel_event=cancel_event,
     )
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or str(result.returncode))
@@ -811,8 +825,12 @@ def _estimate_native_from_images_worker(
     vspipe_path: Optional[str] = None,
     plugin_path: Optional[str] = None,
     threads: int = 1,
+    cancel_event=None,
 ) -> dict[str, dict]:
     from PIL import Image
+
+    if cancel_event is None:
+        cancel_event = _GETNATIVE_WORKER_CANCEL_EVENT.get()
 
     results: dict[str, dict] = {}
     groups: dict[tuple[int, int, int, int], dict[str, Optional[str]]] = {}
@@ -828,12 +846,14 @@ def _estimate_native_from_images_worker(
         }
 
     def analyze(samples, height_range):
+        _check_getnative_canceled(cancel_event)
         try:
             detected = _run_getnative_batch(
                 samples, height_range,
                 tool_path("VSPIPE_PATH") if vspipe_path is None else vspipe_path,
                 tool_path("PLUGIN_PATH") if plugin_path is None else plugin_path,
                 threads,
+                cancel_event=cancel_event,
             )
             results.update({
                 image: {
@@ -851,6 +871,8 @@ def _estimate_native_from_images_worker(
                 }
                 for image in samples
             })
+        except TaskCancelled:
+            raise
         except Exception as error:
             if len(samples) == 1:
                 record_failure(next(iter(samples)), error)
@@ -861,6 +883,7 @@ def _estimate_native_from_images_worker(
 
     try:
         for image, progress in image_progress.items():
+            _check_getnative_canceled(cancel_event)
             name = os.path.basename(image)
             try:
                 with Image.open(image) as img:
@@ -1055,6 +1078,8 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
         temp_dir: str,
         max_total: int = 100,
         score_map: Optional[dict[str, float]] = None,
+        *,
+        cancel_event: Optional[threading.Event] = None,
     ) -> list[str]:
         shared_scores = score_map if score_map is not None else {}
         target = max(1, int(max_total))
@@ -1065,6 +1090,11 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             ('fps_1_2', 'fps=1/2,scale=iw:ih'),
             ('fps_1', 'fps=1,scale=iw:ih'),
         ]
+
+        def score_image(image: str) -> float:
+            _check_getnative_canceled(cancel_event)
+            return self._frame_discriminability_score(image)
+
         try:
             for ridx, (_, vfexpr) in enumerate(rounds, start=1):
                 pattern = os.path.join(temp_dir, f"frame_{ridx:02d}_%012d.png")
@@ -1095,6 +1125,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     capture_output=True,
                     text=True,
                     check=False,
+                    cancel_event=cancel_event,
                 )
                 if proc.returncode != 0:
                     detail = (proc.stderr or proc.stdout or "unknown FFmpeg error").strip()
@@ -1109,7 +1140,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                 if pending_scores:
                     score_workers = max(1, min(len(pending_scores), GETNATIVE_MAX_PARALLEL_SAMPLES))
                     with ThreadPoolExecutor(max_workers=score_workers) as score_executor:
-                        calculated_scores = score_executor.map(self._frame_discriminability_score, pending_scores)
+                        calculated_scores = score_executor.map(score_image, pending_scores)
                         shared_scores.update(zip(pending_scores, calculated_scores))
 
                 ranked = sorted(shared_scores.items(), key=lambda kv: kv[1], reverse=True)
@@ -1125,24 +1156,36 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
 
             ranked = sorted(shared_scores.items(), key=lambda kv: kv[1], reverse=True)
             return [p for p, _ in ranked][:target]
+        except TaskCancelled:
+            raise
         except Exception:
             print_exc_terminal()
             return []
 
 
-    def _infer_native_resolution(self, video_path: str) -> Optional[dict]:
+    def _infer_native_resolution(
+        self, video_path: str, *, cancel_event: Optional[threading.Event] = None,
+    ) -> Optional[dict]:
         getnative_paths = {"vspipe_path": tool_path("VSPIPE_PATH"), "plugin_path": tool_path("PLUGIN_PATH")}
-        # Five only decides whether to schedule another complete round. Every sample
-        # already launched in the current round finishes and every usable curve is kept.
+        # Use every usable curve from the round before deciding whether to schedule another.
         minimum_valid_to_stop = 5
         # Sparse sources may need more frames, but extraction remains round-incremental.
         max_total = 100
         valid_results: list[dict] = []
         sample_scores: dict[str, float] = {}
         evaluated_images: set[str] = set()
+        process_context = worker_process_context()
+        worker_cancel_event = None
         temp_dir = None
 
+        def check_canceled() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                if worker_cancel_event is not None:
+                    worker_cancel_event.set()
+                raise TaskCancelled()
+
         try:
+            check_canceled()
             temp_dir = tempfile.mkdtemp(prefix="bluraysub_native_")
             evaluated = 0
             round_number = 0
@@ -1169,7 +1212,9 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     temp_dir=temp_dir,
                     max_total=target_total,
                     score_map=sample_scores,
+                    cancel_event=cancel_event,
                 )
+                check_canceled()
                 launch_limit = round_limit
                 batch = [image for image in sample_images if image not in evaluated_images][:launch_limit]
                 if not batch:
@@ -1245,10 +1290,14 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                         )
 
                 try:
+                    if cancel_event is not None and worker_cancel_event is None:
+                        worker_cancel_event = process_context.Event()
                     with ProcessPoolExecutor(
-                            max_workers=group_count, mp_context=worker_process_context(),
+                            max_workers=group_count, mp_context=process_context,
+                            initializer=_initialize_getnative_worker, initargs=(worker_cancel_event,),
                     ) as executor:
                         for images in sample_groups:
+                            check_canceled()
                             future = executor.submit(
                                 _estimate_native_from_images_worker,
                                 {image: progress_files[image] for image in images},
@@ -1269,6 +1318,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                                 timeout=0.2,
                                 return_when=FIRST_COMPLETED,
                             )
+                            check_canceled()
                             for message in _read_getnative_progress_messages(
                                 progress_files,
                                 progress_positions,
@@ -1278,6 +1328,8 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                                 images = future_to_group[future]
                                 try:
                                     results = future.result()
+                                except TaskCancelled:
+                                    raise
                                 except Exception as e:
                                     results = {
                                         image: {
@@ -1295,7 +1347,10 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                             progress_positions,
                         ):
                             _emit_encode_log_line(message)
+                except TaskCancelled:
+                    raise
                 except Exception as e:
+                    check_canceled()
                     _emit_encode_log_line(
                         f'{self.t("[BluraySubtitle] getnative - multiprocessing unavailable, fallback to single process ")}'
                         f'({type(e).__name__} - {e})'
@@ -1304,7 +1359,8 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                         remaining = {image: None for image in images if image not in recorded_images}
                         if remaining:
                             results = _estimate_native_from_images_worker(
-                                remaining, GETNATIVE_DEBUG_DIR, threads=len(remaining), **getnative_paths,
+                                remaining, GETNATIVE_DEBUG_DIR, threads=len(remaining),
+                                cancel_event=cancel_event, **getnative_paths,
                             )
                             for image, result in results.items():
                                 record_sample_result(image, result)
@@ -1314,6 +1370,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     f'{self.t("valid_total=")}{len(valid_results)}, '
                     f'{self.t("minimum_to_stop=")}{minimum_valid_to_stop}'
                 )
+            check_canceled()
         finally:
             if temp_dir and not KEEP_GETNATIVE_ARTIFACTS:
                 shutil.rmtree(temp_dir, ignore_errors=True)
@@ -1549,9 +1606,13 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                 automatic_getnative_allowed = True
                 try:
                     if source_probe is None:
-                        source_width, source_height, _ = probe_video_geometry(vpy_video_source)
+                        source_width, source_height, _ = probe_video_geometry(
+                            vpy_video_source, cancel_event=cancel_event,
+                        )
                     else:
                         source_width, source_height = (int(source_probe.stream[axis]) for axis in ('width', 'height'))
+                except TaskCancelled:
+                    raise
                 except Exception as error:
                     automatic_getnative_allowed = False
                     message = translate_text(
@@ -1582,7 +1643,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                         raise
                     except Exception:
                         pass
-                    native_info = self._infer_native_resolution(vpy_video_source)
+                    native_info = self._infer_native_resolution(vpy_video_source, cancel_event=cancel_event)
                     if native_info:
                         _emit_encode_log_line(
                             f'{self.t("[BluraySubtitle] getnative - ")}{os.path.basename(src_mkv)} -> '

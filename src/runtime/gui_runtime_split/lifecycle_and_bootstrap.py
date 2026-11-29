@@ -90,7 +90,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.vpy_templates = VpyTemplateLibrary(self._app_config_path)
         self._vpy_work = None
         self._vpy_scope = None
-        self._vpy_default_template = None
+        self._vpy_batch_template = None
         self._vpy_rows = {}
         self._vpy_template_by_source = {}
         self._app_config_load_failed = False

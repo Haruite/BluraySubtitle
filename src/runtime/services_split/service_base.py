@@ -133,7 +133,7 @@ class BluraySubtitleServiceBase:
     def _expected_mkvmerge_split_output_paths(output_norm: str, n_segments: int) -> list[str]:
         raise NotImplementedError
 
-    def _extract_sample_images(self, video_path: str, temp_dir: str, max_total: int=100, score_map: Optional[dict[str, float]]=None) -> list[str]:
+    def _extract_sample_images(self, video_path: str, temp_dir: str, max_total: int=100, score_map: Optional[dict[str, float]]=None, *, cancel_event: Optional[threading.Event]=None) -> list[str]:
         raise NotImplementedError
 
     @staticmethod
@@ -168,7 +168,7 @@ class BluraySubtitleServiceBase:
     def _group_selected_mpls_by_folder_runs(selected_mpls: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
         raise NotImplementedError
 
-    def _infer_native_resolution(self, video_path: str) -> Optional[dict]:
+    def _infer_native_resolution(self, video_path: str, *, cancel_event: Optional[threading.Event]=None) -> Optional[dict]:
         raise NotImplementedError
 
     @staticmethod

@@ -322,6 +322,7 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
         self._apply_window_opacity(dialog)
         dialog.exec()
         dialog.deleteLater()
+        self._reload_encode_vpy_templates()
         if restart_requested:
             self._restart_for_ui_scale = True
             self._exit_application()

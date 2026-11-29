@@ -1029,6 +1029,7 @@ class EncodeAssistant(QObject):
             'movie_mode': self.source_scope[2], 'profile': name, 'requirements': requirements,
             'rows': [row['view'] for row in rows.values()], 'encoding_devices': devices,
             'default_vpy_template_id': gui.vpy_templates.default(gui._app_config.encode.default_vpy_template_id).id,
+            'batch_vpy_template_id': gui.encode_vpy_template_combo.currentData() or '',
             'hdr_to_sdr': gui.hdr_to_sdr_checkbox.isChecked(),
             'auto_crop': gui.auto_crop_black_borders_checkbox.isChecked(),
         }
@@ -1064,6 +1065,7 @@ class EncodeAssistant(QObject):
             return {'id': item.id, 'name': item.name, 'vpy_script': item.script}
         if name == 'add_vpy_template':
             item = templates.save(args['name'], args['vpy_script'])
+            self.gui._reload_encode_vpy_templates()
             return {'id': item.id, 'name': item.name}
         context, rows, choices = self._context()
         if name == 'get_encode_context':
@@ -1082,6 +1084,7 @@ class EncodeAssistant(QObject):
                 return {'row_id': row_id, 'path': str(path), 'vpy_script': script,
                         'filter_values': script_filter_values(script)}
             item = templates.save(args['name'], set_filter_scope(script, row_scope=False))
+            self.gui._reload_encode_vpy_templates()
             return {'id': item.id, 'name': item.name}
         if name == 'check_playlists' and self.row_key is None:
             return self._check_playlists()

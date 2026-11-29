@@ -19,6 +19,7 @@ from src.core.video_format import OutputResolution
 from src.runtime.hdr_to_sdr import HdrToSdrSource
 from src.runtime.hardware_encode import VideoEncodeChoice
 from src.runtime.program_update import UpdatePackage
+from src.runtime.vpy_templates import VpyTemplate
 
 
 class BluraySubtitleGuiBase(QWidget):
@@ -192,6 +193,7 @@ class BluraySubtitleGuiBase(QWidget):
         self.output_comparison_checkbox = None
         self.hdr_to_sdr_checkbox = None
         self.frame_check_checkbox = None
+        self.encode_vpy_template_combo = None
         self.vpy_processing_row = None
         self.vpy_denoise_strength_spin = None
         self.vpy_dehalo_strength_spin = None
@@ -246,6 +248,9 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _apply_configuration_after_subtitle_change(self, sub_files: list[str]) -> None:
+        raise NotImplementedError
+
+    def _apply_encode_batch_vpy_template(self) -> None:
         raise NotImplementedError
 
     def _apply_encode_codec_slot_visibility(self) -> None:
@@ -447,6 +452,9 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _encode_row_video_path(self, table: QTableWidget, row: int, *, choose_clip: bool=False) -> str:
+        raise NotImplementedError
+
+    def _encode_vpy_template_script(self, template: VpyTemplate) -> str:
         raise NotImplementedError
 
     def _end_delayed_busy(self, state: Optional[dict[str, object]]):
@@ -797,6 +805,9 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _reload_encode_preset_parameters(self) -> None:
+        raise NotImplementedError
+
+    def _reload_encode_vpy_templates(self) -> None:
         raise NotImplementedError
 
     def _remember_output_folder_for_function(self, function_id: int) -> None:

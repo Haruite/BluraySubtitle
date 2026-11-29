@@ -10,7 +10,7 @@ import time
 from concurrent.futures import wait
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -503,12 +503,16 @@ class _SampleScan:
 class _VapourSynthAnalysis:
     """Own the native graph and filter helpers for a group of compatible samples."""
 
-    def __init__(self, input_png: str, plugin_path: str, threads: int = 1):
+    def __init__(
+            self, input_png: str, plugin_path: str, threads: int = 1,
+            *, check_canceled: Callable[[], None] | None = None,
+    ):
         import vapoursynth as vs
 
         self.vs = vs
         self.core = vs.core
         self.input_png = input_png
+        self._check_canceled = check_canceled
         self.core.num_threads = max(
             1, int(os.getenv("BLURAYSUB_GETNATIVE_VS_THREADS", str(threads)))
         )
@@ -653,6 +657,8 @@ class _VapourSynthAnalysis:
     def _measure_error_grid(self, clip, kernel, heights, base_height, vertical_only, stats_func, stats_prop):
         errors = [[] for _ in range(clip.num_frames)]
         for start in range(0, len(heights), self.request_limit):
+            if self._check_canceled is not None:
+                self._check_canceled()
             nodes = [
                 self._stats_clip(clip, kernel, height, base_height, vertical_only, stats_func)
                 for height in heights[start:start + self.request_limit]
@@ -669,6 +675,8 @@ class _VapourSynthAnalysis:
             for node, first_error in zip(nodes, first_errors):
                 errors[0].append(first_error)
                 for frame_index in range(1, clip.num_frames):
+                    if self._check_canceled is not None:
+                        self._check_canceled()
                     error = float(node.get_frame(frame_index).props[stats_prop]) + 1e-9
                     errors[frame_index].append(error)
         return errors
@@ -750,6 +758,8 @@ class _VapourSynthAnalysis:
         early_stop_enabled = int(early_stop_patience) < len(src_heights)
 
         for h in src_heights:
+            if self._check_canceled is not None:
+                self._check_canceled()
             stats = self._stats_clip(clip, kernel, h, base_height, vertical_only, stats_func)
             val = float(stats.get_frame(0).props[stats_prop]) + 1e-9
             heights.append(float(h))
@@ -780,6 +790,8 @@ class _VapourSynthAnalysis:
         }
 
     def _load_source_png(self, path):
+        if self._check_canceled is not None:
+            self._check_canceled()
         src = None
         imwri = getattr(self.core, "imwri", getattr(self.core, "imwrif", None))
         if imwri is not None and hasattr(imwri, "Read"):
@@ -1197,12 +1209,15 @@ def getnative_batch(
     src_heights: Sequence[float],
     plugin_path: str,
     threads: int = 1,
+    check_canceled: Callable[[], None] | None = None,
 ) -> dict[str, dict]:
     """Scan the same heights for samples from one source geometry."""
     if not image_progress:
         return {}
+    if check_canceled is not None:
+        check_canceled()
     first_image = next(iter(image_progress))
-    native = _VapourSynthAnalysis(first_image, plugin_path, threads)
+    native = _VapourSynthAnalysis(first_image, plugin_path, threads, check_canceled=check_canceled)
     samples = [
         _SampleScan(image, native.clip if image == first_image else native._load_source_png(image), progress)
         for image, progress in image_progress.items()
@@ -1216,6 +1231,8 @@ def getnative_batch(
     native._collect_sample_curves(samples, params)
     results = {}
     for sample in samples:
+        if check_canceled is not None:
+            check_canceled()
         scored = [
             value for curve in sample.curves
             if (value := _kernel_result(curve["kernel"], curve)) is not None

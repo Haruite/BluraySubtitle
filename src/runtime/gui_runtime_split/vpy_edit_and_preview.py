@@ -12,7 +12,7 @@ from threading import Event
 from typing import Optional
 from uuid import uuid4
 
-from PyQt6.QtCore import QProcess, QProcessEnvironment, QThread, Qt
+from PyQt6.QtCore import QProcess, QProcessEnvironment, QSignalBlocker, QThread, Qt
 from PyQt6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLineEdit, QPushButton, QTableWidget, QVBoxLayout, QWidget,
 )
@@ -32,7 +32,7 @@ from src.runtime.hdr_to_sdr import HdrToSdrSource
 from src.runtime.video_crop import VideoCropPlan, detect_black_borders, remove_vapoursynth_crop, write_vapoursynth_crop
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedDialog, AnimatedMessageBox
 from src.runtime.vpy_output import vpy_with_output_format
-from src.runtime.vpy_templates import BUILTIN_VPY_TEMPLATE, bind_vpy_paths, vpy_source_path, vpy_subtitle_path
+from src.runtime.vpy_templates import BUILTIN_VPY_TEMPLATE, VpyTemplate, bind_vpy_paths, vpy_source_path, vpy_subtitle_path
 from .gui_base import BluraySubtitleGuiBase
 
 
@@ -194,8 +194,6 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
 
         scope = (self._encode_input_mode, os.path.normcase(os.path.abspath(root)))
         if scope != self._vpy_scope:
-            preferred = self._app_config.encode.default_vpy_template_id
-            self._vpy_default_template = self.vpy_templates.default(preferred)
             self._vpy_scope = scope
             self._vpy_rows.clear()
 
@@ -206,7 +204,9 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
                 subtitle = os.path.abspath(item.text().strip())
         existing = self._vpy_rows.get(identity)
         if existing is None or template_id is not None or imported is not None:
-            template = self._vpy_default_template
+            template = self._vpy_batch_template or self.vpy_templates.default(
+                self._app_config.encode.default_vpy_template_id,
+            )
             remembered = self._vpy_template_by_source.get(identity) if template_id is None else template_id
             if imported is None:
                 if remembered:
@@ -216,13 +216,8 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
                         if template_id is not None:
                             raise
                         self._vpy_template_by_source.pop(identity, None)
-                elif template_id == '':
-                    template = self.vpy_templates.default(self._app_config.encode.default_vpy_template_id)
-            script = template.script if imported is None else imported
             selected_id = template.id if imported is None else ''
-            if selected_id == BUILTIN_VPY_TEMPLATE:
-                values = self._current_vpy_processing_values()
-                script = '\n'.join(self._patch_vpy_processing_value_in_text(line, values) for line in script.splitlines())
+            script = self._encode_vpy_template_script(template) if imported is None else imported
             if self._vpy_work is None:
                 root_dir = self._app_config_path.parent / 'vpy'
                 root_dir.mkdir(parents=True, exist_ok=True)
@@ -242,6 +237,82 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
         editor.setText(str(existing.path))
         widget.setProperty('vpyTemplateId', existing.template_id)
         widget.setProperty('vpyTemplateOverrideId', self._vpy_template_by_source.get(identity, ''))
+
+    def _encode_vpy_template_script(self, template: VpyTemplate) -> str:
+        if not template.builtin:
+            return template.script
+        values = self._current_vpy_processing_values()
+        return '\n'.join(self._patch_vpy_processing_value_in_text(line, values) for line in template.script.splitlines())
+
+    def _reload_encode_vpy_templates(self) -> None:
+        try:
+            templates = self.vpy_templates.list()
+        except (OSError, RuntimeError, SyntaxError, ValueError) as error:
+            self._show_error_dialog(str(error))
+            return
+        combo = self.encode_vpy_template_combo
+        previous = self._vpy_batch_template
+        with QSignalBlocker(combo):
+            combo.clear()
+            for template in templates:
+                combo.addItem(template.name, template.id)
+            index = combo.findData(previous.id) if previous is not None else -1
+            if index < 0:
+                index = combo.findData(self._app_config.encode.default_vpy_template_id)
+            combo.setCurrentIndex(max(0, index))
+        if previous is not None and combo.currentData() == previous.id:
+            self._vpy_batch_template = templates[combo.currentIndex()]
+        else:
+            self._apply_encode_batch_vpy_template()
+
+    def _apply_encode_batch_vpy_template(self) -> None:
+        combo = self.encode_vpy_template_combo
+        previous = self._vpy_batch_template
+        selected = combo.currentData()
+        if not selected or (previous is not None and selected == previous.id):
+            return
+        replacements = {}
+        try:
+            template = self.vpy_templates.read(selected)
+            script = self._encode_vpy_template_script(template)
+            for identity, row in self._vpy_rows.items():
+                if not row.template_id or identity in self._vpy_template_by_source:
+                    continue
+                # Keep the previous scripts available to any Encode job that already captured their paths.
+                path = row.path.with_name(f'{uuid4().hex}.vpy')
+                write_text_atomic(path, bind_vpy_paths(script, row.source, row.subtitle))
+                replacements[identity] = replace(row, path=path, template_id=template.id)
+        except (OSError, RuntimeError, SyntaxError, ValueError) as error:
+            for row in replacements.values():
+                with suppress(OSError):
+                    row.path.unlink()
+            with QSignalBlocker(combo):
+                index = combo.findData(previous.id) if previous is not None else -1
+                if previous is not None and index < 0:
+                    combo.addItem(previous.name, previous.id)
+                    index = combo.count() - 1
+                combo.setCurrentIndex(index)
+            self._show_error_dialog(str(error))
+            return
+
+        self._vpy_batch_template = template
+        if not replacements:
+            return
+        by_path = {str(self._vpy_rows[key].path): row for key, row in replacements.items()}
+        self._vpy_rows.update(replacements)
+        for table in (self.table2, self.table3):
+            labels = table.property('columnKeys') or ()
+            if 'vpy_path' not in labels:
+                continue
+            column = labels.index('vpy_path')
+            for index in range(table.rowCount()):
+                widget = table.cellWidget(index, column)
+                if widget is None:
+                    continue
+                editor = widget.findChild(QLineEdit)
+                if row := by_path.get(editor.text()):
+                    widget.setProperty('vpyTemplateId', row.template_id)
+                    editor.setText(str(row.path))
 
     def _refresh_encode_vpy_bindings(self) -> None:
         if self.get_selected_function_id() != 4 or self._bdmv_load_pending or self._close_pending:
@@ -280,10 +351,14 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
             layout = QVBoxLayout(dialog)
             selector = StyledComboBox(dialog)
             selector.setAccessibleName(title)
-            selector.addItem(self.t('Use the default VPy template'), '')
+            selector.addItem(self.t('Follow batch setting'), '')
             for template in templates:
                 selector.addItem(template.name, template.id)
-            selector.setCurrentIndex(max(0, selector.findData(current)))
+            if not has_template and widget.findChild(QLineEdit).text():
+                selector.addItem(self.t('Keep the current VPy script'))
+                selector.setCurrentIndex(selector.count() - 1)
+            else:
+                selector.setCurrentIndex(max(0, selector.findData(current)))
             layout.addWidget(selector)
             buttons = QDialogButtonBox(
                 QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, parent=dialog,
@@ -297,7 +372,7 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
             accepted = dialog.exec() == QDialog.DialogCode.Accepted
             selected = selector.currentData()
             dialog.deleteLater()
-            if accepted and (selected != current or not has_template):
+            if accepted and selected is not None and (selected != current or not has_template):
                 self._sync_encode_row_vpy(table, row, template_id=selected)
         except (OSError, RuntimeError, SyntaxError, ValueError) as error:
             self._show_error_dialog(str(error))

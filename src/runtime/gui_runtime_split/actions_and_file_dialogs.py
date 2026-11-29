@@ -872,12 +872,11 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 or getattr(self, '_current_cancel_event', None) is not None
         ):
             return False
-        output_base = os.path.normpath(
-            self.output_folder_path.text().strip()
-        ) if hasattr(self, 'output_folder_path') else ''
+        output_base = self.output_folder_path.text().strip() if hasattr(self, 'output_folder_path') else ''
         if not output_base:
             AnimatedMessageBox.information(self, ' ', self.t('Output folder is not selected'))
             return
+        output_base = os.path.normpath(output_base)
         if not os.path.isdir(output_base):
             AnimatedMessageBox.information(self, ' ', self.t('Output folder does not exist'))
             return
@@ -1781,6 +1780,22 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 changed.connect(self.encode_resolution_row.schedule_source_refresh)
         layout.addWidget(self.encode_resolution_row)
         layout.addWidget(audio_row)
+
+        template_row = QWidget(self.encode_box)
+        template_layout = QHBoxLayout(template_row)
+        template_layout.setContentsMargins(0, 0, 0, 0)
+        template_label = QLabel(self.t('Batch VPy template'), template_row)
+        self.encode_vpy_template_combo = StyledComboBox(template_row)
+        self.encode_vpy_template_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.encode_vpy_template_combo.setMinimumContentsLength(18)
+        self.encode_vpy_template_combo.setProperty('encodePresetBuiltinCount', 1)
+        template_label.setBuddy(self.encode_vpy_template_combo)
+        template_layout.addWidget(template_label)
+        template_layout.addWidget(self.encode_vpy_template_combo)
+        template_layout.addStretch()
+        layout.addWidget(template_row)
+        self._reload_encode_vpy_templates()
+        self.encode_vpy_template_combo.currentIndexChanged.connect(self._apply_encode_batch_vpy_template)
 
         self.vpy_processing_row = QWidget(self.encode_box)
         processing_layout = QGridLayout(self.vpy_processing_row)
