@@ -561,8 +561,10 @@ class EncodeAssistant(QObject):
 
     def _copy_configuration(self):
         directory = self.directory
+        client = self.selected_client
+        codex = client.command if client.key == 'chatgpt' and client.command else None
         self._start_client_task(
-            lambda cancelled, _changed: prepare_encode_mcp_configuration(directory, cancelled),
+            lambda cancelled, _changed: prepare_encode_mcp_configuration(directory, cancelled, codex=codex),
             self.gui.t('Checking the MCP Python environment...'),
         )
 
@@ -593,7 +595,7 @@ class EncodeAssistant(QObject):
             self.gui.t('MCP configuration directory: {path}').format(path=self.directory),
             executable,
         ))))
-        self.selected_client = chat_client(key)
+        self.selected_client = chat_client(key, executable)
         error = ''
         try:
             record = read_chat_record(self._chat_path()) if key else ChatRecord()

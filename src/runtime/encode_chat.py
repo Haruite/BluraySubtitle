@@ -15,7 +15,7 @@ from src.exports.utils import system_tool_environment
 from src.runtime import TaskCancelled
 from src.runtime.encode_assistant import write_assistant_text
 from src.runtime.encode_chat_protocol import acp_conversation, claude_conversation, codex_conversation
-from src.runtime.encode_codex import codex_command, prepare_encode_mcp_configuration
+from src.runtime.encode_codex import prepare_encode_mcp_configuration
 
 
 MCP_CLIENT_FAMILIES = {
@@ -93,7 +93,13 @@ def _cli(names, search_path, *, npm_package='', installed=()):
     return ()
 
 
-def chat_client(key: str) -> ChatClient:
+def chat_client(key: str, executable: str = '') -> ChatClient:
+    if key == 'chatgpt':
+        if os.path.isabs(executable) and which(executable):
+            return ChatClient(key, (executable,))
+        return ChatClient(key, unavailable=translate_text(
+            'Restart the selected Codex MCP bridge to identify its executable.',
+        ))
     env = system_tool_environment()
     search_path = env.get('PATH', '')
     user_dir = Path.home()
@@ -102,12 +108,7 @@ def chat_client(key: str) -> ChatClient:
     local_bin = user_dir / '.local/bin'
     command = ()
     replay = True
-    if key == 'chatgpt':
-        if (which('codex', path=search_path) or which('chatgpt-desktop', path=search_path)
-                or (app_data / 'Microsoft/WindowsApps/chatgpt-desktop.exe').exists()):
-            command = ('codex',)
-        unavailable = 'Install ChatGPT desktop or Codex CLI to send messages to a local Codex chat.'
-    elif key == 'opencode':
+    if key == 'opencode':
         command = _cli(('opencode', 'opencode-cli'), search_path, npm_package='opencode-ai', installed=(
             app_data / 'Programs/ai.opencode.desktop/resources/opencode-cli.exe',
             user_dir / 'AppData/Local/Programs/ai.opencode.desktop/resources/opencode-cli.exe',
@@ -226,10 +227,10 @@ def exchange_encode_chat(client: ChatClient, directory: Path, path: Path, prompt
         return current
 
     env = system_tool_environment()
-    command = client.command
-    if client.key == 'chatgpt':
-        command = codex_command(env.get('PATH', ''))
-    bridge = prepare_encode_mcp_configuration(directory, cancelled) if prompt is not None else None
+    bridge = None
+    if prompt is not None:
+        codex = client.command if client.key == 'chatgpt' else None
+        bridge = prepare_encode_mcp_configuration(directory, cancelled, codex=codex)
     if cancelled() or (prompt is not None and bridge is None):
         raise TaskCancelled()
     history = current.messages if chat_id == current.chat_id else ()
@@ -261,7 +262,7 @@ def exchange_encode_chat(client: ChatClient, directory: Path, path: Path, prompt
 
     conversation = {'chatgpt': codex_conversation, 'claude': claude_conversation}.get(client.key, acp_conversation)
     try:
-        conversation(command, directory, env, bridge, chat_id, prompt, ready, answer, cancelled)
+        conversation(client.command, directory, env, bridge, chat_id, prompt, ready, answer, cancelled)
         if not opened:
             raise RuntimeError(translate_text('The AI client did not return a conversation ID.'))
     finally:

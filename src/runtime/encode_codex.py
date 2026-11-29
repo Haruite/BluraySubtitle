@@ -6,7 +6,7 @@ from pathlib import Path
 from shutil import which
 import subprocess
 import sys
-from typing import Callable
+from typing import Callable, Sequence
 
 from src.core.app_config import application_support_directory, macos_application_bundle
 from src.core.i18n import translate_text
@@ -81,7 +81,8 @@ def codex_command(path: str) -> list[str]:
     return [codex]
 
 
-def _bridge_python(codex: list[str], directory: Path, environment: dict[str, str], cancelled: Callable[[], bool]) -> str:
+def _bridge_python(codex: Sequence[str], directory: Path, environment: dict[str, str],
+                   cancelled: Callable[[], bool]) -> str:
     path = environment.get('PATH', '')
     options = {
         'cwd': directory, 'env': environment, 'stdin': subprocess.DEVNULL,
@@ -119,7 +120,8 @@ def _bridge_python(codex: list[str], directory: Path, environment: dict[str, str
     raise RuntimeError(translate_text('Install the MCP bridge dependencies in a Python environment. See Usage guide.'))
 
 
-def prepare_encode_mcp_configuration(directory: Path, cancelled: Callable[[], bool]) -> dict | None:
+def prepare_encode_mcp_configuration(directory: Path, cancelled: Callable[[], bool], *,
+                                     codex: Sequence[str] | None = None) -> dict | None:
     if cancelled():
         return None
     if not encode_mcp_supported():
@@ -129,9 +131,10 @@ def prepare_encode_mcp_configuration(directory: Path, cancelled: Callable[[], bo
         launcher = _managed_bridge_launcher()
         if launcher is not None and launcher.is_file():
             return {'command': str(launcher), 'args': ['--mcp-bridge', '--config-dir', str(directory)]}
-    try:
-        codex = codex_command(environment.get('PATH', ''))
-    except FileNotFoundError:
-        codex = []
+    if codex is None:
+        try:
+            codex = codex_command(environment.get('PATH', ''))
+        except FileNotFoundError:
+            codex = ()
     python = _bridge_python(codex, directory, environment, cancelled)
     return _encode_mcp_configuration(directory, python) if python else None

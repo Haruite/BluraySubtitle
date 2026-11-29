@@ -185,14 +185,38 @@ def _codex_history(client, thread_id):
     return messages
 
 
+def _shared_codex_matches(command, directory, env, control_socket: Path) -> bool:
+    if not control_socket.exists():
+        return False
+    try:
+        result = run_command(
+            [*command, 'app-server', 'daemon', 'version'], cwd=directory, env=env,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+            system_dll_search=sys.platform == 'win32' and getattr(sys, 'frozen', False),
+        )
+        if result.returncode != 0:
+            return False
+        status = json.loads(result.stdout)
+        version = status['cliVersion']
+        return (status['status'] == 'running' and bool(version)
+                and version == status['managedCodexVersion'] == status['appServerVersion']
+                and Path(status['managedCodexPath']).samefile(command[0])
+                and Path(status['socketPath']).samefile(control_socket))
+    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def codex_conversation(command, directory, env, bridge, chat_id, prompt, ready, update, cancelled):
     identity = {'clientInfo': {'name': 'bluraysubtitle', 'title': 'BluraySubtitle', 'version': '1'}}
     codex_home = Path(env.get('CODEX_HOME') or Path.home() / '.codex').expanduser()
     control_socket = codex_home / 'app-server-control' / 'app-server-control.sock'
+    use_shared = _shared_codex_matches(command, directory, env, control_socket)
+    if cancelled():
+        raise TaskCancelled()
     with ExitStack() as stack:
         client = None
-        # A desktop-owned stdio server can share saved history without offering a control socket.
-        if control_socket.exists():
+        if use_shared:
             try:
                 with ExitStack() as proxy:
                     shared = proxy.enter_context(_ChatProcess(

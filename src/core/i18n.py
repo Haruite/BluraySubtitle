@@ -122,7 +122,7 @@ I18N_ZH_TO_EN = {
     '此客户端不能读取已保存的对话。': 'This AI client cannot read a saved conversation.',
     '找不到已保存的 Claude Code 对话。': 'The saved Claude Code conversation could not be found.',
     '此客户端可续聊在这里发起的对话，暂时无法导入对话历史。': 'This client resumes conversations started here. It cannot import their history.',
-    '请安装 ChatGPT 桌面端或 Codex CLI，才能向本地 Codex 对话发送消息。': 'Install ChatGPT desktop or Codex CLI to send messages to a local Codex chat.',
+    '请重启所选 Codex 的 MCP 桥接，以识别其可执行文件。': 'Restart the selected Codex MCP bridge to identify its executable.',
     '请安装 OpenCode 或将 opencode 命令加入 PATH。': 'Install OpenCode or make its opencode CLI available on PATH.',
     'VS Code 可以启动聊天。在此续聊和读取对话需要 GitHub Copilot CLI。': 'VS Code can open a chat. Continuing and reading Copilot conversations requires the GitHub Copilot CLI.',
     '请安装 DeepSeek Harness 或将 dsh 命令加入 PATH。': 'Install DeepSeek Harness or make its dsh CLI available on PATH.',
