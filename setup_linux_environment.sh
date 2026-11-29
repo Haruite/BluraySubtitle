@@ -3975,6 +3975,7 @@ else
 fi
 
 missing_deps=("${setup_build_packages[@]}")
+cached_runtime_deps=()
 if ! "$restore_only"; then
   for dep in "${sys_deps[@]}"; do
     installed_names=("$dep")
@@ -3983,12 +3984,25 @@ if ! "$restore_only"; then
       missing_deps+=("$dep")
     fi
   done
+  # A failed APT replay can leave the restored native tools without their shared libraries.
+  if "$package_build" && [[ -f "$BLURAY_SETUP_CACHE_DIR/apt-runtime/packages.json" ]] &&
+      cached_runtime_list="$(/usr/bin/python3 -B "$SETUP_ROOT/tools/linux_apt_cache.py" \
+        missing-runtime "$BLURAY_SETUP_CACHE_DIR" "$APT_ARCH")" && [[ -n "$cached_runtime_list" ]]; then
+    mapfile -t cached_runtime_deps <<< "$cached_runtime_list"
+  fi
 fi
 
-if (( ${#missing_deps[@]} > 0 )); then
-  log "$(msg "Installing system dependencies (missing: ${missing_deps[*]})" "安装系统依赖（缺少：${missing_deps[*]}）")"
+if (( ${#missing_deps[@]} + ${#cached_runtime_deps[@]} > 0 )); then
+  deps_to_install=("${missing_deps[@]}" "${cached_runtime_deps[@]}")
+  log "$(msg "Installing system dependencies: ${deps_to_install[*]}" "安装系统依赖：${deps_to_install[*]}")"
   apt_update
-  apt_install "${missing_deps[@]}"
+  if (( ${#cached_runtime_deps[@]} == 0 )); then
+    apt_install "${missing_deps[@]}"
+  elif ! apt_install --no-remove -- "${deps_to_install[@]}"; then
+    log "$(msg 'Could not install every cached runtime dependency. Continuing with the regular build dependencies.' \
+      '无法安装全部缓存运行依赖，继续安装常规构建依赖。')"
+    if (( ${#missing_deps[@]} )); then apt_install "${missing_deps[@]}"; fi
+  fi
 
   log "$(msg 'Refreshing font cache' '刷新字体缓存')"
   sudo fc-cache -f >/dev/null 2>&1 || true

@@ -184,22 +184,35 @@ def save(downloads, cache, used_paths, restored_packages=None):
     staged.replace(cache / "packages.json")
 
 
-def restore(downloads, cache, state, restored_packages=None):
-    if restored_packages is not None:
-        restored_packages.unlink(missing_ok=True)
-    records = status_records()
+def cached_packages(cache, native):
     package_list = [
         record for record in json.loads((cache / "packages.json").read_text(encoding="utf-8"))
         if record[0] not in REPLACED_APT_PACKAGES
     ]
     if not package_list:
         raise ValueError("No cached APT dependencies for packaging")
+    for name, architecture, _, _ in package_list:
+        if architecture not in (native, "all"):
+            raise ValueError(f"Cannot restore {name}:{architecture} on {native}")
+    return package_list
+
+
+def missing_runtime_packages(cache, native):
+    records = status_records()
+    for name, architecture, version, _ in cached_packages(cache, native):
+        fields, _ = records.get((name, architecture), ({}, ""))
+        if not fields.get("Status", "").endswith(" ok installed") or not can_reuse_revision(version, fields["Version"]):
+            yield name if architecture == "all" else f"{name}:{architecture}"
+
+
+def restore(downloads, cache, state, restored_packages=None):
+    if restored_packages is not None:
+        restored_packages.unlink(missing_ok=True)
+    records = status_records()
     native = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
     archives = []
     updated, extracted_controls = {}, {}
-    for name, architecture, version, source in package_list:
-        if architecture not in (native, "all"):
-            raise ValueError(f"Cannot restore {name}:{architecture} on {native}")
+    for name, architecture, version, source in cached_packages(cache, native):
         package = name, architecture
         fields, _ = records.get(package, ({}, ""))
         if fields.get("Status", "").endswith(" ok installed"):
@@ -242,19 +255,24 @@ def restore(downloads, cache, state, restored_packages=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("save", "restore", "native-abis"))
+    parser.add_argument("operation", choices=("save", "restore", "native-abis", "missing-runtime"))
     parser.add_argument("cache", type=Path)
     parser.add_argument("argument", help="paths file, temporary dpkg directory, or native architecture")
     args = parser.parse_args()
     try:
+        runtime = args.cache / "apt-runtime"
         if args.operation == "native-abis":
-            for rows in native_version_sets(args.cache / "apt-runtime", args.argument):
+            for rows in native_version_sets(runtime, args.argument):
                 sys.stdout.write("\n".join(rows) + "\0")
+            return
+        if args.operation == "missing-runtime":
+            for package in missing_runtime_packages(runtime, args.argument):
+                print(package)
             return
         operation = save if args.operation == "save" else restore
         restored_packages = os.environ.get("BLURAY_APT_RESTORED_PACKAGES")
         operation(
-            args.cache / "apt", args.cache / "apt-runtime", Path(args.argument),
+            args.cache / "apt", runtime, Path(args.argument),
             Path(restored_packages) if restored_packages else None,
         )
     except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
