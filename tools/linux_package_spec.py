@@ -55,9 +55,11 @@ analysis = Analysis(
         *pycountry_data,
         *copy_metadata("mcp", recursive=True),
     ],
-    hiddenimports=["muvsfunc", "mvsfunc", "vapoursynth", "bluraysubtitle_mcp"],
+    hiddenimports=["muvsfunc", "mvsfunc", "vapoursynth", "bluraysubtitle_mcp", "PIL.ImageChops", "PIL.ImageStat"],
     runtime_hooks=[str(root / "tools/pyinstaller_hooks/linux_portable_runtime.py")],
     hookspath=[str(root / "tools/pyinstaller_hooks")],
+    # The assistant's frame comparison script loads Pillow in standalone VSPipe.
+    module_collection_mode={"PIL": "py"},
     excludes=[
         ASS_MODULE,  # The explicit binary above takes precedence over source-run builds.
         "PyQt6",  # The launcher selects a filesystem package before the first Qt import.

@@ -403,10 +403,14 @@ a = Analysis(
     pathex=[str(script_root), str(PROJECT_ROOT), str(PROJECT_ROOT / "resource")],
     binaries=[*binaries, (str(ass_extension), ".")],
     datas=datas,
-    hiddenimports=["muvsfunc", "mvsfunc", "vapoursynth"] + ([] if compat_root else ["bluraysubtitle_mcp"]),
+    hiddenimports=["muvsfunc", "mvsfunc", "vapoursynth"] + ([] if compat_root else [
+        "bluraysubtitle_mcp", "PIL.ImageChops", "PIL.ImageStat",
+    ]),
     hookspath=[str(PROJECT_ROOT / "tools" / "pyinstaller_hooks")],
     hooksconfig={},
     runtime_hooks=[],
+    # The assistant's frame comparison script loads Pillow in standalone VSPipe.
+    module_collection_mode={} if compat_root else {"PIL": "py"},
     excludes=[
         ASS_MODULE,  # The explicit binary above takes precedence over source-run builds.
         # muvsfunc's optional plotting helper is not used by the application.
@@ -418,6 +422,10 @@ a = Analysis(
         "PIL.ImageTk",
         "PIL._imagingtk",
         "numpy._core._multiarray_tests",
+        # Pydantic's optional Cython import pulls in the build toolchain.
+        "Cython",
+        "cython",
+        "pyximport",
     ],
     noarchive=False,
     optimize=0,
@@ -429,14 +437,14 @@ a.binaries = [
     ("vspipe.exe", source, kind) if not r79 and Path(source).resolve() == vspipe_path else (destination, source, kind)
     for destination, source, kind in a.binaries
 ]
-# Prefer the dual-ABI forwarder for regular Python when both builds share an installation.
+# PyInstaller may miss the forwarder in abi3t-compat or pick the free-threaded DLL.
 abi3t_forwarder = Path(sys.base_prefix) / "abi3t-compat/python3t.dll"
-if abi3t_forwarder.is_file() and not sysconfig.get_config_var("Py_GIL_DISABLED"):
+if not compat_root and abi3t_forwarder.is_file() and not sysconfig.get_config_var("Py_GIL_DISABLED"):
     free_threaded_dll = f"python{sys.version_info.major}{sys.version_info.minor}t.dll"
     a.binaries = [
-        (destination, str(abi3t_forwarder), kind) if destination.lower() == "python3t.dll" else (destination, source, kind)
-        for destination, source, kind in a.binaries if destination.lower() != free_threaded_dll
+        entry for entry in a.binaries if entry[0].lower() not in {"python3t.dll", free_threaded_dll}
     ]
+    a.binaries.append(("python3t.dll", str(abi3t_forwarder), "BINARY"))
 root_binary_names = {
     Path(destination).name.lower()
     for destination, _source, _kind in a.binaries
