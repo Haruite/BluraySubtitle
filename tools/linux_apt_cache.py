@@ -207,7 +207,7 @@ def missing_runtime_packages(cache, native):
 
 
 def upgrade_installed_packages(downloads, cache, native):
-    """Bring older runner packages up to the cache's compatible revision."""
+    """Bring older runner packages up to the cached APT versions."""
     if not (cache / "packages.json").is_file():
         return
     records = status_records()
@@ -219,8 +219,9 @@ def upgrade_installed_packages(downloads, cache, native):
         installed = fields["Version"]
         if can_reuse_revision(version, installed):
             continue
-        if not can_reuse_revision(installed, version):
-            return  # The normal restoration will reject an incompatible snapshot.
+        # An APT upgrade can install the snapshot version across Ubuntu packaging revisions.
+        if subprocess.run(["dpkg", "--compare-versions", installed, "lt", version]).returncode != 0:
+            raise ValueError(f"APT replay would require a downgrade of {name}:{architecture} from {installed} to {version}")
         upgrades[name if architecture == "all" else f"{name}:{architecture}"] = version
     if not upgrades:
         return
@@ -230,6 +231,7 @@ def upgrade_installed_packages(downloads, cache, native):
                "-o", f"Dir::Cache::archives={downloads}", "-o", "APT::Keep-Downloaded-Packages=true"]
     options = ["install", "-y", "--only-upgrade", "--no-install-recommends", "--no-remove", "--"]
     cached_versions = [f"{name}={version}" for name, version in upgrades.items()]
+    print("Upgrading runner packages for APT cache replay", *cached_versions, flush=True)
     if subprocess.run([*command, "--no-download", *options, *cached_versions]).returncode == 0:
         return
     subprocess.run(["sudo", "apt-get", "update"], check=True)

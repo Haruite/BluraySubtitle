@@ -7,7 +7,7 @@ from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from tools import install_vapoursynth_windows_components as plugins
-from tools.windows_actions_cache import legacy_cache_prefixes, snapshot_checksums, split_x64_artifacts, tool_fingerprint
+from tools.windows_actions_cache import snapshot_checksums, split_x64_artifacts, tool_fingerprint
 from tools.windows_build_cache import publish, restore
 
 
@@ -45,16 +45,6 @@ class WindowsActionsCacheTests(unittest.TestCase):
                     cached.writestr(name, b"corrupt binary" if name == artifact.name else content)
             with self.assertRaisesRegex(ValueError, "Invalid cached file"):
                 tool_fingerprint(archive.parent)
-
-    def test_shared_legacy_cache_remains_until_both_x64_variants_are_migrated(self):
-        shared = "windows-shared-v1-X64-"
-        standard = {"key": "windows-build-v1-x64-standard-test", "ref": "refs/heads/main", "size_in_bytes": 1}
-        compat = {"key": "windows-build-v1-x64-compat-test", "ref": "refs/heads/main", "size_in_bytes": 1}
-        self.assertNotIn(shared, legacy_cache_prefixes([standard, {**compat, "size_in_bytes": 0}], "X64", False))
-        self.assertIn(shared, legacy_cache_prefixes([standard, compat], "X64", False))
-        self.assertIn(shared, legacy_cache_prefixes([standard, compat], "X64", True))
-        self.assertNotIn(shared, legacy_cache_prefixes([standard, compat], "ARM64", False))
-        self.assertNotIn("windows-compat-v1-X64-", legacy_cache_prefixes([standard, compat], "X64", False))
 
     def test_compatibility_downloads_and_builds_have_their_own_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:

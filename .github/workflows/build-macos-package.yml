@@ -65,63 +65,10 @@ jobs:
             ${{ env.BLURAY_SETUP_CACHE_DIR }}/components/*.tar.sha256
           key: ${{ env.PACKAGE_CACHE_PREFIX }}lookup
           restore-keys: ${{ env.PACKAGE_CACHE_PREFIX }}
-      - name: Restore source and tool downloads
-        id: downloads
-        if: steps.cache.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/downloads
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/qt-sdk
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/pip
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/cargo/registry/cache
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/cargo/git/db
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/uv-cache
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/zig-cache/p
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/interpreters
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/ccache
-          key: macos-setup-v2-${{ runner.arch }}-lookup
-          restore-keys: macos-setup-v2-${{ runner.arch }}-
-      - name: Restore Conda package downloads
-        id: conda
-        if: steps.cache.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/mamba/pkgs/**/*.conda
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/mamba/pkgs/**/*.tar.bz2
-          key: macos-conda-v2-${{ runner.arch }}-lookup
-          restore-keys: macos-conda-v2-${{ runner.arch }}-
-      - name: Reuse previous combined download cache on a cold runner
-        if: >-
-          steps.cache.outputs.cache-matched-key == '' &&
-          steps.downloads.outputs.cache-matched-key == '' && steps.conda.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/downloads
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/mamba/pkgs/**/*.conda
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/mamba/pkgs/**/*.tar.bz2
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/qt-sdk
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/pip
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/cargo/registry/cache
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/cargo/git/db
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/uv-cache
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/zig-cache/p
-          key: macos-downloads-v1-${{ runner.arch }}-lookup
-          restore-keys: macos-downloads-v1-${{ runner.arch }}-
       - name: Resolve current upstream versions and component cache keys
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./setup_macos_environment.sh --mode Build --plan "$BLURAY_MACOS_CACHE_PLAN"
-      - name: Prepare legacy component cache client
-        if: steps.cache.outputs.cache-matched-key == ''
-        run: npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/bluray-cache-client" @actions/cache
-      - uses: actions/github-script@v9
-        name: Restore previously cached native components
-        if: steps.cache.outputs.cache-matched-key == ''
-        with:
-          script: await require(process.env.GITHUB_WORKSPACE + '/tools/macos_component_cache.cjs')(core)
       - name: Build and verify the relocated package
         id: build
         env:
@@ -134,7 +81,9 @@ jobs:
         env:
           RESTORED_CACHE_KEY: ${{ steps.cache.outputs.cache-matched-key }}
           COMPLETED_COMPONENTS: ${{ toJSON(steps.build.outputs) }}
-        run: python3 -B tools/macos_actions_cache.py
+        run: |
+          "$BLURAY_SETUP_CACHE_DIR/bootstrap/uv" cache prune --ci --cache-dir "$BLURAY_SETUP_CACHE_DIR/uv-cache"
+          python3 -B tools/macos_actions_cache.py
       - name: Save macOS Build Cache
         if: ${{ !cancelled() && steps.snapshot.outputs.key != '' && steps.snapshot.outputs.key != steps.cache.outputs.cache-matched-key }}
         uses: actions/cache/save@v6
@@ -148,9 +97,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SAVED_CACHE: ${{ steps.snapshot.outputs.key }}
         run: |
-          python3 -B tools/actions_cache.py "$PACKAGE_CACHE_PREFIX" "$SAVED_CACHE" \
-            "macos-downloads-v1-$RUNNER_ARCH-" "macos-setup-v2-$RUNNER_ARCH-" \
-            "macos-conda-v2-$RUNNER_ARCH-" "bluraysubtitle-macos-v2-$RUNNER_ARCH-"
+          python3 -B tools/actions_cache.py "$PACKAGE_CACHE_PREFIX" "$SAVED_CACHE"
       - name: Upload package and build record
         if: github.ref == 'refs/heads/main'
         env:

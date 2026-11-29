@@ -5,17 +5,19 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.actions_cache import fingerprint, write_snapshot_key
 
 
-def apt_fingerprint(cache: Path) -> str:
-    manifest = cache / "apt-runtime/packages.json"
+def apt_manifest_archives(manifest: Path) -> dict[str, str] | None:
     if not manifest.is_file():
-        return ""
+        return None
     packages = json.loads(manifest.read_bytes())
+    if not packages:
+        return None
     required = {}
     for _, _, _, source in packages:
         if source is None:
@@ -24,12 +26,30 @@ def apt_fingerprint(cache: Path) -> str:
         if Path(filename).name != filename or not filename.endswith(".deb"):
             raise ValueError(f"Invalid package in the cached APT manifest: {filename}")
         required[f"archives/{filename}"] = checksum
-    if not packages:
+    return required
+
+
+def apt_fingerprint(cache: Path) -> str:
+    manifest = cache / "apt-runtime/packages.json"
+    required = apt_manifest_archives(manifest)
+    if required is None:
         return ""
     return fingerprint((
         ("manifest", manifest.parent, manifest.name),
         ("archives", cache / "apt", "*.deb"),
     ), required)
+
+
+def compact_cache(cache: Path) -> bool:
+    # Native archives and the prepared SDK, Python, and uosc directories serve warm builds.
+    downloads = cache / "downloads"
+    unused = [path for path in downloads.glob("*") if re.fullmatch(r"[0-9a-f]{64}", path.name) and path.is_file()]
+    required = apt_manifest_archives(cache / "apt-runtime/packages.json")
+    if required is not None:
+        unused.extend(path for path in (cache / "apt").glob("*.deb") if f"archives/{path.name}" not in required)
+    for path in unused:
+        path.unlink()
+    return bool(unused)
 
 
 def snapshot_checksums(cache: Path, home: Path) -> dict[str, str]:
@@ -46,7 +66,11 @@ def snapshot_checksums(cache: Path, home: Path) -> dict[str, str]:
 
 
 def main() -> None:
-    checksums = snapshot_checksums(Path(os.environ["BLURAY_SETUP_CACHE_DIR"]), Path.home())
+    cache = Path(os.environ["BLURAY_SETUP_CACHE_DIR"])
+    compacted = compact_cache(cache)
+    if os.environ.get("CACHED_BUILD") == "true" and not compacted:
+        return
+    checksums = snapshot_checksums(cache, Path.home())
     if "tools" not in checksums or "apt" not in checksums:
         raise ValueError("The Ubuntu cache needs verified tool archives and an APT manifest")
     write_snapshot_key(checksums)

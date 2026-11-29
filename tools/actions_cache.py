@@ -26,8 +26,10 @@ def fingerprint(groups: tuple[tuple[str, Path, str], ...], required: dict[str, s
                 relative.parts[0] == "tmp" or path.name in {"stats", "stats.lock", "cleanup.timestamp"}
             ):
                 continue
-            if name == "pip" and "http-v2" in relative.parts and path.suffix != ".body":
+            if "http-v2" in relative.parts and path.suffix != ".body":
                 # CacheControl refreshes HTTP headers when the response body is unchanged.
+                continue
+            if (name == "pip" and relative.parts[0] == "selfcheck") or relative.parts[:2] == ("pip", "selfcheck"):
                 continue
             if path.name.startswith(".partial."):
                 continue

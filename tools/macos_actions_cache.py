@@ -21,10 +21,8 @@ def main():
             if path.name.removesuffix(suffix) not in selected:
                 path.unlink()
 
+    # Save updated download and compiler caches alongside changed build products.
     groups = {
-        "setup": [(name, root / name, "**/*") for name in
-                  ("downloads", "pip", "qt-sdk", "cargo/registry/cache", "cargo/git/db", "uv-cache",
-                   "zig-cache/p", "interpreters", "ccache")],
         "conda": [("conda", root / "mamba/pkgs", pattern) for pattern in ("**/*.conda", "**/*.tar.bz2")],
         "components": [("components", components, pattern) for pattern in ("*.tar.gz", "*.tar.sha256")],
     }

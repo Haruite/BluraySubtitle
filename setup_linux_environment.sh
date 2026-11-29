@@ -478,14 +478,20 @@ tmux_run() {
 }
 
 cached_download() (
-  local identity="$1" output="$2" checksum cached partial
-  shift 2
+  local directory="$1" identity="$2" output="$3" checksum cached partial
+  shift 3
   checksum=$(printf '%s' "$identity" | sha256sum)
-  cached="$BLURAY_SETUP_CACHE_DIR/downloads/${checksum%% *}"
+  cached="$directory/${checksum%% *}"
   if [[ ! -s "$cached" ]]; then
-    partial=$(mktemp "$BLURAY_SETUP_CACHE_DIR/downloads/.partial.XXXXXXXX") || return
+    mkdir -p -- "$directory" || return
+    partial=$(mktemp "$directory/.partial.XXXXXXXX") || return
     trap 'rm -f -- "$partial"' EXIT
-    "$@" "$partial" || return
+    local previous="$BLURAY_SETUP_CACHE_DIR/downloads/${checksum%% *}"
+    if [[ "$previous" != "$cached" && -s "$previous" ]]; then
+      cp --reflink=auto -- "$previous" "$partial" || return
+    else
+      "$@" "$partial" || return
+    fi
     [[ -s "$partial" ]] || return 1
     mv -fT -- "$partial" "$cached" || return
   fi
@@ -497,7 +503,7 @@ fetch_url() {
 }
 
 download_url() {
-  cached_download "$1" "$2" fetch_url "$1"
+  cached_download "$BLURAY_SETUP_CACHE_DIR/downloads" "$1" "$2" fetch_url "$1"
 }
 
 fetch_git_tree() (
@@ -513,7 +519,8 @@ download_git_tree() (
   local repository="$1" tag="$2" destination="$3" archive
   archive=$(mktemp) || return
   trap 'rm -f -- "$archive"' EXIT
-  cached_download "git:$repository/$tag" "$archive" fetch_git_tree "$repository" "$tag" || return
+  cached_download "$BLURAY_SETUP_CACHE_DIR/downloads" "git:$repository/$tag" "$archive" \
+    fetch_git_tree "$repository" "$tag" || return
   mkdir -p -- "$destination" || return
   tar -xf "$archive" --strip-components=1 -C "$destination"
 )
@@ -552,7 +559,8 @@ download_github_release_asset() {
   if [[ -z "$tag" ]]; then
     tag="$(latest_stable_tag "https://github.com/$repository.git")" || return
   fi
-  cached_download "github:$repository/$tag/$asset" "$output" fetch_github_release_asset "$repository" "$tag" "$asset"
+  cached_download "$BLURAY_SETUP_CACHE_DIR/downloads" "github:$repository/$tag/$asset" "$output" \
+    fetch_github_release_asset "$repository" "$tag" "$asset"
 }
 
 fetch_github_release_asset() (
@@ -1558,8 +1566,10 @@ install_mpv() {
     if [[ "$APT_ARCH" == amd64 ]]; then
       hardware_options+=(--enable-vaapi --enable-libvpl --enable-amf)
       amf_tag="$(latest_stable_tag "$FFMPEG_AMF_HEADERS")" || exit 1
-      download_source_archive "AMF headers $amf_tag" \
-        "$(github_archive_url "$FFMPEG_AMF_HEADERS" "refs/tags/$amf_tag")" amf || exit 1
+      git clone --quiet --depth 1 --branch "$amf_tag" --filter=blob:none --no-checkout \
+        "$FFMPEG_AMF_HEADERS" amf || exit 1
+      git -C amf sparse-checkout set amf/public/include || exit 1
+      git -C amf checkout --quiet --detach HEAD || exit 1
       cp -R amf/amf/public/include "$hardware_prefix/include/AMF" || exit 1
       printf '\nAMF headers %s\nSource: %s\n\n' "$amf_tag" "$FFMPEG_AMF_HEADERS" >> hardware.txt
       cat amf/LICENSE.txt >> hardware.txt || exit 1
@@ -1680,7 +1690,8 @@ stage_mpv_uosc_archive() (
   tag="$(latest_stable_tag "$repository.git")" || return
   pending="$(mktemp -- "$(dirname -- "$output")/.uosc.XXXXXXXX")" || return
   trap 'rm -f -- "$pending"' EXIT
-  cached_download "uosc-assets:v1:$repository:$tag:$APT_ARCH" "$pending" \
+  # The assembled bundle is needed even when every native component is restored.
+  cached_download "$BLURAY_SETUP_CACHE_DIR/downloads/uosc" "uosc-assets:v1:$repository:$tag:$APT_ARCH" "$pending" \
     build_mpv_uosc_archive "$repository" "$tag" || return
   mv -fT -- "$pending" "$output"
 )
@@ -3807,40 +3818,6 @@ linux_build_key() {
   } | sha256sum
 }
 
-legacy_linux_build_key() {
-  local component="$1" installer="$2" scope="$3" inputs="$4"
-  shift 4
-  [[ "$APT_ARCH" == amd64 && "${linux_recipe_revisions[$component]:-1}" == 1 &&
-    -f "$cache_workspace/legacy/$installer" ]] || return 1
-  case "$component" in
-    # These recipes build differently from the old x64 workflow.
-    mpv-ffmpeg|lsmash-works|vs-placebo|zsmooth|fmtconv|x264|rife) return 1 ;;
-    dfttest)
-      [[ "${DFTTEST_MESON_OPTIONS[*]}" == '-Dcpp_link_args=-lfftw3f_threads' ]] || return 1
-      inputs="$vapoursynth_cache_abi"
-      ;;
-    x265)
-      inputs="$(printf '%s\n' "$X265_SOURCE_REPOSITORY" "${X265_LINK:-auto}"
-        cat "$cache_workspace/legacy/"{__build_x265_official_multilib,__patch_x265_hdr10plus_json11})"
-      ;;
-    vsedit) inputs+=" $(cat "$cache_workspace/legacy/write_vsedit_launcher")" ;;
-    descale) inputs="https://github.com/AmusementClub/descale.git $vapoursynth_cache_abi" ;;
-    ccd) inputs="$vapoursynth_cache_abi https://github.com/End-of-Eternity/vs-ccd.git ${vs_plugin_tags[ccd]}" ;;
-    bm3d) inputs="$vapoursynth_cache_abi https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D.git r10.1" ;;
-    assrender) inputs="$vapoursynth_cache_abi $(pkg-config --modversion libass)" ;;
-    vs-nlm-ispc) inputs="$vapoursynth_cache_abi $(ispc --version)" ;;
-    eedi3m|znedi3|addgrain|bilateral|eedi2|legacy-filters|vivtc|removegrain|sangnom|mvtools)
-      inputs="$vapoursynth_cache_abi"
-      ;;
-    mkvtoolnix|mkvtoolnix-paths|vapoursynth-sdk|svt-av1|tsmuxer|dovi-tool|hdr10plus-tool|fdkaac|flac|7zip|lsmash|ispc) ;;
-    *) return 1 ;;
-  esac
-  {
-    printf '%s\0' "$linux_cache_abi" "$scope" "$inputs" "$@"
-    cat "$cache_workspace/legacy/$installer"
-  } | sha256sum
-}
-
 cached_linux_build() {
   local component="$1" installer="$2" scope="$3" recipe_inputs="$4"
   shift 4
@@ -3877,9 +3854,6 @@ cached_linux_build() {
     for abi in "${linux_cache_abis[@]:1}"; do
       if [[ "$abi" != "$linux_cache_abi" ]]; then
         previous_key="$(linux_cache_abi="$abi" linux_build_key "$component" "$scope" "$recipe_inputs" "${outputs[@]}")" || return $?
-        previous_keys+=("${previous_key%% *}")
-      fi
-      if previous_key="$(linux_cache_abi="$abi" legacy_linux_build_key "$component" "$installer" "$scope" "$recipe_inputs" "${outputs[@]}")"; then
         previous_keys+=("${previous_key%% *}")
       fi
     done
@@ -4030,11 +4004,6 @@ declare -A vs_plugin_tags=() vs_plugin_sources=() vs_plugin_digests=()
 if "$package_build"; then
   cache_workspace="$(bluray_mktemp_dir)"
   setup_temporary_dirs+=("$cache_workspace")
-  if [[ "$APT_ARCH" == amd64 && -n "${BLURAY_LEGACY_CACHE_SETUP:-}" ]]; then
-    /usr/bin/python3 -B "$SETUP_ROOT/tools/linux_setup_cache.py" legacy-declarations \
-      "$BLURAY_LEGACY_CACHE_SETUP" "$cache_workspace/legacy" \
-      || log "$(msg 'Could not read the previous cache recipes' '无法读取旧版缓存配方')"
-  fi
   QT66_PREFIX="$("$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/install_linux_qt66.py" "$BLURAY_SETUP_CACHE_DIR")" || {
     status=$?
     if (( status == 127 )); then

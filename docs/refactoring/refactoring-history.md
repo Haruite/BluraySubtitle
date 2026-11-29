@@ -1561,3 +1561,11 @@ The bundled VPy is a read-only template asset. Settings manages the default and 
 The MCP bridge lists and reads templates, adds new ones, and can save a row's script as a reusable template. Script proposals apply to the designated row after comparison and review.
 
 On Windows, loading the first volume of Run with the Wind produced eight independent scripts. The real Remux planner agreed with the scripts' input paths for the main videos and independent SPs, and a VapourSynth comparison and assistant proposal verified editing one row. A short Remux-source x265 encode produced the 256 × 144 10-bit output requested by the edited script captured before the job.
+
+## Packaging cache size and reuse
+
+2026-11-29 · Based on `ef50458`
+
+Each package job uses the current combined snapshot as its restore path. Linux keeps the assembled uosc bundle and APT archives referenced by the runtime manifest, and drops source downloads after building. FFmpeg takes its AMF headers and license from a sparse checkout. FreeBSD drops Ports downloads after packaging. The Windows compatibility snapshot keeps the compiled zsmooth plugin and drops its Zig compiler download. On macOS, uv prunes downloaded wheels, and changes to native components and Conda packages advance the cache key.
+
+Windows and Ubuntu-26.04 WSL checks exercised snapshot compaction, archive reuse, and stable keys for unchanged build data. A sparse AMF checkout matched the headers and license from the full upstream archive byte for byte.

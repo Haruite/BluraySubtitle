@@ -56,88 +56,9 @@ jobs:
           key: ${{ env.PACKAGE_CACHE_PREFIX }}lookup
           restore-keys: ${{ env.PACKAGE_CACHE_PREFIX }}
 
-      - name: Restore Previous Setup Downloads and Compiler Cache
-        id: downloads
-        if: steps.cache.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/downloads
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/pip
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/ccache
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/cargo
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ubuntu2604-setup-v2-${{ runner.arch }}-lookup
-          restore-keys: ubuntu2604-setup-v2-${{ runner.arch }}-
-
-      - name: Restore Legacy Setup Cache
-        id: legacy-downloads
-        if: steps.cache.outputs.cache-matched-key == '' && steps.downloads.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/downloads
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/apt
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/pip
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/ccache
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/cargo
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ubuntu2604-setup-v1-${{ runner.arch }}-lookup
-          restore-keys: ubuntu2604-setup-v1-${{ runner.arch }}-
-
-      - name: Restore Installed Build Artifacts
-        id: builds
-        if: steps.cache.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ env.BLURAY_SETUP_CACHE_DIR }}/builds/components/*.tar.xz
-          key: ubuntu2604-tools-v3-${{ runner.arch }}-lookup
-          restore-keys: |
-            ubuntu2604-tools-v3-${{ runner.arch }}-
-            ubuntu2604-tools-v2-${{ runner.arch }}-
-
-      - name: Read the Previous x64 Build Recipes
-        if: startsWith(steps.builds.outputs.cache-matched-key, 'ubuntu2604-tools-v2-X64-')
-        run: |
-          set -euo pipefail
-          revision=0094649202280d37968cd33a2c152a3051c32481
-          if git cat-file -e "$revision:setup_linux_environment.sh" 2>/dev/null ||
-             git fetch --no-tags --depth=1 --no-write-fetch-head origin "$revision"; then
-            legacy="$RUNNER_TEMP/linux-legacy-setup.sh"
-            git show "$revision:setup_linux_environment.sh" > "$legacy"
-            printf 'BLURAY_LEGACY_CACHE_SETUP=%s\n' "$legacy" >> "$GITHUB_ENV"
-          else
-            echo "::warning::Could not read the previous x64 build recipes"
-          fi
-
-      - name: Restore Ubuntu APT Packages and Manifest
-        id: apt-runtime
-        if: steps.cache.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/apt/*.deb
-            ${{ env.BLURAY_SETUP_CACHE_DIR }}/apt-runtime/packages.json
-          key: ubuntu2604-apt-runtime-v3-${{ runner.arch }}-lookup
-          restore-keys: ubuntu2604-apt-runtime-v3-${{ runner.arch }}-
-
-      - name: Restore Legacy APT Manifest
-        id: legacy-apt
-        if: steps.apt-runtime.outputs.cache-matched-key == '' && steps.legacy-downloads.outputs.cache-matched-key != ''
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ env.BLURAY_SETUP_CACHE_DIR }}/apt-runtime
-          key: ubuntu2604-apt-runtime-v2-${{ runner.arch }}-lookup
-          restore-keys: ubuntu2604-apt-runtime-v2-${{ runner.arch }}-
-
       - name: Build Linux Package from Cached Tools
         id: cached
-        if: >-
-          steps.cache.outputs.cache-matched-key != '' ||
-          (steps.builds.outputs.cache-matched-key != '' &&
-           (steps.apt-runtime.outputs.cache-matched-key != '' || steps.legacy-apt.outputs.cache-matched-key != ''))
+        if: steps.cache.outputs.cache-matched-key != ''
         env:
           BLURAYSUBTITLE_GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -172,15 +93,18 @@ jobs:
           bash tools/build_linux_package.sh
           /usr/bin/python3 -B tools/verify_linux_package.py "dist/$PACKAGE_ARCHIVE"
 
-      - name: Fingerprint Linux Build Cache
+      - name: Prepare Linux Build Cache
         id: snapshot
-        if: >-
-          github.ref == 'refs/heads/main' &&
-          (steps.cache.outputs.cache-matched-key == '' || steps.cached.outputs.built != 'true')
+        if: github.ref == 'refs/heads/main'
         continue-on-error: true
+        env:
+          CACHED_BUILD: ${{ steps.cached.outputs.built }}
+          RESTORED_CACHE_KEY: ${{ steps.cache.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
-          /usr/bin/python3 -B tools/linux_apt_cache.py save "$BLURAY_SETUP_CACHE_DIR" "$BLURAY_APT_CACHE_PATHS"
+          if [[ "$CACHED_BUILD" != true ]]; then
+            /usr/bin/python3 -B tools/linux_apt_cache.py save "$BLURAY_SETUP_CACHE_DIR" "$BLURAY_APT_CACHE_PATHS"
+          fi
           /usr/bin/python3 -B tools/linux_actions_cache.py
 
       - name: Save Linux Build Cache
@@ -197,10 +121,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SAVED_CACHE: ${{ steps.snapshot.outputs.key || (steps.cached.outputs.built == 'true' && steps.cache.outputs.cache-matched-key) || '' }}
         run: |
-          /usr/bin/python3 -B tools/actions_cache.py "$PACKAGE_CACHE_PREFIX" "$SAVED_CACHE" \
-            "ubuntu2604-setup-v1-$RUNNER_ARCH-" "ubuntu2604-setup-v2-$RUNNER_ARCH-" \
-            "ubuntu2604-tools-v2-$RUNNER_ARCH-" "ubuntu2604-tools-v3-$RUNNER_ARCH-" \
-            "ubuntu2604-apt-runtime-v2-$RUNNER_ARCH-" "ubuntu2604-apt-runtime-v3-$RUNNER_ARCH-"
+          /usr/bin/python3 -B tools/actions_cache.py "$PACKAGE_CACHE_PREFIX" "$SAVED_CACHE"
 
       - name: Upload Package and Build Information
         if: github.ref == 'refs/heads/main'

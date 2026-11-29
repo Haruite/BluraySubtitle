@@ -8,7 +8,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import stat
 import subprocess
 import sys
@@ -35,36 +34,6 @@ LOCAL_OUTPUTS = {
     "mpv-ffmpeg": ("bin/mpv", "include/mpv/*.h", "lib/bluraysubtitle-ffmpeg/*.so.*",
                    "lib/libmpv.so*", "lib/*/libmpv.so*", "lib/pkgconfig/mpv.pc", "lib/*/pkgconfig/mpv.pc"),
 }
-
-
-def legacy_declarations(source: Path, output: Path) -> None:
-    """Recover Bash's v2 fingerprint input without running the old setup."""
-    script = source.read_text(encoding="utf-8")
-    definitions = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\(\) [{(]\n", re.MULTILINE)
-    endings = re.compile(r"^[})][ \t]*$", re.MULTILINE)
-    starts = list(definitions.finditer(script))
-    declarations = {}
-    shell_env = {name: value for name, value in os.environ.items() if name != "BASH_ENV"}
-    for index, start in enumerate(starts):
-        name = start[1]
-        if not name.startswith(("install_", "build_", "__build_", "__patch_", "sync_", "write_", "ensure_modern_")):
-            continue
-        # A here-document may contain a literal closing brace. Bash checks
-        # that the candidate ends the definition and all here-documents.
-        limit = starts[index + 1].start() if index + 1 < len(starts) else len(script)
-        for end in endings.finditer(script, start.end(), limit):
-            candidate = script[start.start():end.end()] + "\n"
-            result = subprocess.run(["bash", "-n"], input=candidate, text=True, capture_output=True, env=shell_env)
-            if result.returncode == 0 and not result.stderr:
-                declarations[name] = candidate
-                break
-        else:
-            raise ValueError(f"Cannot read the legacy setup function {name}")
-    output.mkdir()
-    # Function declarations are inert. Only run declare -f in this shell.
-    for name, definition in declarations.items():
-        formatted = subprocess.check_output(["bash", "-c", definition + "declare -f " + name], env=shell_env)
-        (output / name).write_bytes(formatted)
 
 
 def digest(path: Path) -> str:
@@ -294,9 +263,6 @@ def main() -> None:
         operation = sys.argv[1]
         if operation == "install":
             install_stage(*map(Path, sys.argv[2:]))
-            return
-        if operation == "legacy-declarations":
-            legacy_declarations(*map(Path, sys.argv[2:]))
             return
         cache, baseline, key, mode, plugins, restored, *paths = sys.argv[2:]
         cache, baseline = Path(cache), Path(baseline)

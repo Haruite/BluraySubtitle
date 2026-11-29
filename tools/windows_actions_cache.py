@@ -1,4 +1,4 @@
-"""Prepare, fingerprint, and prune Windows build snapshots."""
+"""Prepare and fingerprint Windows build snapshots."""
 
 from __future__ import annotations
 
@@ -7,14 +7,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 from zipfile import BadZipFile, ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.actions_cache import (
-    ARCHITECTURES, MAIN, delete_cache, fingerprint, main_cache_entries, superseded_snapshot_ids, write_snapshot_key,
-)
+from tools.actions_cache import ARCHITECTURES, fingerprint, write_snapshot_key
 from tools.windows_build_cache import read_manifest
 from tools.windows_native_tools import WIN7_SHARED_PLUGINS
 
@@ -75,58 +72,36 @@ def snapshot_checksums(pip: Path, tools: Path, architecture: str, *, compatibili
     return {family: checksum for family, compute in families if (checksum := compute())}
 
 
-def legacy_cache_prefixes(entries: list[dict], architecture: str, compatibility: bool) -> tuple[str, ...]:
-    if compatibility:
-        families = ["compat-v1"]
-    else:
-        families = ["pip-v1", "pip-v2", "tools-v3", "tools-v4"]
-        if architecture == "X64":
-            families.append("standard-v1")
-    if architecture == "X64":
-        other_variant = "standard" if compatibility else "compat"
-        other_prefix = f"windows-build-v1-x64-{other_variant}-"
-        if any(entry["ref"] == MAIN and entry["size_in_bytes"] > 0 and entry["key"].startswith(other_prefix)
-               for entry in entries):
-            # Both x64 builds must finish migrating before removing their common input.
-            families.append("shared-v1")
-    return tuple(f"windows-{family}-{architecture}-" for family in families)
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("prepare", "snapshot", "prune"))
+    parser.add_argument("operation", choices=("prepare", "snapshot"))
     parser.add_argument("architecture", choices=ARCHITECTURES)
     parser.add_argument("--compatibility", action="store_true")
     args = parser.parse_args()
-    if args.operation != "prune":
-        temp = Path(os.environ["RUNNER_TEMP"])
-        tools = temp / "bluraysubtitle-builds/artifacts"
-        if args.architecture == "ARM64":
-            tools /= "arm64"
-        (tools / "vapoursynth-components.zip").unlink(missing_ok=True)
-        compatibility = temp / "bluraysubtitle-compat" if args.compatibility else None
-        if args.architecture == "X64":
-            split_x64_artifacts(tools)
-        if args.operation == "prepare" and args.architecture == "X64" and not args.compatibility:
-            # Build helpers read their per-component archives from the same directory on every platform.
-            for archive in (tools / "standard").glob("*.zip"):
-                archive.replace(tools / archive.name)
-        if args.operation == "snapshot":
-            write_snapshot_key(snapshot_checksums(
-                temp / "bluraysubtitle-pip", tools, args.architecture, compatibility=compatibility,
-            ))
-        return
-
-    endpoint, entries = main_cache_entries()
-    legacy = legacy_cache_prefixes(entries, args.architecture, args.compatibility)
-    for cache_id in superseded_snapshot_ids(
-        entries, os.environ["PACKAGE_CACHE_PREFIX"], os.environ["SAVED_CACHE"], legacy,
-    ):
-        delete_cache(endpoint, cache_id)
+    temp = Path(os.environ["RUNNER_TEMP"])
+    tools = temp / "bluraysubtitle-builds/artifacts"
+    if args.architecture == "ARM64":
+        tools /= "arm64"
+    (tools / "vapoursynth-components.zip").unlink(missing_ok=True)
+    compatibility = temp / "bluraysubtitle-compat" if args.compatibility else None
+    if args.architecture == "X64":
+        split_x64_artifacts(tools)
+    if args.operation == "prepare" and args.architecture == "X64" and not args.compatibility:
+        # Build helpers read their per-component archives from the same directory on every platform.
+        for archive in (tools / "standard").glob("*.zip"):
+            archive.replace(tools / archive.name)
+    if args.operation == "snapshot":
+        if compatibility is not None and (compatibility / "cache/zsmooth.zip").is_file():
+            # The compiler ZIP is only read when the zsmooth component needs to be built.
+            for archive in (compatibility / "downloads").glob("zig-*.zip"):
+                archive.unlink()
+        write_snapshot_key(snapshot_checksums(
+            temp / "bluraysubtitle-pip", tools, args.architecture, compatibility=compatibility,
+        ))
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (BadZipFile, KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+    except (BadZipFile, KeyError, OSError, TypeError, ValueError) as error:
         sys.exit(str(error))

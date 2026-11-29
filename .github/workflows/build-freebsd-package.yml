@@ -47,6 +47,7 @@ jobs:
         id: cache
         uses: actions/cache/restore@v6
         with:
+          # Keep the packages path so existing cache archives can still be restored.
           path: &cache-paths |
             build/freebsd-cache/runtime
             build/freebsd-cache/components
@@ -101,6 +102,10 @@ jobs:
               rm -rf -- "$BLURAY_SETUP_CACHE_DIR/runtime"
               : > build/freebsd-runtime-invalid
             fi
+            # Pip checks the owner of its cache directory after rsync from the host.
+            pip_cache="$BLURAY_SETUP_CACHE_DIR/pip"
+            mkdir -p -- "$pip_cache"
+            chown "$(id -u)" "$pip_cache"
             sh setup_freebsd_environment.sh --mode Build --release "$FREEBSD_RELEASE"
             printf '%s\n' "$FREEBSD_CACHE_PERIOD" > "$BLURAY_SETUP_CACHE_DIR/runtime/cache-period"
             # A repaired snapshot needs a new key even when its build inputs match.
@@ -108,14 +113,13 @@ jobs:
             if [ ! -f "$generation" ]; then
               printf '%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$generation"
             fi
-            rm -rf -- "$BLURAY_SETUP_CACHE_DIR/native"
+            rm -rf -- "$BLURAY_SETUP_CACHE_DIR/native" "$BLURAY_SETUP_CACHE_DIR/packages"
             # rsync copyback leaves deleted guest files on the runner.
             mv -- "$BLURAY_SETUP_CACHE_DIR/runtime" "$BLURAY_SETUP_CACHE_DIR/runtime-next"
 
       - name: Prepare FreeBSD Cache
         id: snapshot
         env:
-          RESTORED_CACHE_KEY: ${{ steps.cache.outputs.cache-matched-key }}
           FREEBSD_CACHE_PERIOD: ${{ steps.inputs.outputs.period }}
         run: |
           set -euo pipefail
@@ -128,15 +132,19 @@ jobs:
               rm -rf -- runtime
             fi
             key="$prefix-failed-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          elif [[ -d runtime-next ]]; then
-            rm -rf -- runtime
-            mv -- runtime-next runtime
+          else
+            if [[ -d runtime-next ]]; then
+              rm -rf -- runtime
+              mv -- runtime-next runtime
+            fi
+            if [[ -d packages ]]; then
+              # Save a smaller snapshot when the restored runtime still has Ports downloads.
+              printf '%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > runtime/cache-generation
+            fi
             digest=$(cat runtime/{runtime.json,cache-generation} | sha256sum)
             key="$prefix-${digest%% *}"
-          else
-            key="$RESTORED_CACHE_KEY"
-            [[ -n "$key" ]]
           fi
+          rm -rf -- packages
           printf 'key=%s\nexit-code=%s\n' "$key" "$build_status" >> "$GITHUB_OUTPUT"
 
       - name: Save FreeBSD Runtime and Build Cache

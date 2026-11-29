@@ -48,59 +48,6 @@ jobs:
           key: ${{ env.PACKAGE_CACHE_PREFIX }}lookup
           restore-keys: ${{ env.PACKAGE_CACHE_PREFIX }}
 
-      - name: Restore Previous Python Package Downloads
-        if: ${{ steps.cache.outputs.cache-matched-key == '' && !inputs.compatibility }}
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/bluraysubtitle-pip
-          key: windows-pip-v2-${{ runner.arch }}-lookup
-          restore-keys: |
-            windows-pip-v2-${{ runner.arch }}-
-            windows-pip-v1-${{ runner.arch }}-
-
-      - name: Restore Standard x64 Tool Artifacts
-        id: standard
-        if: steps.cache.outputs.cache-matched-key == '' && inputs.architecture == 'x64' && !inputs.compatibility
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/bluraysubtitle-builds/artifacts/standard/*.zip
-          key: windows-standard-v1-${{ runner.arch }}-lookup
-          restore-keys: windows-standard-v1-${{ runner.arch }}-
-
-      - name: Migrate Previous Standard x64 Tool Cache
-        if: >-
-          steps.cache.outputs.cache-matched-key == '' && inputs.architecture == 'x64' &&
-          !inputs.compatibility && steps.standard.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@v6
-        with:
-          path: &tools-path ${{ runner.temp }}/bluraysubtitle-builds/artifacts/${{ inputs.architecture == 'arm64' && 'arm64/' || '' }}*.zip
-          key: windows-tools-v4-${{ runner.arch }}-lookup
-          restore-keys: |
-            windows-tools-v4-${{ runner.arch }}-
-            windows-tools-v3-${{ runner.arch }}-
-
-      - name: Restore Previous Windows Tool Artifacts
-        if: steps.cache.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@v6
-        with:
-          path: *tools-path
-          key: ${{ inputs.architecture == 'x64' && 'windows-shared-v1' || 'windows-tools-v4' }}-${{ runner.arch }}-lookup
-          restore-keys: |
-            ${{ inputs.architecture == 'x64' && 'windows-shared-v1' || 'windows-tools-v4' }}-${{ runner.arch }}-
-            ${{ inputs.architecture == 'arm64' && format('windows-tools-v3-{0}-', runner.arch) || '' }}
-
-      - name: Restore Windows Compatibility Build Inputs
-        if: steps.cache.outputs.cache-matched-key == '' && inputs.compatibility
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ runner.temp }}/bluraysubtitle-compat/cache/*.zip
-            ${{ runner.temp }}/bluraysubtitle-compat/downloads
-            ${{ runner.temp }}/bluraysubtitle-compat/rust-cargo/registry/cache
-            ${{ runner.temp }}/bluraysubtitle-compat/rust-cargo/registry/index
-          key: windows-compat-v1-${{ runner.arch }}-lookup
-          restore-keys: windows-compat-v1-${{ runner.arch }}-
-
       - name: Prepare Restored Windows Build Cache
         shell: powershell
         run: |
@@ -217,9 +164,7 @@ jobs:
           BUILD_PYTHON: ${{ steps.setup.outputs.python }}
           SAVED_CACHE: ${{ steps.snapshot.outputs.key }}
         run: |
-          $arguments = @('-B', 'tools/windows_actions_cache.py', 'prune', $env:RUNNER_ARCH)
-          if ($env:WINDOWS_COMPATIBILITY) { $arguments += '--compatibility' }
-          & $env:BUILD_PYTHON @arguments
+          & $env:BUILD_PYTHON -B tools/actions_cache.py $env:PACKAGE_CACHE_PREFIX $env:SAVED_CACHE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Compatibility Package
