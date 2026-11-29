@@ -8,7 +8,7 @@ from pathlib import Path
 from shutil import which
 import sys
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from src.core.i18n import translate_text
 from src.exports.utils import system_tool_environment
@@ -199,6 +199,16 @@ def read_chat_record(path: Path) -> ChatRecord:
     messages = tuple((role, value) for role, value in data['messages']
                      if role in ('user', 'assistant') and isinstance(value, str))
     return ChatRecord(data['id'], messages)
+
+
+def unlink_chat_record(path: Path, chat_id: str) -> None:
+    saved_id = read_chat_record(path).chat_id
+    if not saved_id:
+        return
+    if saved_id != chat_id:
+        raise ValueError(translate_text('The conversation binding changed. Review the current conversation.'))
+    # Preserve the transcript for clients that cannot replay it.
+    path.rename(path.with_name(f'unlinked-{uuid4().hex}{path.suffix}'))
 
 
 def exchange_encode_chat(client: ChatClient, directory: Path, path: Path, prompt: str | None,

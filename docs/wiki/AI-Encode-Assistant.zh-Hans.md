@@ -8,6 +8,8 @@ Windows 7 不支持 AI 压制助手。
 
 **AI 客户端**下拉框显示已通过 MCP 连接这个助手的客户端。选中一个客户端后，点**开始对话**发送开场提示。输入后续消息后按 **Ctrl+Enter** 或点**发送**。**继续对话**会重新打开该片源、工作流、视频范围和客户端对应的对话。客户端提交方案、报告或对比图时，会显示方案区。点**使用说明**可在主窗口**文档**入口对应的浏览器里打开本页。
 
+要新建对话，打开 **AI 客户端**旁的 **…** 菜单，选择**解除对话绑定**，再点**开始对话**。助手解除当前片源、工作流、视频范围和客户端的绑定，并将之前保存的对话 ID 和消息归档到配置目录下的 `encode-chats` 文件夹。
+
 在项目级助手中打开**要求预设**旁的 **…** 菜单，可新建、编辑或删除预设。客户端通过 `get_encode_context` 读取所选预设。选择**不使用预设**时，客户端会参考当前压制设置和对话里提出的要求。
 
 ## 连接 MCP 客户端
@@ -18,7 +20,7 @@ Windows 7 不支持 AI 压制助手。
 
 | 客户端 | 对话接口 |
 | --- | --- |
-| ChatGPT 桌面端 | 使用已保存的本机 Codex 对话。在 **AI 客户端**旁的菜单中选择**在 ChatGPT 查看**，可在桌面端打开该对话。[Codex App Server](https://learn.chatgpt.com/docs/app-server) |
+| ChatGPT 桌面端 | 使用已保存的 Codex 对话。[Codex App Server](https://learn.chatgpt.com/docs/app-server) |
 | OpenCode | 使用桌面版自带或单独安装的 OpenCode CLI。[OpenCode ACP](https://opencode.ai/docs/cli/acp/) |
 | DeepSeek Harness | 使用 `dsh` 开始和继续对话。助手保存从这个窗口收发的消息。[DeepSeek Harness ACP](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/acp/acp) |
 | VS Code / GitHub Copilot | 需要安装 GitHub Copilot CLI。[Copilot CLI ACP](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) |

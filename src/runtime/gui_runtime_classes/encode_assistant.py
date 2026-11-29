@@ -1,5 +1,6 @@
 """Project and per-video entry points for the local MCP encode assistant."""
 
+from contextlib import contextmanager
 from contextvars import copy_context
 from hashlib import sha256
 import json
@@ -34,7 +35,7 @@ from src.runtime.encode_assistant import (
 )
 from src.runtime.encode_chat import (
     MCP_CLIENT_DISPLAY_NAMES, ChatRecord, chat_client, chat_task_path, exchange_encode_chat, mcp_chat_client_key,
-    parse_chat_id, read_chat_record,
+    parse_chat_id, read_chat_record, unlink_chat_record,
 )
 from src.runtime.encode_codex import SERVER_NAME, encode_mcp_supported, prepare_encode_mcp_configuration
 from src.runtime.encode_command import capture_cpu_encode_command
@@ -81,6 +82,22 @@ class _ComparisonWorker(QThread):
             self.result = {'status': 'failed', 'error': str(error)}
 
 
+@contextmanager
+def _lock_chat_record(path: Path | None):
+    if path is None:
+        yield
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(path.with_suffix('.lock')))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(0):
+        raise RuntimeError(translate_text('Another BluraySubtitle window is using this conversation.'))
+    try:
+        yield
+    finally:
+        lock.unlock()
+
+
 class _McpClientTask(QThread):
     changed = pyqtSignal(object)
 
@@ -96,24 +113,16 @@ class _McpClientTask(QThread):
         self.error = ''
 
     def run(self):
-        lock = None
+        def execute():
+            with _lock_chat_record(self.chat_path):
+                return self.operation(self.isInterruptionRequested, self.changed.emit)
+
         try:
-            if self.chat_path is not None:
-                self.chat_path.parent.mkdir(parents=True, exist_ok=True)
-                lock = QLockFile(str(self.chat_path.with_suffix('.lock')))
-                lock.setStaleLockTime(0)
-                if not lock.tryLock(0):
-                    raise RuntimeError(self.context.run(
-                        translate_text, 'Another BluraySubtitle window is using this conversation.',
-                    ))
-            self.result = self.context.run(self.operation, self.isInterruptionRequested, self.changed.emit)
+            self.result = self.context.run(execute)
         except TaskCancelled:
             pass
         except Exception as error:
             self.error = str(error)
-        finally:
-            if lock is not None and lock.isLocked():
-                lock.unlock()
 
 
 class _ChatTranscript(QTextBrowser):
@@ -500,7 +509,7 @@ class EncodeAssistant(QObject):
         options.addWidget(self.chat_clients, 1)
         self.chat_menu_button, actions = action_menu('Conversation actions')
         self.link_chat_action = actions.addAction(self.gui.t('Link conversation'), self._link_chat)
-        self.native_chat_action = actions.addAction(self.gui.t('View in ChatGPT'), self._view_native_chat)
+        self.unlink_chat_action = actions.addAction(self.gui.t('Unlink conversation'), self._unlink_chat)
         options.addWidget(self.chat_menu_button)
         layout.addLayout(options)
 
@@ -620,12 +629,11 @@ class EncodeAssistant(QObject):
         self.chat_button.setText(self.gui.t('Continue conversation' if self.chat_record.chat_id else 'Start conversation'))
         self.chat_button.setEnabled(available and not busy)
         self.chat_button.setToolTip(self.selected_client.unavailable)
-        can_link = available and self.selected_client.replay
-        can_open = self.selected_client.key == 'chatgpt' and bool(self.chat_record.chat_id)
-        self.link_chat_action.setEnabled(can_link and not busy)
-        self.native_chat_action.setVisible(can_open)
-        self.native_chat_action.setEnabled(not busy)
-        self.chat_menu_button.setEnabled((can_link or can_open) and not busy)
+        can_link = available and self.selected_client.replay and not busy
+        can_unlink = bool(self.chat_record.chat_id) and not busy
+        self.link_chat_action.setEnabled(can_link)
+        self.unlink_chat_action.setEnabled(can_unlink)
+        self.chat_menu_button.setEnabled(can_link or can_unlink)
         self.copy_configuration_button.setEnabled(not busy)
         self.composer.setEnabled(available and not busy)
         self.send_button.setText(self.gui.t('Stop reply' if chat_busy else 'Send'))
@@ -642,11 +650,6 @@ class EncodeAssistant(QObject):
         prompt = None if self.chat_record.chat_id else self._starter_prompt()
         self._request_chat(prompt)
 
-    def _view_native_chat(self):
-        if not QDesktopServices.openUrl(QUrl('codex://threads/' + self.chat_record.chat_id)):
-            self.status.setText(self.gui.t('Could not open this conversation in ChatGPT desktop.'))
-            self.status.show()
-
     def _link_chat(self):
         value, accepted = QInputDialog.getText(
             self.dialog, self.gui.t('Link conversation'), self.gui.t('Conversation ID or ChatGPT local chat link'),
@@ -661,6 +664,20 @@ class EncodeAssistant(QObject):
             self.status.show()
             return
         self._request_chat(None, attached_id=chat_id)
+
+    def _unlink_chat(self):
+        if not self.unlink_chat_action.isEnabled():
+            return
+        path = self._chat_path()
+        try:
+            with _lock_chat_record(path):
+                unlink_chat_record(path, self.chat_record.chat_id)
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
+            status = self.gui.t('Could not unlink the conversation. {error}').format(error=error)
+        else:
+            status = self.gui.t('Conversation unlinked.')
+        self._refresh_chat()
+        self._set_chat_status(status)
 
     def _send_chat_message(self):
         if not self.send_button.isEnabled():

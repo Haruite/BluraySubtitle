@@ -8,6 +8,8 @@ On the Encode page, open **AI encode assistant** and select VPy and parameter de
 
 The **AI client** list shows the clients connected to this assistant over MCP. Select a connected client and click **Start conversation** to send the opening request. Type a follow-up in the message box and press **Ctrl+Enter** or click **Send**. **Continue conversation** reopens the saved conversation for that source, workflow, video scope, and client. The proposal panel appears as the client submits plans, reports, or frame comparisons. **Usage guide** opens this page in the same viewer as **Documentation** on the main toolbar.
 
+To start a new conversation, open the **…** menu beside **AI client**, choose **Unlink conversation**, then click **Start conversation**. The assistant clears the binding for the current source, workflow, video scope, and client and archives the saved ID and messages in the `encode-chats` folder under the configuration directory.
+
 Open the **…** menu beside **Requirements profile** in the project assistant to create, edit, or delete a profile. The selected requirements are available through `get_encode_context`. **Use without a profile** lets the assistant use the current Encode settings and requirements supplied in the conversation.
 
 ## Connect an MCP client
@@ -18,7 +20,7 @@ The setup scripts install the MCP dependencies. Standard packages can start the 
 
 | Client | Conversation interface |
 | --- | --- |
-| ChatGPT desktop | Uses a saved local Codex conversation. **View in ChatGPT** in the menu beside **AI client** opens the conversation in the desktop app. [Codex App Server](https://learn.chatgpt.com/docs/app-server) |
+| ChatGPT desktop | Uses a saved Codex conversation. [Codex App Server](https://learn.chatgpt.com/docs/app-server) |
 | OpenCode | Uses the OpenCode CLI supplied with the desktop app or installed separately. [OpenCode ACP](https://opencode.ai/docs/cli/acp/) |
 | DeepSeek Harness | Uses `dsh` to start and resume conversations. The assistant retains the messages exchanged here. [DeepSeek Harness ACP](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/acp/acp) |
 | VS Code / GitHub Copilot | Requires the GitHub Copilot CLI. [Copilot CLI ACP](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) |
