@@ -383,7 +383,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         ))
         if function_id == 1:
             title = self.t('Subtitle alignment')
-            description = self.t('Match subtitles to episodes, then adjust chapter selection and timing offsets.')
+            description = self.t('Match subtitles to episodes and adjust the chapter selection if needed. Offsets are calculated from the selected chapters.')
         elif function_id == 2:
             title = self.t('MKV files')
             description = self.t('These files receive the selected chapters. Review the source paths and durations.')

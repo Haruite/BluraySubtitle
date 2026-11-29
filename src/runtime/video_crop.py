@@ -247,19 +247,11 @@ def detect_black_borders(video_path: str, *, cancel_event=None) -> VideoCropPlan
     )
 
 
-def write_vapoursynth_crop(
-        vpy_path: str,
-        crop_plan: VideoCropPlan | None,
-) -> None:
-    """Replace the task-owned managed crop block in a VapourSynth script."""
-    script_path = os.path.abspath(os.path.normpath(vpy_path))
-    with open(script_path, 'r', encoding='utf-8') as stream:
-        lines = stream.readlines()
-
+def remove_vapoursynth_crop(script: str, script_path: str = '<VPy>') -> str:
+    """Remove the managed crop while retaining manual processing."""
     cleaned_lines: list[str] = []
     inside_managed_block = False
-    managed_block_found = False
-    for line in lines:
+    for line in script.splitlines(keepends=True):
         marker = line.strip()
         if marker == _VPY_CROP_START:
             if inside_managed_block:
@@ -269,7 +261,6 @@ def write_vapoursynth_crop(
                     )
                 )
             inside_managed_block = True
-            managed_block_found = True
             continue
         if marker == _VPY_CROP_END:
             if not inside_managed_block:
@@ -288,6 +279,19 @@ def write_vapoursynth_crop(
                 path=script_path
             )
         )
+    return ''.join(cleaned_lines)
+
+
+def write_vapoursynth_crop(
+        vpy_path: str,
+        crop_plan: VideoCropPlan | None,
+) -> None:
+    """Replace the task-owned managed crop block in a VapourSynth script."""
+    script_path = os.path.abspath(os.path.normpath(vpy_path))
+    with open(script_path, 'r', encoding='utf-8') as stream:
+        original = stream.read()
+    cleaned = remove_vapoursynth_crop(original, script_path)
+    cleaned_lines = cleaned.splitlines(keepends=True)
 
     if crop_plan is not None and crop_plan.has_crop:
         insertion_index = None
@@ -376,7 +380,7 @@ def write_vapoursynth_crop(
         ]
         cleaned_lines[insertion_index:insertion_index] = crop_lines
 
-    if managed_block_found or (crop_plan is not None and crop_plan.has_crop):
+    if cleaned != original or (crop_plan is not None and crop_plan.has_crop):
         with open(script_path, 'w', encoding='utf-8', newline='') as stream:
             stream.write(''.join(cleaned_lines).replace('\r\n', '\n').replace('\n', '\r\n'))
 
@@ -385,6 +389,7 @@ __all__ = [
     'VideoCropPlan',
     'adaptive_crop_sample_count',
     'detect_black_borders',
+    'remove_vapoursynth_crop',
     'stratified_crop_timestamps',
     'write_vapoursynth_crop',
 ]

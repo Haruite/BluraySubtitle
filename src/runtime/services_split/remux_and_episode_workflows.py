@@ -1,5 +1,6 @@
 """Auto-generated split target: remux_and_episode_workflows."""
 import copy
+import errno
 import os
 import re
 import shutil
@@ -35,7 +36,7 @@ from src.runtime.audio_conversion import (
     validate_audio_conversion_tools,
 )
 from src.runtime.sp import SpEntry, SpJob, media_track_key
-from src.runtime.remux import RemuxMainJob, RemuxRequest
+from src.runtime.remux import RemuxMainJob, RemuxRequest, remux_output_directory
 from src.runtime.encode import EncodeRequest, EncodeRow
 from src.runtime.encode_results import (
     EncodeBatchResult,
@@ -164,10 +165,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
 
         self.configuration = configuration
         row_position = {key: position for position, key in enumerate(ordered_keys)}
-        dst_folder = os.path.join(
-            os.path.normpath(request.output_folder),
-            os.path.basename(os.path.normpath(request.bdmv_path).rstrip(os.sep)),
-        )
+        dst_folder = remux_output_directory(request.output_folder, request.bdmv_path)
         disc_count = len({int(configuration[key].get('bdmv_index') or 0) for key in ordered_keys})
         unmatched_keys = set(ordered_keys)
         selected_paths: set[str] = set()
@@ -305,7 +303,8 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     )
                 if not output_name.lower().endswith('.mkv'):
                     output_name += '.mkv'
-                final_outputs.append(os.path.join(os.path.dirname(expected_output), output_name))
+                final_folder = dst_folder if request.stage_main_in_output_directory else os.path.dirname(expected_output)
+                final_outputs.append(os.path.join(final_folder, output_name))
 
             command_output = next(
                 (path for line in _svc_cls()._remux_cmd_shell_lines(command)
@@ -1238,7 +1237,13 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     if os.path.normcase(expected_output) != os.path.normcase(final_output):
                         source_key = os.path.normcase(os.path.abspath(expected_output))
                         destination_key = os.path.normcase(os.path.abspath(final_output))
-                        os.rename(expected_output, final_output)
+                        try:
+                            os.rename(expected_output, final_output)
+                        except OSError as error:
+                            if error.errno != errno.EXDEV:
+                                raise
+                            _copy_path_atomically(expected_output, final_output)
+                            force_remove_file(expected_output)
                         for cache_name in (
                                 '_remux_fallback_track_slots',
                                 '_remux_fallback_track_source_slots',
@@ -1754,15 +1759,20 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 video_progress_name or os.path.basename(row.output_path)
             ).strip()
             choice = row.video_encode or cpu_choice
+            parameters = choice.parameters if row.encoder_parameters is None else row.encoder_parameters
             cpu_command = request.settings.cpu_command if choice.device is None else None
             if isinstance(cpu_command, str):
                 # A completed output may have disappeared after preflight.
                 cpu_command = request.settings.resolve_cpu_command()
                 require_tool_path("FFPROBE_PATH")
+            if cpu_command is not None and row.encoder_parameters is not None:
+                cpu_command = cpu_command.with_parameters(
+                    parameters, bit_depth=choice.bit_depth, chroma_format=choice.chroma_format,
+                )
             row_service.encode_task(
                 row.output_path,
                 row.vpy_path,
-                choice.parameters,
+                parameters,
                 request.settings.subtitle_mode,
                 source_file=source_path,
                 encoder=choice.encoder,
@@ -1804,6 +1814,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 vpy_antialiasing_strength=(
                     request.settings.vpy_antialiasing_strength
                 ),
+                materialized_vpy=row.materialized_vpy,
                 check_corrupted_frames=request.settings.check_corrupted_frames,
                 frame_check_luma_psnr_threshold_db=(
                     request.settings.frame_check_luma_psnr_threshold_db
@@ -1999,7 +2010,11 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                         )
                         os.close(descriptor)
                         try:
-                            shutil.copyfile(row.vpy_path, script)
+                            if row.vpy_script is None:
+                                shutil.copyfile(row.vpy_path, script)
+                            else:
+                                with open(script, 'w', encoding='utf-8', newline='\r\n') as stream:
+                                    stream.write(row.vpy_script)
                             execute_video_row(
                                 row_service, replace(row, vpy_path=script), source_path, progress_name, video_name,
                             )
@@ -2172,6 +2187,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 request.allow_partial_missing_non_video_tracks
             ),
             clean_audio_tracks=False,
+            stage_main_in_output_directory=True,
             track_selection_config=copy.deepcopy(request.track_selection_config or {}),
             track_language_config=copy.deepcopy(request.track_language_config or {}),
             main_alternate_mpls=copy.deepcopy(request.main_alternate_mpls or {}),

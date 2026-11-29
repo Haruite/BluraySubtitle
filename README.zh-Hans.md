@@ -27,6 +27,7 @@ BluraySubtitle 是一个跨平台的蓝光流程 GUI 工具。它将以下五类
 
 - 界面支持英文和简体中文。浅色模式跟随桌面强调色，深色和彩色模式使用各自的配色。支持窗口透明度的桌面还可以调节不透明度。
 - 页面可纵向滚动，拖动表格底部调节条可调整高度。
+- 点工具栏的**文档**可浏览 README、Wiki 和开发文档。随程序附带的文档链接会在同一个窗口内跳转。
 - **设置**管理常规选项、字体、路径、启动默认值和外部工具。在**工具**页可检查更新或创建启动快捷方式。
 - 所有可以互动的控件、可以编辑的单元格外围有一圈加强线，可编辑单元格悬浮有气泡提示，不可编辑单元格双击提示只可复制。
 - 主窗口默认脱离终端运行，日志可在独立窗口查看。
@@ -62,6 +63,7 @@ BluraySubtitle 是一个跨平台的蓝光流程 GUI 工具。它将以下五类
 - 每个正片／SP 行可指定 VPy 和逐轨 FLAC/AAC/Opus 转换。字幕支持外挂、内挂和内嵌；Remux 来源还支持编辑章节／附件。
 - 字幕文件夹按当前正片行顺序填入字幕，压制前请检查对应关系。
 - 默认 VPy 提供降噪、去光晕、去振铃、去色带和抗锯齿强度设置。
+- 打开 **AI 压制助手**，可根据抽样画面设计 VPy 和压制参数，检查主播放列表和分集，或推荐压制设置。选择 AI 客户端后，可在助手中开始或继续对话。[AI 压制助手使用说明](docs/wiki/AI-Encode-Assistant.zh-Hans.md)
 - 自动 getnative 可能消耗较多时间和内存，并跳过高度超过 1080 像素的源；更高分辨率可用 [getnative 脚本](src/scripts/getnative_file.py)手动分析。
 - 自动裁剪需检查画面；对比图和坏帧报告分别保存在输出目录的 `Compare` 和 `FrameCheck` 中。完整坏帧检测耗时可能为视频时长的数倍。
 - GPU 压制保留 HDR10+ 或 Dolby Vision 时选用 10 位 HEVC。CPU 压制可用 x265 10 位保留 Dolby Vision，或用 x265 10／12 位保留 HDR10+。程序按所选格式继续压制，并在完成报告中列出省略的 HDR 元数据和舍弃的 FEL 残差。
@@ -86,6 +88,8 @@ python -m pip install PyQt6 numpy soundfile pycountry
 ```
 
 如果有其他功能要求：
+
+- AI 压制助手需要 `mcp>=2`。[AI 压制助手配置](docs/wiki/AI-Encode-Assistant.zh-Hans.md#连接-mcp-客户端)
 - `Pillow` 用于自动 getnative 等图像处理。
 - 系统无法直接报告可用内存时，可以安装 `psutil`，让自动 getnative 按可用内存设置并发数。
 - 自定义 VPy 调用 `muvsfunc.getnative()` 绘图时需要 `matplotlib`。

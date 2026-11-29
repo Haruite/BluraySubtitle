@@ -142,6 +142,7 @@ class EncodePreferences:
     vpy_deband_strength: float = 0.5
     vpy_antialiasing_strength: float = 0.5
     chroma_format: str = "yuv420"
+    default_vpy_template_id: str = "builtin"
 
 
 @dataclass(frozen=True)
@@ -601,6 +602,7 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
             keep_sp_by_default=_boolean_value(remux, "keep_sp_by_default", RemuxPreferences.keep_sp_by_default),
         ),
         encode=EncodePreferences(
+            default_vpy_template_id=_string_value(encode, "default_vpy_template_id", ""),
             encoder=encoder,
             bit_depth=bit_depth,
             chroma_format=_encode_chroma_format(encode),

@@ -1272,7 +1272,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         chapter_combo.setCurrentIndex(con['chapter_index'] - 1)
                         chapter_combo.currentIndexChanged.connect(partial(self.on_chapter_combo, subtitle_index))
                         self.table2.setCellWidget(row, chapter_col, chapter_combo)
-                        self.table2.setItem(row, offset_col, QTableWidgetItem(con['offset']), editable=True)
+                        self.table2.setItem(row, offset_col, QTableWidgetItem(con['offset']))
 
                         duration = 0
                         j1 = int(con['chapter_index'])
@@ -1330,12 +1330,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             if last_function_id in (3, 4):
                 self._retire_sp_table_scan()
         self._remember_output_folder_for_function(last_function_id)
-        # Keep previous behavior: remove temporary default vpy when leaving encode mode.
-        if last_function_id == 4 and function_id != 4:
-            try:
-                self.delete_default_vpy_file()
-            except Exception:
-                pass
         if last_function_id == 1 and function_id != 1:
             # ISO playlist snapshots belong only to subtitle merging.
             for row in range(self.table1.rowCount() - 1, -1, -1):
@@ -1436,9 +1430,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                     self._refresh_table1_remux_cmds()
             except Exception:
                 pass
-        if function_id == 4:
-            QTimer.singleShot(0, self.ensure_default_vpy_file)
-
         if function_id == 1:
             self.label2.setText(self.t("Select the subtitle folder"))
             self.exe_button.setText(self.t("Generate Subtitles"))

@@ -749,6 +749,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     out_item.setText(path)
                     if function_id == 4:
                         self._update_encode_device_cell(self.table3, r)
+                        self._sync_encode_row_vpy(self.table3, r)
 
                 if not selected:
                     _set_sp_out('')

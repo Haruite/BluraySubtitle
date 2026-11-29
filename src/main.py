@@ -95,6 +95,19 @@ def main(*, detached_gui: bool = False) -> None:
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     multiprocessing.freeze_support()
+    if arguments[:1] == ["--mcp-bridge"]:
+        from runpy import run_path
+
+        from src.core.app_config import application_support_directory
+        from src.core.i18n import translate_text
+        from src.runtime.encode_codex import MCP_WINDOWS_UNAVAILABLE, encode_mcp_supported
+
+        if not encode_mcp_supported():
+            raise SystemExit(translate_text(MCP_WINDOWS_UNAVAILABLE))
+        sys.argv[1:] = arguments[1:]
+        script = application_support_directory() / "resource/bluraysubtitle_mcp.py"
+        run_path(str(script), run_name="__main__")
+        return
     if not (foreground or detached_gui or "--detached-gui" in arguments):
         raise SystemExit(_launch_detached(arguments))
     sys.argv[1:] = [

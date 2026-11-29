@@ -27,6 +27,7 @@ BluraySubtitle is a cross-platform GUI tool for Blu-ray workflows. It brings the
 
 - The interface supports English and Simplified Chinese. Light mode follows the desktop accent color. Dark and Colorful have their own palettes. Opacity is adjustable on supported desktops.
 - Scroll the page vertically and drag the handle below each table to resize it.
+- Open **Documentation** in the toolbar to browse the README, wiki, and development documents. Links between bundled pages open in the same window.
 - **Settings** manages general options, fonts, paths, startup defaults, and external tools. Open **Tools** to check for updates or create launch shortcuts.
 - Interactive controls and editable cells have a highlighted border. Hover over an editable cell for a tooltip. Double-click a read-only cell for a message that its contents can only be copied.
 - The main window runs independently of the terminal by default. View logs in the separate log window.
@@ -62,6 +63,7 @@ See [audio formats and conversion targets](docs/wiki/Media-Formats-and-Dolby-Vis
 - Each main/SP row can specify a VPy and per-track FLAC/AAC/Opus conversion. Subtitle modes are external, softsub, and hardsub; Remux sources also support chapter/attachment editing.
 - Subtitles from the selected folder fill the main-feature rows in their current order. Check the mapping before encoding.
 - The generated VPy provides denoise, dehalo, dering, deband, and anti-aliasing strength controls.
+- Open **AI encode assistant** to design a VPy and encoder parameters from sample frames, check playlists and episodes, or recommend encoder settings. Select an AI client to start or continue a conversation in the assistant. [AI encode assistant guide](docs/wiki/AI-Encode-Assistant.md)
 - Automatic getnative can use substantial time and memory and skips sources taller than 1080 pixels. Use the [getnative script](src/scripts/getnative_file.py) for higher-resolution analysis.
 - Review automatic cropping visually. Comparison images and frame-check reports are saved under `Compare` and `FrameCheck` in the output folder. Full frame checks may take several times the video's duration.
 - For GPU encoding with HDR10+ or Dolby Vision, select HEVC 10-bit. On CPU, use x265 10-bit for Dolby Vision or x265 10/12-bit for HDR10+. Encode continues with the selected format and lists omitted HDR metadata and discarded FEL residuals in the completion report.
@@ -87,6 +89,7 @@ python -m pip install PyQt6 numpy soundfile pycountry
 
 Additional packages depend on the features you use.
 
+- The AI encode assistant requires `mcp>=2`. [AI encode assistant setup](docs/wiki/AI-Encode-Assistant.md#connect-an-mcp-client)
 - `Pillow` is used for automatic getnative and other image processing.
 - Optionally install `psutil` so automatic getnative can use the available memory when the system cannot report it directly.
 - `matplotlib` is needed for plots when a custom VPy uses `muvsfunc.getnative()`.

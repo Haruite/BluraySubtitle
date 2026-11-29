@@ -181,8 +181,9 @@ def python_releases(arch):
         "latest": (pypi("PyQt6")["info"]["version"], pypi("PyQt6-Qt6")["info"]["version"]),
     }
     return {
-        "requirements": resolved_wheels([f"{p}=={pypi(p)['info']['version']}" for p in projects],
-                                       f"macosx_11_0_{arch}"),
+        "requirements": resolved_wheels(
+            [*(f"{p}=={pypi(p)['info']['version']}" for p in projects), "mcp>=2"], f"macosx_11_0_{arch}"
+        ),
         "vapoursynth": {"url": archive["url"], "digests": {"sha256": archive["digests"]["sha256"]}},
         "qt": {
             branch: resolved_wheels([f"PyQt6=={binding}", f"PyQt6-Qt6=={qt}", sip],

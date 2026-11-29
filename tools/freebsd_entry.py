@@ -13,6 +13,8 @@ def main():
         project = Path(source)
         os.environ.setdefault("BLURAY_SUBTITLE_CONFIG_DIR", str(project))
     sys.path.insert(0, str(project))
+    if sys.argv[1:2] == ["--mcp-bridge"]:
+        sys.path.insert(0, str(runtime / "mcp"))
     from src.main import main as start
 
     start()

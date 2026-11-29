@@ -73,6 +73,7 @@ from src.runtime.desktop_integration import create_launch_shortcut, supports_des
 from src.runtime.encode_source import probe_svt_av1_bit_depths
 from src.runtime.hardware_encode import GpuEncodeDevice, gpu_detection_supported, gpu_presets, hardware_encoder_parameters
 from src.runtime.update_check import request_update_info, update_network_manager
+from src.runtime.vpy_templates import VpyTemplateLibrary
 from src.runtime.program_update import (
     DIRECT_UPDATE_REQUIREMENT,
     GITHUB_LATEST_RELEASE_API,
@@ -87,6 +88,7 @@ from src.runtime.program_update import (
 from .custom_table_widget import SelectionTableWidget, StyledComboBox
 from .encode_devices import EncodeDeviceControls, GpuProbeThread
 from .encode_preset_editor import validate_custom_preset_names
+from .vpy_template_editor import VpyTemplateEditor
 from .file_dialog import choose_path
 from .spin_box import StyledDoubleSpinBox, StyledSpinBox
 from .widget_animations import (
@@ -127,11 +129,13 @@ class SettingsDialog(AnimatedDialog):
 
         layout = QVBoxLayout(self)
         tabs = QTabWidget(self)
+        self._vpy_template_editor = VpyTemplateEditor(VpyTemplateLibrary(config_path), self.t, tabs)
         for name, build_page in (
             ("General", self._build_general_tab),
             ("Fonts", self._build_fonts_tab),
             ("Paths", self._build_paths_tab),
             ("Advanced", self._build_advanced_tab),
+            ("VPy templates", lambda: self._vpy_template_editor),
             ("Tools", self._build_tools_tab),
             ("External tools", self._build_external_tools_tab),
         ):
@@ -1155,6 +1159,7 @@ class SettingsDialog(AnimatedDialog):
         combo.setCurrentIndex(index if index >= 0 else 0)
 
     def _set_controls(self, config: AppConfig) -> None:
+        self._vpy_template_editor.set_default(config.encode.default_vpy_template_id)
         for name, edit in self._tool_path_edits.items():
             edit.setText(config.tools[name])
         self._refresh_external_tool_detection()
@@ -1329,6 +1334,7 @@ class SettingsDialog(AnimatedDialog):
                 keep_sp_by_default=self.keep_sp_checkbox.isChecked(),
             ),
             encode=EncodePreferences(
+                default_vpy_template_id=self._vpy_template_editor.default_id(),
                 encoder=str(self.default_encoder_combo.currentData()),
                 bit_depth=str(self.default_bit_depth_combo.currentData()),
                 chroma_format=self.encode_device_controls.cpu_box.chroma.currentData() or "yuv420",

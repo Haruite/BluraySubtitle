@@ -73,6 +73,7 @@ from src.runtime.video_crop import (
     write_vapoursynth_crop,
 )
 from src.runtime.vpy_output import VpyOutputGeometry, remove_vpy_output_format, vpy_with_output_format
+from src.runtime.vpy_templates import bind_vpy_paths
 from src.runtime import TaskCancelled, worker_process_context
 from ...core.i18n import translate_text
 from ...exports.utils import (
@@ -1368,6 +1369,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             vpy_dering_strength: float = 0.0,
             vpy_deband_strength: float = 0.5,
             vpy_antialiasing_strength: float = 0.5,
+            materialized_vpy: bool = False,
             check_corrupted_frames: bool = False,
             frame_check_luma_psnr_threshold_db: float = 30.0,
             frame_check_chroma_psnr_threshold_db: float = 30.0,
@@ -1597,13 +1599,18 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     return
                 try:
                     with open(vpy_path, 'r', encoding='utf-8') as fp:
-                        lines = remove_vpy_output_format(fp.read()).splitlines(keepends=True)
+                        script = fp.read()
                 except Exception:
                     print_exc_terminal()
                     return
 
                 subtitle_real_path = os.path.normpath(subtitle_path) if subtitle_path else None
                 hardsub_enabled = subtitle_mode == 'hard' and bool(subtitle_real_path)
+                if materialized_vpy:
+                    script = bind_vpy_paths(script, vpy_video_source, subtitle_real_path if hardsub_enabled else '')
+                else:
+                    script = remove_vpy_output_format(script)
+                lines = script.splitlines(keepends=True)
 
                 def _patch_output_fmtc_bitdepth_line(line: str) -> tuple[str, bool]:
                     """
@@ -1633,7 +1640,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                         return (nl, nl != line)
                     return (line, False)
 
-                updated = False
+                updated = materialized_vpy
                 new_lines = []
                 processing_values = {
                     'denoise_strength': float(vpy_denoise_strength),
@@ -1642,6 +1649,8 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     'deband_strength': float(vpy_deband_strength),
                     'antialiasing_strength': float(vpy_antialiasing_strength),
                 }
+                if materialized_vpy:
+                    processing_values.clear()
                 for line in lines:
                     raw = line.rstrip('\r\n')
                     stripped = line.lstrip()
@@ -1746,7 +1755,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             update_vpy_script()
             managed_lwi_source = vpy_video_source
             _remove_managed_lwlibav_cache(managed_lwi_source)
-            if not _write_vpy_video_source_a(vpy_path, vpy_video_source):
+            if not materialized_vpy and not _write_vpy_video_source_a(vpy_path, vpy_video_source):
                 print(
                     f'[encode] failed to set vpy source (a) in {vpy_path}',
                     flush=True,

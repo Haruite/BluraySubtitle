@@ -500,6 +500,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
         vpy_col = labels.index('vpy_path')
         if table.cellWidget(row_index, vpy_col) is None:
             table.setCellWidget(row_index, vpy_col, self.create_vpy_path_widget(parent=table))
+        self._sync_encode_row_vpy(table, row_index)
 
         is_sp = table is self.table3
         actions = (

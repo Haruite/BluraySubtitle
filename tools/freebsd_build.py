@@ -261,6 +261,11 @@ def build_hdr10plus(ctx, source, stage):
     copy(source / "target/release/hdr10plus_tool", stage / "bin/hdr10plus_tool")
 
 
+def install_mcp(ctx, stage, version):
+    ctx.run(sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-compile",
+            "--target", stage / "mcp", f"mcp=={version}")
+
+
 def build_source_tools(ctx):
     with ThreadPoolExecutor(max_workers=8) as pool:
         renderer = pool.submit(github, "haasn/libplacebo", r"(v\d+(?:\.\d+)+)")
@@ -270,10 +275,13 @@ def build_source_tools(ctx):
         filters = pool.submit(resolve_releases, (LEGACY_SOURCE_KEYS.get(name, name)
                                                  for name in PLUGIN_NAMESPACES if name != "rife"))
         metadata = pypi("VapourSynth")
+        mcp_version = pypi("mcp")["info"]["version"]
         archive, = (asset for asset in metadata["releases"][VAPOURSYNTH_VERSION] if asset["packagetype"] == "sdist")
         releases = filters.result()
         releases["rife"] = PluginRelease(*rife.result())
         placebo = renderer.result()
+    ctx.component("mcp", mcp_version, lambda _, stage: install_mcp(ctx, stage, mcp_version),
+                  recipe=recipe_digest(install_mcp), packages=("rust",), python_abi=True)
     ctx.component("vapoursynth", [VAPOURSYNTH_VERSION, archive["digests"]["sha256"]],
                   lambda work, stage: build_vapoursynth(ctx, work, stage, archive),
                   recipe=recipe_digest(build_vapoursynth), packages=("meson", "ninja", "zimg"), python_abi=True)

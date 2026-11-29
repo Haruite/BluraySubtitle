@@ -166,10 +166,23 @@ def _combo_popup_colors(combos: tuple[str, ...], selection: str, accent: str, *,
     )
 
 
-def _colorful_table_combo_popup_colors() -> str:
+def _table_popup_colors(tables: tuple[str, ...], selection: str, accent: str, *, surface: str = '') -> str:
+    combos = tuple(f'{table} StyledComboBox' for table in tables)
+    menus = tuple(f'{table} QMenu#encodeVideoMenu' for table in tables)
+    menu_items = ','.join(f'{menu}::item:selected:enabled' for menu in menus)
+    # On native styles, a styled menu surface lets Qt paint the custom item highlight.
+    menu_surface = f'{",".join(menus)}{{background:{surface};}}' if surface else ''
+    return (
+        _combo_popup_colors(combos, selection, accent, surface=surface)
+        + menu_surface
+        + f'{menu_items}{{background:{selection};color:palette(window-text);}}'
+    )
+
+
+def _colorful_table_popup_colors() -> str:
     return ''.join(
-        _combo_popup_colors(
-            tuple(f'QTableWidget#{name} StyledComboBox' for name in names),
+        _table_popup_colors(
+            tuple(f'QTableWidget#{name}' for name in names),
             _blend_color(base, QColor(accent), 0.16),
             accent,
         )
@@ -215,9 +228,21 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
     section = 'QGroupBox[workspaceSection="true"]'
     subtitle_box = 'QGroupBox[subtitlePathBox="true"]'
     encode_box = 'QGroupBox#encodeBox'
+    documentation = 'QFrame#projectDocumentationWorkspace'
     command_edit = 'QPlainTextEdit#discCommandEdit'
     encode_params = 'QPlainTextEdit#encodeParametersEdit'
     encode_command = 'QPlainTextEdit#encodeCommandEdit'
+    conversation = 'QTextBrowser#encodeChatTranscript'
+    assistant_buttons = ('QDialog#encodeAssistantDialog QPushButton', 'QToolButton#encodeAssistantMenuButton')
+    hovered_buttons = ','.join(
+        f'{button}:enabled:hover:!pressed' for button in ('QWidget#mainToolbar QPushButton', *assistant_buttons)
+    )
+    button_hover = '#333333' if dark else selection
+    quiet_actions = 'QDialog QPushButton[dialogAction="quiet"],QDialog QToolButton[dialogAction="quiet"]'
+    primary_action = 'QDialog QPushButton[dialogAction="primary"]'
+    primary_fill = accent.name()
+    primary_hover = _blend_color(primary_fill, QColor(text), 0.12)
+    primary_text = _accent_text_color(accent).name()
     tab_bar = 'QTabBar#functionTabbar,QDialog QTabBar'
     tab = 'QTabBar#functionTabbar::tab,QDialog QTabBar::tab'
     toggle = 'QTableWidget QToolButton[checkable="true"]'
@@ -266,11 +291,12 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
         # The Windows 11 style can inset cell contents without including that space in the size hint.
         'QTableWidget::item{padding:0;}',
         _table_stylesheet(('QTableWidget',), *table_colors, table_selection, text),
-        f'{section},{subtitle_box},QDialog QGroupBox{{border:1px solid {edge};border-radius:8px;}}'
+        f'{section},{subtitle_box},QDialog QGroupBox,{documentation}{{border:1px solid {edge};border-radius:8px;}}'
         f'QGroupBox#encodeDeviceBox{{margin-top:0;border:1px solid {edge};border-radius:6px;background:transparent;}}'
         f'{section},QDialog QGroupBox{{margin-top:0.65em;}}'
         f'{subtitle_box}{{margin-top:0;}}'
-        f'{section},{subtitle_box},{subtitle_box} > QLineEdit{{background:{section_background};}}'
+        f'{section},{subtitle_box},{subtitle_box} > QLineEdit,{documentation}{{background:{section_background};}}'
+        f'{documentation} > QSplitter{{background:transparent;}}'
         f'{section} > QLabel,QWidget#spSelectionRow{{background:transparent;}}'
         f'{encode_box} > .QWidget,{encode_box} QLabel{{background:transparent;}}'
         f'{section}::title,QDialog QGroupBox::title{{subcontrol-origin:margin;left:10px;padding:0 5px;'
@@ -293,6 +319,24 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
         f'{command_edit}:disabled,{encode_params}:disabled,{encode_command}:disabled'
         f'{{background:{tinted_editor_disabled_background};color:{muted_text};}}'
         f'QDialog QPlainTextEdit{{background:{editor};}}'
+        f'{conversation}{{background:{pane};color:{text};border:1px solid {edge};border-radius:10px;}}'
+        f'{conversation} > QWidget#qt_scrollarea_viewport{{background:transparent;}}'
+        f'QFrame#encodeAssistantHeader,QFrame#vpyTemplateSidebar{{background:{section_background};'
+        f'border:1px solid {edge};border-radius:10px;}}'
+        'QFrame#encodeAssistantHeader QLabel,QFrame#vpyTemplatePanel QLabel{background:transparent;}'
+        f'QLabel#encodeChatStatus,QLabel#vpyTemplateStatus{{color:{muted_text};}}'
+        'QToolButton#encodeAssistantMenuButton{min-width:22px;padding:3px;}'
+        f'QProgressBar#encodeChatActivity{{background:{selection};border:0;border-radius:3px;}}'
+        f'QProgressBar#encodeChatActivity::chunk{{background:{primary_fill};border-radius:3px;}}'
+        f'QFrame#encodeChatComposer{{background:{editor};border:1px solid {edge};border-radius:10px;}}'
+        'QPlainTextEdit#encodeChatInput{background:transparent;border:0;padding:1px;}'
+        f'QFrame#vpyTemplatePanel{{background:{pane};border:1px solid {edge};border-radius:10px;}}'
+        f'QListWidget#vpyTemplateList{{background:transparent;color:{text};border:0;outline:0;}}'
+        'QListWidget#vpyTemplateList::item{border:0;border-left:3px solid transparent;border-radius:6px;padding:7px 5px;}'
+        f'QListWidget#vpyTemplateList::item:hover{{background:{tint};}}'
+        f'QListWidget#vpyTemplateList::item:selected{{background:{selection};color:{text};border-left-color:{focus};}}'
+        f'QLabel#vpyTemplateName{{color:{text};font-weight:700;}}'
+        f'QPlainTextEdit#vpyTemplateCode{{background:{tinted_editor_background};border-radius:7px;padding:2px;}}'
         f'QPlainTextEdit#externalToolsEditor{{background:{tinted_editor_background};}}'
         f'QPlainTextEdit#externalToolsDetectionView{{background:{tool_result_background};}}'
         f'{command_edit}:focus,{encode_params}:focus:!read-only,{encode_command}:focus,QDialog QPlainTextEdit:focus:!read-only'
@@ -312,6 +356,21 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
         f'QDialog QPushButton:hover,QDialog QPushButton:pressed{{background:{selection};border-color:{focus};}}'
         f'QDialog QPushButton:default,QDialog QPushButton:focus{{border-color:{focus};}}'
         f'QDialog QPushButton:disabled{{background:{alternate};color:{muted_text};border-color:{edge};}}',
+        f'{",".join(f"{button}:enabled" for button in assistant_buttons)}{{border-color:{control_edge};}}'
+        f'{",".join(f"{button}:enabled:focus" for button in assistant_buttons)}{{border-bottom-color:{focus};}}'
+        f'{hovered_buttons}{{background:{button_hover};}}',
+        f'{quiet_actions}{{background:transparent;border:1px solid transparent;border-radius:6px;color:{text};}}'
+        'QDialog QPushButton[dialogAction="quiet"]:hover,QDialog QToolButton[dialogAction="quiet"]:hover'
+        f'{{background:{selection};}}'
+        'QDialog QPushButton[dialogAction="quiet"]:focus,QDialog QToolButton[dialogAction="quiet"]:focus'
+        f'{{border-color:{focus};}}'
+        'QDialog QPushButton[dialogAction="quiet"]:disabled,QDialog QToolButton[dialogAction="quiet"]:disabled'
+        f'{{background:transparent;color:{muted_text};border-color:transparent;}}'
+        f'{primary_action}{{background:{primary_fill};color:{primary_text};border:1px solid {primary_fill};'
+        'border-radius:7px;font-weight:600;padding:5px 13px;}'
+        f'{primary_action}:enabled:hover{{background:{primary_hover};}}'
+        f'{primary_action}:enabled:focus{{border-color:{primary_text};}}'
+        f'{primary_action}:disabled{{background:{selection};color:{muted_text};border-color:transparent;}}',
         'QTableWidget QWidget#vpyPathCell,QTableWidget QWidget#toolPathCell{background:transparent;}'
         'QTableWidget QComboBox,QTableWidget QLineEdit,QTableWidget QPushButton'
         f'{{border:1px solid transparent;border-radius:4px;color:{text};}}'
@@ -336,8 +395,8 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
         execution_button_stylesheet(palette, mode),
     ]
     if mode == 'light':
-        styles.append(_combo_popup_colors(
-            ('QTableWidget StyledComboBox',), table_colors[2], control_accent.darker(140).name(),
+        styles.append(_table_popup_colors(
+            ('QTableWidget',), table_colors[2], control_accent.darker(140).name(),
             surface=table_colors[0],
         ))
         styles.append(f'StyledComboBox QAbstractItemView::item:disabled{{color:{muted_text};}}')
@@ -353,7 +412,7 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
             f'QPushButton:enabled:pressed,QToolButton:enabled:pressed{{background:{tint};}}'
         ))
     if colorful:
-        styles.append(_colorful_table_combo_popup_colors())
+        styles.append(_colorful_table_popup_colors())
         for names, base, stripe, heading, border, scrollbar, scrollbar_hover in _COLORFUL_TABLE_COLORS:
             selectors = tuple(f'QTableWidget#{name}' for name in names)
             highlight = _blend_color(base, QColor(scrollbar_hover), 0.16)
@@ -371,7 +430,8 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
     styles.append(_table_stylesheet(('QTableWidget#playlistTable',), *playlist_colors, playlist_selection, text))
     if dark:
         styles.append(
-            f'{encode_box} QCheckBox,{encode_box} QRadioButton{{background:{section_background};}}'
+            _table_popup_colors(('QTableWidget',), combo_selection, focus)
+            + f'{encode_box} QCheckBox,{encode_box} QRadioButton{{background:{section_background};}}'
         )
     return ''.join(styles)
 
@@ -585,12 +645,15 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
 
         interface_font = choose_font(preferences.interface, self._default_ui_font)
         fixed_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        script_font = QFont(fixed_font)
+        script_font.setFamilies(['Cascadia Mono', 'Consolas', 'Menlo', 'DejaVu Sans Mono', *fixed_font.families()])
         self._content_fonts = {
             'interface': interface_font,
             'table': choose_font(preferences.table, interface_font),
             'log': choose_font(preferences.log, interface_font),
             'editor': choose_font(preferences.editor, interface_font),
             'external_tools': choose_font(preferences.editor, interface_font if preferences.editor else fixed_font),
+            'script': choose_font(preferences.editor, interface_font if preferences.editor else script_font),
         }
         app.setFont(interface_font)
         self.setFont(interface_font)
@@ -613,7 +676,10 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
                 role = 'table'
                 break
             if isinstance(owner, (QPlainTextEdit, QTextEdit)):
-                role = {'applicationLogOutput': 'log', 'externalToolsEditor': 'external_tools'}.get(owner.objectName(), 'editor')
+                role = {
+                    'applicationLogOutput': 'log', 'externalToolsEditor': 'external_tools', 'vpyTemplateCode': 'script',
+                    'projectDocumentationReader': 'interface',
+                }.get(owner.objectName(), 'editor')
                 break
             if owner.isWindow():
                 break
@@ -745,23 +811,26 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
         elif dark:
             theme_style = (
                 "QWidget{background:#1f1f1f;color:#e6e6e6;}"
-                "QLineEdit,QPlainTextEdit,QTextEdit,QAbstractSpinBox{background:#2a2a2a;color:#e6e6e6;border:1px solid #3a3a3a;}"
-                "QComboBox{background:#2a2a2a;color:#e6e6e6;border:1px solid #3a3a3a;padding:2px 6px;}"
+                "QLineEdit,QPlainTextEdit,QTextEdit,QAbstractSpinBox,QComboBox,QPushButton,QToolButton"
+                "{background:#2a2a2a;color:#e6e6e6;border:1px solid #3a3a3a;border-radius:5px;}"
+                "QComboBox{padding:2px 6px;}"
+                "QComboBox::drop-down{background:transparent;border:0;}"
                 "QComboBox:disabled,QAbstractSpinBox:disabled{background:#242424;color:#9aa0b3;border-color:#343434;}"
                 "QPlainTextEdit:focus:!read-only,QTextEdit:focus:!read-only,"
                 f"QComboBox:editable:focus{{border-bottom-color:{_DARK_FOCUS};}}"
-                "QComboBox QAbstractItemView{background:#2a2a2a;color:#e6e6e6;selection-background-color:#343d54;}"
+                "QComboBox QAbstractItemView{background:#2a2a2a;color:#e6e6e6;selection-background-color:#343d54;"
+                "border:1px solid #3a3a3a;border-radius:5px;}"
                 "QRadioButton{color:#e6e6e6;}"
                 "QRadioButton:disabled{color:#9aa0b3;}"
-                "QPushButton,QToolButton{background:#2a2a2a;color:#e6e6e6;border:1px solid #3a3a3a;padding:4px 8px;}"
+                "QPushButton,QToolButton{padding:4px 8px;}"
                 "QPushButton:hover,QToolButton:hover{background:#333333;}"
                 "QPushButton:pressed,QToolButton:pressed{background:#3a3a3a;}"
-                "QGroupBox{border:1px solid #3a3a3a;margin-top:0.65em;}"
+                "QGroupBox{border:1px solid #3a3a3a;border-radius:8px;margin-top:0.65em;}"
                 "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}"
-                "QMenu{background:#2a2a2a;color:#e6e6e6;border:1px solid #3a3a3a;}"
+                "QMenu{background:#2a2a2a;color:#e6e6e6;border:1px solid #3a3a3a;border-radius:5px;}"
                 f"QMenu::item:selected{{background:{_DARK_ACCENT};}}"
-                "QProgressBar{background:#2a2a2a;border:1px solid #3a3a3a;text-align:center;color:#e6e6e6;}"
-                f"QProgressBar::chunk{{background:{_DARK_ACCENT};}}"
+                "QProgressBar{background:#2a2a2a;border:1px solid #3a3a3a;border-radius:6px;text-align:center;color:#e6e6e6;}"
+                f"QProgressBar::chunk{{background:{_DARK_ACCENT};border-radius:5px;}}"
                 "QToolTip{background:#2a2a2a;color:#e6e6e6;border:1px solid #3a3a3a;}"
             )
         app.setStyleSheet(theme_style + shared_style)
@@ -770,6 +839,8 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
         # Install the global tab padding first so the layout measures the styled height.
         self._refresh_function_page_colors()
         self._apply_log_dialog_theme()
+        if self._documentation_dialog is not None:
+            self._documentation_dialog.set_theme(self._theme_mode)
         for window in app.topLevelWidgets():
             if window is not self._log_dialog and window.isVisible():
                 apply_title_bar_theme(window, self._theme_mode == 'dark')
@@ -799,7 +870,7 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
             toolbar.setStyleSheet(popup_style)
         content = self.content_scroll.widget()
         # Local popup colors outrank the application rules, including the table selectors.
-        content_style = popup_style + _colorful_table_combo_popup_colors() if popup_style else ''
+        content_style = popup_style + _colorful_table_popup_colors() if popup_style else ''
         if content.styleSheet() != content_style:
             content.setStyleSheet(content_style)
 

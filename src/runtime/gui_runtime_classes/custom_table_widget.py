@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src.core.i18n import translate_text
+from .widget_animations import exec_popup_menu
 
 
 READ_ONLY_HINT_ROLE = Qt.ItemDataRole.UserRole + 6
@@ -264,7 +265,7 @@ class SelectionTableWidget(QTableWidget):
         text = item.text()
         copy_action = menu.addAction(translate_text('Copy'))
         self.cellMenuCreated.emit(menu, index)
-        if menu.exec(event.globalPos()) == copy_action:
+        if exec_popup_menu(menu, event.globalPos()) == copy_action:
             QApplication.clipboard().setText(text)
         menu.deleteLater()
         event.accept()

@@ -32,6 +32,7 @@ if not (PROJECT_ROOT / ".git").exists():
     )
 
 sys.path.insert(0, str(PROJECT_ROOT))
+from src.core.project_documentation import DOCS_DIRECTORY, README_PAGES
 from tools.build_ass_extension import MODULE as ASS_MODULE, build_ass_extension
 from tools.windows_native_tools import ARM64_NLM_CPU, file_hash, has_pe_machine, pyqt_runtime, runtime_dependencies
 from tools.windows_package_tools import build_executable_icon, installed_tools, package_tools
@@ -213,6 +214,10 @@ datas = [
     (str(default_config), "."),
     (str(app_icon), "resource"),
     (str(log_icon), "resource"),
+    (str(PROJECT_ROOT / "resource" / "bluraysubtitle_mcp.py"), "resource"),
+    (str(PROJECT_ROOT / "resource" / "vpy" / "default.vpy"), "resource/vpy"),
+    (str(PROJECT_ROOT / DOCS_DIRECTORY), str(DOCS_DIRECTORY)),
+    *((str(PROJECT_ROOT / readme), ".") for readme in README_PAGES),
     (str(SETTINGS_PATH), "src/core"),
     *((str(path), "legal") for path in third_party_notices_paths.values()),
     # Keep CPython's DLLs directory available as its platform-library landmark.
@@ -240,6 +245,8 @@ if ffmpeg_licenses.is_file():
     datas.append((str(ffmpeg_licenses), "legal/ffmpeg"))
 
 datas += copy_metadata("numpy")
+if not compat_root:
+    datas += copy_metadata("mcp", recursive=True)
 for name, _ in notices_updater["WINDOWS_PYTHON_PACKAGES"].values():
     datas += copy_metadata(name)
 version_module = runpy.run_path(str(PROJECT_ROOT / "src" / "core" / "version.py"))
@@ -393,10 +400,10 @@ os.environ["PATH"] = os.pathsep.join(dict.fromkeys([
 ass_extension = build_ass_extension(WORK_PATH / "ass-extension")
 a = Analysis(
     [str(entry_script)],
-    pathex=[str(script_root), str(PROJECT_ROOT)],
+    pathex=[str(script_root), str(PROJECT_ROOT), str(PROJECT_ROOT / "resource")],
     binaries=[*binaries, (str(ass_extension), ".")],
     datas=datas,
-    hiddenimports=["muvsfunc", "mvsfunc", "vapoursynth"],
+    hiddenimports=["muvsfunc", "mvsfunc", "vapoursynth"] + ([] if compat_root else ["bluraysubtitle_mcp"]),
     hookspath=[str(PROJECT_ROOT / "tools" / "pyinstaller_hooks")],
     hooksconfig={},
     runtime_hooks=[],
@@ -422,6 +429,14 @@ a.binaries = [
     ("vspipe.exe", source, kind) if not r79 and Path(source).resolve() == vspipe_path else (destination, source, kind)
     for destination, source, kind in a.binaries
 ]
+# Prefer the dual-ABI forwarder for regular Python when both builds share an installation.
+abi3t_forwarder = Path(sys.base_prefix) / "abi3t-compat/python3t.dll"
+if abi3t_forwarder.is_file() and not sysconfig.get_config_var("Py_GIL_DISABLED"):
+    free_threaded_dll = f"python{sys.version_info.major}{sys.version_info.minor}t.dll"
+    a.binaries = [
+        (destination, str(abi3t_forwarder), kind) if destination.lower() == "python3t.dll" else (destination, source, kind)
+        for destination, source, kind in a.binaries if destination.lower() != free_threaded_dll
+    ]
 root_binary_names = {
     Path(destination).name.lower()
     for destination, _source, _kind in a.binaries

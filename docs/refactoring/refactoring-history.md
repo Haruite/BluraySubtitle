@@ -1529,3 +1529,35 @@ Windows and Ubuntu-26.04 WSL checks converted the complete first episode of Shig
 Getnative workers group compatible samples and splice their luma clips for the coarse scan. Each kernel and candidate height uses one filter graph per group. The worker reads a separate error curve for each frame and uses it for that frame's fine scan and winning-kernel verification. Small groups and bounded frame requests limit the live graphs. A shared-graph failure triggers individual sample analysis.
 
 A Windows 1080p Blu-ray run took 450.5 seconds before the change and 357.9 seconds with grouping. All 20 sample records, the 288 kernel records, and the final resolution, kernel, and confidence agreed. Ubuntu-26.04 WSL checks compared the coarse and fine errors and the verification result for two original-disc frames with both shared and individual graphs.
+
+## Per-video encoder parameters and the local Encode MCP assistant
+
+2026-11-27 · Based on `24679c8`
+
+Encode snapshots carry a per-row parameter override keyed by source, device, and codec. CPU command capture keeps the parameter span so overrides can replace that span while preserving the executable and the surrounding template. GPU rows keep their selected device, codec, depth, and chroma format.
+
+A stdio MCP bridge connects to the active Qt window through an authenticated local socket. Project sessions can save requirements, inspect the selected MPLS and chapter ranges, and report encoder recommendations from the app's capabilities. Video sessions stage a script and encoder parameters for one row. VapourSynth comparison jobs render aligned frame pairs in a worker and save the images and observations with the proposal. The Encode controls are updated after applying a current, compared proposal.
+
+The main window and the Encode assistant share a documentation viewer backed by the bundled README pages and `docs/` tree. It resolves relative page and heading links and keeps the browsing position in history. The MCP bridge uses the same documentation index when a client requests a page.
+
+The project assistant manages optional requirements profiles in the GUI. The Codex entry opens an interactive terminal with MCP settings for the active assistant. A Windows check exercised the profile controls and used the launched MCP configuration to sample a synthetic frame and display a report with no selected profile.
+
+The stdio bridge announces the client's MCP name and version through a separate local socket, which the assistant uses to track live connections. Configuration export checks the bridge interpreter before copying its command. A Windows check used two stdio clients to verify presence, disconnection, and reconnection after reopening the assistant. The copied configuration also returned an image from a synthetic clip.
+
+Windows checks used two main MKVs and one independent SP to exercise both MCP scopes, comparison images, and real x265 outputs with different row parameters. The playlist and episode inspection used the first volume of Run with the Wind. Ubuntu-26.04 WSL also exercised the project session, image returns, and applying a proposal.
+
+## AI client connections and conversations in the Encode assistant
+
+2026-11-28 · Based on `24679c8`
+
+The assistant lists live MCP connections and uses the reported client identity to select Codex App Server, ACP, or the Claude Code CLI. Windows discovery also recognizes the Copilot and Cursor CLI launchers. Conversation IDs and messages are saved per source, workflow, video scope, and client. A verified ID can link a conversation started in the client. The opening message directs the model to read the requirements through MCP. Assistant-initiated turns can use the Encode tools for that session, and the review pane appears for proposals, reports, and comparisons. The composer handles Ctrl+Enter from the main keyboard and keypad. Windows checks opened ACP sessions in OpenCode and DeepSeek Harness, reloaded OpenCode and Cursor sessions, and read an existing ChatGPT desktop conversation through Codex App Server. A Qt check read the selected profile through MCP and used a simulated client to start, continue, and link conversations. OpenCode appeared in the selector on connection and was removed on disconnection. A Codex session on the first volume of Run with the Wind read the selected profile and documentation, checked the playlist and episode ranges, saved a profile and selected it in Qt, and compared two frames each from EP2 and an independent SP. Applying the proposal changed the test control from 0.5 to 0.35, and a later turn read back the value in the same conversation. Cursor also read the profile.
+
+## VPy templates and per-video Encode scripts
+
+2026-11-28 · Based on `24679c8`
+
+The bundled VPy is a read-only template asset. Settings manages the default and user templates and imports older saved defaults. Loading media creates a working VPy for each video. Blu-ray rows bind to the path shared with the Remux stage planner. Remux-source rows bind to the existing MKV. A row's script stays editable while its source path follows output naming changes. The Encode request captures the edited script, and each worker prepares the selected output format on its own copy.
+
+The MCP bridge lists and reads templates, adds new ones, and can save a row's script as a reusable template. Script proposals apply to the designated row after comparison and review.
+
+On Windows, loading the first volume of Run with the Wind produced eight independent scripts. The real Remux planner agreed with the scripts' input paths for the main videos and independent SPs, and a VapourSynth comparison and assistant proposal verified editing one row. A short Remux-source x265 encode produced the 256 × 144 10-bit output requested by the edited script captured before the job.

@@ -50,6 +50,14 @@ The batch setting applies to main and SP videos from Blu-ray and Remux sources. 
 
 The existing color and format checks govern HDR retention. With a verified resize, Dolby Vision L5 offsets follow the crop and the final picture size. The automatic HDR10+ path retains verified full-frame metadata. If the picture geometry or processing windows cannot be verified, Encode reports the omitted metadata and keeps the encoded video.
 
+## Per-video encoder parameters
+
+Right-click a main or independent SP video and choose **Encoder parameters**. Clear **Follow encoding device parameters** to set an override, or select it to restore inheritance. The override follows the video row and applies to the selected device and codec. The device, codec, bit depth, and chroma sampling still come from the Encode controls. A custom CPU command uses `{params}` to insert the row's parameters.
+
+## AI encode assistant
+
+See the [AI encode assistant guide](AI-Encode-Assistant.md) for MCP setup and reviewing proposals.
+
 ## CPU encoder command
 
 For either Blu-ray or Remux input, the CPU section generates **Encoder command** from the selected tool, bit depth, and chroma sampling. Choose these settings before editing the command. x264 and x265 offer `yuv420`, `yuv422`, and `yuv444`. The bundled SVT-AV1 uses `yuv420`. The default x264 command applies `--profile high422 --output-csp i422` for 4:2:2 and `--profile high444 --output-csp i444` for 4:4:4.
@@ -166,7 +174,13 @@ VapourSynth is a Python-driven frame server. A `.vpy` script:
 
 It does not encode video by itself. In this project, `vspipe` evaluates the selected output and writes Y4M frames to x264, x265, or SVT-AV1.
 
-The GUI can generate, edit, and preview a `.vpy` script. Before encoding it injects the actual source path and, when enabled, native-resolution information. The selected output bit depth is synchronized with the final `fmtc.bitdepth(..., bits=N)` conversion. Hardsub mode activates the `assrender.TextSub` line and supplies the selected ASS, SSA, or SRT subtitle path. SUP hardsubs are not supported by this text-rendering path.
+### VPy templates
+
+Under **Settings > VPy templates**, select an entry in the list and click **Set as default**, then save or apply the settings. The built-in template is read-only. You can create, import, edit, or delete your own templates. In the Encode tables, right-click a main video or an independent SP and choose **VPy template** to assign a template to that row.
+
+Loading a source creates a separate `.vpy` for each video. A Blu-ray row uses the planned Remux MKV. Its path is based on the selected output folder and the row's output name, under `<output folder>/_encode_remux_stage/<source folder>/`. An independent SP includes its relative output subfolder. A Remux source row uses the existing MKV. Changing a Blu-ray row's output name or folder updates its script's source path. A new default applies on the next source load. Choosing a template from the row menu replaces that row's script immediately. Use the row’s **Edit** action to open the current file that Encode will use.
+
+A template uses one top-level string assignment to `a` for the input path, opens that path, and exposes the processed video at output `0`. Use absolute paths for other files the template needs. The built-in template's text hardsub step uses the selected ASS, SSA, or SRT path. The Encode job prepares its own working copy for the selected output format and optional getnative processing.
 
 ### Previewing processed and source frames in VSEdit
 
@@ -209,7 +223,7 @@ Getnative is a heuristic: detailed line art usually gives clearer curves than da
 
 ### Generated VPy restoration controls
 
-The five Encode controls replace `denoise_strength`, `dehalo_strength`, `dering_strength`, `deband_strength`, and `antialiasing_strength` in the generated VPy at launch. A custom script without these names is unchanged. Startup defaults are saved under **Advanced**.
+The five Encode controls set `denoise_strength`, `dehalo_strength`, `dering_strength`, `deband_strength`, and `antialiasing_strength` in scripts generated from the built-in template. User templates define their own filter settings. Startup defaults for the controls are saved under **Advanced**.
 
 | Control | Range / default | Use and processing |
 | --- | --- | --- |

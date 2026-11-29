@@ -470,7 +470,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             chapter_combo.setEnabled(False)
             self.table2.setCellWidget(i, chapter_col, chapter_combo)
 
-            self.table2.setItem(i, offset_col, QTableWidgetItem('0'), editable=True)
+            self.table2.setItem(i, offset_col, QTableWidgetItem('0'))
 
             warn_item = QTableWidgetItem('')
             try:
@@ -1048,6 +1048,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             self._bdmv_load_pending = False
             return
         if not path:
+            if function_id == 4:
+                self._vpy_scope = None
             self._bdmv_load_pending = False
             self._bdmv_source_state_path = ''
             self._clear_bdmv_tables(keep_secondary_table=function_id in (1, 2))
@@ -1273,6 +1275,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         elif (not self._close_pending and self.subtitle_folder_path.text().strip()
               and (self._bdmv_source_state_path or self.get_selected_function_id() in (1, 2))):
             self.on_subtitle_folder_path_change()
+        if self.get_selected_function_id() == 4 and not self._bdmv_load_pending:
+            self._refresh_encode_vpy_bindings()
 
     def _loaded_playlist(self, path: str) -> PlaylistInventory | None:
         if not self._bdmv_inventory:

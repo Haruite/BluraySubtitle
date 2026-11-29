@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from src.core.i18n import translate_text
 from src.core.tool_paths import ENCODER_PATH_NAMES, require_tool_path, tool_path
@@ -14,10 +15,21 @@ from src.runtime.audio_conversion import (
     validate_audio_conversion_tools,
 )
 from src.runtime.frame_check import frame_check_report_path
-from src.runtime.encode_command import CpuEncodeCommand, capture_cpu_encode_command
+from src.runtime.encode_command import CpuEncodeCommand, capture_cpu_encode_command, default_cpu_encode_command
 from src.runtime.encode_source import probe_svt_av1_bit_depths
 from src.runtime.hardware_encode import GPU_BACKENDS, VideoEncodeChoice, gpu_chroma_candidates, hardware_encoder_parameters
+from src.runtime.remux import remux_output_directory
 from src.runtime.sp import SpEntry
+from src.runtime.vpy_templates import bind_vpy_source
+
+
+def encode_staging_folder(output_folder: str) -> str:
+    return os.path.join(output_folder, '_encode_remux_stage')
+
+
+def planned_encode_source(output_folder: str, source_root: str, output_name: str) -> str:
+    directory = remux_output_directory(encode_staging_folder(output_folder), source_root)
+    return os.path.abspath(os.path.join(directory, output_name))
 
 
 @dataclass(frozen=True)
@@ -78,6 +90,9 @@ class EncodeRow:
     track_language_overrides: tuple[tuple[str, str], ...] = ()
     video_encode: VideoEncodeChoice | None = None
     output_resolution: OutputResolution | None = None
+    encoder_parameters: str | None = None
+    materialized_vpy: bool = False
+    vpy_script: str | None = None
 
 
 @dataclass(frozen=True)
@@ -275,6 +290,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
             return os.path.isdir(row.output_path)
         return os.path.isfile(row.output_path) and os.path.getsize(row.output_path) > 0
 
+    cpu_choices_with_overrides = []
     for row_number, (row, is_sp_row) in enumerate(selected_rows, 1):
         row_is_checkpoint = is_valid_remux_checkpoint(row)
         choice = row.video_encode
@@ -292,13 +308,20 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                 )
             if not supported:
                 raise ValueError(translate_text('Unsupported video encoding mode in row {row}').format(row=row_number))
-            if device is not None:
-                try:
-                    hardware_encoder_parameters(choice.parameters)
-                except ValueError as error:
-                    raise ValueError(translate_text('Video encoding parameters in row {row}: {detail}').format(
-                        row=row_number, detail=error,
-                    )) from error
+        if not row_is_checkpoint and (not is_sp_row or (
+                row.output_path.lower().endswith('.mkv') and not row.uses_main_output
+        )):
+            effective_choice = choice or request.settings.cpu_encode_choice()
+            parameters = effective_choice.parameters if row.encoder_parameters is None else row.encoder_parameters
+            try:
+                if effective_choice.device is not None:
+                    hardware_encoder_parameters(parameters)
+                elif row.encoder_parameters is not None:
+                    cpu_choices_with_overrides.append((row_number, effective_choice, parameters))
+            except ValueError as error:
+                raise ValueError(translate_text('Video encoding parameters in row {row}: {detail}').format(
+                    row=row_number, detail=error,
+                )) from error
         if len(row.audio_tracks) != len(row.audio_codec_choices):
             raise ValueError(
                 translate_text('Audio codec choices do not match selected tracks in row {row}').format(
@@ -462,6 +485,16 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
         if cpu_modes and isinstance(cpu_command, str):
             cpu_command = request.settings.resolve_cpu_command()
             request = replace(request, settings=replace(request.settings, cpu_command=cpu_command))
+        for row_number, choice, parameters in cpu_choices_with_overrides:
+            try:
+                if cpu_command is None:
+                    default_cpu_encode_command(choice.encoder, choice.bit_depth, parameters, chroma_format=choice.chroma_format)
+                else:
+                    cpu_command.with_parameters(parameters, bit_depth=choice.bit_depth, chroma_format=choice.chroma_format)
+            except ValueError as error:
+                raise ValueError(translate_text('Video encoding parameters in row {row}: {detail}').format(
+                    row=row_number, detail=error,
+                )) from error
         if cpu_modes and cpu_command is not None:
             require_tool_path("FFPROBE_PATH")
         for encoder, depth in cpu_modes:
@@ -515,6 +548,22 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
     ):
         require_tool_path("FFMPEG_PATH")
         require_tool_path("FFPROBE_PATH")
+    scripts = {}
+    for row, _ in pending_video_rows:
+        if row.materialized_vpy:
+            script = Path(row.vpy_path).read_text(encoding='utf-8-sig')
+            try:
+                bind_vpy_source(script, '')
+            except (SyntaxError, ValueError) as error:
+                raise ValueError(translate_text('Invalid VPy for {name}: {error}').format(
+                    name=os.path.basename(row.output_path), error=error,
+                )) from error
+            scripts[id(row)] = script
+    if scripts:
+        request = replace(request, **{
+            name: tuple(replace(row, vpy_script=scripts[id(row)]) if id(row) in scripts else row for row in rows)
+            for name, rows in (('main_rows', request.main_rows), ('sp_rows', request.sp_rows))
+        })
     return request
 
 

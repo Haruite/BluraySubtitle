@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from src.core.i18n import translate_text
@@ -107,6 +107,7 @@ def _matches_builtin_encoder(executable: str, encoder: str) -> bool:
 class CpuEncodeCommand:
     arguments: tuple[str, ...]
     encoder: str
+    parameter_span: tuple[int, int] | None = None
 
     @property
     def output_extension(self) -> str:
@@ -118,6 +119,27 @@ class CpuEncodeCommand:
 
     def uses_builtin_encoder(self) -> bool:
         return _matches_builtin_encoder(self.arguments[0], self.encoder)
+
+    def with_parameters(self, parameters: str, *, bit_depth: str, chroma_format: str) -> CpuEncodeCommand:
+        if self.parameter_span is None:
+            raise ValueError(translate_text('Per-video encoder parameters require {params} in the CPU encoder command.'))
+        try:
+            extra = _parse_encoder_parameters(parameters)
+        except ValueError as error:
+            raise ValueError(translate_text('Invalid encoder parameters. {error}').format(error=error)) from error
+        if any(
+                arg == _METADATA_ARGUMENT or arg.rsplit('=', 1)[-1].startswith('{output')
+                for arg in extra
+        ):
+            raise ValueError(translate_text('Encoder command placeholders belong in the command template.'))
+        if self.uses_builtin_encoder():
+            _normalize_builtin_parameters(extra, self.encoder, bit_depth, chroma_format)
+        start, end = self.parameter_span
+        return replace(
+            self,
+            arguments=(*self.arguments[:start], *extra, *self.arguments[end:]),
+            parameter_span=(start, start + len(extra)),
+        )
 
     def materialize(self, output: str, metadata: Sequence[str]) -> list[str]:
         marker = '{output' + self.output_extension + '}'
@@ -234,4 +256,5 @@ def capture_cpu_encode_command(
     if parameter_count and builtin:
         _normalize_builtin_parameters(extra, encoder, bit_depth, chroma_format)
         arguments[parameter_start:parameter_end] = extra
-    return CpuEncodeCommand(tuple(arguments), encoder)
+    span = (parameter_start, parameter_start + len(extra)) if parameter_count else None
+    return CpuEncodeCommand(tuple(arguments), encoder, span)

@@ -166,6 +166,62 @@ class EncodeWorkflowTests(unittest.TestCase):
             self.assertEqual(command.output_extension, '.ivf')
             self.assertFalse(output.parent.exists())
 
+    def test_row_parameters_keep_the_selected_device_and_replace_only_the_parameter_slot(self) -> None:
+        class RecordingService(_RowEncodeService):
+            calls = {}
+
+            def encode_task(self, output_file, vpy_path, parameters, *args, **kwargs):
+                self.calls[Path(output_file).name] = (parameters, kwargs)
+                super().encode_task(output_file, vpy_path, parameters, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source'
+            source.mkdir()
+            vpy = root / 'encode.vpy'
+            vpy.touch()
+            output = root / 'output'
+            nvenc = GpuEncodeDevice(
+                'gpu', 'GPU', 'nvenc', 'cuda', '0', formats=(('hevc', '10'),),
+            )
+            rows = []
+            for name, parameters, device in (
+                ('cpu-one.mkv', '--crf 24 --preset fast', None),
+                ('cpu-two.mkv', None, None),
+                ('gpu.mkv', '-cq 24', VideoEncodeChoice('hevc', '10', '-cq 18', nvenc)),
+            ):
+                (source / name).touch()
+                rows.append(EncodeRow(str(source / name), str(output / name), str(vpy),
+                                      video_encode=device, encoder_parameters=parameters))
+            command = format_encoder_command((sys.executable, '--threads', '4', '{params}', '--output={output.hevc}', '-'))
+            request = EncodeRequest('remux', str(source), str(output), '', tuple(rows), (),
+                                    replace(_settings(), cpu_command=command))
+            paths = dict.fromkeys(
+                ('VSPIPE_PATH', 'FFMPEG_PATH', 'FFPROBE_PATH', 'MKV_MERGE_PATH', 'MKV_EXTRACT_PATH', 'MKV_INFO_PATH'),
+                sys.executable,
+            )
+            paths['PLUGIN_PATH'] = ''
+            with using_tool_paths(paths):
+                prepared = validate_encode_request(request, check_tools=True)
+                no_slot = command.replace('{params}', '')
+                with self.assertRaisesRegex(ValueError, 'require \\{params\\}'):
+                    validate_encode_request(
+                        replace(request, settings=replace(request.settings, cpu_command=no_slot)), check_tools=True,
+                    )
+                service = RecordingService()
+                service._encode_mkv_rows(prepared, list(prepared.main_rows), [], None)
+            cpu_parameters, cpu = service.calls['cpu-one.mkv']
+            self.assertEqual(cpu_parameters, '--crf 24 --preset fast')
+            self.assertEqual(cpu['cpu_command'].arguments[1:], (
+                '--threads', '4', '--crf', '24', '--preset', 'fast', '--output={output.hevc}', '-',
+            ))
+            other_parameters, other_cpu = service.calls['cpu-two.mkv']
+            self.assertEqual(other_parameters, '--crf 18')
+            self.assertEqual(other_cpu['cpu_command'].arguments[3:5], ('--crf', '18'))
+            gpu_parameters, gpu = service.calls['gpu.mkv']
+            self.assertEqual(gpu_parameters, '-cq 24')
+            self.assertEqual((gpu['hardware_device'], gpu['encoder'], gpu['bit_depth']), (nvenc, 'hevc', '10'))
+
     def test_windows_arm64_discovery_filters_gpu_modes_with_yuv420_trials(self) -> None:
         nvenc = GpuEncodeDevice('nvidia', 'NVIDIA', 'nvenc', 'd3d11va', '0', hardware_id='luid:01')
         qsv = GpuEncodeDevice('intel', 'Intel', 'qsv', 'd3d11va', '1', hardware_id='luid:02')

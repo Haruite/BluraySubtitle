@@ -293,6 +293,7 @@ exec "$base/libexec/vsedit" "$@"
 
 
 def application(ctx, app):
+    from src.core.project_documentation import DOCS_DIRECTORY, README_PAGES
     from src.core.version import APP_VERSION, BUILD_COMMIT_FILENAME, git_commit_record
 
     contents = app / "Contents"
@@ -304,6 +305,9 @@ def application(ctx, app):
             ROOT / name, project / name, copy_function=shutil.copyfile,
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "mpv", "ass_native.c", "ass2sup_native.c"),
         )
+    shutil.copytree(ROOT / DOCS_DIRECTORY, project / DOCS_DIRECTORY, copy_function=shutil.copyfile)
+    for readme in README_PAGES:
+        copy(ROOT / readme, project / readme)
     for name in ("config.default.json", "LICENSE"):
         shutil.copyfile(ROOT / name, project / name)
     tools = project / "tools"

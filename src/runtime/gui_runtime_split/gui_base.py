@@ -7,6 +7,7 @@ The declarations are verified against the mixins by
 from __future__ import annotations
 
 from collections.abc import Generator
+from pathlib import Path
 from typing import Any, Optional
 
 from PyQt6.QtCore import QModelIndex, Qt, QProcess
@@ -16,6 +17,7 @@ from src.bdmv import Chapter
 from src.core.app_config import UiPreferences, WindowPreferences
 from src.core.video_format import OutputResolution
 from src.runtime.hdr_to_sdr import HdrToSdrSource
+from src.runtime.hardware_encode import VideoEncodeChoice
 from src.runtime.program_update import UpdatePackage
 
 
@@ -68,7 +70,6 @@ class BluraySubtitleGuiBase(QWidget):
         self._bdmv_source_state_path = None
         self._bdmv_table_update_queue = None
         self._bdmv_table_updates = None
-        self._default_vpy_path = None
         self._disc_scan_worker = None
         self._input_folder_values = None
         self._language_code = None
@@ -219,7 +220,7 @@ class BluraySubtitleGuiBase(QWidget):
                 setattr(_fn, "__gui_base_stub__", True)
 
     # BEGIN GENERATED MIXIN CONTRACTS
-    def _add_encode_resolution_action(self, table: QTableWidget, menu: QMenu, index: QModelIndex) -> None:
+    def _add_encode_row_actions(self, table: QTableWidget, menu: QMenu, index: QModelIndex) -> None:
         raise NotImplementedError
 
     def _add_or_update_table3_mpls_as_sp(self, bdmv_index: int, mpls_path: str):
@@ -394,7 +395,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _create_table_section(self, table: QTableWidget, title: str, description: str, initial_height: int) -> tuple[QGroupBox, QLabel]:
         raise NotImplementedError
 
-    def _create_temp_preview_vpy_from_default(self, video_path: str, subtitle_path: str, *, bit_depth: str, chroma_format: str, resolution: OutputResolution=OutputResolution(), hdr_to_sdr: HdrToSdrSource | None=None) -> str:
+    def _current_encode_device_choices(self, cpu_choice: VideoEncodeChoice | None=None) -> dict[str, VideoEncodeChoice]:
         raise NotImplementedError
 
     def _current_encode_lossless_audio_codec(self) -> str:
@@ -430,6 +431,9 @@ class BluraySubtitleGuiBase(QWidget):
     def _effective_encode_params(self) -> str:
         raise NotImplementedError
 
+    def _encode_parameters_key(self, table: QTableWidget, row: int, choice: VideoEncodeChoice) -> tuple[str, ...] | None:
+        raise NotImplementedError
+
     def _encode_resolution_source_path(self) -> str:
         raise NotImplementedError
 
@@ -437,6 +441,9 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _encode_row_source_key(self, table: QTableWidget, row: int) -> tuple[str, ...] | None:
+        raise NotImplementedError
+
+    def _encode_row_video_choice(self, table: QTableWidget, row: int, choices: dict[str, VideoEncodeChoice]) -> VideoEncodeChoice | None:
         raise NotImplementedError
 
     def _encode_row_video_path(self, table: QTableWidget, row: int, *, choose_clip: bool=False) -> str:
@@ -557,7 +564,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _iter_table2_episode_m2ts_details(self, bdmv_index: int):
         raise NotImplementedError
 
-    def _launch_encode_preview(self, preview_path: str, *, temporary: bool, merge_default: bool, cropped: bool) -> None:
+    def _launch_row_preview(self, path: Path, source_path: str, subtitle_path: str, *, bit_depth: str, chroma_format: str, resolution: OutputResolution, crop_plan: VideoCropPlan | None, hdr_source: HdrToSdrSource | None) -> None:
         raise NotImplementedError
 
     def _loaded_playlist(self, path: str) -> PlaylistInventory | None:
@@ -585,9 +592,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _max_sp_serial_for_bdmv(self, bdmv_index: int) -> int:
         raise NotImplementedError
 
-    def _merge_temp_edit_back_to_default_vpy(self, temp_vpy: str):
-        raise NotImplementedError
-
     def _merge_volume_part_from_last_cfg(self, part: dict[int, dict[str, int | str]], last_cfg: dict[int, dict[str, int | str]], bdmv_index: int) -> None:
         raise NotImplementedError
 
@@ -595,9 +599,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _mpv_playback_executable(self, mime_type: str) -> str:
-        raise NotImplementedError
-
-    def _normalize_default_vpy_runtime_lines(self):
         raise NotImplementedError
 
     def _normalize_path_input(self, text: str) -> str:
@@ -745,6 +746,9 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _refresh_encode_tool_dependent_ui(self, apply_preset: bool=True) -> None:
+        raise NotImplementedError
+
+    def _refresh_encode_vpy_bindings(self) -> None:
         raise NotImplementedError
 
     def _refresh_font_size_combo(self):
@@ -969,6 +973,9 @@ class BluraySubtitleGuiBase(QWidget):
     def _sync_chapter_checkbox_sp_rows_all_volumes(self, configuration: dict[int, dict[str, int | str]]):
         raise NotImplementedError
 
+    def _sync_encode_row_vpy(self, table: QTableWidget, row: int, *, template_id: str | None=None, imported: str | None=None) -> None:
+        raise NotImplementedError
+
     def _sync_end_chapter_min_constraints(self, labels: list[str]):
         raise NotImplementedError
 
@@ -1008,6 +1015,9 @@ class BluraySubtitleGuiBase(QWidget):
     def _unchecked_segments_from_checkbox_states(self, mpls_path: str) -> tuple[list[tuple[int, int]], dict[int, str]]:
         raise NotImplementedError
 
+    def _update_builtin_vpy_strength(self, name: str, value: float) -> None:
+        raise NotImplementedError
+
     def _update_encode_device_cell(self, table: QTableWidget, row: int) -> None:
         raise NotImplementedError
 
@@ -1023,9 +1033,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _update_trim_copyright_tail_checkbox_for_episode_movie_mode(self) -> None:
         raise NotImplementedError
 
-    def _update_vpy_paths_in_file(self, vpy_path: str, video_path: str, subtitle_path: str, *, bit_depth: str, chroma_format: str, resolution: OutputResolution=OutputResolution(), hdr_to_sdr: HdrToSdrSource | None=None) -> bool:
-        raise NotImplementedError
-
     def _window_geometry_text(self, window: QWidget | None=None) -> str:
         raise NotImplementedError
 
@@ -1038,6 +1045,12 @@ class BluraySubtitleGuiBase(QWidget):
     def apply_lossless_audio_preset_globally(self, codec: str) -> None:
         raise NotImplementedError
 
+    def choose_encode_vpy_template(self, table: QTableWidget, row: int) -> None:
+        raise NotImplementedError
+
+    def cleanup_encode_vpys(self) -> None:
+        raise NotImplementedError
+
     def closeEvent(self, event):
         raise NotImplementedError
 
@@ -1047,25 +1060,16 @@ class BluraySubtitleGuiBase(QWidget):
     def create_vpy_path_widget(self, initial_path: Optional[str]=None, parent: Optional[QWidget]=None) -> QWidget:
         raise NotImplementedError
 
-    def delete_default_vpy_file(self):
-        raise NotImplementedError
-
     def edit_subtitle(self, path: str):
         raise NotImplementedError
 
     def encode_bluray(self):
         raise NotImplementedError
 
-    def ensure_default_vpy_file(self):
-        raise NotImplementedError
-
     def ensure_encode_row_widgets(self, row_index: int, table: QTableWidget | None=None):
         raise NotImplementedError
 
     def generate_subtitle(self, silent_mode: bool=False):
-        raise NotImplementedError
-
-    def get_default_vpy_path(self) -> str:
         raise NotImplementedError
 
     def get_mkv_files_in_table_order(self):
@@ -1170,6 +1174,9 @@ class BluraySubtitleGuiBase(QWidget):
     def open_folder_path(self, path: str):
         raise NotImplementedError
 
+    def open_project_documentation(self, page: Path | None=None) -> None:
+        raise NotImplementedError
+
     def open_vpy_in_editor(self, path: str):
         raise NotImplementedError
 
@@ -1192,12 +1199,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def select_subtitle_folder(self):
-        raise NotImplementedError
-
-    def set_vpy_hardsub_enabled(self, enabled: bool):
-        raise NotImplementedError
-
-    def sync_default_vpy_fmtc_with_encode_ui(self) -> None:
         raise NotImplementedError
 
     def t(self, text: str) -> str:

@@ -13,8 +13,10 @@ import os
 import sys
 import time
 from collections import deque
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
 from typing import Optional
-from uuid import uuid4
 
 from PyQt6.QtCore import QSize, Qt, QTimer, QCoreApplication, QThread
 from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget, QHBoxLayout, QLabel, QGroupBox, \
@@ -22,8 +24,12 @@ from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget, QHBoxLayout, QLa
     QFrame, QMenu, QStyle, QSystemTrayIcon
 
 from src.core import APP_TITLE, BDMV_LABELS, SUBTITLE_LABELS, ENCODE_SP_LABELS
-from src.core.app_config import FUNCTION_PAGE_IDS, app_config_path, default_app_config, load_app_config
+from src.core.app_config import (
+    FUNCTION_PAGE_IDS, app_config_path, application_support_directory, default_app_config, load_app_config,
+)
+from src.runtime.vpy_templates import BUILTIN_VPY_TEMPLATE, VpyTemplateLibrary
 from src.core.i18n import translate_text
+from src.core.project_documentation import ProjectDocumentation, README_PAGES
 from src.core.tool_paths import active_tool_paths, resolve_tool_paths
 from src.core.video_format import OutputResolution
 import src.core.settings as core_settings
@@ -33,6 +39,7 @@ from src.runtime.gui_runtime_classes.application_log_dialog import ApplicationLo
 from src.runtime.gui_runtime_classes.custom_box import CustomBox
 from src.runtime.gui_runtime_classes.custom_table_widget import CustomTableWidget, SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_table_widget import DiscTableWidget
+from src.runtime.gui_runtime_classes.documentation_dialog import DocumentationDialog
 from src.runtime.gui_runtime_classes.execution_button import ExecutionButton
 from src.runtime.gui_runtime_classes.file_dialog import choose_path
 from src.runtime.gui_runtime_classes.opacity_slider import OpacitySlider
@@ -76,9 +83,16 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.setObjectName('mainWindow')
         self._application_log = application_log
         self._log_dialog = None
+        self._documentation = ProjectDocumentation(application_support_directory())
+        self._documentation_dialog = None
         self._window_background = WindowBackground()
         self._app_config_path = app_config_path()
-        self._default_vpy_path = self._app_config_path.parent / 'vpy' / f'vpy_{uuid4().hex[:12]}.vpy'
+        self.vpy_templates = VpyTemplateLibrary(self._app_config_path)
+        self._vpy_work = None
+        self._vpy_scope = None
+        self._vpy_default_template = None
+        self._vpy_rows = {}
+        self._vpy_template_by_source = {}
         self._app_config_load_failed = False
         self._app_config_errors: list[Exception] = []
         try:
@@ -89,6 +103,15 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             self._resolved_tool_paths = resolve_tool_paths(self._app_config.tools, self._app_config_path.parent)
             self._app_config_load_failed = True
             self._app_config_errors.append(error)
+        if not self._app_config.encode.default_vpy_template_id:
+            try:
+                template_id = self.vpy_templates.default('').id
+            except (OSError, RuntimeError, SyntaxError, ValueError) as error:
+                template_id = BUILTIN_VPY_TEMPLATE
+                self._app_config_errors.append(error)
+            self._app_config = replace(
+                self._app_config, encode=replace(self._app_config.encode, default_vpy_template_id=template_id),
+            )
         active_tool_paths.set(self._resolved_tool_paths)
         self._input_folder_values: dict[int, tuple[str, str]] = {}
         self._output_folder_values = {
@@ -99,6 +122,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._auto_output_folders = {3: '', 4: '', 5: ''}
         self._encode_device_by_source: dict[tuple[str, ...], str] = {}
         self._encode_resolution_by_source: dict[tuple[str, ...], OutputResolution] = {}
+        self._encode_parameters_by_source: dict[tuple[str, ...], str] = {}
         self._bdmv_source_state_path = ''
         self._bdmv_load_pending = False
         self._bdmv_load_replaced = False
@@ -141,7 +165,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         if app:
             self._default_style_name = app.style().name()
             self._default_ui_font = app.font()
-            app.aboutToQuit.connect(self.delete_default_vpy_file)
+            app.aboutToQuit.connect(self.cleanup_encode_vpys)
 
         outer_layout = QVBoxLayout()
         outer_layout.setContentsMargins(8, 8, 8, 8)
@@ -234,6 +258,9 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         language_layout.addWidget(self.third_party_notices_btn)
         language_layout.addStretch(1)
         toolbar_layout.addWidget(_ToolbarPreferencesScroll(toolbar_preferences, language_row), 1)
+        self.documentation_button = QPushButton(self.t('Documentation'), language_row)
+        self.documentation_button.clicked.connect(lambda: self.open_project_documentation())
+        toolbar_layout.addWidget(self.documentation_button)
         self.view_log_button = QPushButton(self.t('View Log'), language_row)
         self.view_log_button.setEnabled(self._application_log is not None)
         self.view_log_button.clicked.connect(self._show_log_dialog)
@@ -749,7 +776,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._set_table2_subtitle_column_order()
         self.table2.horizontalHeader().setSectionsClickable(False)
         self.table2.cellMenuCreated.connect(self.on_subtitle_menu)
-        self.table2.cellMenuCreated.connect(lambda menu, index: self._add_encode_resolution_action(self.table2, menu, index))
+        self.table2.cellMenuCreated.connect(lambda menu, index: self._add_encode_row_actions(self.table2, menu, index))
         self.table2.model().dataChanged.connect(self._on_main_output_name_changed)
         self.subtitle_folder_path.textChanged.connect(self.on_subtitle_folder_path_change)
         self._subtitle_scan_debounce = QTimer(self)
@@ -772,7 +799,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.table3.horizontalHeader().setSectionsMovable(False)
         self._updating_sp_table = False
         self.table3.itemChanged.connect(self._on_table3_item_changed)
-        self.table3.cellMenuCreated.connect(lambda menu, index: self._add_encode_resolution_action(self.table3, menu, index))
+        self.table3.cellMenuCreated.connect(lambda menu, index: self._add_encode_row_actions(self.table3, menu, index))
         self.table2_section, self.table2_description = self._create_table_section(
             self.table2, 'Main outputs',
             'One row per main output. Adjust chapter ranges, output names and optional subtitles.',
@@ -857,6 +884,24 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             lambda: self._refresh_table1_remux_cmds()
             if not self._bdmv_load_pending and self.get_selected_function_id() in (3, 4, 5) else None)
         self.output_folder_path.textChanged.connect(lambda _=None: self._remux_cmd_refresh_timer.start())
+        self._vpy_binding_timer = QTimer(self)
+        self._vpy_binding_timer.setSingleShot(True)
+        self._vpy_binding_timer.setInterval(120)
+        self._vpy_binding_timer.timeout.connect(self._refresh_encode_vpy_bindings)
+        self.output_folder_path.textChanged.connect(lambda _=None: self._vpy_binding_timer.start())
+
+        def schedule_vpy_binding(table, item):
+            labels = table.property('columnKeys') or ()
+            column = item.column()
+            if 0 <= column < len(labels) and labels[column] in ('output_name', 'sub_path'):
+                self._vpy_binding_timer.start()
+
+        for table in (self.table2, self.table3):
+            table.itemChanged.connect(partial(schedule_vpy_binding, table))
+        if hasattr(self, '_sub_pack_group'):
+            self._sub_pack_group.buttonToggled.connect(lambda _button, checked: (
+                self._vpy_binding_timer.start() if checked else None
+            ))
         button_output = QPushButton("Select")
         button_output.clicked.connect(self.select_output_folder)
         button_output_open = QPushButton("Open")
@@ -1075,6 +1120,19 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         except Exception:
             pass
 
+    def open_project_documentation(self, page: Path | None = None) -> None:
+        if self._documentation_dialog is None:
+            self._documentation_dialog = DocumentationDialog(self, self._documentation, self._theme_mode)
+            if page is None:
+                page = README_PAGES[self._language_code == 'zh']
+        dialog = self._documentation_dialog
+        if page is not None:
+            dialog.open_page(page)
+        self._apply_window_opacity(dialog)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
     def closeEvent(self, event):
         minimize_to_tray = (
             not self._close_pending
@@ -1084,6 +1142,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         )
         if not minimize_to_tray:
             self._close_pending = True
+            self.encode_assistant.close()
             self.encode_device_controls.cancel_probe()
             self._bdmv_load_timer.stop()
             if self._bdmv_load_cancel_event is not None:
@@ -1124,7 +1183,9 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             return
 
         self._tray_icon.hide()
-        self.delete_default_vpy_file()
+        if self._documentation_dialog is not None:
+            self._documentation_dialog.close()
+        self.cleanup_encode_vpys()
         if self._iso_playlist_temp is not None:
             self._iso_playlist_temp.cleanup()
             self._iso_playlist_temp = None

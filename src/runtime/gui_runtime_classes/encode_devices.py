@@ -566,6 +566,10 @@ class EncodeDeviceControls(QWidget):
                 )
         return choices
 
+    def set_encode_parameters(self, device_key: str, parameters: str) -> None:
+        box = self.cpu_box if device_key == 'cpu' else self._controls[device_key]
+        box.set_parameter_override(parameters)
+
     def gpu_preferences(self) -> tuple[GpuEncodePreferences, ...]:
         preferences = dict(self._saved)
         for device in self.devices:

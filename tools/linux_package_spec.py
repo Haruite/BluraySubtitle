@@ -9,13 +9,14 @@ import sysconfig
 from PyInstaller.building.api import COLLECT, EXE, PYZ
 from PyInstaller.building.build_main import Analysis
 from PyInstaller.config import CONF
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
 python_platform = {"x64": "linux-x86_64", "arm64": "linux-aarch64"}[PACKAGE_ARCHITECTURE]
 if sysconfig.get_platform() != python_platform:
     raise RuntimeError(f"Linux packaging for {PACKAGE_ARCHITECTURE} requires Python for {python_platform}")
 
 sys.path.insert(0, str(PROJECT_ROOT))
+from src.core.project_documentation import DOCS_DIRECTORY, README_PAGES
 from src.core.version import BUILD_COMMIT_FILENAME, git_commit_record
 from tools.build_ass_extension import MODULE as ASS_MODULE, build_ass_extension
 
@@ -39,19 +40,22 @@ for source, destination in collect_data_files("pycountry", excludes=["locales/**
 ass_extension = build_ass_extension(Path(CONF["workpath"]) / "ass-extension")
 analysis = Analysis(
     [str(root / "src/main.py")],
-    pathex=[str(root), str(vs_scripts)],
+    pathex=[str(root), str(vs_scripts), str(root / "resource")],
     binaries=[(str(ass_extension), ".")],
     datas=[
         (str(root / "config.default.json"), "."),
         (str(build_commit), "."),
         (str(root / "tools/linux_update.py"), "tools"),
         (str(root / "resource"), "resource"),
+        (str(root / DOCS_DIRECTORY), str(DOCS_DIRECTORY)),
+        *((str(root / readme), ".") for readme in README_PAGES),
         (str(root / "src/runtime/gtk_appearance_probe.py"), "src/runtime"),
         (str(root / "LICENSE"), "legal"),
         (str(root / "src/core/settings.py"), "src/core"),
         *pycountry_data,
+        *copy_metadata("mcp", recursive=True),
     ],
-    hiddenimports=["muvsfunc", "mvsfunc", "vapoursynth"],
+    hiddenimports=["muvsfunc", "mvsfunc", "vapoursynth", "bluraysubtitle_mcp"],
     runtime_hooks=[str(root / "tools/pyinstaller_hooks/linux_portable_runtime.py")],
     hookspath=[str(root / "tools/pyinstaller_hooks")],
     excludes=[

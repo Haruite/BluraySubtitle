@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
 from tools.macos_build_support import digest, message, run
 from tools.macos_macho import inspect_macho
+from tools.verify_application_assets import verify_application_assets, verify_mcp_bridge
 
 from tools.vapoursynth_plugin_releases import R79_PLUGIN_NAMESPACES
 
@@ -184,6 +185,7 @@ def verify_archive(archive):
             notices = (runtime / "legal" / filename).read_text(encoding="utf-8")
             if not all(term in notices for term in ("Haruite", "MIT", "## 7-Zip", "## FFmpeg / FFprobe", "VapourSynth", "PyQt6", "libass", "plugins/libznedi3.dylib")):
                 raise ValueError(f"Incomplete notices: {filename}")
+        verify_application_assets(runtime / "app")
         for tool in ("tools/macos_entry.py", "tools/macos_update.py", "tools/macos_finish_update.sh", "src/runtime/macos_files.js"):
             if not (runtime / "app" / tool).is_file():
                 raise FileNotFoundError(tool)
@@ -193,6 +195,7 @@ def verify_archive(archive):
         launcher = inspect_macho(executable, platform.machine())
         if not launcher or launcher.minimum > (11, 0, 0):
             raise ValueError(f"Invalid macOS 11 launcher: {executable}")
+        verify_mcp_bridge(executable, work, {"PATH": "/usr/bin:/bin", "HOME": str(work), "LANG": "en_US.UTF-8"})
         verify_runtime(runtime)
         run("codesign", "--verify", "--deep", "--strict", app)
 

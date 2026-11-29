@@ -6,29 +6,42 @@ import sys
 import tempfile
 from contextlib import suppress
 from contextvars import copy_context
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event
 from typing import Optional
+from uuid import uuid4
 
-from PyQt6.QtCore import QProcess, QProcessEnvironment, QThread
-from PyQt6.QtWidgets import QWidget, QComboBox, QHBoxLayout, QLineEdit, QPushButton, QTableWidget
+from PyQt6.QtCore import QProcess, QProcessEnvironment, QThread, Qt
+from PyQt6.QtWidgets import (
+    QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLineEdit, QPushButton, QTableWidget, QVBoxLayout, QWidget,
+)
 
+from src.core.atomic_text import write_text_atomic
 from src.core.settings import ENCODE_REMUX_LABELS, ENCODE_LABELS, ENCODE_SP_LABELS, ENCODE_REMUX_SP_LABELS
 from src.core.tool_paths import bundle_directory, is_bundled_tool, require_tool_path, tool_path
 from src.core.video_format import OutputResolution
 from src.exports.utils import print_exc_terminal, system_tool_environment
 from src.runtime import TaskCancelled
+from src.runtime.encode import planned_encode_source
 from src.runtime.encode_source import hdr_to_sdr_source, probe_actual_encode_source
+from src.runtime.gui_runtime_classes.custom_table_widget import StyledComboBox
 from src.runtime.gui_runtime_classes.file_dialog import choose_path
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
 from src.runtime.hdr_to_sdr import HdrToSdrSource
-from src.runtime.video_crop import VideoCropPlan, detect_black_borders, write_vapoursynth_crop
-from src.runtime.video_timeline import (
-    VPY_HARDSUB_CALL, VPY_HARDSUB_PATTERN, VPY_LEGACY_HARDSUB_CALLS,
-)
-from src.runtime.gui_runtime_classes.widget_animations import AnimatedMessageBox
-from src.runtime.vpy_output import remove_vpy_output_format, vpy_with_output_format
+from src.runtime.video_crop import VideoCropPlan, detect_black_borders, remove_vapoursynth_crop, write_vapoursynth_crop
+from src.runtime.gui_runtime_classes.widget_animations import AnimatedDialog, AnimatedMessageBox
+from src.runtime.vpy_output import vpy_with_output_format
+from src.runtime.vpy_templates import BUILTIN_VPY_TEMPLATE, bind_vpy_paths, vpy_source_path, vpy_subtitle_path
 from .gui_base import BluraySubtitleGuiBase
+
+
+@dataclass(frozen=True)
+class _LoadedVpy:
+    path: Path
+    template_id: str
+    source: str
+    subtitle: str
 
 
 class _PreviewSourceThread(QThread):
@@ -61,366 +74,6 @@ class _PreviewSourceThread(QThread):
             pass
         except Exception as error:
             self.error = error
-
-
-_PREVIOUS_GETNATIVE_KERNEL_HELPER = (
-    '_NATIVE_BICUBIC = {\n'
-    '    "bicubic_0.333_0.333": (1/3, 1/3),\n'
-    '    "bicubic_0.5_0.0": (0.5, 0.0),\n'
-    '    "bicubic_0.0_0.5": (0.0, 0.5),\n'
-    '    "bicubic_0.0_0.75": (0.0, 0.75),\n'
-    '    "bicubic_1.0_0.0": (1.0, 0.0),\n'
-    '    "bicubic_0.0_1.0": (0.0, 1.0),\n'
-    '    "bicubic_0.2_0.5": (0.2, 0.5),\n'
-    '    "bicubic_0.5_0.5": (0.5, 0.5),\n'
-    '}\n'
-    '\n'
-    'def _descale_native(clip, width, height, kernel_name):\n'
-    '    name = str(kernel_name or "").strip().lower()\n'
-    '    if name == "bilinear":\n'
-    '        if hasattr(core.descale, "Debilinear"):\n'
-    '            return core.descale.Debilinear(clip, width, height)\n'
-    '        return core.descale.Descale(clip, width, height, kernel="bilinear")\n'
-    '    if name in _NATIVE_BICUBIC or name == "bicubic":\n'
-    '        b, c = _NATIVE_BICUBIC.get(name, (1/3, 1/3))\n'
-    '        if hasattr(core.descale, "Debicubic"):\n'
-    '            return core.descale.Debicubic(clip, width, height, b=b, c=c)\n'
-    '        return core.descale.Descale(clip, width, height, kernel="bicubic", b=b, c=c)\n'
-    '    if name.startswith("lanczos"):\n'
-    '        taps_text = name[len("lanczos"):]\n'
-    '        if not taps_text.isdigit():\n'
-    '            raise ValueError(f"Invalid getnative Lanczos kernel: {kernel_name}")\n'
-    '        taps = int(taps_text)\n'
-    '        if hasattr(core.descale, "Delanczos"):\n'
-    '            return core.descale.Delanczos(clip, width, height, taps=taps)\n'
-    '        return core.descale.Descale(clip, width, height, kernel="lanczos", taps=taps)\n'
-    '    spline_filters = {\n'
-    '        "spline16": "Despline16",\n'
-    '        "spline36": "Despline36",\n'
-    '        "spline64": "Despline64",\n'
-    '    }\n'
-    '    if name in spline_filters:\n'
-    '        descaler = getattr(core.descale, spline_filters[name], None)\n'
-    '        if descaler is not None:\n'
-    '            return descaler(clip, width, height)\n'
-    '        return core.descale.Descale(clip, width, height, kernel=name)\n'
-    '    raise ValueError(f"Unsupported getnative kernel: {kernel_name}")\n'
-    '\n'
-)
-
-_INTEGER_GETNATIVE_KERNEL_HELPER = (
-    _PREVIOUS_GETNATIVE_KERNEL_HELPER
-    + 'def _resize_native(clip, width, height, kernel_name):\n'
-    '    name = str(kernel_name or "").strip().lower()\n'
-    '    if name == "bilinear":\n'
-    '        return core.resize.Bilinear(clip, width, height)\n'
-    '    if name in _NATIVE_BICUBIC or name == "bicubic":\n'
-    '        b, c = _NATIVE_BICUBIC.get(name, (1/3, 1/3))\n'
-    '        return core.resize.Bicubic(\n'
-    '            clip, width, height, filter_param_a=b, filter_param_b=c\n'
-    '        )\n'
-    '    if name.startswith("lanczos"):\n'
-    '        taps = int(name[len("lanczos"):])\n'
-    '        return core.resize.Lanczos(clip, width, height, filter_param_a=taps)\n'
-    '    spline_filters = {\n'
-    '        "spline16": core.resize.Spline16,\n'
-    '        "spline36": core.resize.Spline36,\n'
-    '        "spline64": core.resize.Spline64,\n'
-    '    }\n'
-    '    if name in spline_filters:\n'
-    '        return spline_filters[name](clip, width, height)\n'
-    '    raise ValueError(f"Unsupported getnative kernel: {kernel_name}")\n'
-    '\n'
-    'def _rescale_protection_mask(original, reconstructed):\n'
-    '    mask = core.std.Expr([original, reconstructed], "x y - abs")\n'
-    '    mask = core.std.Binarize(mask, threshold=2 * 256)\n'
-    '    return mask.std.Maximum().std.Maximum().std.Inflate()\n'
-    '\n'
-)
-_GETNATIVE_KERNEL_HELPER = (
-    _INTEGER_GETNATIVE_KERNEL_HELPER
-    .replace('def _descale_native(', 'def _descale_native_clip(', 1)
-    + 'def _descale_native(clip, width, height, kernel_name):\n'
-    '    try:\n'
-    '        return _descale_native_clip(clip, width, height, kernel_name)\n'
-    '    except vs.Error as error:\n'
-    '        if "Only float32 input is supported" not in str(error):\n'
-    '            raise\n'
-    '    gray_float = core.query_video_format(GRAY_CF, vs.FLOAT, 32, 0, 0)\n'
-    '    floating = core.resize.Point(clip, format=gray_float.id)\n'
-    '    descaled = _descale_native_clip(floating, width, height, kernel_name)\n'
-    '    return core.resize.Point(descaled, format=clip.format.id)\n'
-    '\n'
-)
-_LEGACY_GETNATIVE_DESCALE_BLOCK = (
-    '        kl = (native_kernel or "").lower()\n'
-    '        if "lanczos" in kl and hasattr(core.descale, "Delanczos"):\n'
-    '            low = core.descale.Delanczos(src16, native_w, nh, taps=3)\n'
-    '        elif "bilinear" in kl and hasattr(core.descale, "Debilinear"):\n'
-    '            low = core.descale.Debilinear(src16, native_w, nh)\n'
-    '        elif hasattr(core.descale, "Debicubic"):\n'
-    '            low = core.descale.Debicubic(src16, native_w, nh, b=1/3, c=1/3)\n'
-    '        else:\n'
-    '            low = core.resize.Bicubic(src16, native_w, nh)\n'
-    '        proc16 = low\n'
-)
-_PREVIOUS_GETNATIVE_DESCALE_BLOCK = (
-    '        low = _descale_native(src16, native_w, nh, native_kernel)\n'
-    '        proc16 = low\n'
-)
-_GETNATIVE_DESCALE_BLOCK = (
-    '        src16Y = core.std.ShufflePlanes(src16, 0, GRAY_CF)\n'
-    '        lowY = _descale_native(src16Y, native_w, nh, native_kernel)\n'
-    '        reconstructedY = _resize_native(lowY, target_w, target_h, native_kernel)\n'
-    '        rescale_mask = _rescale_protection_mask(src16Y, reconstructedY)\n'
-    '        native_chroma = core.resize.Spline64(\n'
-    '            src16, native_w, nh, chromaloc_in_s="left", chromaloc_s="left"\n'
-    '        )\n'
-    '        proc16 = core.std.ShufflePlanes([lowY, native_chroma], [0, 1, 2], YUV_CF)\n'
-)
-
-_PREVIOUS_VPY_PROCESSING_SETTINGS = (
-    'denoise_strength = 0.6  # 0.0-3.0; 0 disables denoise\n'
-    'dehalo_strength = 0.25  # 0.0-1.0; 0 disables dehalo\n'
-    'dering_strength = 0.25  # 0.0-1.0; 0 disables dering\n'
-    '\n'
-)
-
-_PREVIOUS_VPY_PROCESSING_SETTINGS_V2 = (
-    'denoise_strength = 0.6  # 0.0-3.0; 0 disables denoise\n'
-    'dehalo_strength = 0.0  # 0.0-1.0; enable only for visible sharpening halos\n'
-    'dering_strength = 0.0  # 0.0-1.0; enable only for visible ringing\n'
-    'deband_strength = 1.0  # 0.0-1.0; 0 disables deband\n'
-    'antialiasing_strength = 1.0  # 0.0-1.0; 0 disables anti-aliasing\n'
-    '\n'
-)
-
-_VPY_PROCESSING_SETTINGS = (
-    'denoise_strength = 0.6  # 0.0-3.0; 0 disables denoise\n'
-    'dehalo_strength = 0.0  # 0.0-1.0; enable only for visible sharpening halos\n'
-    'dering_strength = 0.0  # 0.0-1.0; enable only for visible ringing\n'
-    'deband_strength = 0.5  # 0.0-1.0; 0 disables deband\n'
-    'antialiasing_strength = 0.5  # 0.0-1.0; 0 disables anti-aliasing\n'
-    '\n'
-)
-
-_VPY_PROCESSING_HELPERS = (
-    'def _merge_luma(clip, luma):\n'
-    '    return core.std.ShufflePlanes([luma, clip], [0, 1, 2], YUV_CF)\n'
-    '\n'
-    'def _m4(value):\n'
-    '    return max(16, int(round(value / 4.0)) * 4)\n'
-    '\n'
-    'def _scale_8bit(value, clip):\n'
-    '    return value * (1 << (clip.format.bits_per_sample - 8))\n'
-    '\n'
-    'def _denoise_luma_protected(clip, strength):\n'
-    '    strength = max(0.0, min(float(strength), 3.0))\n'
-    '    if strength == 0.0:\n'
-    '        return clip\n'
-    '    filtered = core.nlm_ispc.NLMeans(\n'
-    '        clip, d=0, a=2, s=2, h=strength, channels="Y", wmode=3\n'
-    '    )\n'
-    '    source_y = core.std.ShufflePlanes(clip, 0, GRAY_CF)\n'
-    '    filtered_y = core.std.ShufflePlanes(filtered, 0, GRAY_CF)\n'
-    '    # Preserve line art and other strong spatial detail before limiting pixel changes.\n'
-    '    edge_mask = source_y.std.Prewitt().std.Binarize(_scale_8bit(5, source_y))\n'
-    '    edge_mask = edge_mask.std.Maximum().std.Inflate()\n'
-    '    protected_y = core.std.MaskedMerge(filtered_y, source_y, edge_mask)\n'
-    '    limited_y = mvf.LimitFilter(\n'
-    '        protected_y, source_y, thr=max(0.45, strength * 0.65), elast=2.0\n'
-    '    )\n'
-    '    return _merge_luma(clip, limited_y)\n'
-    '\n'
-    'def _dehalo_luma(clip, strength):\n'
-    '    strength = max(0.0, min(float(strength), 1.0))\n'
-    '    if strength == 0.0:\n'
-    '        return clip\n'
-    '    source_y = core.std.ShufflePlanes(clip, 0, GRAY_CF)\n'
-    '    halo = core.resize.Bicubic(\n'
-    '        source_y, _m4(source_y.width / 2.4), _m4(source_y.height / 2.4),\n'
-    '        filter_param_a=1/3, filter_param_b=1/3\n'
-    '    )\n'
-    '    halo = core.resize.Bicubic(\n'
-    '        halo, source_y.width, source_y.height, filter_param_a=1, filter_param_b=0\n'
-    '    )\n'
-    '    halo_low = _scale_8bit(8, source_y)\n'
-    '    halo_high = _scale_8bit(24, source_y)\n'
-    '    halo_blend = _scale_8bit(32, source_y)\n'
-    '    # Conservative abcxyz-style halo estimate, repaired and blended on luma only.\n'
-    '    candidate = core.std.Expr(\n'
-    '        [source_y, halo],\n'
-    '        f"x {halo_low} + y < x {halo_low} + "\n'
-    '        f"x {halo_high} - y > x {halo_high} - y ? ? "\n'
-    '        f"x y - abs * x {halo_blend} x y - abs - * + {halo_blend} /"\n'
-    '    )\n'
-    '    repaired = core.rgvs.Repair(source_y, candidate, 1)\n'
-    '    return _merge_luma(\n'
-    '        clip, core.std.Merge(source_y, repaired, weight=strength)\n'
-    '    )\n'
-    '\n'
-    'def _min_blur_luma(clip):\n'
-    '    rg11 = core.rgvs.RemoveGrain(clip, 11)\n'
-    '    rg4 = core.rgvs.RemoveGrain(clip, 4)\n'
-    '    return core.std.Expr(\n'
-    '        [clip, rg11, rg4],\n'
-    '        "x y - x z - * 0 < x x y - abs x z - abs < y z ? ?"\n'
-    '    )\n'
-    '\n'
-    'def _dering_luma(clip, strength):\n'
-    '    strength = max(0.0, min(float(strength), 1.0))\n'
-    '    if strength == 0.0:\n'
-    '        return clip\n'
-    '    source_y = core.std.ShufflePlanes(clip, 0, GRAY_CF)\n'
-    '    smoothed_y = _min_blur_luma(source_y)\n'
-    '    smoothed_y = core.rgvs.Repair(smoothed_y, source_y, 1)\n'
-    '    smoothed_y = mvf.LimitFilter(\n'
-    '        smoothed_y, source_y, thr=1.2, brighten_thr=0.6, elast=2.0\n'
-    '    )\n'
-    '    # HQDering-style ring mask: process the narrow band around strong edges, not the edge.\n'
-    '    edge = source_y.std.Prewitt().std.Binarize(_scale_8bit(10, source_y))\n'
-    '    outer = edge.std.Maximum().std.Maximum()\n'
-    '    ring_mask = core.std.Expr([outer, edge], "x y -")\n'
-    '    ring_mask = ring_mask.std.Inflate().std.Convolution(\n'
-    '        matrix=[1, 1, 1, 1, 1, 1, 1, 1, 1], divisor=9\n'
-    '    )\n'
-    '    ringed_y = core.std.MaskedMerge(source_y, smoothed_y, ring_mask)\n'
-    '    return _merge_luma(\n'
-    '        clip, core.std.Merge(source_y, ringed_y, weight=strength)\n'
-    '    )\n'
-    '\n'
-)
-
-_LEGACY_VPY_FILTER_BLOCK = (
-    'nr16 = core.nlm_ispc.NLMeans(proc16, d=0, wmode=3, h=3)\n'
-)
-
-_VPY_FILTER_BLOCK = (
-    'nr16 = _denoise_luma_protected(proc16, denoise_strength)\n'
-    'nr16 = _dehalo_luma(nr16, dehalo_strength)\n'
-    'nr16 = _dering_luma(nr16, dering_strength)\n'
-)
-
-_PREVIOUS_VPY_POST_FILTER_BLOCK = (
-    '_nr_pl = core.fmtc.bitdepth(nr16, bits=16)\n'
-    'dbed = core.placebo.Deband(_nr_pl, planes=7, iterations=2, threshold=4.5, radius=16.0, grain=0.0)\n'
-    'dbed = mvf.LimitFilter(dbed, _nr_pl, thr=0.55, elast=1.5, planes=[0, 1, 2])\n'
-    'nr16Y = core.std.ShufflePlanes(_nr_pl, 0, GRAY_CF)\n'
-    'aa_nr16Y = core.eedi2.EEDI2(nr16Y, field=1, mthresh=10, lthresh=20, vthresh=20, maxd=24, nt=50)\n'
-    'aa_nr16Y = core.fmtc.resample(aa_nr16Y, proc_w, proc_h, 0, -0.5).std.Transpose()\n'
-    'aa_nr16Y = core.eedi2.EEDI2(aa_nr16Y, field=1, mthresh=10, lthresh=20, vthresh=20, maxd=24, nt=50)\n'
-    'aa_nr16Y = core.fmtc.resample(aa_nr16Y, proc_h, proc_w, 0, -0.5).std.Transpose()\n'
-    'if (\n'
-    '    aa_nr16Y.width != nr16Y.width\n'
-    '    or aa_nr16Y.height != nr16Y.height\n'
-    '    or aa_nr16Y.format.id != nr16Y.format.id\n'
-    '):\n'
-    '    aa_nr16Y = core.resize.Bicubic(\n'
-    '        aa_nr16Y, nr16Y.width, nr16Y.height, format=nr16Y.format\n'
-    '    )\n'
-    'aaedY = core.rgvs.Repair(aa_nr16Y, nr16Y, 2)\n'
-    'dbedY = core.std.ShufflePlanes(dbed, 0, GRAY_CF)\n'
-    'mergedY = mvf.LimitFilter(dbedY, aaedY, thr=1.0, elast=1.5)\n'
-    'merged = core.std.ShufflePlanes([mergedY, dbed], [0,1,2], YUV_CF)\n'
-)
-
-_LEGACY_WINDOWS_VPY_POST_FILTER_BLOCK = _PREVIOUS_VPY_POST_FILTER_BLOCK.replace(
-    'dbed = core.placebo.Deband(_nr_pl, planes=7, iterations=2, threshold=4.5, radius=16.0, grain=0.0)\n',
-    'dbed = core.neo_f3kdb.Deband(_nr_pl, 12, 72, 48, 48, 0, 0, output_depth=16)'
-    '.neo_f3kdb.Deband(24, 56, 32, 32, 0, 0, output_depth=16)\n',
-)
-
-_PREVIOUS_VPY_POST_FILTER_BLOCK_V2 = (
-    '# placebo.Deband accepts only 8/16-bit integer or 32-bit float.\n'
-    '_nr_pl = core.fmtc.bitdepth(nr16, bits=16)\n'
-    'deband_strength = max(0.0, min(float(deband_strength), 1.0))\n'
-    'if deband_strength == 0.0:\n'
-    '    dbed = _nr_pl\n'
-    'else:\n'
-    '    dbed_candidate = core.placebo.Deband(\n'
-    '        _nr_pl, planes=7, iterations=2, threshold=4.5, radius=16.0, grain=0.0\n'
-    '    )\n'
-    '    dbed_candidate = mvf.LimitFilter(\n'
-    '        dbed_candidate, _nr_pl, thr=0.55, elast=1.5, planes=[0, 1, 2]\n'
-    '    )\n'
-    '    dbed = dbed_candidate if deband_strength == 1.0 else core.std.Merge(\n'
-    '        _nr_pl, dbed_candidate, weight=deband_strength\n'
-    '    )\n'
-    'dbedY = core.std.ShufflePlanes(dbed, 0, GRAY_CF)\n'
-    'antialiasing_strength = max(\n'
-    '    0.0, min(float(antialiasing_strength), 1.0)\n'
-    ')\n'
-    'if antialiasing_strength == 0.0:\n'
-    '    mergedY = dbedY\n'
-    'else:\n'
-    '    nr16Y = core.std.ShufflePlanes(_nr_pl, 0, GRAY_CF)\n'
-    '    aa_nr16Y = core.eedi2.EEDI2(\n'
-    '        nr16Y, field=1, mthresh=10, lthresh=20, vthresh=20, maxd=24, nt=50\n'
-    '    )\n'
-    '    aa_nr16Y = core.fmtc.resample(\n'
-    '        aa_nr16Y, proc_w, proc_h, 0, -0.5\n'
-    '    ).std.Transpose()\n'
-    '    aa_nr16Y = core.eedi2.EEDI2(\n'
-    '        aa_nr16Y, field=1, mthresh=10, lthresh=20, vthresh=20, maxd=24, nt=50\n'
-    '    )\n'
-    '    aa_nr16Y = core.fmtc.resample(\n'
-    '        aa_nr16Y, proc_h, proc_w, 0, -0.5\n'
-    '    ).std.Transpose()\n'
-    '    if (\n'
-    '        aa_nr16Y.width != nr16Y.width\n'
-    '        or aa_nr16Y.height != nr16Y.height\n'
-    '        or aa_nr16Y.format.id != nr16Y.format.id\n'
-    '    ):\n'
-    '        aa_nr16Y = core.resize.Bicubic(\n'
-    '            aa_nr16Y, nr16Y.width, nr16Y.height, format=nr16Y.format\n'
-    '        )\n'
-    '    aaedY = core.rgvs.Repair(aa_nr16Y, nr16Y, 2)\n'
-    '    antialiasedY = mvf.LimitFilter(dbedY, aaedY, thr=1.0, elast=1.5)\n'
-    '    mergedY = (\n'
-    '        antialiasedY\n'
-    '        if antialiasing_strength == 1.0\n'
-    '        else core.std.Merge(dbedY, antialiasedY, weight=antialiasing_strength)\n'
-    '    )\n'
-    'merged = core.std.ShufflePlanes([mergedY, dbed], [0,1,2], YUV_CF)\n'
-)
-
-_PREVIOUS_VPY_POST_FILTER_BLOCK_V3 = _PREVIOUS_VPY_POST_FILTER_BLOCK_V2.replace(
-    '    dbed_candidate = mvf.LimitFilter(\n'
-    '        dbed_candidate, _nr_pl, thr=0.55, elast=1.5, planes=[0, 1, 2]\n'
-    '    )\n',
-    '    dbed_candidate = mvf.LimitFilter(\n'
-    '        dbed_candidate, _nr_pl, thr=0.55, elast=1.5, planes=[0, 1, 2]\n'
-    '    )\n'
-    '    # Protect edge and texture planes while debanding flatter regions.\n'
-    '    detail_mask = _nr_pl.std.Prewitt().std.Binarize(\n'
-    '        threshold=_scale_8bit(3, _nr_pl)\n'
-    '    )\n'
-    '    detail_mask = (\n'
-    '        detail_mask.std.Maximum().std.Maximum().std.Inflate().std.Convolution(\n'
-    '            matrix=[1, 1, 1, 1, 1, 1, 1, 1, 1], divisor=9\n'
-    '        )\n'
-    '    )\n'
-    '    dbed_candidate = core.std.MaskedMerge(\n'
-    '        dbed_candidate, _nr_pl, detail_mask\n'
-    '    )\n',
-).replace(
-    '    antialiasedY = mvf.LimitFilter(dbedY, aaedY, thr=1.0, elast=1.5)\n',
-    '    antialiasedY = mvf.LimitFilter(aaedY, dbedY, thr=1.0, elast=1.5)\n',
-)
-
-
-_VPY_POST_FILTER_BLOCK = _PREVIOUS_VPY_POST_FILTER_BLOCK_V3.replace(
-    '    dbed_candidate = core.placebo.Deband(\n'
-    '        _nr_pl, planes=7, iterations=2, threshold=4.5, radius=16.0, grain=0.0\n'
-    '    )\n',
-    '    if hasattr(core, "placebo"):\n'
-    '        dbed_candidate = core.placebo.Deband(\n'
-    '            _nr_pl, planes=7, iterations=2, threshold=4.5, radius=16.0, grain=0.0\n'
-    '        )\n'
-    '    else:\n'
-    '        from muvsfunc import SmoothGrad\n'
-    '        dbed_candidate = SmoothGrad(_nr_pl, radius=9, thr=0.55, elast=1.5)\n',
-)
 
 
 class VpyEditPreviewMixin(BluraySubtitleGuiBase):
@@ -498,330 +151,161 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
             )
         return raw_line
 
-    def sync_default_vpy_fmtc_with_encode_ui(self) -> None:
-        """Set the default VPy script's output depth from the Encode controls."""
-        try:
-            box = getattr(self, 'encode_box', None)
-            if box is not None and not box.isVisible():
+    def _sync_encode_row_vpy(
+            self, table: QTableWidget, row: int, *, template_id: str | None = None, imported: str | None = None,
+    ) -> None:
+        if self.get_selected_function_id() != 4:
+            return
+        labels = table.property('columnKeys') or ()
+        if 'vpy_path' not in labels:
+            return
+        widget = table.cellWidget(row, labels.index('vpy_path'))
+        if widget is None:
+            return
+        editor = widget.findChild(QLineEdit)
+        identity = self._encode_row_source_key(table, row)
+        if identity is None or (table is self.table3 and not self._is_independent_sp_video_row(row)):
+            editor.clear()
+            return
+
+        if self._encode_input_mode == 'bdmv':
+            output_base = self.output_folder_path.text().strip()
+            root = self.bdmv_folder_path.text().strip()
+            name_item = table.item(row, labels.index('output_name'))
+            name = name_item.text().strip() if name_item is not None else ''
+            if not output_base or not root or name_item is None:
                 return
-        except Exception:
-            pass
-        path = self.get_default_vpy_path()
-        if not os.path.isfile(path):
-            return
-        bits = self._selected_output_bits_for_vpy()
-        try:
-            with open(path, 'r', encoding='utf-8') as fp:
-                lines = fp.readlines()
-        except Exception:
-            return
-        new_lines: list[str] = []
-        changed = False
-        for line in lines:
-            raw = line.rstrip('\r\n')
-            patched = self._patch_fmtc_output_bits_in_text(raw, bits)
-            if patched != raw:
-                changed = True
-            new_lines.append(patched + '\n')
-        if not changed:
-            return
-        try:
-            with open(path, 'w', encoding='utf-8') as fp:
-                fp.writelines(new_lines)
-        except Exception:
-            print_exc_terminal()
-
-    def get_default_vpy_path(self) -> str:
-        return str(self._default_vpy_path)
-
-    def ensure_default_vpy_file(self):
-        path = Path(self.get_default_vpy_path())
-        try:
-            # Reuse an old default as a template, leaving its contents and path intact.
-            source = path if path.exists() else self._app_config_path.parent / 'vpy.vpy'
-            if source.is_file():
-                existing = source.read_text(encoding='utf-8')
-                marker = 'native_kernel = ""  # optional, auto-generated by app\n\n'
-                upgraded = existing
-                for previous_call in VPY_LEGACY_HARDSUB_CALLS:
-                    upgraded = upgraded.replace(previous_call, VPY_HARDSUB_CALL)
-                if (
-                        _PREVIOUS_GETNATIVE_KERNEL_HELPER in upgraded
-                        and _PREVIOUS_GETNATIVE_DESCALE_BLOCK in upgraded
-                ):
-                    upgraded = upgraded.replace(
-                        _PREVIOUS_GETNATIVE_KERNEL_HELPER,
-                        _GETNATIVE_KERNEL_HELPER,
-                        1,
-                    ).replace(
-                        _PREVIOUS_GETNATIVE_DESCALE_BLOCK,
-                        _GETNATIVE_DESCALE_BLOCK,
-                        1,
-                    )
-                if _INTEGER_GETNATIVE_KERNEL_HELPER in upgraded:
-                    upgraded = upgraded.replace(_INTEGER_GETNATIVE_KERNEL_HELPER, _GETNATIVE_KERNEL_HELPER, 1)
-                if _LEGACY_GETNATIVE_DESCALE_BLOCK in existing and marker in existing:
-                    upgraded = upgraded.replace(
-                        marker,
-                        marker + _GETNATIVE_KERNEL_HELPER,
-                        1,
-                    ).replace(
-                        _LEGACY_GETNATIVE_DESCALE_BLOCK,
-                        _GETNATIVE_DESCALE_BLOCK,
-                        1,
-                    )
-                can_upgrade_filter = (
-                    marker in upgraded
-                    and _GETNATIVE_KERNEL_HELPER in upgraded
-                    and _GETNATIVE_DESCALE_BLOCK in upgraded
-                )
-                if _LEGACY_VPY_FILTER_BLOCK in upgraded and can_upgrade_filter:
-                    filter_upgrade_base = upgraded
-                    missing_settings = []
-                    for setting_line in _VPY_PROCESSING_SETTINGS.splitlines(keepends=True):
-                        setting_name = setting_line.split('=', 1)[0].strip()
-                        if not setting_name:
-                            continue
-                        if not re.search(
-                                rf'^{re.escape(setting_name)}\s*=',
-                                upgraded,
-                                re.MULTILINE,
-                        ):
-                            missing_settings.append(setting_line)
-                    if missing_settings:
-                        upgraded = upgraded.replace(
-                            marker,
-                            marker + ''.join(missing_settings) + '\n',
-                            1,
-                        )
-                    if 'def _denoise_luma_protected(' not in upgraded:
-                        upgraded = upgraded.replace(
-                            _GETNATIVE_KERNEL_HELPER,
-                            _GETNATIVE_KERNEL_HELPER + _VPY_PROCESSING_HELPERS,
-                            1,
-                        )
-                    required_helpers = (
-                        'def _denoise_luma_protected(',
-                        'def _dehalo_luma(',
-                        'def _dering_luma(',
-                    )
-                    required_settings = (
-                        'denoise_strength',
-                        'dehalo_strength',
-                        'dering_strength',
-                        'deband_strength',
-                        'antialiasing_strength',
-                    )
-                    if (
-                            all(helper in upgraded for helper in required_helpers)
-                            and all(
-                                re.search(
-                                    rf'^{re.escape(name)}\s*=',
-                                    upgraded,
-                                    re.MULTILINE,
-                                )
-                                for name in required_settings
-                            )
-                    ):
-                        upgraded = upgraded.replace(
-                            _LEGACY_VPY_FILTER_BLOCK,
-                            _VPY_FILTER_BLOCK,
-                            1,
-                        )
-                    else:
-                        upgraded = filter_upgrade_base
-                if (
-                        _PREVIOUS_VPY_PROCESSING_SETTINGS_V2 in upgraded
-                        and _PREVIOUS_VPY_POST_FILTER_BLOCK_V2 in upgraded
-                ):
-                    upgraded = upgraded.replace(
-                        _PREVIOUS_VPY_PROCESSING_SETTINGS_V2,
-                        _VPY_PROCESSING_SETTINGS,
-                        1,
-                    ).replace(
-                        _PREVIOUS_VPY_POST_FILTER_BLOCK_V2,
-                        _VPY_POST_FILTER_BLOCK,
-                        1,
-                    )
-                previous_post_filter = next((
-                    block
-                    for block in (
-                        _PREVIOUS_VPY_POST_FILTER_BLOCK,
-                        _LEGACY_WINDOWS_VPY_POST_FILTER_BLOCK,
-                    )
-                    if block in upgraded
-                ), None)
-                if (
-                        previous_post_filter is not None
-                        and _PREVIOUS_VPY_PROCESSING_SETTINGS in upgraded
-                ):
-                    upgraded = upgraded.replace(
-                        _PREVIOUS_VPY_PROCESSING_SETTINGS,
-                        _VPY_PROCESSING_SETTINGS,
-                        1,
-                    ).replace(
-                        previous_post_filter,
-                        _VPY_POST_FILTER_BLOCK,
-                        1,
-                    )
-                elif (
-                        previous_post_filter is not None
-                        and _VPY_PROCESSING_SETTINGS in upgraded
-                ):
-                    upgraded = upgraded.replace(
-                        previous_post_filter,
-                        _VPY_POST_FILTER_BLOCK,
-                        1,
-                    )
-                if can_upgrade_filter and _PREVIOUS_VPY_POST_FILTER_BLOCK_V3 in upgraded:
-                    upgraded = upgraded.replace(
-                        _PREVIOUS_VPY_POST_FILTER_BLOCK_V3, _VPY_POST_FILTER_BLOCK, 1,
-                    )
-                if source == path and upgraded == existing:
+            if table is self.table2:
+                if not name:
+                    name = self._get_episode_output_names_from_table2()[row]
+                if not name:
                     return
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(upgraded, encoding='utf-8', newline='\r\n')
+                if not name.lower().endswith('.mkv'):
+                    name += '.mkv'
+                # Use the initial row name to distinguish duplicate source spans.
+                identity += (str(name_item.data(Qt.ItemDataRole.UserRole) or row),)
+            source_path = planned_encode_source(output_base, root, name)
+        else:
+            root = self.remux_folder_path.text().strip()
+            source_path = self._encode_row_video_path(table, row)
+            if not source_path:
                 return
-        except Exception:
-            print_exc_terminal()
+            source_path = os.path.abspath(source_path)
+
+        scope = (self._encode_input_mode, os.path.normcase(os.path.abspath(root)))
+        if scope != self._vpy_scope:
+            preferred = self._app_config.encode.default_vpy_template_id
+            self._vpy_default_template = self.vpy_templates.default(preferred)
+            self._vpy_scope = scope
+            self._vpy_rows.clear()
+
+        subtitle = ''
+        if self.sub_pack_hard_radio.isChecked() and 'sub_path' in labels:
+            item = table.item(row, labels.index('sub_path'))
+            if item is not None and item.text().strip():
+                subtitle = os.path.abspath(item.text().strip())
+        existing = self._vpy_rows.get(identity)
+        if existing is None or template_id is not None or imported is not None:
+            template = self._vpy_default_template
+            remembered = self._vpy_template_by_source.get(identity) if template_id is None else template_id
+            if imported is None:
+                if remembered:
+                    try:
+                        template = self.vpy_templates.read(remembered)
+                    except FileNotFoundError:
+                        if template_id is not None:
+                            raise
+                        self._vpy_template_by_source.pop(identity, None)
+                elif template_id == '':
+                    template = self.vpy_templates.default(self._app_config.encode.default_vpy_template_id)
+            script = template.script if imported is None else imported
+            selected_id = template.id if imported is None else ''
+            if selected_id == BUILTIN_VPY_TEMPLATE:
+                values = self._current_vpy_processing_values()
+                script = '\n'.join(self._patch_vpy_processing_value_in_text(line, values) for line in script.splitlines())
+            if self._vpy_work is None:
+                root_dir = self._app_config_path.parent / 'vpy'
+                root_dir.mkdir(parents=True, exist_ok=True)
+                self._vpy_work = tempfile.TemporaryDirectory(prefix='rows-', dir=root_dir, ignore_cleanup_errors=True)
+            path = existing.path if existing is not None else Path(self._vpy_work.name) / f'{uuid4().hex}.vpy'
+            write_text_atomic(path, bind_vpy_paths(script, source_path, subtitle))
+            existing = _LoadedVpy(path, selected_id, source_path, subtitle)
+            if template_id:
+                self._vpy_template_by_source[identity] = template_id
+            elif template_id == '' or imported is not None:
+                self._vpy_template_by_source.pop(identity, None)
+        elif (existing.source, existing.subtitle) != (source_path, subtitle):
+            script = existing.path.read_text(encoding='utf-8-sig')
+            write_text_atomic(existing.path, bind_vpy_paths(script, source_path, subtitle))
+            existing = replace(existing, source=source_path, subtitle=subtitle)
+        self._vpy_rows[identity] = existing
+        editor.setText(str(existing.path))
+        widget.setProperty('vpyTemplateId', existing.template_id)
+        widget.setProperty('vpyTemplateOverrideId', self._vpy_template_by_source.get(identity, ''))
+
+    def _refresh_encode_vpy_bindings(self) -> None:
+        if self.get_selected_function_id() != 4 or self._bdmv_load_pending or self._close_pending:
             return
-        plugin_line = (
-            'PLUGIN_PATH = os.environ.get("BLURAYSUB_PLUGIN_PATH", "")\n'
-            'if os.path.isdir(PLUGIN_PATH):\n'
-            '    core.std.LoadAllPlugins(PLUGIN_PATH)\n'
-        )
-        content = (
-                'import os\n'
-                'import hashlib\n'
-                'import tempfile\n'
-                'import vapoursynth as vs\n'
-                'from vapoursynth import core\n'
-                + plugin_line +
-                'import mvsfunc as mvf\n'
-                '\n'
-                '\n'
-                'GRAY_CF = getattr(vs, "GRAY", None)\n'
-                'if GRAY_CF is None:\n'
-                '    GRAY_CF = getattr(vs.ColorFamily, "GRAY", 1)\n'
-                '    setattr(vs, "GRAY", GRAY_CF)\n'
-                'YUV_CF = getattr(vs, "YUV", None)\n'
-                'if YUV_CF is None:\n'
-                '    YUV_CF = getattr(vs.ColorFamily, "YUV", 2)\n'
-                '    setattr(vs, "YUV", YUV_CF)\n'
-                'if not hasattr(vs, "INTEGER"):\n'
-                '    setattr(vs, "INTEGER", getattr(vs.SampleType, "INTEGER", 0))\n'
-                'if not hasattr(vs, "FLOAT"):\n'
-                '    setattr(vs, "FLOAT", getattr(vs.SampleType, "FLOAT", 1))\n'
-                'a = r""  # optional, auto-generated by app\n'
-                'native_h = 0  # optional, auto-generated by app\n'
-                'native_kernel = ""  # optional, auto-generated by app\n'
-                '\n'
-                + _VPY_PROCESSING_SETTINGS
-                + _GETNATIVE_KERNEL_HELPER
-                + _VPY_PROCESSING_HELPERS
-                + '_source_key = hashlib.sha1(\n'
-                '    os.path.normcase(os.path.abspath(a)).encode("utf-8")\n'
-                ').hexdigest()\n'
-                '_lwi = os.path.join(tempfile.gettempdir(), "bluraysub_lwlibav_" + _source_key + ".lwi")\n'
-                'src8 = core.lsmas.LWLibavSource(a, cache=1, cachefile=_lwi)\n'
-                'if int(src8.get_frame(0).props.get("_FieldBased", 0)) != 0:\n'
-                '    raise ValueError("The default VPy supports progressive video only; deinterlace the source first.")\n'
-                'src16 = core.fmtc.bitdepth(src8, bits=16)\n'
-                'target_w = src16.width\n'
-                'target_h = src16.height\n'
-                'proc16 = src16\n'
-                'proc_w = target_w\n'
-                'proc_h = target_h\n'
-                'if native_h and native_h > 0 and native_h < target_h:\n'
-                '    nh = int(native_h)\n'
-                '    if nh % 2:\n'
-                '        nh -= 1\n'
-                '    native_w = int(round(nh * target_w / target_h))\n'
-                '    if native_w % 2:\n'
-                '        native_w -= 1\n'
-                '    if native_w > 0:\n'
-                '        proc_w = native_w\n'
-                '        proc_h = nh\n'
-                + _GETNATIVE_DESCALE_BLOCK
-                + _VPY_FILTER_BLOCK
-                + _VPY_POST_FILTER_BLOCK
-                + 'if proc_w != target_w or proc_h != target_h:\n'
-                '    merged = core.resize.Spline64(\n'
-                '        merged, target_w, target_h, chromaloc_in_s="left", chromaloc_s="left"\n'
-                '    )\n'
-                '    merged = core.std.MaskedMerge(\n'
-                '        merged, src16, rescale_mask, planes=[0, 1, 2], first_plane=True\n'
-                '    )\n'
-                'res = merged\n'
-                'Debug = False\n'
-                'if Debug:\n'
-                '    res = mvf.ToRGB(res, full=False, depth=8)\n'
-                'else:\n'
-                '    res = core.fmtc.bitdepth(res, bits=10)\n'
-                '# sub_file = ""  # optional, auto-generated by app\n'
-                + '# ' + VPY_HARDSUB_CALL + '\n'
-                + 'res.set_output()\n'
-                'src8.set_output(1)\n'
-        )
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding='utf-8', newline='\r\n')
-        except Exception:
-            print_exc_terminal()
+            for table in (self.table2, self.table3):
+                for row in range(table.rowCount()):
+                    self._sync_encode_row_vpy(table, row)
+        except (OSError, RuntimeError, SyntaxError, ValueError) as error:
+            self._show_error_dialog(str(error))
 
-    def delete_default_vpy_file(self):
-        path = self.get_default_vpy_path()
+    def _update_builtin_vpy_strength(self, name: str, value: float) -> None:
         try:
-            if os.path.exists(path) and os.path.isfile(path):
-                os.remove(path)
-        except Exception:
-            print_exc_terminal()
+            for row in self._vpy_rows.values():
+                if row.template_id != BUILTIN_VPY_TEMPLATE:
+                    continue
+                original = row.path.read_text(encoding='utf-8-sig')
+                script = '\n'.join(self._patch_vpy_processing_value_in_text(line, {name: value})
+                                   for line in original.splitlines()) + '\n'
+                if script != original:
+                    write_text_atomic(row.path, script)
+        except OSError as error:
+            self._show_error_dialog(str(error))
 
-    def set_vpy_hardsub_enabled(self, enabled: bool):
-        path = self.get_default_vpy_path()
-        if enabled and not os.path.exists(path):
-            self.ensure_default_vpy_file()
-        if not os.path.exists(path):
-            return
-
-        target_1 = 'sub_file = \"\"  # optional, auto-generated by app'
-        target_2 = VPY_HARDSUB_CALL
-
+    def choose_encode_vpy_template(self, table: QTableWidget, row: int) -> None:
         try:
-            with open(path, 'r', encoding='utf-8') as fp:
-                lines = fp.readlines()
-        except Exception:
-            print_exc_terminal()
-            return
+            widget = table.cellWidget(row, table.property('columnKeys').index('vpy_path'))
+            if widget is None:
+                return
+            current = widget.property('vpyTemplateOverrideId') or ''
+            has_template = bool(widget.property('vpyTemplateId'))
+            templates = self.vpy_templates.list()
+            dialog = AnimatedDialog(self)
+            title = self.t('VPy template')
+            dialog.setWindowTitle(title)
+            layout = QVBoxLayout(dialog)
+            selector = StyledComboBox(dialog)
+            selector.setAccessibleName(title)
+            selector.addItem(self.t('Use the default VPy template'), '')
+            for template in templates:
+                selector.addItem(template.name, template.id)
+            selector.setCurrentIndex(max(0, selector.findData(current)))
+            layout.addWidget(selector)
+            buttons = QDialogButtonBox(
+                QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, parent=dialog,
+            )
+            buttons.button(QDialogButtonBox.StandardButton.Ok).setText(self.t('OK'))
+            buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(self.t('Cancel'))
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            self._apply_window_opacity(dialog)
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            selected = selector.currentData()
+            dialog.deleteLater()
+            if accepted and (selected != current or not has_template):
+                self._sync_encode_row_vpy(table, row, template_id=selected)
+        except (OSError, RuntimeError, SyntaxError, ValueError) as error:
+            self._show_error_dialog(str(error))
 
-        updated = False
-        new_lines: list[str] = []
-        for line in lines:
-            raw = line.rstrip('\n')
-            stripped = raw.lstrip()
-            uncommented = stripped
-            if stripped.startswith('#'):
-                uncommented = stripped[1:].lstrip()
-
-            if uncommented in (target_1, target_2, *VPY_LEGACY_HARDSUB_CALLS):
-                updated = True
-                if uncommented in VPY_LEGACY_HARDSUB_CALLS:
-                    uncommented = target_2
-                if enabled:
-                    new_lines.append(uncommented + '\n')
-                else:
-                    new_lines.append('# ' + uncommented + '\n')
-            else:
-                new_lines.append(line)
-
-        if not updated:
-            return
-
-        try:
-            with open(path, 'w', encoding='utf-8') as fp:
-                fp.writelines(new_lines)
-        except Exception:
-            print_exc_terminal()
+    def cleanup_encode_vpys(self) -> None:
+        if self._vpy_work is not None:
+            self._vpy_work.cleanup()
+            self._vpy_work = None
 
     def create_vpy_path_widget(self, initial_path: Optional[str] = None, parent: Optional[QWidget] = None) -> QWidget:
         widget = QWidget(parent or self.table2)
@@ -833,7 +317,8 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
 
         line_edit = QLineEdit(widget)
         line_edit.textChanged.connect(line_edit.setToolTip)
-        line_edit.setText(initial_path or self.get_default_vpy_path())
+        line_edit.setReadOnly(True)
+        line_edit.setText(initial_path or '')
 
         button = QPushButton(self.t('Select'), widget)
 
@@ -846,7 +331,13 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
                 name_filter="Python/VapourSynth (*.py *.vpy)",
             )
             if path:
-                line_edit.setText(os.path.normpath(path))
+                table = parent if isinstance(parent, QTableWidget) else self.table2
+                index = table.indexAt(widget.pos())
+                if index.isValid():
+                    try:
+                        self._sync_encode_row_vpy(table, index.row(), imported=Path(path).read_text(encoding='utf-8-sig'))
+                    except (OSError, RuntimeError, SyntaxError, ValueError) as error:
+                        self._show_error_dialog(str(error))
 
         button.clicked.connect(select_file)
         layout.addWidget(line_edit)
@@ -923,250 +414,58 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
             AnimatedMessageBox.warning(self, self.t('Prompt'), self.t('Failed to open vsedit: {error}').format(error=e))
             return None
 
-    def _update_vpy_paths_in_file(
-            self, vpy_path: str, video_path: str, subtitle_path: str, *, bit_depth: str, chroma_format: str,
-            resolution: OutputResolution = OutputResolution(),
-            hdr_to_sdr: HdrToSdrSource | None = None,
-    ) -> bool:
-        """Update a=/sub_file=/TextSub toggle in target vpy file for preview context."""
-        vpy_path = os.path.normpath(str(vpy_path or '').strip())
-        if not vpy_path or not os.path.exists(vpy_path):
-            raise FileNotFoundError(vpy_path)
-
-        with open(vpy_path, 'r', encoding='utf-8') as fp:
-            original = fp.read()
-        lines = remove_vpy_output_format(original).splitlines(keepends=True)
-
-        def norm(s: str) -> str:
-            return s.rstrip('\r\n')
-
-        bits = max(int(bit_depth), 10) if hdr_to_sdr is not None and hdr_to_sdr.is_hdr else int(bit_depth)
-        processing_values = self._current_vpy_processing_values()
-        changed = False
-        for idx, line in enumerate(lines):
-            raw = norm(line)
-            pb = self._patch_fmtc_output_bits_in_text(raw, bits)
-            if pb != raw:
-                raw = pb
-                lines[idx] = raw + '\n'
-                changed = True
-            pp = self._patch_vpy_processing_value_in_text(raw, processing_values)
-            if pp != raw:
-                raw = pp
-                lines[idx] = raw + '\n'
-                changed = True
-            m_a = re.match(r'^(\s*)(#\s*)?(a\s*=\s*)r?[\'"].*?[\'"](\s*(#.*)?)$', raw)
-            if m_a:
-                indent = m_a.group(1)
-                expr = m_a.group(3)
-                suffix = m_a.group(4) or ''
-                new_raw = f'{indent}{expr}{repr(video_path)}{suffix}'
-                if new_raw != raw:
-                    lines[idx] = new_raw + '\n'
-                    changed = True
-                continue
-
-            m_s = re.match(r'^(\s*)(#\s*)?(sub_file\s*=\s*)r?[\'"].*?[\'"](\s*(#.*)?)$', raw)
-            if m_s:
-                indent = m_s.group(1)
-                expr = m_s.group(3)
-                suffix = m_s.group(4) or ''
-                want_commented = not bool(subtitle_path)
-                comment_prefix = '# ' if want_commented else ''
-                rhs = repr(subtitle_path or '')
-                new_raw = f'{indent}{comment_prefix}{expr}{rhs}{suffix}'
-                if new_raw != raw:
-                    lines[idx] = new_raw + '\n'
-                    changed = True
-                continue
-
-            m_t = re.match(VPY_HARDSUB_PATTERN, raw)
-            if m_t:
-                indent = m_t.group(1)
-                expr = VPY_HARDSUB_CALL
-                suffix = m_t.group(4) or ''
-                want_commented = not bool(subtitle_path)
-                comment_prefix = '# ' if want_commented else ''
-                new_raw = f'{indent}{comment_prefix}{expr}{suffix}'
-                if new_raw != raw:
-                    lines[idx] = new_raw + '\n'
-                    changed = True
-                continue
-
-        output = vpy_with_output_format(''.join(lines), bit_depth, chroma_format, resolution, hdr_to_sdr=hdr_to_sdr)
-        if changed or output != original:
-            with open(vpy_path, 'w', encoding='utf-8') as fp:
-                fp.write(output)
-            return True
-        return False
-
-    def _create_temp_preview_vpy_from_default(
-            self, video_path: str, subtitle_path: str, *, bit_depth: str, chroma_format: str,
-            resolution: OutputResolution = OutputResolution(),
-            hdr_to_sdr: HdrToSdrSource | None = None,
-    ) -> str:
-        self.ensure_default_vpy_file()
-        default_vpy = self.get_default_vpy_path()
-        if not os.path.exists(default_vpy):
-            return ''
+    def _launch_row_preview(self, path: Path, source_path: str, subtitle_path: str, *,
+                            bit_depth: str, chroma_format: str, resolution: OutputResolution,
+                            crop_plan: VideoCropPlan | None, hdr_source: HdrToSdrSource | None) -> None:
+        original = path.read_text(encoding='utf-8-sig')
+        if not os.path.isfile(source_path):
+            raise FileNotFoundError(source_path)
+        descriptor, temporary = tempfile.mkstemp(prefix='.preview-', suffix='.vpy', dir=path.parent)
+        os.close(descriptor)
+        preview = Path(temporary)
         try:
-            bits = max(int(bit_depth), 10) if hdr_to_sdr is not None and hdr_to_sdr.is_hdr else int(bit_depth)
-            processing_values = self._current_vpy_processing_values()
-            with open(default_vpy, 'r', encoding='utf-8') as fp:
-                lines = remove_vpy_output_format(fp.read()).splitlines(keepends=True)
-
-            out: list[str] = []
-            for line in lines:
-                raw = line.rstrip('\r\n')
-                raw = self._patch_fmtc_output_bits_in_text(raw, bits)
-                raw = self._patch_vpy_processing_value_in_text(raw, processing_values)
-
-                if not raw.lstrip().startswith('#'):
-                    m_a = re.match(r'^(\s*a\s*=\s*)r?[\'"].*?[\'"](\s*(#.*)?)$', raw)
-                    if m_a:
-                        out.append(f'{m_a.group(1)}{repr(video_path)}{m_a.group(2)}\n')
-                        continue
-
-                m_s = re.match(r'^(\s*)(#\s*)?(sub_file\s*=\s*)r?[\'"].*?[\'"](\s*(#.*)?)$', raw)
-                if m_s:
-                    indent = m_s.group(1)
-                    expr = m_s.group(3)
-                    suffix = m_s.group(4) or ''
-                    comment = '' if subtitle_path else '# '
-                    out.append(f'{indent}{comment}{expr}{repr(subtitle_path or "")}{suffix}\n')
-                    continue
-
-                m_t = re.match(VPY_HARDSUB_PATTERN, raw)
-                if m_t:
-                    indent = m_t.group(1)
-                    expr = VPY_HARDSUB_CALL
-                    suffix = m_t.group(4) or ''
-                    comment = '' if subtitle_path else '# '
-                    out.append(f'{indent}{comment}{expr}{suffix}\n')
-                    continue
-
-                out.append(raw + '\n')
-
-            fd, temp_vpy = tempfile.mkstemp(prefix='bluraysubtitle_preview_', suffix='.vpy')
-            os.close(fd)
-            with open(temp_vpy, 'w', encoding='utf-8') as fp:
-                fp.write(vpy_with_output_format(''.join(out), bit_depth, chroma_format, resolution, hdr_to_sdr=hdr_to_sdr))
-            return temp_vpy
-        except Exception:
-            print_exc_terminal()
-            return ''
-
-    def _merge_temp_edit_back_to_default_vpy(self, temp_vpy: str):
-        """Write edited temp script back into default vpy, preserving a=/sub_file= lines in default."""
-        default_vpy = self.get_default_vpy_path()
-        if not (temp_vpy and os.path.exists(temp_vpy) and os.path.exists(default_vpy)):
-            return
-        try:
-            with open(default_vpy, 'r', encoding='utf-8') as fp:
-                default_lines = fp.readlines()
-            with open(temp_vpy, 'r', encoding='utf-8') as fp:
-                script = remove_vpy_output_format(fp.read()).rstrip('\n') + '\n'
-                temp_lines = script.splitlines(keepends=True)
-
-            def _find_runtime_line(lines: list[str], key: str) -> Optional[str]:
-                pat = re.compile(rf'^(\s*)(#\s*)?({re.escape(key)}\s*=\s*)r?[\'"].*?[\'"](\s*(#.*)?)$')
-                for ln in lines:
-                    raw = ln.rstrip('\r\n')
-                    if pat.match(raw):
-                        return ln if ln.endswith('\n') else ln + '\n'
-                return None
-
-            keep_a = _find_runtime_line(default_lines, 'a')
-            keep_sub = _find_runtime_line(default_lines, 'sub_file')
-            pat_a = re.compile(r'^(\s*)(#\s*)?(a\s*=\s*)r?[\'"].*?[\'"](\s*(#.*)?)$')
-            pat_sub = re.compile(r'^(\s*)(#\s*)?(sub_file\s*=\s*)r?[\'"].*?[\'"](\s*(#.*)?)$')
-
-            merged: list[str] = []
-            for ln in temp_lines:
-                raw = ln.rstrip('\r\n')
-                if pat_a.match(raw) and keep_a is not None:
-                    merged.append(keep_a)
-                    continue
-                if pat_sub.match(raw) and keep_sub is not None:
-                    merged.append(keep_sub)
-                    continue
-                merged.append(ln if ln.endswith('\n') else ln + '\n')
-
-            with open(default_vpy, 'w', encoding='utf-8') as fp:
-                fp.writelines(merged)
-        except Exception:
-            print_exc_terminal()
-
-    def _normalize_default_vpy_runtime_lines(self):
-        """Ensure default vpy keeps empty runtime placeholders for a= and sub_file=."""
-        default_vpy = self.get_default_vpy_path()
-        if not os.path.exists(default_vpy):
-            return
-        try:
-            with open(default_vpy, 'r', encoding='utf-8') as fp:
-                lines = fp.readlines()
-            changed = False
-            out: list[str] = []
-            for ln in lines:
-                raw = ln.rstrip('\r\n')
-                m_a = re.match(r'^(\s*)(#\s*)?(a\s*=\s*)r?[\'"].*?[\'"](\s*(#.*)?)$', raw)
-                if m_a:
-                    indent = m_a.group(1)
-                    expr = m_a.group(3)
-                    suffix = m_a.group(4) or ''
-                    out.append(f'{indent}{expr}r""{suffix}\n')
-                    changed = True
-                    continue
-                m_s = re.match(r'^(\s*)(#\s*)?(sub_file\s*=\s*)r?[\'"].*?[\'"](\s*(#.*)?)$', raw)
-                if m_s:
-                    indent = m_s.group(1)
-                    expr = m_s.group(3)
-                    suffix = m_s.group(4) or ''
-                    out.append(f'{indent}# {expr}""{suffix}\n')
-                    changed = True
-                    continue
-                out.append(ln if ln.endswith('\n') else ln + '\n')
-            if changed:
-                with open(default_vpy, 'w', encoding='utf-8') as fp:
-                    fp.writelines(out)
-        except Exception:
-            print_exc_terminal()
-
-    def _launch_encode_preview(
-            self, preview_path: str, *, temporary: bool, merge_default: bool, cropped: bool,
-    ) -> None:
-        def discard():
-            if temporary:
-                with suppress(OSError):
-                    os.remove(preview_path)
-
-        process = self.open_vpy_in_vsedit(preview_path)
-        if process is None:
-            discard()
-            return
-        if not temporary:
-            return
-        finished = False
-
-        def finish(*_):
-            nonlocal finished
-            if finished:
+            script = bind_vpy_paths(original, source_path, subtitle_path)
+            bits = max(int(bit_depth), 10) if hdr_source is not None and hdr_source.is_hdr else int(bit_depth)
+            script = '\n'.join(self._patch_fmtc_output_bits_in_text(line, bits) for line in script.splitlines())
+            preview.write_text(vpy_with_output_format(script, bit_depth, chroma_format, resolution,
+                                                      hdr_to_sdr=hdr_source), encoding='utf-8', newline='\r\n')
+            if crop_plan is not None:
+                write_vapoursynth_crop(str(preview), crop_plan)
+            opened_text = preview.read_text(encoding='utf-8-sig')
+            process = self.open_vpy_in_vsedit(str(preview))
+            if process is None:
+                preview.unlink(missing_ok=True)
                 return
-            finished = True
+        except Exception:
+            preview.unlink(missing_ok=True)
+            raise
+
+        def finish():
+            preserve_preview = False
             try:
-                if merge_default and os.path.isfile(preview_path):
-                    if cropped:
-                        write_vapoursynth_crop(preview_path, None)
-                    self._merge_temp_edit_back_to_default_vpy(preview_path)
-                    self._normalize_default_vpy_runtime_lines()
-            except Exception:
-                print_exc_terminal()
+                edited = preview.read_text(encoding='utf-8-sig')
+                if edited != opened_text:
+                    if path.read_text(encoding='utf-8-sig') != original:
+                        preserve_preview = True
+                        raise ValueError(self.t('The source VPy changed while previewing. The edited copy is at {path}.')
+                                         .format(path=preview))
+                    # The base file always uses the planned Encode source, even after previewing an M2TS.
+                    base_source = vpy_source_path(original)
+                    base_subtitle = vpy_subtitle_path(original)
+                    edited = remove_vapoursynth_crop(edited, str(preview))
+                    write_text_atomic(path, bind_vpy_paths(edited, base_source, base_subtitle))
+            except (OSError, RuntimeError, SyntaxError, ValueError) as error:
+                preserve_preview = True
+                if not self._close_pending:
+                    self._show_error_dialog(str(error))
             finally:
-                discard()
+                if not preserve_preview:
+                    with suppress(OSError):
+                        preview.unlink(missing_ok=True)
                 process.deleteLater()
 
         process.finished.connect(finish)
-        process.errorOccurred.connect(finish)
+
 
     def _preview_script_for_row(
             self, vpy_path: str, video_path: str, subtitle_path: str, *, table: QTableWidget, row: int,
@@ -1190,10 +489,9 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
                     ).format(device=controls.device_label(choice.device), row=row + 1))
                     return
 
-        vpy_path = (vpy_path or '').strip()
-        default_vpy = self.get_default_vpy_path()
         if not vpy_path:
-            vpy_path = default_vpy
+            AnimatedMessageBox.information(self, self.t('Prompt'), self.t('VPy path is empty'))
+            return
         hdr_to_sdr = self.hdr_to_sdr_checkbox.isChecked()
         try:
             resolution = self._encode_row_resolution(table, row) or self.encode_resolution_row.selected_resolution()
@@ -1201,42 +499,14 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
             AnimatedMessageBox.warning(self, self.t('Prompt'), self.t('Preview script failed: {error}').format(error=error))
             return
         analyze_crop = (resolution.enabled or hdr_to_sdr) and self.auto_crop_black_borders_checkbox.isChecked()
-        is_default = os.path.normcase(os.path.abspath(vpy_path)) == os.path.normcase(os.path.abspath(default_vpy))
 
         def preview(crop_plan: VideoCropPlan | None = None, hdr_source: HdrToSdrSource | None = None) -> None:
-            preview_path = vpy_path
-            temporary = False
             try:
-                if is_default:
-                    preview_path = self._create_temp_preview_vpy_from_default(
-                        video_path, subtitle_path or '', bit_depth=bit_depth, chroma_format=chroma_format,
-                        resolution=resolution, hdr_to_sdr=hdr_source,
-                    )
-                    if not preview_path:
-                        AnimatedMessageBox.warning(self, self.t('Prompt'), self.t('Failed to generate preview script'))
-                        return
-                    temporary = True
-                else:
-                    if analyze_crop or hdr_to_sdr:
-                        original = Path(vpy_path).resolve()
-                        script = original.read_bytes()
-                        descriptor, preview_path = tempfile.mkstemp(prefix='.preview-', suffix='.vpy', dir=original.parent)
-                        temporary = True
-                        with os.fdopen(descriptor, 'wb') as snapshot:
-                            snapshot.write(script)
-                    self._update_vpy_paths_in_file(
-                        preview_path, video_path, subtitle_path or '', bit_depth=bit_depth, chroma_format=chroma_format,
-                        resolution=resolution, hdr_to_sdr=hdr_source,
-                    )
-                if analyze_crop:
-                    write_vapoursynth_crop(preview_path, crop_plan)
-                self._launch_encode_preview(
-                    preview_path, temporary=temporary, merge_default=is_default, cropped=analyze_crop,
+                self._launch_row_preview(
+                    Path(vpy_path), video_path, subtitle_path, bit_depth=bit_depth, chroma_format=chroma_format,
+                    resolution=resolution, crop_plan=crop_plan, hdr_source=hdr_source,
                 )
-            except Exception as error:
-                if temporary:
-                    with suppress(OSError):
-                        os.remove(preview_path)
+            except (OSError, RuntimeError, SyntaxError, ValueError) as error:
                 AnimatedMessageBox.warning(
                     self, self.t('Prompt'), self.t('Preview script failed: {error}').format(error=error),
                 )
@@ -1298,9 +568,6 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
         if row_index < 0:
             return
         path = self.get_vpy_path_from_row(row_index)
-        if not path:
-            path = self.get_default_vpy_path()
-            self.ensure_default_vpy_file()
         self.open_vpy_in_editor(path)
 
     def on_preview_script_clicked(self):
@@ -1352,9 +619,6 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
         if row_index < 0:
             return
         path = self.get_sp_vpy_path_from_row(row_index)
-        if not path:
-            path = self.get_default_vpy_path()
-            self.ensure_default_vpy_file()
         self.open_vpy_in_editor(path)
 
     def on_preview_sp_scripts_clicked(self):

@@ -42,8 +42,10 @@ from src.exports.utils import (
     third_party_notices_markdown_path,
 )
 from src.runtime.encode_source import probe_svt_av1_bit_depths
+from src.runtime.encode_codex import encode_mcp_supported
 from src.runtime.encode_command import default_cpu_encode_command, format_encoder_command
 from src.runtime.sp import SpEntry, media_track_key
+from src.runtime.gui_runtime_classes.encode_assistant import EncodeAssistant
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.file_dialog import choose_path
 from src.runtime.gui_runtime_classes.output_resolution_controls import OutputResolutionControls
@@ -52,7 +54,7 @@ from src.runtime.gui_runtime_classes.spin_box import StyledDoubleSpinBox
 from src.runtime.gui_runtime_classes.encode_worker import EncodeWorker
 from src.runtime.gui_runtime_classes.encode_devices import EncodeDeviceControls
 from src.runtime.hardware_encode import VideoEncodeChoice
-from src.runtime.encode import EncodeRequest, EncodeRow, EncodeSettings, validate_encode_request
+from src.runtime.encode import EncodeRequest, EncodeRow, EncodeSettings, encode_staging_folder, validate_encode_request
 from src.runtime.gui_runtime_classes.file_path_table_widget_item import FilePathTableWidgetItem
 from src.runtime.gui_runtime_classes.chapter_worker import AddChaptersRequest, ChapterWorker
 from src.runtime.gui_runtime_classes.merge_worker import MergeSubtitleRequest, MergeWorker
@@ -203,6 +205,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         if show_full_codec:
             self._refresh_cpu_encode_command()
         self.encode_resolution_row.setVisible(show_full_codec)
+        self.encode_assistant_button.setVisible(show_full_codec and encode_mcp_supported())
         self.hdr_to_sdr_checkbox.setVisible(show_full_codec)
         hint = getattr(self, 'diy_bd_encode_hint_label', None)
         self.encode_audio_row.setVisible(show_full_codec)
@@ -540,6 +543,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
     def _on_remux_folder_path_changed(self) -> None:
         if self.get_selected_function_id() != 4 or self._encode_input_mode != 'remux':
             return
+        if not self.remux_folder_path.text().strip():
+            self._vpy_scope = None
         self._remux_folder_revision += 1
         self._subtitle_scan_debounce.stop()
         self._cancel_subtitle_folder_scan()
@@ -879,7 +884,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
 
         try:
 
-            self.ensure_default_vpy_file()
             encoder, bit_depth = self._current_encode_tool_and_depth()
             encoder = str(encoder or '').strip().lower()
             if self.sub_pack_hard_radio.isChecked():
@@ -929,26 +933,25 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 audio_encoding=self._captured_audio_encoding_settings(),
                 cpu_command=self.encode_command_edit.toPlainText(),
             )
-            device_choices = self.encode_device_controls.gpu_choices()
-            if self.encode_device_controls.cpu_checkbox.isChecked():
-                device_choices['cpu'] = encode_settings.cpu_encode_choice()
+            device_choices = self._current_encode_device_choices(encode_settings.cpu_encode_choice())
 
-            def captured_video_device(
+            def captured_video_options(
                     table: QTableWidget, row: int, *, required: bool = True,
-            ) -> VideoEncodeChoice | None:
-                if not required or not self.encode_device_controls.gpu_enabled:
-                    return None
-                column = table.property('columnKeys').index('video_encode_device')
-                combo = table.cellWidget(row, column)
-                key = combo.currentData() if isinstance(combo, QComboBox) else None
-                if key not in device_choices:
+            ) -> dict:
+                if not required:
+                    return {}
+                choice = self._encode_row_video_choice(table, row, device_choices)
+                if choice is None:
                     raise ValueError(self.t('Select a video encoding device in row {row}').format(row=row + 1))
-                choice = device_choices[key]
                 if not choice.chroma_format:
                     raise ValueError(self.t(
                         'Select a verified chroma format for {device} in row {row}.'
                     ).format(device=self.encode_device_controls.device_label(choice.device), row=row + 1))
-                return choice
+                identity = self._encode_parameters_key(table, row, choice)
+                return {
+                    'video_encode': choice if self.encode_device_controls.gpu_enabled else None,
+                    'encoder_parameters': self._encode_parameters_by_source.get(identity),
+                }
 
             track_selection_snapshot = copy.deepcopy(
                 getattr(self, '_track_selection_config', {}) or {}
@@ -1042,11 +1045,12 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     main_rows.append(EncodeRow(
                         source_path=os.path.normpath(source_path),
                         output_path=output_path,
-                        vpy_path=self.get_vpy_path_from_row(row_index) or self.get_default_vpy_path(),
+                        vpy_path=self.get_vpy_path_from_row(row_index),
+                        materialized_vpy=True,
                         subtitle_path=os.path.normpath(subtitle_path) if subtitle_path else '',
                         subtitle_language=language,
-                        video_encode=captured_video_device(self.table2, row_index, required=not output_is_checkpoint),
                         output_resolution=self._encode_row_resolution(self.table2, row_index),
+                        **captured_video_options(self.table2, row_index, required=not output_is_checkpoint),
                         **captured_track_options(
                             media_track_key('mkv', source_path),
                             row_index + 1,
@@ -1077,8 +1081,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                         sp_rows.append(EncodeRow(
                             source_path=os.path.normpath(source_path),
                             output_path=output_path,
-                            vpy_path=self.get_sp_vpy_path_from_row(row_index) or self.get_default_vpy_path(),
-                            video_encode=captured_video_device(
+                            vpy_path=self.get_sp_vpy_path_from_row(row_index),
+                            materialized_vpy=True,
+                            **captured_video_options(
                                 self.table3, row_index,
                                 required=not output_is_checkpoint and output_extension == '.mkv',
                             ),
@@ -1104,7 +1109,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     output_base,
                     os.path.basename(source_root.rstrip(os.sep)),
                 )
-                staging_folder = os.path.join(output_base, '_encode_remux_stage')
+                staging_folder = encode_staging_folder(output_base)
                 output_names = self._get_episode_output_names_from_table2()
                 subtitle_languages = self._get_episode_subtitle_languages_from_table2()
                 for row_index, (configuration_key, row_configuration) in enumerate(
@@ -1134,13 +1139,14 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     main_rows.append(EncodeRow(
                         source_path='',
                         output_path=os.path.join(output_folder, output_name),
-                        vpy_path=self.get_vpy_path_from_row(row_index) or self.get_default_vpy_path(),
+                        vpy_path=self.get_vpy_path_from_row(row_index),
+                        materialized_vpy=True,
                         subtitle_path=os.path.normpath(subtitle_path) if subtitle_path else '',
                         subtitle_language=subtitle_languages[row_index],
                         configuration_key=configuration_key,
                         configuration=row_configuration,
-                        video_encode=captured_video_device(self.table2, row_index),
                         output_resolution=self._encode_row_resolution(self.table2, row_index),
+                        **captured_video_options(self.table2, row_index),
                         **captured_track_options(main_track_key, row_index + 1),
                     ))
 
@@ -1165,12 +1171,13 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                         sp_rows.append(EncodeRow(
                             source_path='',
                             output_path=sp_output_path,
-                            vpy_path=self.get_sp_vpy_path_from_row(row_index) or self.get_default_vpy_path(),
+                            vpy_path=self.get_sp_vpy_path_from_row(row_index),
+                            materialized_vpy=True,
                             sp_entry=sp_entry,
                             selected=bool(sp_entry.selected and output_name),
                             uses_main_output=uses_main_output,
                             output_resolution=self._encode_row_resolution(self.table3, row_index),
-                            video_encode=captured_video_device(
+                            **captured_video_options(
                                 self.table3, row_index,
                                 required=bool(
                                     sp_entry.selected and not uses_main_output and sp_output_path.lower().endswith('.mkv')
@@ -1618,12 +1625,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 self.x265_preset_combo.setCurrentIndex(max(0, preset_index))
             finally:
                 self.x265_preset_combo.blockSignals(False)
-        try:
-            sync = getattr(self, 'sync_default_vpy_fmtc_with_encode_ui', None)
-            if callable(sync):
-                sync()
-        except Exception:
-            pass
         if apply_preset and self.x265_preset_combo is not None:
             preset = str(self.x265_preset_combo.currentData() or self.x265_preset_combo.currentText() or '')
             params = self._encode_preset_params.get(preset, '')
@@ -1649,6 +1650,10 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
 
         self.encode_device_controls = EncodeDeviceControls(self.t, self.encode_box)
         layout.addWidget(self.encode_device_controls)
+        self.encode_assistant = EncodeAssistant(self)
+        self.encode_assistant_button = QPushButton(self.t('AI encode assistant'), self.encode_box)
+        self.encode_assistant_button.clicked.connect(lambda: self.encode_assistant.open())
+        layout.addWidget(self.encode_assistant_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.encode_device_controls.selection_changed.connect(self._refresh_encode_device_columns)
         cpu_box = self.encode_device_controls.cpu_box
         self.encode_tool_combo = cpu_box.codec
@@ -1782,7 +1787,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         processing_layout.setContentsMargins(0, 0, 0, 0)
         processing_layout.setHorizontalSpacing(12)
         processing_layout.setVerticalSpacing(8)
-        processing_layout.addWidget(QLabel(self.t('VPy processing:'), self.vpy_processing_row), 0, 0, 1, 6)
+        processing_layout.addWidget(QLabel(self.t('Built-in VPy processing'), self.vpy_processing_row), 0, 0, 1, 6)
 
         def add_processing_strength(
                 position: int,
@@ -1835,6 +1840,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             0.5,
             'Default VPy anti-aliasing blend; 0 disables it, 0.5 is the moderate default, and 1 applies the full limited EEDI2 result.',
         )
+        for name in ('denoise_strength', 'dehalo_strength', 'dering_strength', 'deband_strength', 'antialiasing_strength'):
+            getattr(self, f'vpy_{name}_spin').valueChanged.connect(partial(self._update_builtin_vpy_strength, name))
         processing_layout.setColumnStretch(6, 1)
         layout.addWidget(self.vpy_processing_row)
 
@@ -1854,15 +1861,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
 
         self.encode_tool_combo.currentIndexChanged.connect(lambda _=None: self._refresh_encode_tool_dependent_ui(True))
 
-        def _sync_vpy_fmtc_from_encode_controls(*_args) -> None:
-            try:
-                sync = getattr(self, 'sync_default_vpy_fmtc_with_encode_ui', None)
-                if callable(sync):
-                    sync()
-            except Exception:
-                pass
-
-        self.encode_bit_depth_combo.currentIndexChanged.connect(_sync_vpy_fmtc_from_encode_controls)
         self.encode_bit_depth_combo.currentIndexChanged.connect(self._refresh_cpu_encode_command)
         cpu_box.chroma.currentIndexChanged.connect(self._refresh_cpu_encode_command)
         self._apply_encode_codec_slot_visibility()
@@ -1893,28 +1891,11 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         self._sub_pack_group = sub_pack_group
         self._sub_pack_row = sub_pack_row
 
-        def on_sub_pack_changed():
-            if self.get_selected_function_id() != 4:
-                return
-            if not self.subtitle_folder_path.text().strip():
-                return
-            self.set_vpy_hardsub_enabled(self.sub_pack_hard_radio.isChecked())
-
-        self.sub_pack_external_radio.toggled.connect(on_sub_pack_changed)
-        self.sub_pack_soft_radio.toggled.connect(on_sub_pack_changed)
-        self.sub_pack_hard_radio.toggled.connect(on_sub_pack_changed)
-
         def update_sub_pack_enabled_state():
             enabled = self.get_selected_function_id() == 4 and bool(self.subtitle_folder_path.text().strip())
             self._sub_pack_row.setEnabled(enabled)
             if not enabled:
                 self.sub_pack_external_radio.setChecked(True)
-                self.set_vpy_hardsub_enabled(False)
-            else:
-                # The saved hardsub choice can already be selected before a subtitle
-                # folder is supplied, so no radio toggle occurs when the folder later
-                # enables these controls. Apply the current choice at that boundary too.
-                self.set_vpy_hardsub_enabled(self.sub_pack_hard_radio.isChecked())
 
         self.subtitle_folder_path.textChanged.connect(lambda _=None: update_sub_pack_enabled_state())
         update_sub_pack_enabled_state()
@@ -2390,7 +2371,39 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         identity = self._encode_row_source_key(table, row)
         return self._encode_resolution_by_source.get(identity) if identity is not None else None
 
-    def _add_encode_resolution_action(self, table: QTableWidget, menu: QMenu, index: QModelIndex) -> None:
+    def _current_encode_device_choices(
+            self, cpu_choice: VideoEncodeChoice | None = None,
+    ) -> dict[str, VideoEncodeChoice]:
+        controls = self.encode_device_controls
+        choices = controls.gpu_choices()
+        if not controls.gpu_enabled or controls.cpu_checkbox.isChecked():
+            if cpu_choice is None:
+                tool, depth = self._current_encode_tool_and_depth()
+                cpu_choice = VideoEncodeChoice(
+                    tool.lower(), depth, self._effective_encode_params(),
+                    chroma_format=controls.cpu_box.chroma.currentData() or 'yuv420',
+                )
+            choices['cpu'] = cpu_choice
+        return choices
+
+    def _encode_row_video_choice(
+            self, table: QTableWidget, row: int, choices: dict[str, VideoEncodeChoice],
+    ) -> VideoEncodeChoice | None:
+        if not self.encode_device_controls.gpu_enabled:
+            return choices.get('cpu')
+        column = table.property('columnKeys').index('video_encode_device')
+        combo = table.cellWidget(row, column)
+        return choices.get(combo.currentData()) if isinstance(combo, QComboBox) else None
+
+    def _encode_parameters_key(
+            self, table: QTableWidget, row: int, choice: VideoEncodeChoice,
+    ) -> tuple[str, ...] | None:
+        identity = self._encode_row_source_key(table, row)
+        if identity is None:
+            return None
+        return (*identity, choice.device.key if choice.device else 'cpu', choice.encoder)
+
+    def _add_encode_row_actions(self, table: QTableWidget, menu: QMenu, index: QModelIndex) -> None:
         if self.get_selected_function_id() != 4:
             return
         row = index.row()
@@ -2402,6 +2415,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             return
         if table is self.table3 and not self._is_independent_sp_video_row(row):
             return
+        menu.setObjectName('encodeVideoMenu')
+        menu.addAction(self.t('VPy template'), lambda: self.choose_encode_vpy_template(table, row))
 
         def edit_resolution():
             source = self._encode_row_video_path(table, row)
@@ -2437,6 +2452,48 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             caption = f'{caption} ({value})'
         action = menu.addAction(caption)
         action.triggered.connect(edit_resolution)
+
+        if encode_mcp_supported():
+            assistant_action = menu.addAction(self.t('AI for this video'))
+            assistant_action.triggered.connect(lambda: self.encode_assistant.open(identity))
+        choice = self._encode_row_video_choice(table, row, self._current_encode_device_choices())
+        if choice is None:
+            return
+        parameters_key = self._encode_parameters_key(table, row, choice)
+        parameters = self._encode_parameters_by_source.get(parameters_key)
+        parameters_action = menu.addAction(self.t('Encoder parameters'))
+        if parameters is not None:
+            parameters_action.setText(self.t('Encoder parameters (overridden)'))
+
+        def edit_parameters():
+            dialog = AnimatedDialog(self)
+            dialog.setWindowTitle(self.t('Encoder parameters'))
+            layout = QVBoxLayout(dialog)
+            follow = QCheckBox(self.t('Follow encoding device parameters'), dialog)
+            follow.setChecked(parameters is None)
+            editor = QPlainTextEdit(dialog)
+            editor.setPlainText(choice.parameters if parameters is None else parameters)
+            editor.setReadOnly(follow.isChecked())
+            follow.toggled.connect(editor.setReadOnly)
+            layout.addWidget(follow)
+            layout.addWidget(editor)
+            buttons = QDialogButtonBox(
+                QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, parent=dialog,
+            )
+            buttons.button(QDialogButtonBox.StandardButton.Ok).setText(self.t('OK'))
+            buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(self.t('Cancel'))
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            self._apply_window_opacity(dialog)
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                if follow.isChecked():
+                    self._encode_parameters_by_source.pop(parameters_key, None)
+                else:
+                    self._encode_parameters_by_source[parameters_key] = editor.toPlainText().strip()
+            dialog.deleteLater()
+
+        parameters_action.triggered.connect(edit_parameters)
 
     def on_subtitle_menu(self, menu: QMenu, index: QModelIndex):
         path_column = SUBTITLE_LABELS.index('path')

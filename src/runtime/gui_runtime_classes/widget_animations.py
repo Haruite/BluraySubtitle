@@ -3,9 +3,9 @@
 from collections.abc import Callable
 
 from PyQt6 import sip
-from PyQt6.QtCore import QAbstractAnimation, QEasingCurve, QEvent, Qt, QVariantAnimation
-from PyQt6.QtGui import QPainter, QWindow
-from PyQt6.QtWidgets import QApplication, QDialog, QGraphicsOpacityEffect, QInputDialog, QMessageBox, QWidget
+from PyQt6.QtCore import QAbstractAnimation, QEasingCurve, QEvent, QPoint, Qt, QVariantAnimation
+from PyQt6.QtGui import QAction, QPainter, QWindow
+from PyQt6.QtWidgets import QApplication, QDialog, QGraphicsOpacityEffect, QInputDialog, QMenu, QMessageBox, QWidget
 
 from .desktop_appearance import desktop_appearance
 from .x11_window import x11_compositing_active
@@ -236,6 +236,20 @@ def set_window_opacity(window: QWidget, opacity: float) -> None:
 def window_opacity(window: QWidget) -> float:
     fade = _window_fade(window)
     return fade.opacity if fade is not None else window.windowOpacity()
+
+
+def exec_popup_menu(menu: QMenu, position: QPoint) -> QAction | None:
+    effect = Qt.UIEffect.UI_AnimateMenu
+    owner = menu.parentWidget()
+    # Qt's menu fade ends at full opacity, overwriting the inherited opacity.
+    suppress = owner is not None and window_opacity(owner.window()) < 1.0 and QApplication.isEffectEnabled(effect)
+    if suppress:
+        QApplication.setEffectEnabled(effect, False)
+    try:
+        return menu.exec(position)
+    finally:
+        if suppress:
+            QApplication.setEffectEnabled(effect, True)
 
 
 class DialogFade:

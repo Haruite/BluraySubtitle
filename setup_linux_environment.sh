@@ -1451,7 +1451,8 @@ install_mpv() {
   if [[ -n "$installed_ffmpeg_version" && -n "$installed_ffprobe_version" ]] \
     && dpkg --compare-versions "$installed_ffmpeg_version" "$ffmpeg_version_relation" "$target_ffmpeg_version" \
     && dpkg --compare-versions "$installed_ffprobe_version" "$ffmpeg_version_relation" "$target_ffmpeg_version" \
-    && __ffmpeg_has_required_encoders "$FFMPEG_PATH"; then
+    && __ffmpeg_has_required_encoders "$FFMPEG_PATH" \
+    && { ! "$package_build" || [[ -s "$FFMPEG_HARDWARE_NOTICES" ]]; }; then
     ffmpeg_is_current="true"
   fi
 
@@ -3657,7 +3658,7 @@ for path in ("third_party/glslang", "third_party/spirv-tools", "third_party/spir
 
 __bluray_python_imports_ok() {
   local dependency failed=0
-  local dependencies=(numpy:numpy pycountry:pycountry PyQt6:PyQt6.QtWidgets soundfile:soundfile pillow:PIL.Image)
+  local dependencies=(numpy:numpy pycountry:pycountry PyQt6:PyQt6.QtWidgets soundfile:soundfile pillow:PIL.Image 'mcp>=2:mcp.server.mcpserver')
   if "$package_build"; then
     dependencies+=(PyInstaller:PyInstaller)
   else
@@ -3674,7 +3675,7 @@ __bluray_python_imports_ok() {
 
 install_bluray_python_deps() {
   log "$(msg 'Installing application Python dependencies' '正在安装应用 Python 依赖')"
-  local -a python_packages=(numpy pycountry soundfile pillow PyQt6 setuptools)
+  local -a python_packages=(numpy pycountry soundfile pillow PyQt6 'mcp>=2' setuptools)
   local -a pip_extra=(--only-binary=PyQt6,PyQt6-Qt6,PyQt6-sip)
   if "$package_build"; then
     python_packages+=(PyInstaller PyQt6-Qt6 PyQt6-sip)

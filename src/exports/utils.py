@@ -478,7 +478,7 @@ def run_command(
             cancel_event = mux_cancel_event
     if sys.platform == 'win32':
         flags = kwargs.get('creationflags', subprocess.CREATE_NEW_PROCESS_GROUP if cancel_event is not None else 0)
-        if getattr(sys, 'frozen', False):
+        if getattr(sys, 'frozen', False) and not flags & subprocess.CREATE_NEW_CONSOLE:
             flags |= subprocess.CREATE_NO_WINDOW
             if kwargs.get('stdin') is None and kwargs.get('input') is None:
                 # Explicit standard handles keep child output connected to the windowed application's log.

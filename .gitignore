@@ -10,6 +10,10 @@ __pycache__/
 .Python
 .idea
 /config.json
+/encode-mcp-connection.json
+/encode-requirements.json
+/encode-chats/
+/ai-encode-previews/
 /logs/
 /vpy/
 build/

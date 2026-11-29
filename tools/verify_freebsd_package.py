@@ -11,6 +11,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
+from tools.verify_application_assets import verify_application_assets, verify_mcp_bridge
 
 
 def verify_runtime(runtime: Path, work: Path):
@@ -145,6 +146,7 @@ core.assrender.TextSub(clip, {str(subtitle)!r}).set_output()
     run("mpv", "--no-config", "--vo=null", "--ao=null", "--frames=1", "--msg-level=all=warn",
         f"--vf=vapoursynth=file={playback}:buffered-frames=4:concurrent-frames=2", frames)
     if (runtime / "app").is_dir():
+        verify_mcp_bridge(runtime.parent / "BluraySubtitle", work, environment)
         run("python3", "-I", "-B", "-c", f"""from pathlib import Path
 import sys
 sys._bluray_freebsd_runtime = Path({str(runtime)!r})
@@ -168,8 +170,10 @@ app.exec()
 
 
 def verify_package(package: Path):
+    runtime = package / "_internal"
+    verify_application_assets(runtime / "app")
     with tempfile.TemporaryDirectory(prefix="bluraysubtitle-freebsd-check-") as temporary:
-        verify_runtime(package / "_internal", Path(temporary))
+        verify_runtime(runtime, Path(temporary))
 
 
 if __name__ == "__main__":
@@ -177,4 +181,4 @@ if __name__ == "__main__":
         directory = Path(temporary)
         with tarfile.open(sys.argv[1], "r:xz") as archive:
             archive.extractall(directory, filter="data")
-        verify_runtime(directory / "BluraySubtitle/_internal", directory)
+        verify_package(directory / "BluraySubtitle")

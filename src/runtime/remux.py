@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 
 from src.runtime.audio_conversion import AudioEncodingSettings
 from src.runtime.sp import SpEntry
+
+
+def remux_output_directory(output_folder: str, source_root: str) -> str:
+    return os.path.join(os.path.normpath(output_folder), os.path.basename(os.path.normpath(source_root)))
 
 
 @dataclass(frozen=True)
@@ -36,6 +41,7 @@ class RemuxRequest:
     track_language_config: dict[str, dict[str, str]] | None = None
     main_alternate_mpls: dict[str, tuple[str, ...]] | None = None
     save_audio_gaps: bool = False
+    stage_main_in_output_directory: bool = False
 
 
 @dataclass(frozen=True)
@@ -67,4 +73,4 @@ class RemuxMainJob:
     track_source_slots: tuple[tuple[str, str, int], ...] = ()
 
 
-__all__ = ['RemuxMainJob', 'RemuxRequest']
+__all__ = ['RemuxMainJob', 'RemuxRequest', 'remux_output_directory']
