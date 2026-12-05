@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   publish:
-    runs-on: ${{ inputs.architecture == 'arm64' && 'windows-11-vs2026-arm' || 'windows-2025-vs2026' }}
+    runs-on: ${{ inputs.architecture == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
     timeout-minutes: ${{ inputs.compatibility && 180 || 360 }}
     env:
       PACKAGE_NAME: BluraySubtitle_windows_${{ inputs.architecture }}${{ inputs.compatibility && '_compat' || '' }}
