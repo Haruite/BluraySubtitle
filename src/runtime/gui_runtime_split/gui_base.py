@@ -956,7 +956,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _start_bdmv_load(self) -> None:
         raise NotImplementedError
 
-    def _start_mpv_playback(self, executable: str, arguments: list[str], source_path: str) -> None:
+    def _start_mpv_playback(self, executable: str, arguments: list[str], source_path: str, *, bluray_playlist: bool=False) -> None:
         raise NotImplementedError
 
     def _start_program_update(self, package: UpdatePackage) -> None:

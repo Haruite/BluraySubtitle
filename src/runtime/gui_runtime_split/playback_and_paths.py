@@ -135,7 +135,9 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             return executable
         return executable if not association or b"mpv" in association.lower() else ""
 
-    def _start_mpv_playback(self, executable: str, arguments: list[str], source_path: str) -> None:
+    def _start_mpv_playback(
+        self, executable: str, arguments: list[str], source_path: str, *, bluray_playlist: bool = False,
+    ) -> None:
         options = []
         menu_directory = None
         environment = QProcessEnvironment()
@@ -163,6 +165,13 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                 if not environment.contains("LIBGL_ALWAYS_SOFTWARE"):
                     environment.insert("LIBGL_ALWAYS_SOFTWARE", "1")
         iina = sys.platform == "darwin" and Path(executable).name in ("iina-cli", "iina")
+        if bluray_playlist:
+            playlist = Path(source_path).absolute()
+            disc = playlist.parent.parent.parent
+            url = f"bd://mpls/{playlist.stem}"
+            # mpv uses the URL as its resume key. Include the disc path to disambiguate playlist numbers.
+            media_args = [f"--bluray-device={disc}", url] if iina else [f"{url}/{disc}"]
+            arguments = [*arguments, *media_args]
         plugin_path = "" if iina else tool_path("PLUGIN_PATH")
         if not iina:
             environment.insert("BLURAYSUB_PLUGIN_PATH", plugin_path)

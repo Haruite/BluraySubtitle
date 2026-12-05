@@ -644,6 +644,7 @@ I18N_ZH_TO_EN = {
     '工具路径尚未确认。': 'Tool paths were not confirmed.',
     '无法加载程序设置：{error}': 'Could not load application settings: {error}',
     '无法保存程序设置：{error}': 'Could not save application settings: {error}',
+    '无法加载 ASS 字幕加速扩展，已改用 Python 实现。{error}': 'Could not load the ASS acceleration extension. Using the Python implementation. {error}',
     '无法恢复已保存的窗口位置和大小': 'Stored window geometry could not be restored',
     '语言': 'Language',
     '模式': 'Mode',

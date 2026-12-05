@@ -1,8 +1,11 @@
 import _io
 import copy
 import datetime
+import sys
 import traceback
 from functools import reduce
+
+from src.core.i18n import translate_text
 
 from .event_model import Event
 from .style_model import Style
@@ -10,10 +13,13 @@ from .style_model import Style
 
 try:
     import _bluraysubtitle_ass as ass_native
-except ModuleNotFoundError as error:
+except ImportError as error:
     if error.name != '_bluraysubtitle_ass':
         raise
     ass_native = None
+    if not isinstance(error, ModuleNotFoundError):
+        message = translate_text('Could not load the ASS acceleration extension. Using the Python implementation. {error}')
+        print(message.format(error=error), file=sys.stderr)
 
 
 _EVENT_BATCH_SIZE = 4096

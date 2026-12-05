@@ -63,7 +63,17 @@ def build_ass_extension(destination: Path) -> Path:
             check=True,
         )
         target = destination / module.name
-        os.replace(module, target)
+        if os.name == "nt":
+            # Moving the build output directly would retain the temporary directory's private ACL.
+            with tempfile.NamedTemporaryFile(dir=destination, prefix=".ass-extension-", delete=False) as staging:
+                staged_module = Path(staging.name)
+            try:
+                shutil.copyfile(module, staged_module)
+                os.replace(staged_module, target)
+            finally:
+                staged_module.unlink(missing_ok=True)
+        else:
+            os.replace(module, target)
     return target
 
 

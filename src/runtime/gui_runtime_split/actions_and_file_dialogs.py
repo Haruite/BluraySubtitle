@@ -9,7 +9,6 @@ import threading
 import time
 import traceback
 from functools import partial
-from pathlib import Path
 from typing import Optional
 
 from PyQt6 import sip
@@ -2293,14 +2292,10 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self.open_file_path(mpls_path)
             return
 
-        playlist = Path(mpls_path)
-        arguments = [
-            f'--bluray-device={playlist.parent.parent.parent}',
-            f'bd://mpls/{playlist.stem}',
-        ]
+        arguments = []
         if sub_file := _select_subtitle_file_for_mpls(mpls_path):
-            arguments.insert(0, f'--sub-file={sub_file}')
-        self._start_mpv_playback(executable, arguments, mpls_path)
+            arguments.append(f'--sub-file={sub_file}')
+        self._start_mpv_playback(executable, arguments, mpls_path, bluray_playlist=True)
 
     def _subtitle_durations_from_table(self) -> dict[str, float]:
         """Capture measured subtitle end times that move with their table rows."""
