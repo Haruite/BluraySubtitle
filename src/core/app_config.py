@@ -57,7 +57,7 @@ class FontPreferences:
 class UiPreferences:
     language: str = "en"
     theme: str = "light"
-    font_size: int = 10
+    font_size: int = 13 if sys.platform == "darwin" else 10
     opacity: int = 100
     save_log_to_file: bool = False
     log_line_limit: int = 4000
@@ -506,7 +506,7 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
         ui=UiPreferences(
             language=language,
             theme=theme,
-            font_size=_integer_value(ui, "font_size", 10, 6, 14),
+            font_size=_integer_value(ui, "font_size", UiPreferences.font_size, 6, 14),
             scale_percent=_ui_scale_percent(ui),
             opacity=_integer_value(ui, "opacity", UiPreferences.opacity, 60, 100),
             save_log_to_file=_boolean_value(ui, "save_log_to_file", UiPreferences.save_log_to_file),

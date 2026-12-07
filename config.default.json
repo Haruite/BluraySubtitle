@@ -7,7 +7,6 @@
   "ui": {
     "language": "en",
     "theme": "light",
-    "font_size": 10,
     "scale_percent": 0,
     "opacity": 100,
     "save_log_to_file": false,
