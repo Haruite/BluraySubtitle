@@ -1154,7 +1154,7 @@ class SettingsDialog(AnimatedDialog):
         return True
 
     @staticmethod
-    def _set_combo_data(combo: QComboBox, value: str | int) -> None:
+    def _set_combo_data(combo: QComboBox, value: str | int | float) -> None:
         index = combo.findData(value)
         combo.setCurrentIndex(index if index >= 0 else 0)
 
@@ -1282,7 +1282,7 @@ class SettingsDialog(AnimatedDialog):
                 language=str(self.language_combo.currentData()),
                 theme=str(self.theme_combo.currentData()),
                 font_size=self.font_size_spin.value(),
-                scale_percent=int(self.ui_scale_combo.currentData()),
+                scale_percent=self.ui_scale_combo.currentData(),
                 opacity=self.opacity_spin.value(),
                 save_log_to_file=self.save_log_checkbox.isChecked(),
                 suppress_mpv_output=self.suppress_mpv_output_checkbox.isChecked(),

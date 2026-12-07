@@ -2,7 +2,7 @@
 
 import sys
 
-from PyQt6.QtCore import QLibraryInfo, QRectF, Qt, QTranslator
+from PyQt6.QtCore import QLibraryInfo, QRectF, Qt, QTimer, QTranslator
 from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPainterPath, QPalette, QPen
 from PyQt6.QtWidgets import QApplication, QLabel, QTabBar, QWidget, QPlainTextEdit, QTextEdit, QLineEdit, QGroupBox, \
     QComboBox, QDialogButtonBox, QProxyStyle, QStyle, QTableWidget
@@ -846,6 +846,9 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
                 apply_title_bar_theme(window, self._theme_mode == 'dark')
         # Replacing a Qt style can restore the platform font on already visible widgets.
         self._apply_ui_font_size(self._ui_font_point_size)
+        if app.platformName() == 'cocoa' and self.isVisible():
+            # Repaint after layout updates to clear stale pixels at fractional scales.
+            QTimer.singleShot(0, self.update)
 
     def _apply_log_dialog_theme(self) -> None:
         if self._log_dialog is None:

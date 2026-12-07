@@ -29,7 +29,7 @@ DEFAULT_CONFIG_FILENAME = "config.default.json"
 CONFIG_SCHEMA_VERSION = 1
 MAX_BACKGROUND_BLUR = 40
 MAX_LOG_LINE_LIMIT = 100_000
-UI_SCALE_PERCENTAGES = (0, 75, 100, 125, 150, 175, 200)
+UI_SCALE_PERCENTAGES = (0, 62.5, 75, 87.5, 100, 125, 150, 175, 200)
 FUNCTION_PAGE_IDS = {
     "bluray_remux": 3,
     "bluray_encode": 4,
@@ -71,7 +71,7 @@ class UiPreferences:
     log_background_opacity: int = 20
     log_background_blur: int = 0
     fonts: FontPreferences = FontPreferences()
-    scale_percent: int = 0
+    scale_percent: int | float = 0
     suppress_mpv_output: bool = True
 
 
@@ -228,9 +228,9 @@ def _integer_value(
     return value
 
 
-def _ui_scale_percent(ui: dict[str, Any]) -> int:
+def _ui_scale_percent(ui: dict[str, Any]) -> int | float:
     value = ui.get("scale_percent", UiPreferences.scale_percent)
-    if type(value) is not int or value not in UI_SCALE_PERCENTAGES:
+    if type(value) not in (int, float) or value not in UI_SCALE_PERCENTAGES:
         raise ValueError(f"Unsupported UI scale: {value!r}")
     return value
 
@@ -698,7 +698,7 @@ def _read_config_mapping(path: Path) -> dict[str, Any]:
     return raw
 
 
-def read_ui_scale_percent(path: Path | None = None) -> int:
+def read_ui_scale_percent(path: Path | None = None) -> int | float:
     """Read the startup scale before Qt initialization and config migration."""
     target = Path(path) if path is not None else app_config_path()
     if not target.is_file():

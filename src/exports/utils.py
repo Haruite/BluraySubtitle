@@ -321,7 +321,6 @@ def third_party_notices_markdown_path(language: str) -> Optional[str]:
     here = os.path.dirname(os.path.abspath(__file__))
     repo_root = os.path.abspath(os.path.join(here, '..', '..'))
     roots.append(repo_root)
-    roots.append(os.path.abspath(os.getcwd()))
     for root in roots:
         norm_root = os.path.normcase(os.path.normpath(root))
         if norm_root in seen:
