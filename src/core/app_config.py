@@ -708,8 +708,7 @@ def read_ui_scale_percent(path: Path | None = None) -> int:
 
 def save_app_config(config: AppConfig, path: Path | None = None, *, preserve_tools: bool = False) -> None:
     target = Path(path) if path is not None else app_config_path()
-    if not target.parent.is_dir():
-        raise FileNotFoundError(f"Configuration directory does not exist: {target.parent}")
+    target.parent.mkdir(parents=True, exist_ok=True)
     values = asdict(config)
     if preserve_tools and target.is_file():
         current = _read_config_mapping(target)
