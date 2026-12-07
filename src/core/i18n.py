@@ -275,6 +275,7 @@ I18N_ZH_TO_EN = {
     'GPU 压制预设必须包含对象': 'GPU encode presets must contain objects',
     'GPU 压制预设需要编码格式、位深和名称': 'GPU encode presets require a codec, bit depth, and name',
     '硬件压制参数不受支持或缺少值：{option}': 'Unsupported hardware encoder option or missing value: {option}',
+    'macOS FFV1 压制须使用 -async_depth 1。': 'FFV1 encoding on macOS requires -async_depth 1.',
     '硬件编码未输出所选编码格式、位深和色度采样：{path}': (
         'Hardware encoder did not produce the selected codec, bit depth and chroma sampling: {path}'
     ),

@@ -30,11 +30,13 @@
 | Windows ARM64 | 使用原生驱动在 NVIDIA 显卡上使用 NVENC 和 Vulkan |
 | Linux x64 | 通过 CUDA 使用 NVIDIA NVENC，借助 VAAPI 和 oneVPL 使用 Intel Quick Sync，通过 AMD 运行时使用 AMD AMF，以及 Vulkan |
 | Linux ARM64 | 安装的驱动支持时使用 NVIDIA NVENC 和 Vulkan |
-| Intel 与 Apple 芯片的 macOS | 由系统选择的 VideoToolbox 硬件编码器，以及通过 MoltenVK 使用 Vulkan |
+| Intel 与 Apple 芯片的 macOS | 由系统选择的 VideoToolbox 硬件编码器，以及通过原生 NVK 或 MoltenVK 使用 Vulkan |
 
 GPU 出现在界面上需要所配置的 FFmpeg 包含对应硬件后端，且主机驱动可用。Linux 的 AMF 接口由驱动选择 Vulkan 适配器，因此只有一个 AMD 渲染设备时才提供该选项。VideoToolbox 显示一个由系统选择的设备。在 Windows x64，若各厂商后端均未报告可用组合，带 Media Foundation 的自定义 FFmpeg 可提供由系统选择的 8 位硬件编码器。 [FFmpeg 硬件设备文档](https://ffmpeg.org/ffmpeg.html#Advanced-Video-options) · [NVIDIA 原生 ARM64 NVENC 要求](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvenc-video-encoder-api-prog-guide/index.html#basic-encoding-flow)
 
 Vulkan 使用 GPU 计算着色器压制 FFV1，需要支持 Vulkan 1.3 的 GPU 驱动和编入 `ffv1_vulkan` 的 FFmpeg。8 位、10 位和 12 位均可在试压通过后选择 `yuv420`、`yuv422` 或 `yuv444`。程序将无损 FFV1 v4 视频混流到最终 MKV。 [FFV1 格式和用途](Media-Formats-and-Dolby-Vision.zh-Hans.md#ffv1) · [FFmpeg Vulkan 计算编码器](https://www.khronos.org/blog/video-encoding-and-decoding-with-vulkan-compute-shaders-in-ffmpeg)
+
+在 macOS 上，已安装的原生 NVK 驱动报告符合条件的 Vulkan 适配器时，FFV1 优先使用原生 NVK，其余情况回退到随包提供的 MoltenVK。可通过显式设置 `VK_DRIVER_FILES` 选择其他驱动。macOS 的 FFV1 试压和正式压制均使用 `-async_depth 1`。
 
 在 macOS 上，GPU 检测列出 VideoToolbox 报告的 ProRes 规格。预设决定输出为 10 位 ProRes 422 或 12 位 ProRes 4444。 [ProRes 规格和用途](Media-Formats-and-Dolby-Vision.zh-Hans.md#apple-prores) · [Apple VideoToolbox 编码能力查询](https://developer.apple.com/documentation/videotoolbox/vtcopysupportedpropertydictionaryforencoder(width:height:codectype:encoderspecification:encoderidout:supportedpropertiesout:))
 

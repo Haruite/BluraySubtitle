@@ -30,11 +30,13 @@ Quality depends on source texture/motion, encoder version, rate control, preset,
 | Windows ARM64 | NVIDIA NVENC and Vulkan on NVIDIA GPUs with a native driver |
 | Linux x64 | NVIDIA NVENC via CUDA, Intel Quick Sync via VAAPI and oneVPL, AMD AMF via the AMD runtime, and Vulkan |
 | Linux ARM64 | NVIDIA NVENC and Vulkan where supported by the installed driver |
-| macOS Intel and Apple silicon | The system-selected VideoToolbox hardware encoder and Vulkan via MoltenVK |
+| macOS Intel and Apple silicon | The system-selected VideoToolbox hardware encoder and Vulkan via native NVK or MoltenVK |
 
 For a GPU to appear, the configured FFmpeg must include its hardware backend and the host needs a working vendor driver. The Linux AMF interface uses a driver-selected Vulkan adapter, so the app offers it when there is a single AMD render adapter. VideoToolbox exposes one system-selected device. A custom Windows x64 FFmpeg with Media Foundation can offer the system-selected 8-bit encoder when no vendor backend advertises a mode. [FFmpeg hardware device documentation](https://ffmpeg.org/ffmpeg.html#Advanced-Video-options) · [NVIDIA native ARM64 NVENC requirements](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvenc-video-encoder-api-prog-guide/index.html#basic-encoding-flow)
 
 Vulkan runs FFV1 encoding on the GPU's compute shaders. It requires a Vulkan 1.3 GPU driver and an FFmpeg build with `ffv1_vulkan`. BluraySubtitle can offer `yuv420`, `yuv422`, and `yuv444` at 8, 10, and 12 bits when the modes pass the short encode. The app muxes lossless FFV1 version 4 video into the final MKV. [FFV1 format and uses](Media-Formats-and-Dolby-Vision.md#ffv1) · [FFmpeg Vulkan compute codecs](https://www.khronos.org/blog/video-encoding-and-decoding-with-vulkan-compute-shaders-in-ffmpeg)
+
+On macOS, FFV1 prefers native NVK when its installed driver reports an eligible Vulkan adapter. The bundled MoltenVK driver is the fallback. An explicit `VK_DRIVER_FILES` override can select a different driver. The macOS FFV1 trials and final encodes use `-async_depth 1`.
 
 On macOS, GPU detection lists the ProRes profiles reported by VideoToolbox. The preset determines the output format, either 10-bit ProRes 422 or 12-bit ProRes 4444. [ProRes profiles and uses](Media-Formats-and-Dolby-Vision.md#apple-prores) · [Apple VideoToolbox encoder capabilities](https://developer.apple.com/documentation/videotoolbox/vtcopysupportedpropertydictionaryforencoder(width:height:codectype:encoderspecification:encoderidout:supportedpropertiesout:))
 

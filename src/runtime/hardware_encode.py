@@ -18,8 +18,9 @@ from uuid import UUID
 
 from src.core.i18n import translate_text
 from src.core.settings import FFMPEG_PATH
+from src.core.tool_paths import bundle_directory, is_bundled_tool
 from src.core.video_format import CHROMA_FORMATS, planar_yuv_format, yuv_format_matches
-from src.exports.utils import run_command
+from src.exports.utils import run_command, system_tool_environment
 from src.runtime import TaskCancelled
 
 
@@ -31,6 +32,7 @@ GPU_BACKENDS = {
 }
 _GPU_TRIAL_PRESET = 'Balanced'
 _FFV1_DEPTHS = ('8', '10', '12')
+_MACOS_NVK_ICD = Path('/Library/GPUBundles/nvmtl/nvk_icd.json')
 _VENDOR_BACKENDS = {0x10DE: 'nvenc', 0x8086: 'qsv', 0x1002: 'amf'}
 _PRORES_PROFILES = {
     'standard': ('10', 'ProRes 422'), 'hq': ('10', 'ProRes 422 HQ'),
@@ -53,6 +55,7 @@ class GpuEncodeDevice:
     vulkan_adapter: str | None = None
     cuda_adapter: str | None = None
     probe_paths: tuple[str, str] | None = None
+    vulkan_driver_files: str | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +71,12 @@ class VideoEncodeChoice:
         if self.encoder == 'prores':
             return 'yuv444' if self.bit_depth == '12' else 'yuv422'
         return self.chroma_format
+
+    @property
+    def vulkan_driver_files(self) -> str | None:
+        if self.encoder == 'ffv1' and self.device is not None:
+            return self.device.vulkan_driver_files
+        return None
 
 
 def gpu_detection_supported() -> bool:
@@ -342,7 +351,33 @@ def _linux_adapters(backends: set[str], report: Callable[[str], None]) -> list[G
     return found
 
 
-def _parse_vulkan_adapters(output: bytes, *, nvidia_only: bool) -> list[tuple[GpuEncodeDevice, tuple[str, ...]]]:
+def _vulkan_driver_candidates() -> tuple[str | None, ...]:
+    if sys.platform != 'darwin':
+        return (None,)
+    runtime = bundle_directory()
+    moltenvk = str(runtime / 'share/vulkan/icd.d/MoltenVK_icd.json') if runtime else None
+    configured = os.environ.get('VK_DRIVER_FILES')
+    if configured and configured != moltenvk:
+        return (configured,)
+    if _MACOS_NVK_ICD.is_file():
+        return (str(_MACOS_NVK_ICD), moltenvk)
+    return (moltenvk,)
+
+
+def vulkan_tool_environment(executable: str, driver_files: str | None) -> dict[str, str] | None:
+    if driver_files is None:
+        return None
+    if bundle_directory() and not is_bundled_tool(executable):
+        environment = system_tool_environment()
+    else:
+        environment = os.environ.copy()
+    environment['VK_DRIVER_FILES'] = driver_files
+    return environment
+
+
+def _parse_vulkan_adapters(
+        output: bytes, *, nvidia_only: bool, driver_files: str | None = None,
+) -> list[tuple[GpuEncodeDevice, tuple[str, ...]]]:
     found = []
     seen: set[str] = set()
     for line in output.decode('utf-8', errors='replace').splitlines():
@@ -358,6 +393,7 @@ def _parse_vulkan_adapters(output: bytes, *, nvidia_only: bool) -> list[tuple[Gp
             seen.add(hardware_id)
             found.append((GpuEncodeDevice(
                 f'vulkan:{identity}', name, 'vulkan', hardware_id=hardware_id, vulkan_adapter=str(identity),
+                vulkan_driver_files=driver_files,
             ), valid_depths))
     return found
 
@@ -369,7 +405,11 @@ def _merge_vulkan_adapters(
     combined = []
     for device in vendor_devices:
         match = vulkan_by_hardware.pop(device.hardware_id, None)
-        combined.append(replace(device, vulkan_adapter=match.vulkan_adapter) if match else device)
+        if match is not None:
+            device = replace(
+                device, vulkan_adapter=match.vulkan_adapter, vulkan_driver_files=match.vulkan_driver_files,
+            )
+        combined.append(device)
     combined.extend(vulkan_by_hardware.values())
     return combined
 
@@ -436,7 +476,7 @@ _HARDWARE_PARAMETERS = frozenset({
 })
 
 
-def hardware_encoder_parameters(text: str) -> list[str]:
+def hardware_encoder_parameters(text: str, *, encoder: str = '') -> list[str]:
     try:
         arguments = shlex.split(text)
     except ValueError as error:
@@ -449,6 +489,13 @@ def hardware_encoder_parameters(text: str) -> list[str]:
             raise ValueError(translate_text('Unsupported hardware encoder option or missing value: {option}').format(
                 option=option,
             ))
+    if sys.platform == 'darwin' and encoder == 'ffv1':
+        # NVK can lose frames with multiple FFV1 frames in flight on macOS.
+        depths = [value for option, value in zip(arguments[::2], arguments[1::2]) if option == '-async_depth']
+        if any(depth != '1' for depth in depths):
+            raise ValueError(translate_text('FFV1 encoding on macOS requires -async_depth 1.'))
+        if not depths:
+            arguments.extend(('-async_depth', '1'))
     return arguments
 
 
@@ -569,7 +616,7 @@ def hardware_encode_command(
         encoder_options.extend(('-profile:v', profile))
     elif choice.encoder == 'h264' and backend == 'nvenc' and chroma_format != 'yuv420':
         encoder_options.extend(('-profile:v', 'high422' if chroma_format == 'yuv422' else 'high444p'))
-    parameters = hardware_encoder_parameters(choice.parameters)
+    parameters = hardware_encoder_parameters(choice.parameters, encoder=choice.encoder)
     if choice.encoder == 'prores' and '-profile:v' not in parameters:
         supported = gpu_presets(device, choice.encoder, choice.bit_depth)
         parameters.extend(hardware_encoder_parameters(next(iter(supported.values()), '')))
@@ -602,11 +649,12 @@ def _verify_hardware_output(
     source = f'testsrc2=size={probe_size}:rate=24'
     source += ',format=' + planar_yuv_format(choice.output_chroma_format, choice.bit_depth)
     frames = '4'
-    encoded = run(hardware_encode_command(
+    command = hardware_encode_command(
         ffmpeg, choice, ['-f', 'lavfi', '-i', source],
         ['-frames:v', frames, '-nostats', '-loglevel', 'error',
          '-f', muxer, 'pipe:1'],
-    )).stdout
+    )
+    encoded = run(command, env=vulkan_tool_environment(ffmpeg, choice.vulkan_driver_files)).stdout
     probe_result = run([
         ffprobe, '-v', 'error', '-select_streams', 'v:0', '-count_frames',
         '-show_entries', 'stream=codec_name,pix_fmt,profile,nb_read_frames',
@@ -677,6 +725,8 @@ def discover_gpu_encoders(
             raise TaskCancelled()
         if report is not None:
             command = subprocess.list2cmdline(arguments) if sys.platform == 'win32' else shlex.join(arguments)
+            if sys.platform == 'darwin' and (driver_files := (kwargs.get('env') or {}).get('VK_DRIVER_FILES')):
+                command = f'VK_DRIVER_FILES={shlex.quote(driver_files)} {command}'
             report(f'$ {command}')
         result = run_command(
             arguments, capture_output=True, timeout=10, cancel_event=cancel_event,
@@ -762,13 +812,18 @@ def discover_gpu_encoders(
         return ()
     vulkan_depths = {}
     if 'vulkan' in backends:
-        try:
-            vulkan = _parse_vulkan_adapters(run([str(probe_path), '--list-vulkan']).stdout, nvidia_only=arm64_windows)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            emit('GPU capability query failed: {error}', error=error)
-        else:
-            vulkan_depths = {device.vulkan_adapter: depths for device, depths in vulkan}
-            candidates = _merge_vulkan_adapters(candidates, [device for device, _ in vulkan])
+        for driver_files in _vulkan_driver_candidates():
+            try:
+                result = run([str(probe_path), '--list-vulkan'],
+                             env=vulkan_tool_environment(str(probe_path), driver_files))
+                vulkan = _parse_vulkan_adapters(result.stdout, nvidia_only=arm64_windows, driver_files=driver_files)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                emit('GPU capability query failed: {error}', error=error)
+                continue
+            if vulkan:
+                vulkan_depths = {device.vulkan_adapter: depths for device, depths in vulkan}
+                candidates = _merge_vulkan_adapters(candidates, [device for device, _ in vulkan])
+                break
     devices = []
     codec_order = {codec: index for index, codec in enumerate(GPU_CODECS)}
     for device in candidates:

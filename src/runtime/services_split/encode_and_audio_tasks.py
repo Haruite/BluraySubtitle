@@ -60,7 +60,7 @@ from src.runtime.encode_source import (
 from src.runtime.encode_results import EncodeTaskFailure
 from src.runtime.hardware_encode import (
     GPU_MUXERS, GpuEncodeDevice, VideoEncodeChoice, hardware_encode_command,
-    hardware_encoder_parameters,
+    hardware_encoder_parameters, vulkan_tool_environment,
 )
 from src.runtime.frame_check import run_full_frame_check
 from src.runtime.video_timeline import (
@@ -538,6 +538,8 @@ def _run_vspipe_piped_encode(
     vpy_path: str,
     encoder_cmd: list[str],
     env: Optional[dict],
+    *,
+    encoder_env: dict[str, str] | None = None,
 ) -> int:
     """
     Pipe VapourSynth Y4M into one encoder process.
@@ -580,13 +582,15 @@ def _run_vspipe_piped_encode(
     )
     try:
         external_tool = bool(bundle_directory() and not is_bundled_tool(enc_cmd[0]))
+        if encoder_env is None and external_tool:
+            encoder_env = system_tool_environment()
         p_e = run_command(
             enc_cmd,
             wait=False,
             stdin=p_v.stdout,
             stdout=subprocess.DEVNULL,
             stderr=stderr_e,
-            env=system_tool_environment() if external_tool else None,
+            env=encoder_env,
             system_dll_search=external_tool and sys.platform == 'win32',
             **popen_kw,
         )
@@ -1462,7 +1466,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             hardware_choice = VideoEncodeChoice(encoder, bd, encoder_parameters, hardware_device, chroma_format)
             chroma_format = hardware_choice.output_chroma_format
         manual_arguments = command.arguments[1:] if command is not None else tuple(
-            hardware_encoder_parameters(encoder_parameters)
+            hardware_encoder_parameters(encoder_parameters, encoder=encoder)
         )
         enc_exe = command.arguments[0] if command is not None else tool_path('FFMPEG_PATH')
         output_stem = os.path.splitext(os.path.basename(output_file))[0]
@@ -1973,6 +1977,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     'characteristics: {path}'
                 ).format(path=output_file))
 
+            encoder_process_options = {}
             if command is not None:
                 enc_cmd = command.materialize(encoded_path, automatic_metadata_arguments)
             else:
@@ -1982,6 +1987,9 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     ['-f', GPU_MUXERS[encoder], encoded_path],
                     metadata_args=automatic_metadata_arguments,
                 )
+                encoder_env = vulkan_tool_environment(enc_exe, hardware_choice.vulkan_driver_files)
+                if encoder_env is not None:
+                    encoder_process_options['encoder_env'] = encoder_env
             use_svt_win_temp_y4m = (
                 sys.platform == "win32"
                 and str(os.environ.get("BLURAYSUB_SVT_WIN_TEMP_Y4M", "") or "").strip() == "1"
@@ -2023,6 +2031,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                         vpy_path,
                         enc_cmd,
                         vspipe_env,
+                        **encoder_process_options,
                     )
             finally:
                 _ENCODE_CANCEL_EVENT.reset(cancel_token)

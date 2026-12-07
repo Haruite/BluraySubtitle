@@ -315,7 +315,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
             parameters = effective_choice.parameters if row.encoder_parameters is None else row.encoder_parameters
             try:
                 if effective_choice.device is not None:
-                    hardware_encoder_parameters(parameters)
+                    hardware_encoder_parameters(parameters, encoder=effective_choice.encoder)
                 elif row.encoder_parameters is not None:
                     cpu_choices_with_overrides.append((row_number, effective_choice, parameters))
             except ValueError as error:
