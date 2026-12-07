@@ -285,9 +285,19 @@ I18N_ZH_TO_EN = {
     '组件': 'Component',
     '已添加到“应用程序”。{path}': 'Available in Applications at {path}.',
     '添加到应用程序': 'Add to Applications',
+    '请退出 BluraySubtitle，用访达将应用手动移到 /Applications，再从那里重新打开。': (
+        'Quit BluraySubtitle, then use Finder to move the app to /Applications. Reopen it from there.'
+    ),
+    '然后再点击“添加桌面图标”。': 'Then choose Add desktop shortcut again.',
     '请先完成或取消正在运行的任务，再进行更新。': 'Finish or cancel the running task before updating.',
     'macOS 更新包不完整或与此 Mac 不兼容。': 'The macOS update package is incomplete or incompatible.',
-    '请将应用移到当前用户的“应用程序”文件夹后再更新。': "Move the application to your user's Applications folder to update it.",
+    '应用当前从只读位置运行。': 'The app is running from a read-only location.',
+    '当前账户无法写入应用所在目录。': 'Your account cannot write to the application folder.',
+    '请退出 BluraySubtitle。用访达将应用手动移到可写的应用程序目录，例如 /Applications 或 ~/Applications。'
+    '再从新位置打开应用并重试更新。': (
+        'Quit BluraySubtitle. In Finder, move the app to a writable Applications folder such as '
+        '/Applications or ~/Applications. Reopen the app from there and try the update again.'
+    ),
     '一键更新需要 macOS 打包版应用。': 'Direct updates require the packaged macOS application.',
     '服务器 macOS Intel 安装包': 'Server macOS Intel package',
     '服务器 macOS Apple 芯片安装包': 'Server macOS Apple silicon package',

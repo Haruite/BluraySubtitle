@@ -92,27 +92,18 @@ def _source_app(command: list[str], directory: Path) -> Path:
 
 
 def create_macos_shortcut(command: list[str], *, menu: bool) -> Path:
-    applications = Path.home() / "Applications"
     app = macos_application_bundle()
     if app is None:
         launchers = Path.home() / "Library/Application Support/BluraySubtitle/Launchers" / application_location_id()
-        app = _source_app(command, applications if menu else launchers)
+        app = _source_app(command, Path.home() / "Applications" if menu else launchers)
+    elif not app.is_relative_to(Path("/Applications")):
+        guidance = translate_text(
+            "Quit BluraySubtitle, then use Finder to move the app to /Applications. Reopen it from there."
+        )
+        if not menu:
+            guidance += " " + translate_text("Then choose Add desktop shortcut again.")
+        raise RuntimeError(guidance)
     if menu:
-        if not any(app.is_relative_to(folder) for folder in (Path("/Applications"), applications)):
-            applications.mkdir(parents=True, exist_ok=True)
-            target = applications / app.name
-            if target.exists() or target.is_symlink():
-                seal = Path("Contents/_CodeSignature/CodeResources")
-                if target.is_symlink() or not (target / seal).is_file() or (target / seal).read_bytes() != (app / seal).read_bytes():
-                    raise FileExistsError(target)
-                subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", target], check=True)
-            else:
-                with tempfile.TemporaryDirectory(dir=applications) as temp:
-                    incoming = Path(temp) / app.name
-                    subprocess.run(["/usr/bin/ditto", app, incoming], check=True)
-                    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", incoming], check=True)
-                    _file_operation("place", incoming, target)
-            app = target
         _file_operation("register", app)
         return app
     from PyQt6.QtCore import QStandardPaths

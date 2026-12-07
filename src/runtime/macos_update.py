@@ -71,7 +71,15 @@ def start_update(package: UpdatePackage) -> None:
         except OSError as error:
             if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
                 raise
-            raise RuntimeError(translate_text("Move the application to your user's Applications folder to update it.")) from error
+            reason = translate_text(
+                "The app is running from a read-only location."
+                if error.errno == errno.EROFS else "Your account cannot write to the application folder."
+            )
+            guidance = translate_text(
+                "Quit BluraySubtitle. In Finder, move the app to a writable Applications folder such as "
+                "/Applications or ~/Applications. Reopen the app from there and try the update again."
+            )
+            raise RuntimeError(f"{reason}\n\n{guidance}") from error
         on_failure.callback(shutil.rmtree, work)
         for source in (scripts / "macos_update.py", scripts / "macos_finish_update.sh", Path(__file__).with_name("macos_files.js")):
             shutil.copyfile(source, work / source.name)
