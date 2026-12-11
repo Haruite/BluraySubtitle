@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QApplication, QComboBox, QDialog, QWidget
 from src.core.app_config import AppConfig, UiPreferences, WindowPreferences, save_app_config
 from src.core.tool_paths import active_tool_paths
 from src.runtime.audio_conversion import AudioEncodingSettings
+from src.runtime.gui_runtime_classes.encode_devices import GPU_PROBE_THREAD_TYPES
 from src.runtime.gui_runtime_classes.settings_dialog import SettingsDialog
 from src.runtime.program_update import UpdatePackage, start_program_update
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedMessageBox
@@ -218,10 +219,15 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
         )
 
     def _start_program_update(self, package: UpdatePackage) -> None:
-        if any(thread.isRunning() for thread in self.findChildren(QThread)):
+        if self._close_pending or getattr(self, '_current_cancel_event', None) is not None or any(
+            thread.isRunning() and not isinstance(thread, GPU_PROBE_THREAD_TYPES)
+            for thread in self.findChildren(QThread)
+        ):
             raise RuntimeError(self.t("Finish or cancel the running task before updating."))
+        # The updater waits for process exit, so normal shutdown can cancel and drain probes.
         start_program_update(package)
-        QTimer.singleShot(0, self._exit_application)
+        self._close_pending = True
+        QTimer.singleShot(0, self.close)
 
     def _confirm_ui_scale_restart(self, dialog: SettingsDialog) -> bool:
         title = self.t("UI scale")

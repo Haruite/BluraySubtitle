@@ -1044,7 +1044,7 @@ class SettingsDialog(AnimatedDialog):
         self._start_gpu_detection(diagnostics=True)
 
     def _start_gpu_detection(self, *, diagnostics: bool) -> None:
-        if self._gpu_diagnostic_thread is not None:
+        if self._gpu_diagnostic_thread is not None or getattr(self.parentWidget(), '_close_pending', False):
             return
         report = self.gpu_detection_report
         if diagnostics:

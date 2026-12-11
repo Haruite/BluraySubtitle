@@ -76,6 +76,9 @@ class _ChromaProbeThread(QThread):
             self.error = str(error)
 
 
+GPU_PROBE_THREAD_TYPES = (GpuProbeThread, _ChromaProbeThread)
+
+
 class _DeviceSelectorLayout(QLayout):
     """Keep each label beside its selector when a narrow window wraps the row."""
 
@@ -367,14 +370,15 @@ class EncodeDeviceControls(QWidget):
             self._chroma_timer.start()
 
     def _start_chroma_probes(self) -> None:
-        if not self.isVisible():
-            return
         window = self.window()
+        owner = window.parentWidget() or window
+        if not self.isVisible() or getattr(owner, '_close_pending', False):
+            return
         for controls in self._controls.values():
             if not controls.chroma_pending or controls.chroma_probe is not None:
                 continue
             paths, choice = controls.chroma_request
-            thread = self._chroma_context.run(_ChromaProbeThread, paths, choice, window.parentWidget() or window)
+            thread = self._chroma_context.run(_ChromaProbeThread, paths, choice, owner)
             controls.chroma_probe = thread
             thread.finished.connect(self._finish_chroma_probe)
             thread.finished.connect(thread.deleteLater)

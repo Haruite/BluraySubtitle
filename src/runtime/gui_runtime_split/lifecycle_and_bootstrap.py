@@ -40,6 +40,7 @@ from src.runtime.gui_runtime_classes.custom_box import CustomBox
 from src.runtime.gui_runtime_classes.custom_table_widget import CustomTableWidget, SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_table_widget import DiscTableWidget
 from src.runtime.gui_runtime_classes.documentation_dialog import DocumentationDialog
+from src.runtime.gui_runtime_classes.encode_devices import EncodeDeviceControls, GPU_PROBE_THREAD_TYPES
 from src.runtime.gui_runtime_classes.execution_button import ExecutionButton
 from src.runtime.gui_runtime_classes.file_dialog import choose_path
 from src.runtime.gui_runtime_classes.opacity_slider import OpacitySlider
@@ -1143,7 +1144,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         if not minimize_to_tray:
             self._close_pending = True
             self.encode_assistant.close()
-            self.encode_device_controls.cancel_probe()
+            for controls in self.findChildren(EncodeDeviceControls):
+                controls.cancel_probe()
             self._bdmv_load_timer.stop()
             if self._bdmv_load_cancel_event is not None:
                 self._bdmv_load_cancel_event.set()
@@ -1161,6 +1163,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
                     if cancel_event is not None:
                         cancel_event.set()
                 for thread in active_threads:
+                    if isinstance(thread, GPU_PROBE_THREAD_TYPES):
+                        thread.cancel.set()
                     thread.requestInterruption()
                     thread.quit()
                 event.ignore()
