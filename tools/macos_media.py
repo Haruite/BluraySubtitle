@@ -324,10 +324,15 @@ def build_ffmpeg(name, ctx, src, work, stage):
         "--disable-autodetect",
         "--enable-zlib",
     )
+
+
+def build_gpu_capabilities(ctx, stage):
+    destination = stage / "bin/bluraysub-gpu-capabilities"
+    destination.parent.mkdir()
     ctx.run(
         "clang++", "-std=c++17", "-O2", "-I", ctx.deps / "include", GPU_CAPABILITIES_SOURCE,
         "-framework", "VideoToolbox", "-framework", "CoreMedia", "-framework", "CoreFoundation",
-        "-o", stage / "bin/bluraysub-gpu-capabilities",
+        "-o", destination,
     )
 
 
@@ -400,35 +405,46 @@ def build_vsedit(name, ctx, src, work, stage):
     (executable,) = candidates
     copy(executable, stage / "libexec/vsedit")
 
-# The registry is also used to resolve the exact cache plan before Actions downloads artifacts.
 def install_sse2neon(name, ctx, src, work, stage):
     copy(src / "sse2neon.h", stage / "include/sse2neon.h")
 
 
+_AUTOTOOLS = ("autoconf", "automake", "libtool")
+
+
+# Each recipe lists staged components followed by Conda build and probe inputs.
 MEDIA_RECIPES = {
-    "sse2neon": (install_sse2neon, ()),
-    "libudfread": (build_bluray, ()),
-    "libbluray": (build_bluray, ("libudfread",)),
-    "ffmpeg": (build_ffmpeg, ("libbluray",)),
-    "lsmash": (build_autotools, ()),
-    "x264": (build_autotools, ("ffmpeg", "lsmash")),
-    "x265": (build_x265, ()),
-    "svt-av1": (build_cmake_media, ()),
-    "tsmuxer": (build_tsmuxer, ()),
-    "fdk-aac": (build_autotools, ()),
-    "fdkaac": (build_autotools, ("fdk-aac",)),
-    "flac": (build_cmake_media, ()),
-    "7zip": (install_7zip, ()),
-    "dovi": (build_hdr_cli, ()),
-    "hdr10plus": (build_hdr_cli, ()),
-    "mkvtoolnix": (build_mkvtoolnix, ("qt-6.6",)),
-    "vsedit": (build_vsedit, ("vapoursynth", "qt-6.6")),
-    "moltenvk": (install_moltenvk, ()),
+    "sse2neon": (install_sse2neon, (), ()),
+    "libudfread": (build_bluray, (), _AUTOTOOLS + ("pkg-config",)),
+    "libbluray": (build_bluray, ("libudfread",), _AUTOTOOLS + (
+        "pkg-config", "fontconfig", "freetype", "libxml2", "libxml2-devel",
+    )),
+    "ffmpeg": (build_ffmpeg, ("libbluray",), (
+        "pkg-config", "nasm", "libopus", "dav1d-devel", "libass", "zlib",
+        "libvulkan-headers", "libvulkan-loader", "shaderc",
+    )),
+    "lsmash": (build_autotools, (), ()),
+    "x264": (build_autotools, ("ffmpeg", "lsmash"), ("pkg-config", "nasm", "ffms2", "gpac")),
+    "x265": (build_x265, (), ("nasm",)),
+    "svt-av1": (build_cmake_media, (), ("nasm",)),
+    "tsmuxer": (build_tsmuxer, (), ("pkg-config", "freetype", "zlib")),
+    "fdk-aac": (build_autotools, (), _AUTOTOOLS),
+    "fdkaac": (build_autotools, ("fdk-aac",), _AUTOTOOLS + ("pkg-config", "libiconv")),
+    "flac": (build_cmake_media, (), ("pkg-config", "libiconv", "libogg")),
+    "7zip": (install_7zip, (), ()),
+    "dovi": (build_hdr_cli, (), ()),
+    "hdr10plus": (build_hdr_cli, (), ()),
+    "mkvtoolnix": (build_mkvtoolnix, ("flac",), (
+        "docbook-xsl", "gettext-tools", "gmp", "libboost-devel", "libdvdread", "libebml", "libflac", "libiconv",
+        "libmatroska", "libogg", "libvorbis", "pkg-config", "pugixml", "ruby", "utfcpp", "zlib",
+    )),
+    "vsedit": (build_vsedit, (), ()),
+    "moltenvk": (install_moltenvk, (), ()),
 }
 
 
-def build_media(ctx, versions):
-    for name, (builder, dependencies) in MEDIA_RECIPES.items():
+def build_media(ctx, versions, vapoursynth_sdk):
+    for name, (builder, dependencies, packages) in MEDIA_RECIPES.items():
         if name == "sse2neon" and ctx.arch != "arm64":
             continue
         release = versions[name]
@@ -442,24 +458,23 @@ def build_media(ctx, versions):
                 copy_licenses(src, stage / "legal" / name)
                 builder(name, ctx, src, work, stage)
 
+        # These builds use NASM only for their x86 assembly.
+        if ctx.arch == "arm64" and "nasm" in packages:
+            packages = tuple(package for package in packages if package != "nasm")
         cmake = builder in (build_cmake_media, build_x265, build_tsmuxer)
         build_tools = ("cmake", "ninja") if cmake else (("meson", "ninja") if builder == build_bluray else ())
-        # Limit known dependency sets. Unrestricted upstream configure checks also
-        # see optional libraries in the sysroot, especially MKVToolNix and x264.
-        packages = {
-            "libudfread": ("pkg-config", "autoconf", "automake", "libtool"),
-            "ffmpeg": ("pkg-config", "nasm", "libopus", "dav1d-devel", "libass", "zlib", "libvulkan-headers",
-                       "libvulkan-loader", "shaderc"),
-            "x265": ("nasm",), "svt-av1": ("nasm",), "vsedit": (), "7zip": (), "moltenvk": (),
-            "dovi": (), "hdr10plus": (), "sse2neon": (),
-        }.get(name)
         helpers = (Build.cmake,) if cmake else ()
         provider = ctx.hdr.get(name)
         revision = [release, provider] if provider else release
         recipe = recipe_digest(install, builder, *helpers)
-        if builder == build_ffmpeg:
-            recipe += ':' + digest(GPU_CAPABILITIES_SOURCE)
+        if name == "vsedit":
+            recipe = [recipe, vapoursynth_sdk]
         downloaded = builder in (install_7zip, install_moltenvk, install_sse2neon) or (provider and "url" in provider)
         ctx.component(name, revision, install, dependencies=dependencies, recipe=recipe,
                       scope="download" if downloaded else "native",
                       packages=packages, build_tools=build_tools)
+
+    ctx.component(
+        "gpu-capabilities", digest(GPU_CAPABILITIES_SOURCE), lambda _, stage: build_gpu_capabilities(ctx, stage),
+        recipe=recipe_digest(build_gpu_capabilities), packages=("libvulkan-headers",),
+    )

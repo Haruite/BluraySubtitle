@@ -9,6 +9,10 @@ from unittest.mock import patch
 
 from tools.macos_actions_cache import main as snapshot
 from tools.macos_build_support import Build
+from tools.macos_media import MEDIA_RECIPES, build_media
+from tools.macos_plugins import build_plugins
+from tools.macos_python_runtime import build_python
+from tools.vapoursynth_plugin_releases import PluginRelease
 
 
 class MacBuildCacheTests(unittest.TestCase):
@@ -51,6 +55,57 @@ class MacBuildCacheTests(unittest.TestCase):
         self.assertNotEqual(self.plan()["other"], initial["other"])
         self.assertFalse(self.ctx.prefix.exists())
 
+    def test_media_plan_tracks_build_inputs_and_public_vapoursynth_sdk(self):
+        self.ctx.identities["download"] = ()
+        self.ctx.hdr = {}
+        self.ctx.conda.update({
+            "libass": ("libass-1", ("libharfbuzz",)),
+            "libharfbuzz": ("libharfbuzz-1", ()),
+            "libcurl": ("libcurl-1", ()),
+        })
+        versions = {name: ("initial release", "") for name in MEDIA_RECIPES}
+        plugins = {
+            name: PluginRelease(ref="initial release", source_url="", sha256="")
+            for name in ("lsmas", "assrender", "dfttest")
+        }
+
+        def plan(python="python-1", sdk_digest="sdk-1"):
+            self.ctx.built.clear()
+            self.ctx.identities["python"] = self.ctx.python_abi = python
+            sdk = build_python(self.ctx, {
+                "requirements": (),
+                "vapoursynth": {"digests": {"sha256": sdk_digest}},
+                "qt": {"6.6": ("compatibility wheel",), "latest": ("current wheel",)},
+            })
+            build_media(self.ctx, versions, sdk)
+            build_plugins(self.ctx, plugins, sdk)
+            return self.ctx.built.copy()
+
+        def changed_keys(previous, current):
+            return {name for name in previous if previous[name] != current[name]}
+
+        with patch("tools.macos_build_support.version", return_value="build-tool-1"):
+            initial = plan()
+            self.ctx.conda["libcurl"] = ("libcurl-2", ())
+            self.assertEqual(plan(), initial)
+
+            self.ctx.conda["libharfbuzz"] = ("libharfbuzz-2", ())
+            updated_fonts = plan()
+            self.assertEqual(changed_keys(initial, updated_fonts), {"ffmpeg", "x264", "vs-assrender", "vs-lsmas"})
+
+            versions["flac"] = ("updated release", "")
+            updated_flac = plan()
+            self.assertEqual(changed_keys(updated_fonts, updated_flac), {"flac", "mkvtoolnix"})
+
+            updated_python = plan(python="python-2")
+            self.assertEqual(changed_keys(updated_flac, updated_python), {"python", "ass-extension", "vapoursynth"})
+
+            updated_sdk = plan(python="python-2", sdk_digest="sdk-2")
+            self.assertEqual(
+                changed_keys(updated_python, updated_sdk),
+                {"vapoursynth", "vsedit", "vs-lsmas", "vs-assrender", "vs-dfttest"},
+            )
+
     def test_failed_build_can_save_completed_current_components(self):
         self.ctx.expected = self.plan()
         self.ctx.built.clear()
@@ -72,8 +127,14 @@ class MacBuildCacheTests(unittest.TestCase):
                         GITHUB_OUTPUT=str(output), PACKAGE_CACHE_PREFIX="macos-build-v1-x64-",
                         GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1"):
             snapshot()
+            conda = self.ctx.cache / "mamba/pkgs"
+            conda.mkdir(parents=True)
+            (conda / "downloaded-package.conda").write_bytes(b"downloaded package")
+            snapshot()
+        first, second = output.read_text().splitlines()
+        self.assertEqual(first, second)
         key = self.ctx.expected["sdk"]
-        self.assertRegex(output.read_text(), r"^key=macos-build-v1-x64-[0-9a-f]{64}-123-1\n$")
+        self.assertRegex(first, r"^key=macos-build-v1-x64-[0-9a-f]{64}-123-1$")
         self.assertEqual({p.name for p in self.ctx.components.iterdir()},
                          {f"sdk-{key}.tar.gz", f"sdk-{key}.tar.sha256"})
 

@@ -127,9 +127,9 @@ def main():
             filters = plugin_releases()
         if not ctx.planning:
             ctx.start_install()
-        build_python(ctx, python)
-        build_media(ctx, media)
-        build_plugins(ctx, filters)
+        vapoursynth_sdk = build_python(ctx, python)
+        build_media(ctx, media, vapoursynth_sdk)
+        build_plugins(ctx, filters, vapoursynth_sdk)
         sources = {"python": python, "media": media, "hdr": ctx.hdr, "ispc": ctx.ispc_version,
                    "plugins": {k: asdict(v) for k, v in filters.items()}}
         build_assets(ctx, args.mode)

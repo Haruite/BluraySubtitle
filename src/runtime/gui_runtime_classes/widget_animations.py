@@ -7,9 +7,12 @@ from PyQt6.QtCore import QAbstractAnimation, QEasingCurve, QEvent, QPoint, Qt, Q
 from PyQt6.QtGui import QAction, QPainter, QWindow
 from PyQt6.QtWidgets import QApplication, QDialog, QGraphicsOpacityEffect, QInputDialog, QMenu, QMessageBox, QWidget
 
-from .desktop_appearance import compositor_animates_dialogs, desktop_appearance
+from .desktop_appearance import desktop_appearance, kwin_loaded_effects
 from .x11_window import x11_compositing_active
 from .window_caption import prepare_window_surface
+
+
+_KWIN_WINDOW_FADES = frozenset(("fade", "glide", "scale"))
 
 
 def enable_combo_animation() -> None:
@@ -176,15 +179,16 @@ def _supports_window_fade(window: QWidget) -> bool:
     )
     if not opacity_supported:
         return False
-    # KWin can dim the parent as it maps the dialog. Stacking two fades makes
-    # the dialog hard to see while the parent is already darkening.
     if (
         (platform == "xcb" or platform.startswith("wayland"))
-        and isinstance(window, QDialog)
-        and window.isModal() and window.parentWidget() is not None
-        and compositor_animates_dialogs()
+        and isinstance(window, QDialog) and window.parentWidget() is not None
     ):
-        return False
+        effects = getattr(window, "_kwin_effects", None)
+        if effects is None and window.isModal():
+            effects = kwin_loaded_effects()
+        # A second fade compounds the compositor's opening and closing effects.
+        if effects and effects & _KWIN_WINDOW_FADES:
+            return False
     hints = app.styleHints()
     accessibility = hints.accessibility() if hasattr(hints, "accessibility") else None
     if accessibility is not None and hasattr(accessibility, "motionPreference"):
@@ -274,6 +278,64 @@ class DialogFade:
 
 class AnimatedDialog(DialogFade, QDialog):
     """Finish the dialog after the fade while preserving its result."""
+
+
+class MediaDetailsDialog(AnimatedDialog):
+    """Keep media inspectors modal within the app on desktops that dim their owner."""
+
+    _kwin_effects: frozenset[str] | None = None
+
+    def exec(self) -> int:
+        app = QApplication.instance()
+        platform = app.platformName()
+        if self.parentWidget() is None or not (platform == "xcb" or platform.startswith("wayland")):
+            return super().exec()
+
+        self._kwin_effects = kwin_loaded_effects()
+        block_input = "dialogparent" in self._kwin_effects
+        modality = self.windowModality()
+        if block_input:
+            app.installEventFilter(self)
+        try:
+            return super().exec()
+        finally:
+            if not sip.isdeleted(self):
+                if block_input:
+                    app.removeEventFilter(self)
+                    self.setWindowModality(modality)
+                self._kwin_effects = None
+
+    def setVisible(self, visible: bool) -> None:
+        if visible and self._kwin_effects is not None and "dialogparent" in self._kwin_effects:
+            # QDialog.exec() sets WA_ShowModal before show(). Clear it before
+            # mapping the native surface, while the event filter protects the app.
+            self.setWindowModality(Qt.WindowModality.NonModal)
+        super().setVisible(visible)
+
+    def eventFilter(self, watched, event) -> bool:
+        event_type = event.type()
+        if not event.isInputEvent() and event_type not in (
+            QEvent.Type.Close, QEvent.Type.ContextMenu, QEvent.Type.Shortcut, QEvent.Type.ShortcutOverride,
+            QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.DragLeave, QEvent.Type.Drop,
+            QEvent.Type.InputMethod, QEvent.Type.Gesture, QEvent.Type.GestureOverride,
+        ):
+            return False
+        # A nested standard dialog has its own modal input scope.
+        if QApplication.activeModalWidget() is not None:
+            return False
+        target = watched
+        handle = self.windowHandle()
+        while target is not None:
+            if target is self or target is handle:
+                return False
+            if isinstance(target, QWindow) and target.transientParent() is not None:
+                target = target.transientParent()
+            else:
+                target = target.parent()
+        if event_type == QEvent.Type.MouseButtonPress:
+            self.activateWindow()
+        event.ignore()
+        return True
 
 
 class AnimatedMessageBox(DialogFade, QMessageBox):

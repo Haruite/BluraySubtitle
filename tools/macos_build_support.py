@@ -210,8 +210,7 @@ class Build:
         }
 
     def conda_inputs(self, packages):
-        # Configure scripts with unrestricted library detection use the full sysroot.
-        pending = list(self.conda if packages is None else packages)
+        pending = list(packages)
         selected = {}
         while pending:
             name = pending.pop()

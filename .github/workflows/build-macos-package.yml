@@ -20,7 +20,9 @@ jobs:
     timeout-minutes: 360
     env:
       BLURAY_LANG: en
-      PACKAGE_CACHE_PREFIX: macos-build-v1-${{ inputs.architecture }}-
+      PACKAGE_CACHE_PREFIX: macos-build-v2-${{ inputs.architecture }}-
+      LEGACY_CACHE_PREFIX: macos-build-v1-${{ inputs.architecture }}-
+      CCACHE_MAXSIZE: 512M
       PACKAGE_ARCHIVE: BluraySubtitle_macos_${{ inputs.architecture }}.zip
     steps:
       - uses: actions/checkout@v7
@@ -50,6 +52,16 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: &cache-paths |
+            ${{ env.BLURAY_SETUP_CACHE_DIR }}/ccache
+            ${{ env.BLURAY_SETUP_CACHE_DIR }}/components/*.tar.gz
+            ${{ env.BLURAY_SETUP_CACHE_DIR }}/components/*.tar.sha256
+          key: ${{ env.PACKAGE_CACHE_PREFIX }}lookup
+          restore-keys: ${{ env.PACKAGE_CACHE_PREFIX }}
+      - name: Restore previous macOS cache for migration
+        if: steps.cache.outputs.cache-matched-key == ''
+        uses: actions/cache/restore@v6
+        with:
+          path: |
             ${{ env.BLURAY_SETUP_CACHE_DIR }}/downloads
             ${{ env.BLURAY_SETUP_CACHE_DIR }}/qt-sdk
             ${{ env.BLURAY_SETUP_CACHE_DIR }}/pip
@@ -63,8 +75,8 @@ jobs:
             ${{ env.BLURAY_SETUP_CACHE_DIR }}/mamba/pkgs/**/*.tar.bz2
             ${{ env.BLURAY_SETUP_CACHE_DIR }}/components/*.tar.gz
             ${{ env.BLURAY_SETUP_CACHE_DIR }}/components/*.tar.sha256
-          key: ${{ env.PACKAGE_CACHE_PREFIX }}lookup
-          restore-keys: ${{ env.PACKAGE_CACHE_PREFIX }}
+          key: ${{ env.LEGACY_CACHE_PREFIX }}lookup
+          restore-keys: ${{ env.LEGACY_CACHE_PREFIX }}
       - name: Resolve current upstream versions and component cache keys
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,7 +94,14 @@ jobs:
           RESTORED_CACHE_KEY: ${{ steps.cache.outputs.cache-matched-key }}
           COMPLETED_COMPONENTS: ${{ toJSON(steps.build.outputs) }}
         run: |
-          "$BLURAY_SETUP_CACHE_DIR/bootstrap/uv" cache prune --ci --cache-dir "$BLURAY_SETUP_CACHE_DIR/uv-cache"
+          export CCACHE_DIR="$BLURAY_SETUP_CACHE_DIR/ccache"
+          ccache_bin=$(command -v ccache || printf '%s' "$BLURAY_SETUP_CACHE_DIR/ccache-tools/bin/ccache")
+          if [[ -d "$CCACHE_DIR" && -x "$ccache_bin" ]]; then
+            if ! "$ccache_bin" --cleanup --show-stats; then
+              echo "::warning::Could not trim the compiler cache"
+            fi
+          fi
+          du -sh "$BLURAY_SETUP_CACHE_DIR/components"
           python3 -B tools/macos_actions_cache.py
       - name: Save macOS Build Cache
         if: ${{ !cancelled() && steps.snapshot.outputs.key != '' && steps.snapshot.outputs.key != steps.cache.outputs.cache-matched-key }}
@@ -97,7 +116,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SAVED_CACHE: ${{ steps.snapshot.outputs.key }}
         run: |
-          python3 -B tools/actions_cache.py "$PACKAGE_CACHE_PREFIX" "$SAVED_CACHE"
+          python3 -B tools/actions_cache.py "$PACKAGE_CACHE_PREFIX" "$SAVED_CACHE" "$LEGACY_CACHE_PREFIX"
       - name: Upload package and build record
         if: github.ref == 'refs/heads/main'
         env:

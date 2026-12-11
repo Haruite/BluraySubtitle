@@ -58,7 +58,7 @@ from src.runtime.gui_runtime_classes.file_path_table_widget_item import FilePath
 from src.runtime.gui_runtime_classes.chapter_worker import AddChaptersRequest, ChapterWorker
 from src.runtime.gui_runtime_classes.merge_worker import MergeSubtitleRequest, MergeWorker
 from src.runtime.gui_runtime_classes.subtitle_folder_scan_worker import SubtitleFolderScanWorker
-from src.runtime.gui_runtime_classes.widget_animations import AnimatedDialog, AnimatedInputDialog, AnimatedMessageBox
+from src.runtime.gui_runtime_classes.widget_animations import AnimatedDialog, AnimatedInputDialog, AnimatedMessageBox, MediaDetailsDialog
 from src.runtime.services import BluraySubtitle
 from .gui_base import BluraySubtitleGuiBase
 
@@ -1978,7 +1978,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
     def on_button_click(self, mpls_path: str, is_main_at_build: bool = True, bdmv_index: int = 0):
         is_main = self._is_mpls_currently_main(mpls_path)
 
-        class ChapterWindow(AnimatedDialog):
+        class ChapterWindow(MediaDetailsDialog):
             def __init__(this):
                 super(ChapterWindow, this).__init__(self)
                 this.setWindowTitle(f"{self.t('Chapters')}: {mpls_path}")
@@ -2120,7 +2120,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
     def on_view_mpls_play_items(self, mpls_path: str) -> None:
         chapter = Chapter(mpls_path)
         rows = chapter_play_item_file_ranges(chapter)
-        dialog = AnimatedDialog(self)
+        dialog = MediaDetailsDialog(self)
         dialog.setWindowTitle(f"{self.t('MPLS play items')}: {mpls_path}")
         layout = QVBoxLayout(dialog)
         table = SelectionTableWidget(dialog)

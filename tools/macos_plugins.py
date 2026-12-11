@@ -251,7 +251,7 @@ PLUGIN_BUILDERS = {
 }
 
 
-def build_plugins(ctx, releases):
+def build_plugins(ctx, releases, vapoursynth_sdk):
     for source, release in releases.items():
         for name in (("eedi3", "miscfilters") if source == "legacy-filters" else (source,)):
             build_filter = PLUGIN_BUILDERS.get(name, build_meson)
@@ -265,7 +265,7 @@ def build_plugins(ctx, releases):
                 folder.mkdir()
                 builder(ctx, src, work, folder / f"lib{name}.dylib")
 
-            deps = ("vapoursynth", "lsmash", "ffmpeg") if name == "lsmas" else ("vapoursynth",)
+            deps = ("lsmash", "ffmpeg") if name == "lsmas" else ()
             if name == "sangnom" and ctx.arch == "arm64":
                 deps += ("sse2neon",)
             meson = build_filter in (build_meson, build_lsmas, build_eedi3m)
@@ -277,8 +277,9 @@ def build_plugins(ctx, releases):
                         "fmtconv": ("autoconf", "automake", "libtool")}.get(name, ())
             if meson or cmake:
                 packages += ("pkg-config",)
-            recipe = [recipe_digest(install, build_filter, *((Build.cmake,) if cmake else ())),
-                      digest(ROOT / "tools/lsmash_ffmpeg_compat.py") if name == "lsmas" else ""]
+            recipe = [recipe_digest(install, build_filter, *((Build.cmake,) if cmake else ())), vapoursynth_sdk]
+            if name == "lsmas":
+                recipe.append(digest(ROOT / "tools/lsmash_ffmpeg_compat.py"))
             if name == "nlm_ispc":
                 recipe.append(ctx.ispc_version)
             if name == "zsmooth" and ctx.arch == "arm64":

@@ -102,6 +102,13 @@ def install_vs(ctx, work, stage, archive):
     ctx.run(
         sys.executable, "-m", "pip", "install", "--no-deps", "--no-compile", "--target", stage / SITE, wheel
     )
+    install_vs_sdk(ctx, source, stage)
+    executable = stage / "bin/vspipe"
+    executable.parent.mkdir(exist_ok=True)
+    executable.symlink_to(Path("..") / SITE / "vapoursynth/vspipe")
+
+
+def install_vs_sdk(ctx, source, stage):
     for header in (source / "include").glob("*.h"):
         copy(header, stage / "include/vapoursynth" / header.name)
     pc = stage / "lib/pkgconfig/vapoursynth.pc"
@@ -111,9 +118,6 @@ def install_vs(ctx, work, stage, archive):
         "libdir=${prefix}/lib\nincludedir=${prefix}/include/vapoursynth\n"
         "Name: VapourSynth\nDescription: VapourSynth filter SDK\nVersion: 79\nCflags: -I${includedir}\n"
     )
-    executable = stage / "bin/vspipe"
-    executable.parent.mkdir(exist_ok=True)
-    executable.symlink_to(Path("..") / SITE / "vapoursynth/vspipe")
 
 
 def install_qt(ctx, stage, branch, requirements):
@@ -228,5 +232,8 @@ def build_python(ctx, versions):
             packages,
             lambda w, s: install_qt(ctx, s, branch, packages),
             recipe=recipe_digest(install_qt),
-            scope="python",
+            scope="download",
         )
+
+    # Native filters consume the headers and pkg-config file from this source release.
+    return archive["digests"]["sha256"], recipe_digest(install_vs_sdk)

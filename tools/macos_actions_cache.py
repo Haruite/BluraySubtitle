@@ -21,12 +21,9 @@ def main():
             if path.name.removesuffix(suffix) not in selected:
                 path.unlink()
 
-    # Save updated download and compiler caches alongside changed build products.
-    groups = {
-        "conda": [("conda", root / "mamba/pkgs", pattern) for pattern in ("**/*.conda", "**/*.tar.bz2")],
-        "components": [("components", components, pattern) for pattern in ("*.tar.gz", "*.tar.sha256")],
-    }
-    write_snapshot_key({family: digest for family, paths in groups.items() if (digest := fingerprint(tuple(paths)))})
+    # Refresh the snapshot when its staged components change.
+    if digest := fingerprint(tuple(("components", components, pattern) for pattern in ("*.tar.gz", "*.tar.sha256"))):
+        write_snapshot_key({"components": digest})
 
 
 if __name__ == "__main__":

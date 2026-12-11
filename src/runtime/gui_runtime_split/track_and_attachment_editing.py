@@ -21,7 +21,7 @@ from src.exports.utils import run_command, mkv_codec_id_is_dts_family, print_ter
 from src.runtime.audio_conversion import is_lossless_audio_codec
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.file_dialog import choose_path
-from src.runtime.gui_runtime_classes.widget_animations import AnimatedDialog, AnimatedMessageBox
+from src.runtime.gui_runtime_classes.widget_animations import AnimatedDialog, AnimatedMessageBox, MediaDetailsDialog
 from src.runtime.services import BluraySubtitle
 from src.runtime.sp import SpEntry, media_track_key
 from .gui_base import BluraySubtitleGuiBase
@@ -1232,7 +1232,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             language_map: Optional[dict[str, str]] = None,
             lossless_audio_map: Optional[dict[str, str]] = None,
     ) -> Optional[set[str]]:
-        dlg = AnimatedDialog(self)
+        dlg = MediaDetailsDialog(self)
         dlg.setWindowTitle(title)
         layout = QVBoxLayout()
         dlg.setLayout(layout)
