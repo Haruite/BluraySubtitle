@@ -113,6 +113,21 @@ def _portal_setting(bus, namespace: str, key: str):
     return None
 
 
+def compositor_animates_dialogs() -> bool:
+    bus = QDBusConnection.sessionBus() if QDBusConnection else None
+    if bus is None or not bus.isConnected():
+        return False
+    request = QDBusMessage.createMethodCall(
+        "org.kde.KWin", "/Effects", "org.freedesktop.DBus.Properties", "Get",
+    )
+    request.setAutoStartService(False)
+    request.setArguments(["org.kde.kwin.Effects", "loadedEffects"])
+    reply = bus.call(request, timeout=50)
+    if reply.type() != QDBusMessage.MessageType.ReplyMessage or not (values := reply.arguments()):
+        return False
+    return isinstance(values[0], list) and not {"fade", "glide", "scale"}.isdisjoint(values[0])
+
+
 def _accent_color(value) -> QColor:
     if isinstance(value, (list, tuple)) and len(value) == 3 and all(
             isinstance(n, (int, float)) and 0 <= n <= 1 for n in value):

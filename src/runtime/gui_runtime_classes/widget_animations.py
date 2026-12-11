@@ -7,7 +7,7 @@ from PyQt6.QtCore import QAbstractAnimation, QEasingCurve, QEvent, QPoint, Qt, Q
 from PyQt6.QtGui import QAction, QPainter, QWindow
 from PyQt6.QtWidgets import QApplication, QDialog, QGraphicsOpacityEffect, QInputDialog, QMenu, QMessageBox, QWidget
 
-from .desktop_appearance import desktop_appearance
+from .desktop_appearance import compositor_animates_dialogs, desktop_appearance
 from .x11_window import x11_compositing_active
 from .window_caption import prepare_window_surface
 
@@ -175,6 +175,15 @@ def _supports_window_fade(window: QWidget) -> bool:
         _has_translucent_client(window) if platform.startswith("wayland") else supports_window_opacity()
     )
     if not opacity_supported:
+        return False
+    # KWin can dim the parent as it maps the dialog. Stacking two fades makes
+    # the dialog hard to see while the parent is already darkening.
+    if (
+        (platform == "xcb" or platform.startswith("wayland"))
+        and isinstance(window, QDialog)
+        and window.isModal() and window.parentWidget() is not None
+        and compositor_animates_dialogs()
+    ):
         return False
     hints = app.styleHints()
     accessibility = hints.accessibility() if hasattr(hints, "accessibility") else None
