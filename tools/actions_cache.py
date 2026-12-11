@@ -3,16 +3,68 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+from stat import S_ISREG
 import subprocess
 import sys
 
 
 ARCHITECTURES = ("X64", "ARM64")
 MAIN = "refs/heads/main"
+
+
+def remove_cache_paths(paths: Iterable[Path]) -> bool:
+    removed = False
+    for path in paths:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
+        else:
+            continue
+        removed = True
+    return removed
+
+
+def retain_cache_paths(directory: Path, retained: Iterable[Path]) -> bool:
+    """Keep the files or directories used by this build and their parents."""
+    if directory.is_symlink() or not directory.is_dir():
+        return False
+    retained = set(retained)
+    parents = {parent for path in retained for parent in path.parents if parent.is_relative_to(directory)}
+
+    def unused(folder: Path):
+        for path in folder.iterdir():
+            if path not in retained:
+                if path in parents and path.is_dir() and not path.is_symlink():
+                    yield from unused(path)
+                else:
+                    yield path
+
+    return remove_cache_paths(unused(directory))
+
+
+def prune_component_archives(directory: Path, components: dict[str, str]) -> bool:
+    if not components:
+        raise ValueError("No verified components to retain")
+    selected = {f"{name}-{key}" for name, key in components.items()}
+    return remove_cache_paths(
+        path for suffix in (".tar.gz", ".tar.sha256") for path in directory.glob(f"*{suffix}")
+        if path.name.removesuffix(suffix) not in selected
+    )
+
+
+def report_cache_sizes(root: Path, directories: tuple[str, ...]) -> None:
+    print("Cache payload before compression:")
+    for name in directories:
+        entries = (path.lstat() for path in (root / name).rglob("*"))
+        total = sum(entry.st_size for entry in entries if S_ISREG(entry.st_mode))
+        print(f"  {name}: {total / (1024 * 1024):,.1f} MiB ({total:,} bytes)")
 
 
 def fingerprint(groups: tuple[tuple[str, Path, str], ...], required: dict[str, str] | None = None) -> str:

@@ -495,7 +495,10 @@ cached_download() (
     [[ -s "$partial" ]] || return 1
     mv -fT -- "$partial" "$cached" || return
   fi
-  cp --reflink=auto -- "$cached" "$output"
+  cp --reflink=auto -- "$cached" "$output" || return
+  if [[ -n "${BLURAY_DOWNLOAD_RECEIPT:-}" ]]; then
+    printf '%s\n' "$cached" > "$BLURAY_DOWNLOAD_RECEIPT"
+  fi
 )
 
 fetch_url() {
@@ -1686,12 +1689,16 @@ print(archive["filename"], archive["sha256"])
 )
 
 stage_mpv_uosc_archive() (
-  local output="$1" repository=https://github.com/tomasklaen/uosc tag pending
+  local output="$1" repository=https://github.com/tomasklaen/uosc tag pending receipt=""
   tag="$(latest_stable_tag "$repository.git")" || return
   pending="$(mktemp -- "$(dirname -- "$output")/.uosc.XXXXXXXX")" || return
   trap 'rm -f -- "$pending"' EXIT
   # The assembled bundle is needed even when every native component is restored.
-  cached_download "$BLURAY_SETUP_CACHE_DIR/downloads/uosc" "uosc-assets:v1:$repository:$tag:$APT_ARCH" "$pending" \
+  if [[ -n "${BLURAY_LINUX_CACHE_RECEIPTS:-}" ]]; then
+    receipt="$BLURAY_LINUX_CACHE_RECEIPTS/uosc"
+  fi
+  BLURAY_DOWNLOAD_RECEIPT="$receipt" cached_download \
+    "$BLURAY_SETUP_CACHE_DIR/downloads/uosc" "uosc-assets:v1:$repository:$tag:$APT_ARCH" "$pending" \
     build_mpv_uosc_archive "$repository" "$tag" || return
   mv -fT -- "$pending" "$output"
 )

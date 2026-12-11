@@ -32,11 +32,13 @@ class _WindowOpacityEffect(QGraphicsOpacityEffect):
 
 
 class _WindowFade(QVariantAnimation):
-    _opening_fraction = 0.25
-
     def __init__(self, window: QWidget) -> None:
         super().__init__(window)
         self._window = window
+        self._opening_duration, self._opening_fraction, self._opening_curve = (
+            (240, 0.15, QEasingCurve.Type.OutSine) if isinstance(window, MediaDetailsDialog)
+            else (200, 0.25, QEasingCurve.Type.OutQuad)
+        )
         self._effect: QGraphicsOpacityEffect | None = None
         if _has_translucent_client(window):
             self._effect = _WindowOpacityEffect(window)
@@ -60,10 +62,10 @@ class _WindowFade(QVariantAnimation):
 
     def _start_opening(self) -> None:
         self._stop_waiting_for_expose()
-        self.setDuration(200)
+        self.setDuration(self._opening_duration)
         self.setStartValue(self.opacity * self._opening_fraction)
         self.setEndValue(self.opacity)
-        self.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self.setEasingCurve(self._opening_curve)
         self.start()
 
     def _stop_waiting_for_expose(self) -> None:
@@ -164,7 +166,7 @@ def _has_translucent_client(window: QWidget) -> bool:
     return platform == "xcb" and (handle is None or handle.format().hasAlpha())
 
 
-def _supports_window_fade(window: QWidget) -> bool:
+def _supports_window_fade(window: QWidget, *, opening: bool = False) -> bool:
     app = QApplication.instance()
     if (
         app.isSavingSession()
@@ -179,9 +181,11 @@ def _supports_window_fade(window: QWidget) -> bool:
     )
     if not opacity_supported:
         return False
+    # Keep the media inspectors' opacity ramp when KWin is animating their geometry.
     if (
         (platform == "xcb" or platform.startswith("wayland"))
         and isinstance(window, QDialog) and window.parentWidget() is not None
+        and not (opening and isinstance(window, MediaDetailsDialog))
     ):
         effects = getattr(window, "_kwin_effects", None)
         if effects is None and window.isModal():
@@ -203,7 +207,7 @@ def _supports_window_fade(window: QWidget) -> bool:
 
 def animate_window_open(window: QWidget) -> None:
     handle = window.windowHandle()
-    if handle is not None and _supports_window_fade(window):
+    if handle is not None and _supports_window_fade(window, opening=True):
         (_window_fade(window) or _WindowFade(window)).prepare_opening(handle)
 
 

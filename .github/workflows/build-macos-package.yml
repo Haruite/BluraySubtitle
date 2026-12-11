@@ -86,7 +86,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./setup_macos_environment.sh --mode Build --from-plan "$BLURAY_MACOS_CACHE_PLAN"
-      - name: Fingerprint macOS Build Cache
+      - name: Prepare macOS Build Cache
         id: snapshot
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') }}
         continue-on-error: true
@@ -101,7 +101,6 @@ jobs:
               echo "::warning::Could not trim the compiler cache"
             fi
           fi
-          du -sh "$BLURAY_SETUP_CACHE_DIR/components"
           python3 -B tools/macos_actions_cache.py
       - name: Save macOS Build Cache
         if: ${{ !cancelled() && steps.snapshot.outputs.key != '' && steps.snapshot.outputs.key != steps.cache.outputs.cache-matched-key }}

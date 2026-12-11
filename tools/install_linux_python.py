@@ -1,6 +1,7 @@
 """Install uv's latest stable CPython, optionally retaining its distribution for Build replay."""
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -31,18 +32,18 @@ def install(uv: str, mirror: Path | None = None) -> str:
         raise ValueError(f"Invalid CPython archive URL: {url}")
     archive = mirror / tag / filename
     command.extend(["--mirror", mirror.resolve().as_uri()])
-    if archive.is_file() and subprocess.run(command, stdout=sys.stderr).returncode == 0:
-        return version
-
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=archive.parent) as temporary:
-        # Publish the archive only after uv accepts the staging mirror.
-        staging = Path(temporary)
-        pending = staging / tag / filename
-        pending.parent.mkdir()
-        subprocess.run(["curl", "-fLsS", "--retry", "4", "-o", pending, url], check=True)
-        subprocess.run([*command[:-1], staging.resolve().as_uri()], check=True, stdout=sys.stderr)
-        pending.replace(archive)
+    if not archive.is_file() or subprocess.run(command, stdout=sys.stderr).returncode != 0:
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=archive.parent) as temporary:
+            # Publish the archive only after uv accepts the staging mirror.
+            staging = Path(temporary)
+            pending = staging / tag / filename
+            pending.parent.mkdir()
+            subprocess.run(["curl", "-fLsS", "--retry", "4", "-o", pending, url], check=True)
+            subprocess.run([*command[:-1], staging.resolve().as_uri()], check=True, stdout=sys.stderr)
+            pending.replace(archive)
+    if receipts := os.environ.get("BLURAY_LINUX_CACHE_RECEIPTS"):
+        (Path(receipts) / "cpython").write_text(f"{archive}\n", encoding="utf-8")
     return version
 
 

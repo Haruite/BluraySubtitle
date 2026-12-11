@@ -7,8 +7,11 @@ from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from tools import install_vapoursynth_windows_components as plugins
-from tools.windows_actions_cache import snapshot_checksums, split_x64_artifacts, tool_fingerprint
+from tools.windows_actions_cache import (
+    prune_plugin_dependencies, snapshot_checksums, split_x64_artifacts, tool_fingerprint,
+)
 from tools.windows_build_cache import publish, restore
+from tools.windows_native_tools import fingerprint
 
 
 class WindowsActionsCacheTests(unittest.TestCase):
@@ -95,6 +98,28 @@ class WindowsActionsCacheTests(unittest.TestCase):
             self.assertIsNone(restore(archive, "current", destination))
             self.assertEqual(restore(archive, "current", destination, legacy_keys=("previous",)), "previous")
             self.assertEqual((destination / artifact.name).read_bytes(), artifact.read_bytes())
+
+    def test_plugin_dependency_cleanup_preserves_dlls_referenced_across_cache_directories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shared, standard = root / "artifacts", root / "artifacts/standard"
+            standard.mkdir(parents=True)
+            payload = root / "payload"
+            payload.write_bytes(b"DLL")
+            metadata = root / "component.json"
+            metadata.write_text('{"dependencies":{"Vulkan-1.dll":"current-digest"}}')
+            used = standard / f"vs-dll-{fingerprint('vulkan-1.dll', 'current-digest')}.zip"
+            old = standard / f"vs-dll-{fingerprint('vulkan-1.dll', 'old-digest')}.zip"
+            for archive in (used, old):
+                publish(archive, archive.stem, {"vulkan-1.dll": payload})
+            plugin = shared / "vs-r79-placebo.zip"
+            publish(plugin, "current", {"component.json": metadata})
+
+            prune_plugin_dependencies((shared, standard))
+
+            self.assertTrue(used.is_file())
+            self.assertFalse(old.exists())
+            self.assertTrue(plugin.is_file())
 
     def test_plugin_keys_ignore_logs_and_follow_source_and_build_inputs(self):
         installer = plugins.Installer.__new__(plugins.Installer)

@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 180
     env:
       BLURAY_LANG: en
-      CCACHE_MAXSIZE: 2G
+      CCACHE_MAXSIZE: 512MiB
       PACKAGE_CACHE_PREFIX: ubuntu2604-build-v1-${{ inputs.architecture }}-
       PACKAGE_ARCHIVE: BluraySubtitle_linux_${{ inputs.architecture }}.tar.xz
     steps:
@@ -32,9 +32,11 @@ jobs:
 
       - name: Set Build and Cache Paths
         run: |
+          mkdir -p "$RUNNER_TEMP/bluraysubtitle-cache-receipts"
           {
             printf 'BLURAY_SETUP_CACHE_DIR=%s/bluraysubtitle-linux\n' "$RUNNER_TEMP"
             printf 'BLURAY_BUILD_TMP=%s/bluraysubtitle-build\n' "$RUNNER_TEMP"
+            printf 'BLURAY_LINUX_CACHE_RECEIPTS=%s/bluraysubtitle-cache-receipts\n' "$RUNNER_TEMP"
             printf 'BLURAY_APT_RESTORED_PACKAGES=%s/bluraysubtitle-restored-apt-packages.json\n' "$RUNNER_TEMP"
             printf 'BLURAY_APT_CACHE_PATHS=%s/bluraysubtitle-apt-paths.txt\n' "$RUNNER_TEMP"
           } >> "$GITHUB_ENV"
@@ -43,6 +45,7 @@ jobs:
         id: cache
         uses: actions/cache/restore@v6
         with:
+          # Keep the original paths so the installed tools can be restored before pruning.
           path: &cache-paths |
             ${{ env.BLURAY_SETUP_CACHE_DIR }}/downloads
             ${{ env.BLURAY_SETUP_CACHE_DIR }}/pip
@@ -104,6 +107,20 @@ jobs:
           set -euo pipefail
           if [[ "$CACHED_BUILD" != true ]]; then
             /usr/bin/python3 -B tools/linux_apt_cache.py save "$BLURAY_SETUP_CACHE_DIR" "$BLURAY_APT_CACHE_PATHS"
+          fi
+          export CCACHE_DIR="$BLURAY_SETUP_CACHE_DIR/ccache"
+          if [[ -d "$CCACHE_DIR" ]]; then
+            read -r size _ < <(du -sm -- "$CCACHE_DIR")
+            if (( size > ${CCACHE_MAXSIZE%MiB} )); then
+              if ! command -v ccache >/dev/null; then
+                if ! (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ccache); then
+                  echo '::warning::Could not install ccache to trim the restored compiler cache'
+                fi
+              fi
+              if command -v ccache >/dev/null && ! ccache --cleanup --show-stats; then
+                echo '::warning::Could not trim the compiler cache'
+              fi
+            fi
           fi
           /usr/bin/python3 -B tools/linux_actions_cache.py
 

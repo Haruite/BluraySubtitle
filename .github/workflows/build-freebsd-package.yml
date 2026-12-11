@@ -27,6 +27,7 @@ jobs:
       FREEBSD_RELEASE: ${{ inputs.release }}
       PACKAGE_CACHE_PREFIX: freebsd-x64-v1-${{ inputs.release }}-
       FREEBSD_REFRESH_RUNTIME: ${{ inputs.refresh-runtime }}
+      CCACHE_MAXSIZE: 512MiB
       BLURAY_LANG: en
     steps:
       - name: Checkout Repository
@@ -47,7 +48,7 @@ jobs:
         id: cache
         uses: actions/cache/restore@v6
         with:
-          # Keep the packages path so existing cache archives can still be restored.
+          # Keep the original paths so the verified runtime can be restored before pruning.
           path: &cache-paths |
             build/freebsd-cache/runtime
             build/freebsd-cache/components
@@ -77,7 +78,7 @@ jobs:
           mem: 8192
           sync: rsync
           disable-cache: true
-          envs: FREEBSD_RELEASE FREEBSD_REFRESH_RUNTIME FREEBSD_CACHE_PERIOD BLURAY_LANG GITHUB_SHA
+          envs: FREEBSD_RELEASE FREEBSD_REFRESH_RUNTIME FREEBSD_CACHE_PERIOD BLURAY_LANG GITHUB_SHA CCACHE_MAXSIZE
           run: |
             set -eu
             export BLURAY_SETUP_CACHE_DIR="$PWD/build/freebsd-cache"
@@ -107,13 +108,21 @@ jobs:
             mkdir -p -- "$pip_cache"
             chown "$(id -u)" "$pip_cache"
             sh setup_freebsd_environment.sh --mode Build --release "$FREEBSD_RELEASE"
+            ccache_dir="$BLURAY_SETUP_CACHE_DIR/ccache"
+            if [ -d "$ccache_dir" ]; then
+              if ! CCACHE_DIR="$ccache_dir" ccache --cleanup --show-stats; then
+                echo '::warning::Could not trim the compiler cache'
+              fi
+              # Reconcile deletions that the VM's rsync does not propagate.
+              (cd "$ccache_dir" && find . ! -type d -print0) > build/freebsd-ccache-paths
+            fi
             printf '%s\n' "$FREEBSD_CACHE_PERIOD" > "$BLURAY_SETUP_CACHE_DIR/runtime/cache-period"
             # A repaired snapshot needs a new key even when its build inputs match.
             generation="$BLURAY_SETUP_CACHE_DIR/runtime/cache-generation"
             if [ ! -f "$generation" ]; then
               printf '%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$generation"
             fi
-            rm -rf -- "$BLURAY_SETUP_CACHE_DIR/native" "$BLURAY_SETUP_CACHE_DIR/packages"
+            rm -rf -- "$BLURAY_SETUP_CACHE_DIR/native" "$BLURAY_SETUP_CACHE_DIR/packages" "$BLURAY_SETUP_CACHE_DIR/downloads"
             # rsync copyback leaves deleted guest files on the runner.
             mv -- "$BLURAY_SETUP_CACHE_DIR/runtime" "$BLURAY_SETUP_CACHE_DIR/runtime-next"
 
@@ -121,31 +130,7 @@ jobs:
         id: snapshot
         env:
           FREEBSD_CACHE_PERIOD: ${{ steps.inputs.outputs.period }}
-        run: |
-          set -euo pipefail
-          read -r build_status < build/freebsd-build-status
-          [[ "$build_status" =~ ^[0-9]+$ ]]
-          prefix="freebsd-x64-v1-$FREEBSD_RELEASE-$FREEBSD_CACHE_PERIOD"
-          cd build/freebsd-cache
-          if [[ "$build_status" != 0 ]]; then
-            if [[ -f ../freebsd-runtime-invalid ]]; then
-              rm -rf -- runtime
-            fi
-            key="$prefix-failed-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          else
-            if [[ -d runtime-next ]]; then
-              rm -rf -- runtime
-              mv -- runtime-next runtime
-            fi
-            if [[ -d packages ]]; then
-              # Save a smaller snapshot when the restored runtime still has Ports downloads.
-              printf '%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > runtime/cache-generation
-            fi
-            digest=$(cat runtime/{runtime.json,cache-generation} | sha256sum)
-            key="$prefix-${digest%% *}"
-          fi
-          rm -rf -- packages
-          printf 'key=%s\nexit-code=%s\n' "$key" "$build_status" >> "$GITHUB_OUTPUT"
+        run: python3 -B tools/actions_cache_freebsd.py
 
       - name: Save FreeBSD Runtime and Build Cache
         if: github.ref == 'refs/heads/main' && steps.snapshot.outputs.key != steps.cache.outputs.cache-matched-key

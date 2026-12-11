@@ -37,6 +37,7 @@ jobs:
         id: cache
         uses: actions/cache/restore@v6
         with:
+          # Preserve the cache version while the restored contents are pruned before saving.
           path: &cache-paths |
             ${{ runner.temp }}/bluraysubtitle-pip
             ${{ runner.temp }}/bluraysubtitle-builds/artifacts/${{ inputs.architecture == 'arm64' && 'arm64/' || '' }}*.zip
@@ -134,7 +135,7 @@ jobs:
           & $env:BUILD_PYTHON tools/verify_windows_package.py $archive --seven-zip $env:BUILD_SEVEN_ZIP
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Fingerprint Windows Cache Contents
+      - name: Prepare Windows Build Cache
         id: snapshot
         if: github.ref == 'refs/heads/main'
         continue-on-error: true

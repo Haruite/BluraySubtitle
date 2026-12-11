@@ -11,9 +11,12 @@ import sys
 from zipfile import BadZipFile, ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.actions_cache import ARCHITECTURES, fingerprint, write_snapshot_key
+from tools.actions_cache import (
+    ARCHITECTURES, fingerprint, remove_cache_paths, report_cache_sizes, retain_cache_paths, write_snapshot_key,
+)
 from tools.windows_build_cache import read_manifest
-from tools.windows_native_tools import WIN7_SHARED_PLUGINS
+from tools.windows_native_tools import WIN7_QT_SDK_VERSION, WIN7_QT_VERSION, WIN7_SHARED_PLUGINS
+from tools.windows_native_tools import fingerprint as build_fingerprint
 
 
 def split_x64_artifacts(tools: Path) -> None:
@@ -51,13 +54,43 @@ def tool_fingerprint(directory: Path) -> str:
     return hashlib.sha256(json.dumps(entries, sort_keys=True).encode("utf-8")).hexdigest() if entries else ""
 
 
+def prune_plugin_dependencies(directories: tuple[Path, ...]) -> None:
+    required = set()
+    for directory in directories:
+        for pattern in ("vs-r79-*.zip", "vs-classic-*.zip"):
+            for archive in directory.glob(pattern):
+                with ZipFile(archive) as bundle:
+                    if "component.json" in bundle.namelist():
+                        dependencies = json.loads(bundle.read("component.json"))["dependencies"]
+                        required.update(f"vs-dll-{build_fingerprint(name.casefold(), digest)}.zip"
+                                        for name, digest in dependencies.items())
+    remove_cache_paths(archive for directory in directories for archive in directory.glob("vs-dll-*.zip")
+                       if archive.name not in required)
+
+
+def compact_compatibility_cache(work: Path) -> None:
+    from tools.build_windows_compat_package import QT_ASSET
+
+    downloads = work / "downloads"
+    sdk = downloads / f"qt-sdk-msvc-{WIN7_QT_SDK_VERSION}"
+    python_version = ".".join(map(str, sys.version_info[:3]))
+    # Keep downloads that are unpacked on every run. The other SDK modules and
+    # source downloads are needed only to rebuild one of the component ZIPs.
+    retain_cache_paths(downloads, (
+        downloads / f"python.{python_version}.nupkg",
+        downloads / f"qt-{WIN7_QT_VERSION}" / QT_ASSET,
+        downloads / "vapoursynth-79.zip",
+        downloads / "pip",
+        sdk / "Updates.xml",
+        *(path for path in sdk.glob(f"{WIN7_QT_SDK_VERSION}-*qttranslations-*.7z*")
+          if path.name.endswith((".7z", ".7z.sha1"))),
+    ))
+    remove_cache_paths((work / "rust-cargo/registry",))
+
+
 def compatibility_fingerprint(work: Path) -> str:
     artifacts = tool_fingerprint(work / "cache")
-    downloads = fingerprint((
-        ("downloads", work / "downloads", "**/*"),
-        ("crates", work / "rust-cargo/registry/cache", "**/*"),
-        ("crate-index", work / "rust-cargo/registry/index", "**/*"),
-    ))
+    downloads = fingerprint((("downloads", work / "downloads", "**/*"),))
     return hashlib.sha256(f"{artifacts}/{downloads}".encode("ascii")).hexdigest() if artifacts or downloads else ""
 
 
@@ -79,11 +112,11 @@ def main() -> None:
     parser.add_argument("--compatibility", action="store_true")
     args = parser.parse_args()
     temp = Path(os.environ["RUNNER_TEMP"])
-    tools = temp / "bluraysubtitle-builds/artifacts"
-    if args.architecture == "ARM64":
-        tools /= "arm64"
+    artifacts = temp / "bluraysubtitle-builds/artifacts"
+    tools = artifacts / "arm64" if args.architecture == "ARM64" else artifacts
     (tools / "vapoursynth-components.zip").unlink(missing_ok=True)
-    compatibility = temp / "bluraysubtitle-compat" if args.compatibility else None
+    compatibility_work = temp / "bluraysubtitle-compat"
+    compatibility = compatibility_work if args.compatibility else None
     if args.architecture == "X64":
         split_x64_artifacts(tools)
     if args.operation == "prepare" and args.architecture == "X64" and not args.compatibility:
@@ -91,13 +124,26 @@ def main() -> None:
         for archive in (tools / "standard").glob("*.zip"):
             archive.replace(tools / archive.name)
     if args.operation == "snapshot":
-        if compatibility is not None and (compatibility / "cache/zsmooth.zip").is_file():
-            # The compiler ZIP is only read when the zsmooth component needs to be built.
-            for archive in (compatibility / "downloads").glob("zig-*.zip"):
-                archive.unlink()
-        write_snapshot_key(snapshot_checksums(
-            temp / "bluraysubtitle-pip", tools, args.architecture, compatibility=compatibility,
-        ))
+        pip = temp / "bluraysubtitle-pip"
+        if compatibility is None:
+            remove_cache_paths((compatibility_work,))
+            if args.architecture == "ARM64":
+                remove_cache_paths((artifacts / "standard",))
+            directories = (tools, tools / "standard") if args.architecture == "X64" else (tools,)
+            prune_plugin_dependencies(directories)
+            report = (tools, pip)
+        else:
+            compact_compatibility_cache(compatibility)
+            remove_cache_paths((tools / "standard", pip))
+            prune_plugin_dependencies((tools,))
+            pip = compatibility / "downloads/pip"
+            report = (tools, compatibility / "cache", compatibility / "downloads")
+        remove_cache_paths((pip / "http", pip / "selfcheck"))
+        report_cache_sizes(temp, tuple(path.relative_to(temp).as_posix() for path in report))
+        checksums = snapshot_checksums(pip, tools, args.architecture, compatibility=compatibility)
+        if checksums:
+            # A cache saved before pruning can contain files outside these fingerprints.
+            write_snapshot_key({**checksums, "retention": "2"})
 
 
 if __name__ == "__main__":

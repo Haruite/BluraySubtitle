@@ -5,25 +5,54 @@ import tempfile
 import unittest
 
 from tools.actions_cache import superseded_snapshot_ids
-from tools.linux_actions_cache import apt_fingerprint, snapshot_checksums
+from tools.linux_actions_cache import apt_fingerprint, compact_cache, snapshot_checksums
 
 
 class LinuxActionsCacheTests(unittest.TestCase):
     def test_snapshot_checksum_follows_payload(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            cache, home = root / "cache", root / "home"
+            cache = root / "cache"
             data = cache / "ccache" / "a" / "compiled"
             data.parent.mkdir(parents=True)
             data.write_bytes(b"object")
-            checksums = snapshot_checksums(cache, home)
+            checksums = snapshot_checksums(cache)
 
             (data.parent / "stats").write_text("new hit", encoding="utf-8")
             data.touch()
-            self.assertEqual(snapshot_checksums(cache, home), checksums)
+            self.assertEqual(snapshot_checksums(cache), checksums)
 
             data.write_bytes(b"changed object")
-            self.assertNotEqual(snapshot_checksums(cache, home)["setup"], checksums["setup"])
+            self.assertNotEqual(snapshot_checksums(cache)["setup"], checksums["setup"])
+
+    def test_compaction_keeps_the_inputs_used_by_the_verified_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache, home, receipts = root / "cache", root / "home", root / "receipts"
+            sdk = cache / "downloads/qt66/x86_64/sdk-current/usr"
+            python = cache / "downloads/cpython/version/active.tar.gz"
+            uosc = cache / "downloads/uosc/active"
+            retained = (sdk / "qt.conf", python, uosc, cache / "apt/library.deb",
+                        cache / "builds/components/tool.tar.xz", cache / "pip/http-v2/wheel.body",
+                        cache / "ccache/0/object")
+            unused = (cache / "downloads/qt66/x86_64/qt.rpm", cache / "downloads/qt66/x86_64/sdk-old/usr/qt.conf",
+                      python.with_name("obsolete.tar.gz"), uosc.with_name("old"), cache / "apt/old.deb",
+                      cache / "downloads/source", cache / "cargo/build", home / ".cargo/registry/cache/crate")
+            for path in (*retained, *unused):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"data")
+            receipts.mkdir()
+            (receipts / "cpython").write_text(str(python))
+            (receipts / "uosc").write_text(str(uosc))
+            (cache / "build-environment-amd64").write_text(f"/python\n{sdk}\n/bins\n")
+            manifest = cache / "apt-runtime/packages.json"
+            manifest.parent.mkdir()
+            manifest.write_text(json.dumps([["library", "amd64", "1", ["library.deb", hashlib.sha256(b"data").hexdigest()]]]))
+
+            compact_cache(cache, home, receipts)
+
+            self.assertTrue(all(path.is_file() for path in retained))
+            self.assertFalse(any(path.exists() for path in unused))
 
     def test_apt_key_requires_the_payload_referenced_by_the_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
