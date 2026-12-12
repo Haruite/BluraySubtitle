@@ -6,7 +6,7 @@ import traceback
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from src.core.tool_paths import tool_path
-from src.bdmv import M2TS, pid_to_lang_from_m2ts_path
+from src.bdmv import M2TS
 from src.exports.utils import print_tb_string_terminal, run_command
 from src.runtime import TaskCancelled
 from src.runtime.services import BluraySubtitle
@@ -62,7 +62,7 @@ class SpTableScanWorker(QObject):
                     return streams_cache[key]
                 try:
                     if str(key).lower().endswith('.m2ts'):
-                        v = BluraySubtitle._m2ts_track_streams(key)
+                        v = BluraySubtitle._m2ts_track_streams(key, with_languages=True)
                     elif str(key).lower().endswith('.mpls'):
                         v = BluraySubtitle._mpls_track_streams(key)
                     else:
@@ -73,6 +73,7 @@ class SpTableScanWorker(QObject):
                 return streams_cache[key]
 
             def _available_tracks(streams: list[dict[str, object]]) -> dict[str, list[str]]:
+                streams = [s for s in streams if s.get('_mpls_append_compatible') is not False]
                 return {
                     'video': [
                         str(stream.get('index', '')).strip()
@@ -236,28 +237,13 @@ class SpTableScanWorker(QObject):
                                 streams = _streams(m2ts_paths[0])
                             except Exception:
                                 streams = []
-                            try:
-                                pid_to_lang = {}
-                                try:
-                                    pid_to_lang = pid_to_lang_from_m2ts_path(m2ts_paths[0])
-                                except Exception:
-                                    pid_to_lang = {}
-                                pid_to_lang = {
-                                    int(pid): pid_to_lang.get(int(pid), 'und')
-                                    for stream in streams
-                                    if (
-                                        pid := BluraySubtitle._stream_service_id(stream)
-                                    ) is not None
-                                }
-                                available_tracks = _available_tracks(streams)
-                                a, s = BluraySubtitle._default_track_selection_from_streams(streams, pid_to_lang)
-                                tracks_payload = {
-                                    'video': list(available_tracks.get('video') or []),
-                                    'audio': a,
-                                    'subtitle': s,
-                                }
-                            except Exception:
-                                tracks_payload = {}
+                            available_tracks = _available_tracks(streams)
+                            a, s = BluraySubtitle._default_track_selection_from_streams(streams)
+                            tracks_payload = {
+                                'video': list(available_tracks.get('video') or []),
+                                'audio': a,
+                                'subtitle': s,
+                            }
                             if not disabled and classified_type in ('audio_only', 'subtitle_only'):
                                 profiles = self._read_audio_profiles(m2ts_paths[0]) if classified_type == 'audio_only' else {}
                                 standalone_tracks = [

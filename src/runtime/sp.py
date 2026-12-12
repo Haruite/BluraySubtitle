@@ -78,6 +78,7 @@ class SpEntry:
     m2ts_type: str
     output_name: str
     selected: bool
+    chapter_window: tuple[int, int] | None = None
 
     @classmethod
     def from_mapping(cls, entry: Mapping[str, object]) -> 'SpEntry':
@@ -100,6 +101,7 @@ class SpEntry:
             m2ts_type=str(entry.get('m2ts_type') or '').strip(),
             output_name=str(entry.get('output_name') or '').strip(),
             selected=bool(entry.get('selected', True)),
+            chapter_window=entry.get('chapter_window'),
         )
 
     @property
@@ -120,16 +122,10 @@ class SpJob:
     source_path: str
     first_m2ts_path: str
     output_path: str
-    main_mpls_path: str
     episode_main_mpls_path: str
-    audio_tracks: tuple[str, ...]
-    subtitle_tracks: tuple[str, ...]
+    slots: tuple[dict, ...]
     track_language_overrides: tuple[tuple[str, str], ...]
-    # MPLS-backed SP jobs use the same canonical (track type, MPEG PID)
-    # contract as main-playlist jobs. A no-MPLS single-M2TS job leaves this
-    # empty and keeps its source-local track IDs in audio/subtitle_tracks.
-    track_pids: tuple[tuple[str, int], ...] = ()
-    track_source_slots: tuple[tuple[str, str, int], ...] = ()
+    maximum_clips: int = 0
 
 
 __all__ = [

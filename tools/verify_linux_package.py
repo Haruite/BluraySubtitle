@@ -277,7 +277,7 @@ assert str(support / "linux/glibc/libc.so.6") in Path("/proc/self/maps").read_te
     vpy = work / "smoke.vpy"
     vpy.write_text(runtime_assertions + f"""
 vs.core.std.LoadAllPlugins(os.environ["BLURAYSUB_PLUGIN_PATH"])
-assert vs.core.descale.Descale and vs.core.bm3d
+assert vs.core.bs.VideoSource and vs.core.descale.Descale and vs.core.bm3d
 assert vs.core.placebo.Deband and vs.core.rife.RIFE
 clip = vs.core.lsmas.LWLibavSource({str(source)!r}, cache=0)
 if os.uname().machine == "aarch64":

@@ -26,6 +26,7 @@ else:
     "eedi3.dll": "result = core.eedi3.eedi3(clip, field=0, dh=True)",
     "eedi3m.dll": "result = core.eedi3m.EEDI3(clip, field=0, dh=True)",
     "fmtconv.dll": "result = core.fmtc.bitdepth(clip10, bits=8)",
+    "bestsource.dll": "result = core.bs.VideoSource('source.mkv', cachemode=0)",
     "libvslsmashsource.dll": "result = core.lsmas.LWLibavSource('source.mkv', cache=0)",
     "miscfilters.dll": "result = core.misc.AverageFrames(clip, weights=[1.0, 2.0, 1.0])",
     "mvtools.dll": """

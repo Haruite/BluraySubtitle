@@ -2817,6 +2817,39 @@ install_vs_lsmash_works() (
   fi
 )
 
+install_vs_bestsource() (
+  local build_dir="$1" plugins_dir="$2" tag="$3"
+  cd "$build_dir" || exit 1
+  if ! vs_plugin_needs_upgrade "libbestsource.so" "$tag"; then
+    return 0
+  fi
+  require_native_build "BestSource"
+  # BestSource R21 needs FFmpeg 8 headers. Keep systems with FFmpeg 7 development
+  # packages usable by building just the elementary video readers in the work folder.
+  if ! pkg-config --exists 'libavcodec >= 62.11' 'libavformat >= 62.3' 'libavutil >= 60.8'; then
+    local ffmpeg_tag
+    ffmpeg_tag="$(latest_stable_tag "$FFMPEG_SOURCE_REPOSITORY" '^n[0-9]+([.][0-9]+)+$' 'n*')" || exit 1
+    download_source_archive "FFmpeg $ffmpeg_tag" \
+      "$(github_archive_url "$FFMPEG_SOURCE_REPOSITORY" "refs/tags/$ffmpeg_tag")" bestsource-ffmpeg || exit 1
+    cd bestsource-ffmpeg || exit 1
+    tmux_run "BestSource decoder configure" ./configure --prefix="$PWD/decoder" --enable-pic \
+      --disable-autodetect --disable-programs --disable-doc --disable-debug --disable-network --disable-everything \
+      --disable-avfilter --disable-avdevice --disable-swresample --disable-swscale --disable-shared --enable-static \
+      --enable-protocol=file --enable-demuxer=h264,hevc,mpegvideo,vc1,matroska \
+      --enable-decoder=h264,hevc,mpeg1video,mpeg2video,vc1,ffv1 --enable-parser=h264,hevc,mpegvideo,vc1 || exit 1
+    tmux_run "BestSource decoder" make -j"$(nproc)" install || exit 1
+    export PKG_CONFIG_PATH="$PWD/decoder/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+    cd "$build_dir" || exit 1
+  fi
+  download_source_archive "BestSource $tag" "$4" bestsource || exit 1
+  cd bestsource || exit 1
+  PYTHONPATH="$SETUP_ROOT" /usr/bin/python3 -B -c 'from pathlib import Path; from tools.vapoursynth_plugin_releases import prepare_bestsource; prepare_bestsource(Path.cwd())' || exit 1
+  tmux_run "BestSource meson setup" meson setup build --native-file "$vapoursynth_meson_file" || exit 1
+  tmux_run "BestSource ninja" ninja -C build || exit 1
+  install -m 0755 build/libbestsource.so "$plugins_dir/libbestsource.so" || exit 1
+  vs_plugin_version record "libbestsource.so" "$tag" || exit 1
+)
+
 install_vs_eedi3m() (
   local build_dir="$1" plugins_dir="$2" tag="${vs_plugin_tags[eedi3m]}"
   cd "$build_dir" || exit 1
@@ -3277,6 +3310,8 @@ build_vs_plugins() {
   fi
   cached_linux_build lsmash-works install_vs_lsmash_works files "$vapoursynth_cache_abi $lsmash_source $lsmash_abi $(sha256sum < "$SETUP_ROOT/tools/lsmash_ffmpeg_compat.py")" \
     "$plugins_dir/libvslsmashsource.so" -- "$build_dir" "$plugins_dir" "$lsmash_tag" "$lsmash_source" "$avcodec_major"
+  cached_linux_build bestsource install_vs_bestsource files "$vapoursynth_cache_abi ${vs_plugin_sources[bestsource]} $lsmash_abi $(sha256sum < "$SETUP_ROOT/tools/vapoursynth_plugin_releases.py")" \
+    "$plugins_dir/libbestsource.so" -- "$build_dir" "$plugins_dir" "${vs_plugin_tags[bestsource]}" "${vs_plugin_sources[bestsource]}"
   cached_linux_build eedi3m install_vs_eedi3m files "$vapoursynth_cache_abi ${vs_plugin_tags[eedi3m]}" \
     "$plugins_dir/eedi3m.so" -- "$build_dir" "$plugins_dir"
   cached_linux_build znedi3 install_vs_znedi3 files "$vapoursynth_cache_abi ${vs_plugin_tags[znedi3]} ${vs_plugin_digests[znedi3]}" \
@@ -4072,7 +4107,7 @@ cached_linux_build fdkaac install_fdk_aac system \
   "$FDK_AAC_SOURCE_REPOSITORY $FDKAAC_SOURCE_REPOSITORY ${FDK_AAC_VERSION:-} ${FDKAAC_VERSION:-}" "$FDK_AAC_PATH"
 cached_linux_build flac install_flac system "${FLAC_VERSION:-}" "$FLAC_PATH"
 ensure_configured_directory "$PLUGIN_PATH"
-resolve_vs_plugin_releases descale lsmas eedi3m znedi3 addgrain assrender bilateral dfttest eedi2 \
+resolve_vs_plugin_releases descale lsmas bestsource eedi3m znedi3 addgrain assrender bilateral dfttest eedi2 \
   fmtconv legacy-filters vivtc removegrain sangnom placebo nlm_ispc zsmooth mvtools ccd bm3d rife \
   || die "$(msg 'Failed to resolve stable VapourSynth plugin releases' '查询 VapourSynth 插件稳定版失败')"
 cached_linux_build descale install_descale files "$vapoursynth_cache_abi ${vs_plugin_sources[descale]}" "$PLUGIN_PATH/libdescale.so"

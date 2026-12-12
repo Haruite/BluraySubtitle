@@ -86,7 +86,29 @@ The project’s conversion policy can be summarized as:
 | Lossless source | AAC/Opus | Lossy | Encode workflow only, per selected policy |
 | AC-3/E-AC-3/AAC/Opus | unchanged | No new codec generation | Selected lossy audio is normally preserved |
 
-Gap preservation, duration checks, and whole-track fallback follow the [audio conversion policy](../development/media-pipeline-and-tool-selection.md#audio-conversion-policy).
+### How FLAC duration loss is calculated
+
+Blu-ray Remux and Encode use the selected MPLS range to determine **the expected duration of each continuous audio interval**. Adjacent PlayItems with continuous audio form one interval even across M2TS files or PID changes. Known gaps at the start or between intervals are excluded. Encoded silence contains samples and counts toward the duration. If a track ends early or loses frames within an expected interval, the missing time counts as a loss.
+
+- Actual duration in seconds = samples per channel ÷ sample rate.
+- Loss per interval in seconds = `max(0, expected duration − actual duration)`.
+- The largest interval loss determines the result for the track. If two intervals fall short by 0.6 and 0.7 seconds, the result is 0.7 seconds. Extra samples in one interval cannot offset a loss in another.
+
+The application reports a loss over 0.1 seconds. If the loss **exceeds** the fallback threshold (1 second by default), it discards the entire conversion and keeps the extracted original track in the MKV. A loss exactly at the threshold does not trigger fallback.
+
+FLAC preserves the input PCM sample count. If the loss already exceeds the threshold after decoding compressed audio, the application skips FLAC encoding. Fallback cannot restore frames lost during extraction. The check cannot locate missing frames or establish sync throughout the title.
+
+When encoding from an existing MKV, the application takes the expected duration from the file’s audio track. For tracks with gaps, it [reads gap records or detects timestamp discontinuities](../development/media-pipeline-and-tool-selection.md#4-track-processing-and-output) to identify continuous intervals without reopening the disc playlist.
+
+On one UHD edition of *Avatar: The Way of Water*, playlist `00800.mpls` spans 41 PlayItems. With immersive audio conversion enabled, the Chinese TrueHD track (PID 4357) covered one continuous interval of 11,554.166911 seconds. The FLAC contains 554,567,920 samples per channel at 48,000 Hz.
+
+```text
+11554.166911 − 554567920 ÷ 48000 ≈ 0.668578 s
+```
+
+The log reports a loss of 0.669 seconds, so the default threshold accepts the FLAC. Subtracting the MKV track tag of `03:12:33.499` from the displayed playlist duration of `03:12:34.167` gives 0.668 seconds. Timestamp precision and rounding account for the roughly one-millisecond difference. The English TrueHD track (PID 4352) was already 14.519 seconds short after decoding, so the MKV retained the original track.
+
+**Video and audio can also end at different times.** On one UHD edition of *Zootopia 2*, the Chinese DTS 5.1 track (PID 4354) ran about 8.075 seconds shorter than the video. The audio ending early in the final M2TS accounted for about 8.029 seconds. Remux copied this lossy DTS track directly without converting it to FLAC.
 
 ## Subtitle models
 

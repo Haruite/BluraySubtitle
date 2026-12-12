@@ -10,10 +10,16 @@ import os
 import random
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
+from src.bdmv.chapter import PTS_HZ
 from src.core.i18n import translate_text
 from src.core.tool_paths import tool_path
 from src.exports.utils import run_command
+
+if TYPE_CHECKING:
+    from src.runtime.disc_demux import Clip
+    from src.runtime.encode_source import ActualEncodeSource
 
 
 _CROP_RE = re.compile(r'\bcrop=(\d+):(\d+):(\d+):(\d+)\b')
@@ -152,23 +158,42 @@ def _valid_crop_rectangles(
     return rectangles
 
 
-def detect_black_borders(video_path: str, *, cancel_event=None) -> VideoCropPlan:
+def detect_black_borders(
+        video_path: str, *, cancel_event=None,
+        video_clips: tuple[tuple[Clip, int], ...] = (), source_probe: ActualEncodeSource | None = None,
+) -> VideoCropPlan:
     """Detect a fixed crop from stratified time seeks without writing images."""
     source_path = os.path.abspath(os.path.normpath(video_path))
     if not os.path.isfile(source_path):
         raise FileNotFoundError(source_path)
-    source_width, source_height, duration = _probe_video_geometry_and_duration(
-        source_path, cancel_event=cancel_event,
-    )
+    if video_clips and source_probe is not None:
+        source_width, source_height = (int(source_probe.stream[axis]) for axis in ('width', 'height'))
+        duration = video_clips[-1][0].end / PTS_HZ
+        # A task's temporary raw filename changes between runs. Sample the same
+        # frames when the authored clip windows and selected stream are unchanged.
+        seed = '|'.join(f'{os.path.normcase(c.path)}:{c.source_in}:{c.end}:{pid}' for c, pid in video_clips)
+    else:
+        source_width, source_height, duration = _probe_video_geometry_and_duration(
+            source_path, cancel_event=cancel_event,
+        )
+        seed = os.path.normcase(source_path)
     sample_count = adaptive_crop_sample_count(duration)
     timestamps = stratified_crop_timestamps(
         duration,
         sample_count,
-        f'{os.path.normcase(source_path)}|{duration:.6f}',
+        f'{seed}|{duration:.6f}',
     )
     ffmpeg_path = tool_path("FFMPEG_PATH")
     rectangles: list[tuple[int, int, int, int]] = []
     for timestamp in timestamps:
+        sample_path, stream, seek = source_path, '0:v:0', timestamp
+        if video_clips:
+            # Seeking inside an elementary stream can decode from its beginning
+            # for every sample. Use the matching transport stream and its clock.
+            tick = round(timestamp * PTS_HZ)
+            clip, pid = next(pair for pair in video_clips if pair[0].start <= tick < pair[0].end)
+            sample_path, stream = str(clip.path), f'0:i:{pid}'
+            seek = (clip.offset() + tick - clip.start) / PTS_HZ
         result = run_command(
             [
                 ffmpeg_path,
@@ -177,11 +202,11 @@ def detect_black_borders(video_path: str, *, cancel_event=None) -> VideoCropPlan
                 'info',
                 '-nostdin',
                 '-ss',
-                f'{timestamp:.6f}',
+                f'{seek:.6f}',
                 '-i',
-                source_path,
+                sample_path,
                 '-map',
-                '0:v:0',
+                stream,
                 '-an',
                 '-sn',
                 '-dn',

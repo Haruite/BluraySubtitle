@@ -3,7 +3,6 @@ import copy
 import datetime
 import os
 import re
-import sys
 import tempfile
 import threading
 import time
@@ -12,11 +11,11 @@ from functools import partial
 from typing import Optional
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QTimer, QThread, QCoreApplication, QModelIndex, QEventLoop, QObject, QUrl
+from PyQt6.QtCore import Qt, QThread, QCoreApplication, QModelIndex, QEventLoop, QObject, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPlainTextEdit, QTextBrowser, QWidget, QHBoxLayout, QPushButton, \
     QApplication, QTableWidgetItem, QTableWidget, QToolButton, QComboBox, \
-    QAbstractItemView, QMenu, QSizePolicy, QRadioButton, QButtonGroup, QCheckBox, \
+    QAbstractItemView, QMenu, QRadioButton, QButtonGroup, QCheckBox, \
     QDoubleSpinBox, QGridLayout, QDialogButtonBox
 
 from src.bdmv import Chapter, chapter_play_item_file_ranges
@@ -53,7 +52,7 @@ from src.runtime.gui_runtime_classes.spin_box import StyledDoubleSpinBox
 from src.runtime.gui_runtime_classes.encode_worker import EncodeWorker
 from src.runtime.gui_runtime_classes.encode_devices import EncodeDeviceControls
 from src.runtime.hardware_encode import VideoEncodeChoice
-from src.runtime.encode import EncodeRequest, EncodeRow, EncodeSettings, encode_staging_folder, validate_encode_request
+from src.runtime.encode import EncodeRequest, EncodeRow, EncodeSettings, validate_encode_request
 from src.runtime.gui_runtime_classes.file_path_table_widget_item import FilePathTableWidgetItem
 from src.runtime.gui_runtime_classes.chapter_worker import AddChaptersRequest, ChapterWorker
 from src.runtime.gui_runtime_classes.merge_worker import MergeSubtitleRequest, MergeWorker
@@ -999,7 +998,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             main_rows: list[EncodeRow] = []
             sp_rows: list[EncodeRow] = []
             selected_mpls: tuple[tuple[str, str], ...] = ()
-            staging_folder = ''
             if input_mode == 'remux':
                 source_root = self._normalize_path_input(
                     self.remux_folder_path.text() if hasattr(self, 'remux_folder_path') else ''
@@ -1107,7 +1105,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     output_base,
                     os.path.basename(source_root.rstrip(os.sep)),
                 )
-                staging_folder = encode_staging_folder(output_base)
                 output_names = self._get_episode_output_names_from_table2()
                 subtitle_languages = self._get_episode_subtitle_languages_from_table2()
                 for row_index, (configuration_key, row_configuration) in enumerate(
@@ -1194,7 +1191,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 input_mode=input_mode,
                 source_root=source_root,
                 output_folder=os.path.normpath(output_folder),
-                staging_folder=os.path.normpath(staging_folder) if staging_folder else '',
                 main_rows=tuple(main_rows),
                 sp_rows=tuple(sp_rows),
                 settings=encode_settings,
@@ -1975,7 +1971,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         if function_id == 5:
             AnimatedMessageBox.information(self, " ", self.t("Blu-ray DIY is not implemented yet"))
 
-    def on_button_click(self, mpls_path: str, is_main_at_build: bool = True, bdmv_index: int = 0):
+    def on_button_click(self, mpls_path: str, bdmv_index: int = 0):
         is_main = self._is_mpls_currently_main(mpls_path)
 
         class ChapterWindow(MediaDetailsDialog):

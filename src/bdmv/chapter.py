@@ -7,6 +7,26 @@ from .clpi import CLPI
 from .core import unpack_bytes
 
 
+def clip_file_range(bdmv_dir: str, clip_name: str) -> tuple[Optional[int], Optional[int]]:
+    """Read the CLPI clock for one stream, in 45 kHz units."""
+    file_start: Optional[int] = None
+    file_end: Optional[int] = None
+    clpi_path = os.path.join(bdmv_dir, 'CLIPINF', f'{clip_name}.clpi')
+    if not os.path.isfile(clpi_path):
+        clpi_path = os.path.join(bdmv_dir, 'BACKUP', 'CLIPINF', f'{clip_name}.clpi')
+    try:
+        sequence_info = CLPI(clpi_path).data.get('SequenceInfo') or {}
+        atc_sequences = sequence_info.get('ATCSequences') or []
+        stc_sequences = (atc_sequences[0].get('STCSequences') or []) if atc_sequences else []
+        if stc_sequences:
+            file_start = int(stc_sequences[0].get('PresentationStartTime'))
+            file_end = int(stc_sequences[0].get('PresentationEndTime'))
+    except (AttributeError, OSError, IndexError, KeyError, TypeError, ValueError):
+        file_start = None
+        file_end = None
+    return file_start, file_end
+
+
 def chapter_play_item_file_ranges(
         chapter: 'Chapter',
 ) -> list[tuple[str, int, int, Optional[int], Optional[int]]]:
@@ -16,22 +36,11 @@ def chapter_play_item_file_ranges(
         return list(cached)
     bdmv_dir = os.path.dirname(os.path.dirname(os.path.normpath(chapter.file_path)))
     ranges: list[tuple[str, int, int, Optional[int], Optional[int]]] = []
+    bounds = {}
     for clip_name, in_time, out_time in chapter.in_out_time:
-        file_start: Optional[int] = None
-        file_end: Optional[int] = None
-        clpi_path = os.path.join(bdmv_dir, 'CLIPINF', f'{clip_name}.clpi')
-        if not os.path.isfile(clpi_path):
-            clpi_path = os.path.join(bdmv_dir, 'BACKUP', 'CLIPINF', f'{clip_name}.clpi')
-        try:
-            sequence_info = CLPI(clpi_path).data.get('SequenceInfo') or {}
-            atc_sequences = sequence_info.get('ATCSequences') or []
-            stc_sequences = (atc_sequences[0].get('STCSequences') or []) if atc_sequences else []
-            if stc_sequences:
-                file_start = int(stc_sequences[0].get('PresentationStartTime'))
-                file_end = int(stc_sequences[0].get('PresentationEndTime'))
-        except (AttributeError, OSError, IndexError, KeyError, TypeError, ValueError):
-            file_start = None
-            file_end = None
+        if clip_name not in bounds:
+            bounds[clip_name] = clip_file_range(bdmv_dir, clip_name)
+        file_start, file_end = bounds[clip_name]
         ranges.append((str(clip_name), int(in_time), int(out_time), file_start, file_end))
     chapter._play_item_file_ranges_cache = tuple(ranges)
     return ranges
@@ -146,6 +155,7 @@ class Chapter:
 __all__ = [
     'Chapter',
     'chapter_play_item_file_ranges',
+    'clip_file_range',
     'PlaylistTimeline',
     'PlayInterval',
     'PTS_HZ',

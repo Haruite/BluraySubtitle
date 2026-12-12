@@ -21,9 +21,8 @@ from src.core.atomic_text import write_text_atomic
 from src.core.settings import ENCODE_REMUX_LABELS, ENCODE_LABELS, ENCODE_SP_LABELS, ENCODE_REMUX_SP_LABELS
 from src.core.tool_paths import bundle_directory, is_bundled_tool, require_tool_path, tool_path
 from src.core.video_format import OutputResolution
-from src.exports.utils import print_exc_terminal, system_tool_environment
+from src.exports.utils import system_tool_environment
 from src.runtime import TaskCancelled
-from src.runtime.encode import planned_encode_source
 from src.runtime.encode_source import hdr_to_sdr_source, probe_actual_encode_source
 from src.runtime.gui_runtime_classes.custom_table_widget import StyledComboBox
 from src.runtime.gui_runtime_classes.file_dialog import choose_path
@@ -169,22 +168,16 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
             return
 
         if self._encode_input_mode == 'bdmv':
-            output_base = self.output_folder_path.text().strip()
             root = self.bdmv_folder_path.text().strip()
-            name_item = table.item(row, labels.index('output_name'))
-            name = name_item.text().strip() if name_item is not None else ''
-            if not output_base or not root or name_item is None:
+            if not root:
                 return
             if table is self.table2:
-                if not name:
-                    name = self._get_episode_output_names_from_table2()[row]
-                if not name:
+                name_item = table.item(row, labels.index('output_name'))
+                if name_item is None:
                     return
-                if not name.lower().endswith('.mkv'):
-                    name += '.mkv'
                 # Use the initial row name to distinguish duplicate source spans.
                 identity += (str(name_item.data(Qt.ItemDataRole.UserRole) or row),)
-            source_path = planned_encode_source(output_base, root, name)
+            source_path = ''  # The worker binds the demuxed stream when it exists.
         else:
             root = self.remux_folder_path.text().strip()
             source_path = self._encode_row_video_path(table, row)

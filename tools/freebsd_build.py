@@ -23,7 +23,7 @@ from tools.macos_media import TSMUXER_SOURCE, build_tsmuxer, github
 from tools.macos_python_runtime import pypi
 from tools.mpv.install import UOSC_DIR, UOSC_FONTS
 from tools.mpv.vapoursynth.rife_assets import RIFE_LIBRARY, RIFE_MODEL_DIR
-from tools.vapoursynth_plugin_releases import LEGACY_SOURCE_KEYS, R79_PLUGIN_NAMESPACES, SOURCES, PluginRelease, resolve_releases
+from tools.vapoursynth_plugin_releases import LEGACY_SOURCE_KEYS, R79_PLUGIN_NAMESPACES, SOURCES, PluginRelease, prepare_bestsource, resolve_releases
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -425,6 +425,8 @@ def build_filters(ctx, releases):
                 shared = "libvsnlm_ispc.so" if name == "nlm_ispc" else "libassrender.so"
                 copy(next(build.rglob(shared)), plugins / shared)
             else:
+                if name == "bestsource":
+                    prepare_bestsource(source)
                 if name == "lsmas":
                     version = subprocess.check_output(["pkg-config", "--modversion", "libavcodec"], env=ctx.env, text=True)
                     adapt_sources(source, int(version.split(".")[0]))
@@ -437,12 +439,12 @@ def build_filters(ctx, releases):
                 shared, = (path for path in build.glob("*.so") if path.is_file())
                 copy(shared, plugins / shared.name)
 
-        packages = {"lsmas": ("ffmpeg", "l-smash", "xxhash"), "assrender": ("libass",),
+        packages = {"bestsource": ("ffmpeg", "xxhash"), "lsmas": ("ffmpeg", "l-smash", "xxhash"), "assrender": ("libass",),
                     "nlm_ispc": ("ispc",), "dfttest": ("fftw3-float",), "mvtools": ("fftw3-float",),
                     "eedi3m": ("fftw3-float",), "placebo": ("libplacebo", "shaderc", "vulkan-headers"),
                     "zsmooth": ("fftw3-float", "zig015"),
                     "rife": ("vulkan-headers", "vulkan-loader")}.get(name, ())
-        builders = {"rife": build_rife, "zsmooth": build_zsmooth, "lsmas": adapt_sources}
+        builders = {"bestsource": prepare_bestsource, "rife": build_rife, "zsmooth": build_zsmooth, "lsmas": adapt_sources}
         builder = builders.get(name, make_filter)
         recipe = [recipe_digest(install, builder, FreeBSDBuild.cmake, FreeBSDBuild.meson), direct_filters.get(name)]
         if name == "rife":

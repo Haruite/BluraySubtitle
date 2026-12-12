@@ -29,7 +29,7 @@ lw/BluRay wiki 声明其内容采用 [知识共享署名—相同方式共享许
 
 - [ISO/IEC 13818-1 概览](https://www.iso.org/standard/87619.html)，用于了解 MPEG 系统及传输流。
 - [FFmpeg MPEG-TS 实现](https://github.com/FFmpeg/FFmpeg/blob/master/libavformat/mpegts.c)，可作为另一份开源解析器参考。
-- [tsMuxer](https://github.com/justdan96/tsMuxer)，可参考其中的 M2TS 解复用/复用、Blu-ray 结构、流读取器和 PGS 处理实现。
+- [tsMuxer](https://github.com/teaching-droid/tsMuxer)，可参考其中的 M2TS 解复用/复用、Blu-ray 结构、流读取器和 PGS 处理实现。
 - [mpv 手册：Blu-ray 输入](https://mpv.io/manual/stable/#blu-ray)，用于核对 `bd://mpls/<编号>` 和 `--bluray-device`。
 
 ## Matroska 与 MKVToolNix
@@ -75,7 +75,7 @@ lw/BluRay wiki 声明其内容采用 [知识共享署名—相同方式共享许
 ## 字幕
 
 - [Matroska 编解码器规范](https://www.matroska.org/technical/codec_specs.html)，可参考 Matroska 字幕编解码器标识及存储方式。
-- [tsMuxer PGS 读取器](https://github.com/justdan96/tsMuxer/blob/master/tsMuxer/pgsStreamReader.cpp)，可作为开源的 Presentation Graphics 实现参考。
+- [tsMuxer PGS 读取器](https://github.com/teaching-droid/tsMuxer/blob/v4.0.0/tsMuxer/pgsStreamReader.cpp)，可作为开源的 Presentation Graphics 实现参考。
 - [Aegisub ASS 标签](https://aegisub.org/docs/latest/ass_tags/)，用于了解 ASS 样式和覆盖标签。
 
 ## Dolby Vision

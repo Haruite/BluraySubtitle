@@ -37,7 +37,7 @@ BluraySubtitle is a cross-platform GUI tool for Blu-ray workflows. It brings the
 
 Choose video, audio, and subtitles in **Edit tracks**. The program builds the mux command from the selected tracks and output ranges.
 
-- **Allow partially missing non-video tracks** is disabled by default. It permits gaps from missing audio/subtitle intervals; missing video or a whole selected track still fails. See [missing-track handling](docs/development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback).
+- **Allow partially missing non-video tracks** is off by default. When enabled, audio or subtitle clips that still fail after individual retries leave gaps. Missing video or a whole selected track still fails. See [missing-track handling](docs/development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback).
 - **Automatically trim extra content** trims up to 30 seconds from each end of an episode at M2TS boundaries. Review the [trimming rules](docs/wiki/Blu-ray-Disc-Structure.md#automatic-episode-trimming) and use [Adjust time](docs/wiki/Interface-Guide.md#adjust-time) to preview or change the cuts.
 - Selected external subtitles are soft-muxed into the main MKV.
 - **Mux Dolby Vision** converts MEL to profile 8.1 and retains profile 7 for FEL or unrecognized enhancement layers; disabling it excludes the enhancement layer. See [Dolby Vision layer handling](docs/wiki/Media-Formats-and-Dolby-Vision.md#profile-81-in-this-project).
@@ -104,13 +104,13 @@ Merging subtitles with a BDMV folder requires only the GUI's Python packages abo
 | Remux, muxing encoded output, and adding MKV chapters | MKVToolNix (`mkvmerge`, `mkvinfo`, `mkvextract`, `mkvpropedit`) |
 | Media inspection, decoding, and audio conversion | `ffmpeg`, `ffprobe` |
 | FLAC or AAC audio conversion | `flac` 1.5.0 or later for FLAC, `fdkaac` for AAC |
-| Fallback demuxing during Remux | `tsMuxeR` |
+| Blu-ray Remux and Encode | `tsMuxeR` from [teaching-droid/tsMuxer](https://github.com/teaching-droid/tsMuxer) |
 | Dynamic HDR metadata | `dovi_tool` for Dolby Vision, `hdr10plus_tool` for HDR10+ |
 | ASS subtitle rendering | `libass` for ASSRender |
 
 ### Encode mode extras
 
-- The VapourSynth runtime and the plugins used by your `.vpy` scripts.
+- The VapourSynth runtime and plugins used by your scripts. The default VPy needs BestSource for elementary video from Blu-ray and L-SMASH Works for MKV.
 - `x264`, `x265`, or `SvtAv1EncApp`, depending on which encoder you select.
 - `vsedit` for VPy previews.
 
@@ -304,7 +304,7 @@ Blu-ray authoring can combine footage at different native resolutions, which mak
 
 ## Credits
 
-- [tsMuxer](https://github.com/justdan96/tsMuxer)
+- [tsMuxer](https://github.com/teaching-droid/tsMuxer)
 - [BluRay](https://github.com/lw/BluRay)
 - [shinya](https://github.com/shimamura-hougetsu/shinya)
 - [ass2bdnxml](https://github.com/Masaiki/ass2bdnxml)

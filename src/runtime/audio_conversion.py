@@ -10,9 +10,11 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Optional
 
 from src.core import mkvtoolnix_ui_language_arg
+from src.core.atomic_text import write_text_atomic
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path, tool_path
 from src.core.media_language import normalize_track_language
@@ -75,6 +77,7 @@ class _ExtractedAudioRun:
     timeline_start_seconds: float
     timeline_duration_seconds: Optional[float]
     wave64_path: str
+    analysis: tuple[float, str] | None = None
 
 
 _AUDIO_GAP_SIDECAR_SUFFIX = '.audio-gaps.json'
@@ -204,15 +207,7 @@ def write_audio_gap_sidecar(
         'timeline_duration_seconds': round(duration, 6),
         'tracks': rows,
     }
-    temporary = sidecar + '.tmp'
-    try:
-        with open(temporary, 'w', encoding='utf-8', newline='\n') as stream:
-            json.dump(payload, stream, ensure_ascii=False, indent=2)
-            stream.write('\n')
-        os.replace(temporary, sidecar)
-    finally:
-        if os.path.isfile(temporary):
-            os.remove(temporary)
+    write_text_atomic(Path(sidecar), json.dumps(payload, ensure_ascii=False, indent=2) + '\n')
 
 
 def _identify_tracks(media_path: str) -> list[dict[str, object]]:
@@ -419,6 +414,23 @@ def probe_audio_stream(
     return profile, duration
 
 
+def _audio_loss_exceeds_limit(duration_loss: float, threshold: float, track: object, source_path: str) -> bool:
+    if duration_loss > threshold:
+        print(
+            translate_text(
+                'Audio track {track} is {loss:.3f} seconds shorter than the source, exceeding the {threshold:.3f}-second fallback threshold; keeping the original: {path}'
+            ).format(
+                track=track,
+                loss=duration_loss,
+                threshold=threshold,
+                path=source_path,
+            ),
+            flush=True,
+        )
+        return True
+    return False
+
+
 def converted_audio_runs_are_acceptable(
         ffprobe: str,
         extracted_runs: tuple[_ExtractedAudioRun, ...],
@@ -452,18 +464,7 @@ def converted_audio_runs_are_acceptable(
         duration_losses.append(max(0.0, round(source_duration - converted_duration, 6)))
     duration_loss = max(duration_losses, default=0.0)
     threshold = float(fallback_threshold_seconds)
-    if duration_loss > threshold:
-        print(
-            translate_text(
-                'Converted audio track {track} is {loss:.3f} seconds shorter than the source, exceeding the {threshold:.3f}-second fallback threshold; keeping the original: {path}'
-            ).format(
-                track=track,
-                loss=duration_loss,
-                threshold=threshold,
-                path=source_path,
-            ),
-            flush=True,
-        )
+    if _audio_loss_exceeds_limit(duration_loss, threshold, track, source_path):
         return False
     if duration_loss > 0.1:
         print(
@@ -545,7 +546,7 @@ def _extract_selected_audio_tracks(
         work_folder: str,
         audio_index_by_track: dict[int, int],
         selected_audio: tuple[int, ...],
-        wave64_bit_depth: int = 32,
+        *,
         audio_timeline_by_track: Optional[
             dict[int, tuple[tuple[float, float], ...]]
         ] = None,
@@ -558,8 +559,6 @@ def _extract_selected_audio_tracks(
         return {}
     if not ffmpeg:
         raise FileNotFoundError(translate_text('ffmpeg executable does not exist'))
-    if wave64_bit_depth not in (24, 32):
-        raise ValueError(f'Unsupported Wave64 bit depth: {wave64_bit_depth}')
 
     normalized_timeline_by_track: dict[int, tuple[tuple[float, float], ...]] = {}
     for raw_track_id, raw_runs in (audio_timeline_by_track or {}).items():
@@ -651,7 +650,7 @@ def _extract_selected_audio_tracks(
                     command.extend(['-af', 'asetpts=N/SR/TB'])
                 command.extend([
                     '-c:a',
-                    f'pcm_s{wave64_bit_depth}le',
+                    'pcm_s32le',
                     '-f',
                     'w64',
                     run.wave64_path,
@@ -779,7 +778,7 @@ def _extract_selected_audio_tracks(
                     f'atrim=start_sample={pcm_start}:end_sample={pcm_start + sample_count},'
                     'asetpts=N/SR/TB'
                 ),
-                '-c:a', f'pcm_s{wave64_bit_depth}le', '-f', 'w64', run_path,
+                '-c:a', 'pcm_s32le', '-f', 'w64', run_path,
             ])
             result_runs.append(_ExtractedAudioRun(start, duration, run_path))
         split_result = run_command(
@@ -841,8 +840,6 @@ def _extract_selected_audio_tracks(
             ):
                 return False
         return True
-
-    extract_command = extraction_command(selected_audio)
 
     batch_error: Exception | None = None
     try:
@@ -1062,43 +1059,43 @@ def _encode_wave64_to_codec(
     )
 
 
-def _probe_audio_packet_end(ffprobe: str, media_path: str) -> float:
-    """Return the greatest non-negative audio packet end timestamp."""
-    result = run_command(
-        [
-            ffprobe,
-            '-v',
-            'error',
-            '-select_streams',
-            'a:0',
-            '-show_entries',
-            'packet=pts_time,duration_time',
-            '-of',
-            'json',
-            media_path,
-        ],
-        capture_output=True,
-        text=True,
-        encoding='utf-8',
-        errors='ignore',
-    )
-    try:
-        payload = json.loads(result.stdout or '{}')
-        packet_ends = [
-            float(packet.get('pts_time')) + float(packet.get('duration_time') or 0)
-            for packet in payload.get('packets') or []
-            if isinstance(packet, dict) and packet.get('pts_time') not in (None, 'N/A')
-        ]
-        packet_end = max(packet_ends)
-    except (TypeError, ValueError, json.JSONDecodeError, AttributeError):
-        packet_end = 0.0
-    if result.returncode != 0 or not math.isfinite(packet_end) or packet_end <= 0:
-        raise RuntimeError(
-            translate_text('Could not probe audio duration: {path}').format(
-                path=media_path
-            )
+def _encode_audio_intervals(
+        extracted_runs: tuple[_ExtractedAudioRun, ...], target_codec: str, channel_count: int,
+        wave64_bit_depth: int, effective_bit_depth: int, audio_encoding: AudioEncodingSettings,
+        work_folder: str, track_id: int, source_path: str,
+) -> list[str]:
+    converted_paths = []
+    ffmpeg = tool_path("FFMPEG_PATH")
+    flac_encoder = tool_path("FLAC_PATH")
+    extension = {
+        'flac': '.flac',
+        'aac': '.m4a',
+        'opus': '.opus',
+    }[target_codec]
+    for run_index, extracted_run in enumerate(extracted_runs):
+        converted_path = os.path.join(
+            work_folder,
+            f'track-{track_id}-run-{run_index:03d}{extension}',
         )
-    return packet_end
+        converted_paths.append(converted_path)
+        if not _encode_wave64_to_codec(
+                ffmpeg,
+                flac_encoder,
+                extracted_run.wave64_path,
+                converted_path,
+                target_codec,
+                channel_count,
+                wave64_bit_depth,
+                effective_bit_depth,
+                audio_encoding,
+        ):
+            raise RuntimeError(
+                translate_text(
+                    'Audio conversion failed for track {track}: {path}'
+                ).format(track=track_id, path=source_path)
+            )
+
+    return converted_paths
 
 
 def _mux_converted_audio_runs(
@@ -1119,34 +1116,22 @@ def _mux_converted_audio_runs(
     if len(extracted_runs) == 1:
         return converted_paths[0], initial_delay_ms
 
-    wrapped_paths: list[str] = []
-    wrapped_packet_ends: list[float] = []
-    output_root, _output_extension = os.path.splitext(output_path)
-    for run_index, converted_path in enumerate(converted_paths):
-        wrapped_path = f'{output_root}-run-{run_index:03d}.mka'
-        wrap_result = run_command(
-            [
-                mkvmerge,
-                '-o',
-                wrapped_path,
-                '-D',
-                '-a',
-                '0',
-                '-S',
-                converted_path,
-            ],
+    # Ogg Opus has a stream duration that includes pre-skip. Appending the
+    # original streams avoids a separate MKA per interval and keeps that delay
+    # in the spacing calculation. AAC needs its MP4 edit list applied first.
+    inputs = list(converted_paths)
+    output_root = os.path.splitext(output_path)[0]
+    for index, path in enumerate(converted_paths):
+        if not path.lower().endswith('.m4a'):
+            continue
+        wrapped = f'{output_root}-run-{index:03d}.mka'
+        result = run_command(
+            [mkvmerge, '-o', wrapped, '-D', '-a', '0', '-S', path],
             log_template='Audio timeline mux command: {command}',
         )
-        if wrap_result.returncode not in (0, 1) or not (
-                os.path.isfile(wrapped_path) and os.path.getsize(wrapped_path) > 0
-        ):
-            raise RuntimeError(
-                translate_text(
-                    'Audio timeline mux failed for track {track}'
-                ).format(track=track_id)
-            )
-        wrapped_paths.append(wrapped_path)
-        wrapped_packet_ends.append(_probe_audio_packet_end(ffprobe, wrapped_path))
+        if result.returncode not in (0, 1) or not os.path.isfile(wrapped) or not os.path.getsize(wrapped):
+            raise RuntimeError(translate_text('Audio timeline mux failed for track {track}').format(track=track_id))
+        inputs[index] = wrapped
 
     append_mappings = [
         f'{run_index}:0:{run_index - 1}:0'
@@ -1166,20 +1151,19 @@ def _mux_converted_audio_runs(
         '-o',
         output_path,
     ])
-    for run_index, (run, wrapped_path) in enumerate(
-            zip(extracted_runs, wrapped_paths)):
-        if run_index:
+    # mkvmerge accepts integer millisecond shifts. Round the cumulative
+    # offset once per join so sub-millisecond errors do not accumulate.
+    elapsed = 0.0
+    applied_ms = 0
+    for index, (run, path) in enumerate(zip(extracted_runs, inputs, strict=True)):
+        if index:
             command.append('+')
-            previous_run = extracted_runs[run_index - 1]
-            offset_seconds = (
-                run.timeline_start_seconds
-                - previous_run.timeline_start_seconds
-                - wrapped_packet_ends[run_index - 1]
-            )
-            offset_ms = int(round(offset_seconds * 1000.0))
-            if offset_ms:
-                command.extend(['--sync', f'0:{offset_ms}'])
-        command.extend(['-D', '-a', '0', '-S', wrapped_path])
+            elapsed += probe_audio_stream(ffprobe, inputs[index - 1])[1]
+            total_ms = round((run.timeline_start_seconds - extracted_runs[0].timeline_start_seconds - elapsed) * 1000)
+            if total_ms != applied_ms:
+                command.extend(['--sync', f'0:{total_ms - applied_ms}'])
+            applied_ms = total_ms
+        command.extend(['-D', '-a', '0', '-S', path])
     result = run_command(command, log_template='Audio timeline mux command: {command}')
     if result.returncode not in (0, 1) or not (
             os.path.isfile(output_path) and os.path.getsize(output_path) > 0
@@ -1334,113 +1318,33 @@ def _validate_sparse_audio_timeline(
     )
 
 
-def convert_audio_stream(
-        input_media: str,
-        stream_selector: str,
-        output_path: str,
-        *,
-        target_codec: str,
-        channel_count: int = 2,
-        wave64_bit_depth: int = 24,
-        audio_encoding: AudioEncodingSettings = AudioEncodingSettings(),
-) -> bool:
-    """Convert one selected stream through the shared Wave64 path."""
-    if not input_media or not os.path.isfile(input_media) or not output_path:
-        return False
-    normalized_codec = str(target_codec or '').strip().lower()
-    if normalized_codec not in ('flac', 'aac', 'opus'):
-        raise ValueError(
-            translate_text('Unsupported lossless audio codec: {codec}').format(
-                codec=target_codec
-            )
-        )
-    if wave64_bit_depth not in (24, 32):
-        raise ValueError(f'Unsupported Wave64 bit depth: {wave64_bit_depth}')
-    ffmpeg = tool_path("FFMPEG_PATH")
-    ffprobe = tool_path("FFPROBE_PATH")
-    if not ffmpeg or not ffprobe:
-        return False
-    normalized_selector = str(stream_selector or 'a:0').strip()
-    ffmpeg_selector = (
-        normalized_selector
-        if normalized_selector.startswith('0:')
-        else f'0:{normalized_selector}'
-    )
-    ffprobe_selector = (
-        normalized_selector[2:]
-        if normalized_selector.startswith('0:')
-        else normalized_selector
-    )
-    normalized_output = os.path.abspath(os.path.normpath(output_path))
-    output_parent = os.path.dirname(normalized_output)
-    os.makedirs(output_parent, exist_ok=True)
-    work_folder = tempfile.mkdtemp(prefix='_audio_convert_', dir=output_parent)
-    wave64_path = os.path.join(work_folder, 'track.w64')
-    try:
-        _source_profile, source_duration = probe_audio_stream(
-            ffprobe,
-            input_media,
-            ffprobe_selector,
-        )
-        decode_result = run_command(
-            [
-                ffmpeg,
-                '-y',
-                '-i',
-                input_media,
-                '-map',
-                ffmpeg_selector,
-                '-c:a',
-                f'pcm_s{wave64_bit_depth}le',
-                '-f',
-                'w64',
-                wave64_path,
-            ],
-            log_template='Audio extraction command: {command}',
-        )
-        if decode_result.returncode != 0 or not (
-                os.path.isfile(wave64_path) and os.path.getsize(wave64_path) > 0
-        ):
-            return False
-        effective_bit_depth = (
-            get_effective_bit_depth(wave64_path, wave64_bit_depth)
-            if normalized_codec == 'flac' else wave64_bit_depth
-        )
-        if not _encode_wave64_to_codec(
-                ffmpeg,
-                tool_path("FLAC_PATH"),
-                wave64_path,
-                normalized_output,
-                normalized_codec,
-                max(1, int(channel_count)),
-                wave64_bit_depth,
-                effective_bit_depth,
-                audio_encoding,
-        ):
-            if os.path.isfile(normalized_output):
-                os.remove(normalized_output)
-            return False
-        duration_ok = converted_audio_runs_are_acceptable(
-            ffprobe,
-            (_ExtractedAudioRun(0.0, None, wave64_path),),
-            (normalized_output,),
-            ffprobe_selector,
-            input_media,
-            audio_encoding.duration_loss_fallback_threshold_seconds,
-            source_duration,
-        )
-        if not duration_ok:
-            os.remove(normalized_output)
-            return False
-        return True
-    except TaskCancelled:
-        raise
-    except (OSError, RuntimeError, ValueError):
-        if os.path.isfile(normalized_output):
-            os.remove(normalized_output)
-        return False
-    finally:
-        shutil.rmtree(work_folder, ignore_errors=True)
+def _convert_audio_runs(
+        ffmpeg: str, ffprobe: str, mkvmerge: str, track_id: int,
+        runs: tuple[_ExtractedAudioRun, ...], codec: str, channels: int, wave_depth: int,
+        settings: AudioEncodingSettings, work: str, source: str, source_duration: float | None = None,
+) -> tuple[str, str, int | None] | None:
+    """Validate each continuous run and replace the logical track only as a whole."""
+    depth = wave_depth
+    if codec == 'flac':
+        effective = max(get_effective_bit_depth(r.wave64_path, wave_depth) for r in runs)
+        depth = 16 if effective <= 16 else 24 if effective <= 24 else 32
+    sparse = len(runs) > 1 and all(r.timeline_duration_seconds is not None for r in runs)
+    timeline = os.path.join(work, f'track-{track_id}-timeline.mka')
+    threshold = settings.duration_loss_fallback_threshold_seconds
+    if sparse and codec == 'flac':
+        path, delay = _encode_sparse_flac_timeline(ffmpeg, ffprobe, runs, timeline, depth, settings)
+    else:
+        paths = tuple(_encode_audio_intervals(
+            runs, codec, channels, wave_depth, depth, settings, work, track_id, source,
+        ))
+        if not sparse and not converted_audio_runs_are_acceptable(
+                ffprobe, runs, paths, track_id, source, threshold, source_duration):
+            return None
+        path, delay = _mux_converted_audio_runs(mkvmerge, ffprobe, track_id, runs, paths, timeline)
+    if sparse and not _validate_sparse_audio_timeline(
+            ffmpeg, ffprobe, track_id, runs, path, work, wave_depth, source, threshold):
+        return None
+    return path, codec, delay
 
 
 def _analyze_audio_track(
@@ -1448,11 +1352,16 @@ def _analyze_audio_track(
         extracted_audio: str,
         source_path: str,
         track_id: int,
+        *,
+        inputs: list[str] | None = None,
+        wave64_output: str = '',
+        cancel_event=None,
 ) -> tuple[float, str]:
-    """Analyze one previously extracted audio track."""
+    """Measure volume and fingerprint, optionally writing decoded PCM in the same pass."""
+    wave = ['-map', '0:a:0', '-c:a', 'pcm_s24le', '-f', 'w64', wave64_output] if wave64_output else []
     result = run_command(
         [
-            ffmpeg, '-hide_banner', '-nostats', '-i', extracted_audio,
+            ffmpeg, '-nostdin', '-hide_banner', '-nostats', '-n', *(inputs or ['-i', extracted_audio]), *wave,
             '-map', '0:a:0', '-af', 'volumedetect',
             '-ar', '8000', '-c:a', 'pcm_s16le', '-f', 'hash', '-hash', 'sha256', '-',
         ],
@@ -1460,7 +1369,7 @@ def _analyze_audio_track(
         text=True,
         encoding='utf-8',
         errors='ignore',
-        log_template='Audio analysis command: {command}',
+        log_template='Audio analysis command: {command}', cancel_event=cancel_event,
     )
     output = f'{result.stdout or ""}\n{result.stderr or ""}'
     volume_match = re.search(
@@ -1506,7 +1415,7 @@ def _selected_audio_after_cleanup(
         extracted_runs = extracted_audio_by_track[track_id]
         try:
             analyses = [
-                _analyze_audio_track(
+                extracted_run.analysis or _analyze_audio_track(
                     ffmpeg,
                     extracted_run.wave64_path,
                     source_path,
@@ -1585,30 +1494,14 @@ def _selected_audio_after_cleanup(
 
 def validate_audio_conversion_tools(
         source_file: str,
-        selected_audio_tracks: Optional[tuple[str, ...]],
+        selected_audio_tracks: tuple[str, ...],
         audio_codec_choices: tuple[str, ...],
-        *,
-        convert_all_lossless_to_flac: bool = False,
-        convert_immersive_audio_to_flac: bool = False,
 ) -> None:
     """Check tools required by automatic cleanup and requested conversions."""
-    cleanup_only = (
-        selected_audio_tracks is None
-        and not audio_codec_choices
-        and not convert_all_lossless_to_flac
-    )
-    if selected_audio_tracks == () and not convert_all_lossless_to_flac:
+    if selected_audio_tracks == ():
         return
     tracks = _identify_tracks(source_file)
-    if convert_all_lossless_to_flac or selected_audio_tracks is None:
-        selected_audio_tracks = tuple(
-            str(track['id']) for track in tracks if track.get('type') == 'audio'
-        )
-    if convert_all_lossless_to_flac:
-        audio_codec_choices = ('flac',) * len(selected_audio_tracks)
-    if not selected_audio_tracks:
-        return
-    if not cleanup_only and len(selected_audio_tracks) != len(audio_codec_choices):
+    if len(selected_audio_tracks) != len(audio_codec_choices):
         raise ValueError(
             translate_text('Audio codec choices do not match selected tracks: {path}').format(
                 path=source_file
@@ -1627,8 +1520,6 @@ def validate_audio_conversion_tools(
                 )
             )
     validate_audio_cleanup_tools()
-    if cleanup_only:
-        return
     requires_fdkaac = False
     requires_duration_probe = False
     for raw_track_id, raw_target_codec in zip(selected_audio_tracks, audio_codec_choices):
@@ -1651,10 +1542,7 @@ def validate_audio_conversion_tools(
                 codec_id == 'A_FLAC' and target_codec == 'flac'
         ):
             continue
-        if (
-                _is_immersive_audio_track(track)
-                and not convert_immersive_audio_to_flac
-        ):
+        if _is_immersive_audio_track(track):
             continue
         requires_duration_probe = True
         if target_codec == 'aac':
@@ -1669,12 +1557,9 @@ def mux_with_audio_conversion(
         source_file: str,
         output_file: str,
         *,
-        selected_audio_tracks: Optional[tuple[str, ...]],
-        selected_subtitle_tracks: Optional[tuple[str, ...]],
+        selected_audio_tracks: tuple[str, ...],
+        selected_subtitle_tracks: tuple[str, ...],
         audio_codec_choices: tuple[str, ...],
-        convert_all_lossless_to_flac: bool = False,
-        convert_immersive_audio_to_flac: bool = False,
-        clean_audio_tracks: bool = True,
         track_language_overrides: tuple[tuple[str, str], ...] = (),
         encoded_video_file: str = '',
         encoded_video_hdr: SourceColorMetadata | None = None,
@@ -1683,17 +1568,10 @@ def mux_with_audio_conversion(
         subtitle_file: str = '',
         subtitle_language: str = '',
         audio_encoding: AudioEncodingSettings = AudioEncodingSettings(),
-        wave64_bit_depth: int = 32,
-        audio_timeline_by_track: Optional[
-            dict[int, tuple[tuple[float, float], ...]]
-        ] = None,
-        audio_timeline_duration_seconds: Optional[float] = None,
-        detect_audio_gaps: bool = False,
-        write_audio_gaps: bool = False,
         preserve_failure_artifacts: bool = False,
         progress_callback: Optional[Callable[[str], None]] = None,
 ) -> None:
-    """Optionally clean audio, convert requested lossless tracks, and mux atomically."""
+    """Clean selected Matroska tracks, convert requested audio, and mux atomically."""
     def report_progress(message_source: str, **values: object) -> None:
         if progress_callback is not None:
             progress_callback(translate_text(message_source).format(**values))
@@ -1702,47 +1580,18 @@ def mux_with_audio_conversion(
     output_path = os.path.abspath(os.path.normpath(output_file))
     if not os.path.isfile(source_path):
         raise FileNotFoundError(source_path)
-    if wave64_bit_depth not in (24, 32):
-        raise ValueError(f'Unsupported Wave64 bit depth: {wave64_bit_depth}')
-    same_path = os.path.normcase(source_path) == os.path.normcase(output_path)
-    if os.path.exists(output_path) and not same_path:
+    if os.path.exists(output_path):
         raise FileExistsError(
             translate_text('Output file already exists: {path}').format(path=output_path)
         )
 
     report_progress('Inspecting media tracks')
     tracks = _identify_tracks(source_path)
-    explicit_audio_timeline = dict(audio_timeline_by_track or {})
-    sidecar_timeline_loaded = False
-    if detect_audio_gaps and not explicit_audio_timeline:
-        sidecar_timeline = load_audio_gap_sidecar(source_path, tracks)
-        if sidecar_timeline is not None:
-            explicit_audio_timeline = sidecar_timeline
-            sidecar_timeline_loaded = True
-    detect_source_audio_gaps = bool(
-        detect_audio_gaps
-        and not explicit_audio_timeline
-        and not sidecar_timeline_loaded
-    )
     track_by_id = {int(track['id']): track for track in tracks if 'id' in track}
     source_audio = [int(track['id']) for track in tracks if track.get('type') == 'audio']
     source_subtitles = [int(track['id']) for track in tracks if track.get('type') == 'subtitles']
-    cleanup_only = (
-        selected_audio_tracks is None
-        and not audio_codec_choices
-        and not convert_all_lossless_to_flac
-    )
-    if convert_all_lossless_to_flac:
-        selected_audio = tuple(source_audio)
-        audio_codec_choices = ('flac',) * len(selected_audio)
-    elif selected_audio_tracks is None:
-        selected_audio = tuple(source_audio)
-    else:
-        selected_audio = tuple(int(track_id) for track_id in selected_audio_tracks)
-    if selected_subtitle_tracks is None:
-        selected_subtitles = tuple(source_subtitles)
-    else:
-        selected_subtitles = tuple(int(track_id) for track_id in selected_subtitle_tracks)
+    selected_audio = tuple(int(track_id) for track_id in selected_audio_tracks)
+    selected_subtitles = tuple(int(track_id) for track_id in selected_subtitle_tracks)
     if any(track_id not in source_audio for track_id in selected_audio):
         raise ValueError(
             translate_text('Selected audio track is missing from: {path}').format(path=source_path)
@@ -1751,7 +1600,7 @@ def mux_with_audio_conversion(
         raise ValueError(
             translate_text('Selected subtitle track is missing from: {path}').format(path=source_path)
         )
-    if not cleanup_only and len(selected_audio) != len(audio_codec_choices):
+    if len(selected_audio) != len(audio_codec_choices):
         raise ValueError(
             translate_text('Audio codec choices do not match selected tracks: {path}').format(
                 path=source_path
@@ -1777,8 +1626,6 @@ def mux_with_audio_conversion(
         mkvmerge = tool_path("MKV_MERGE_PATH")
         if not mkvmerge:
             raise FileNotFoundError(translate_text('mkvmerge not found'))
-        flac_encoder = tool_path("FLAC_PATH")
-
         audio_tracks = [track for track in tracks if track.get('type') == 'audio']
         audio_index_by_track = {
             int(track['id']): audio_index
@@ -1866,22 +1713,14 @@ def mux_with_audio_conversion(
                 continue
             if not _is_lossless_audio_track(track, profile):
                 continue
-            if (
-                    _is_immersive_audio_track(track, profile)
-                    and not convert_immersive_audio_to_flac
-            ):
+            if _is_immersive_audio_track(track, profile):
                 continue
             conversion_tracks.add(track_id)
 
-        extracted_track_ids = tuple(
-            int(track['id'])
-            for track in audio_tracks
-            if int(track['id']) in selected_audio and (
-                clean_audio_tracks or int(track['id']) in conversion_tracks
-            )
-        )
-        extracted_audio_by_track: dict[int, tuple[_ExtractedAudioRun, ...]] = {}
-        if extracted_track_ids:
+        kept_audio = []
+        extracted_audio_by_track = {}
+        if selected_audio:
+            sidecar = load_audio_gap_sidecar(source_path, tracks)
             if not ffmpeg:
                 raise FileNotFoundError(translate_text('ffmpeg executable does not exist'))
             report_progress('Decoding selected audio tracks to Wave64')
@@ -1890,32 +1729,15 @@ def mux_with_audio_conversion(
                 source_path,
                 work_folder,
                 audio_index_by_track,
-                extracted_track_ids,
-                wave64_bit_depth,
-                explicit_audio_timeline,
-                ffprobe,
-                {
+                selected_audio,
+                audio_timeline_by_track=sidecar,
+                ffprobe=ffprobe,
+                expected_duration_by_track={
                     track_id: duration
                     for track_id, (_profile, duration) in audio_probe_by_track.items()
                 },
-                detect_timeline_gaps=detect_source_audio_gaps,
+                detect_timeline_gaps=sidecar is None,
             )
-            if detect_source_audio_gaps:
-                for track_id, extracted_runs in extracted_audio_by_track.items():
-                    if all(
-                            run.timeline_duration_seconds is not None
-                            for run in extracted_runs
-                    ):
-                        explicit_audio_timeline[track_id] = tuple(
-                            (
-                                run.timeline_start_seconds,
-                                float(run.timeline_duration_seconds),
-                            )
-                            for run in extracted_runs
-                        )
-        conversion_tracks.intersection_update(extracted_audio_by_track)
-
-        if clean_audio_tracks:
             report_progress('Analyzing silent and duplicate audio')
             kept_audio = _selected_audio_after_cleanup(
                 ffmpeg,
@@ -1926,8 +1748,6 @@ def mux_with_audio_conversion(
                 extracted_audio_by_track,
             )
             conversion_tracks.intersection_update(extracted_audio_by_track)
-        else:
-            kept_audio = list(selected_audio)
         for track in audio_tracks:
             track_id = int(track['id'])
             if track_id not in kept_audio or track_id not in conversion_tracks:
@@ -1935,8 +1755,6 @@ def mux_with_audio_conversion(
             target_codec = str(codec_by_track.get(track_id) or '').strip().lower()
             properties = track.get('properties') if isinstance(track.get('properties'), dict) else {}
             extracted_runs = extracted_audio_by_track[track_id]
-            converted_paths: list[str] = []
-            timeline_output = ''
             try:
                 report_progress(
                     'Converting audio track {track} to {codec}',
@@ -1947,134 +1765,15 @@ def mux_with_audio_conversion(
                     channel_count = int(properties.get('audio_channels') or 2)
                 except (TypeError, ValueError):
                     channel_count = 2
-                effective_bit_depth = wave64_bit_depth
-                if target_codec == 'flac':
-                    detected_depths = [
-                        get_effective_bit_depth(
-                            extracted_run.wave64_path,
-                            wave64_bit_depth,
-                        )
-                        for extracted_run in extracted_runs
-                    ]
-                    effective_bit_depth = max(detected_depths)
-                    if effective_bit_depth <= 16:
-                        effective_bit_depth = 16
-                    elif effective_bit_depth <= 24:
-                        effective_bit_depth = 24
-                    else:
-                        effective_bit_depth = 32
-
-                sparse_timeline = len(extracted_runs) > 1 and all(
-                    run.timeline_duration_seconds is not None
-                    for run in extracted_runs
+                replacement = _convert_audio_runs(
+                    ffmpeg, ffprobe, mkvmerge, track_id, extracted_runs, target_codec, channel_count,
+                    32, audio_encoding, work_folder, source_path, audio_probe_by_track[track_id][1],
                 )
-                timeline_output = os.path.join(
-                    work_folder, f'track-{track_id}-timeline.mka'
-                )
-                if sparse_timeline and target_codec == 'flac':
-                    replacement_path, initial_delay_ms = (
-                        _encode_sparse_flac_timeline(
-                            ffmpeg,
-                            ffprobe,
-                            extracted_runs,
-                            timeline_output,
-                            effective_bit_depth,
-                            audio_encoding,
-                        )
-                    )
-                else:
-                    extension = {
-                        'flac': '.flac',
-                        'aac': '.m4a',
-                        'opus': '.opus',
-                    }[target_codec]
-                    for run_index, extracted_run in enumerate(extracted_runs):
-                        converted_path = os.path.join(
-                            work_folder,
-                            f'track-{track_id}-run-{run_index:03d}{extension}',
-                        )
-                        converted_paths.append(converted_path)
-                        if not _encode_wave64_to_codec(
-                                ffmpeg,
-                                flac_encoder,
-                                extracted_run.wave64_path,
-                                converted_path,
-                                target_codec,
-                                channel_count,
-                                wave64_bit_depth,
-                                effective_bit_depth,
-                                audio_encoding,
-                        ):
-                            raise RuntimeError(
-                                translate_text(
-                                    'Audio conversion failed for track {track}: {path}'
-                                ).format(track=track_id, path=source_path)
-                            )
-
-                    if sparse_timeline:
-                        replacement_path, initial_delay_ms = (
-                            _mux_converted_audio_runs(
-                                mkvmerge,
-                                ffprobe,
-                                track_id,
-                                extracted_runs,
-                                tuple(converted_paths),
-                                timeline_output,
-                            )
-                        )
-                    else:
-                        duration_ok = (
-                            converted_audio_runs_are_acceptable(
-                                ffprobe,
-                                extracted_runs,
-                                tuple(converted_paths),
-                                track_id,
-                                source_path,
-                                audio_encoding.duration_loss_fallback_threshold_seconds,
-                                audio_probe_by_track[track_id][1],
-                            )
-                        )
-                        if not duration_ok:
-                            for converted_path in converted_paths:
-                                if os.path.isfile(converted_path):
-                                    os.remove(converted_path)
-                            continue
-                        replacement_path, initial_delay_ms = (
-                            _mux_converted_audio_runs(
-                                mkvmerge,
-                                ffprobe,
-                                track_id,
-                                extracted_runs,
-                                tuple(converted_paths),
-                                timeline_output,
-                            )
-                        )
-
-                if sparse_timeline and not _validate_sparse_audio_timeline(
-                        ffmpeg,
-                        ffprobe,
-                        track_id,
-                        extracted_runs,
-                        replacement_path,
-                        work_folder,
-                        wave64_bit_depth,
-                        source_path,
-                        audio_encoding.duration_loss_fallback_threshold_seconds,
-                ):
-                    continue
-                replacement_by_track[track_id] = (
-                    replacement_path,
-                    target_codec,
-                    initial_delay_ms,
-                )
+                if replacement:
+                    replacement_by_track[track_id] = replacement
             except TaskCancelled:
                 raise
             except (OSError, RuntimeError, ValueError) as error:
-                for converted_path in converted_paths:
-                    if os.path.isfile(converted_path):
-                        os.remove(converted_path)
-                if timeline_output and os.path.isfile(timeline_output):
-                    os.remove(timeline_output)
                 print(
                     translate_text(
                         'Audio conversion failed for track {track}; keeping the original: {path} ({error})'
@@ -2083,31 +1782,6 @@ def mux_with_audio_conversion(
                 )
                 continue
 
-        if (
-                same_path
-                and not replacement_by_track
-                and len(kept_audio) == len(selected_audio)
-                and not language_by_track
-                and not subtitle_file
-        ):
-            if write_audio_gaps:
-                duration = float(audio_timeline_duration_seconds or 0.0)
-                if duration <= 0:
-                    duration = max(
-                        (
-                            start + run_duration
-                            for runs in explicit_audio_timeline.values()
-                            for start, run_duration in runs
-                        ),
-                        default=0.0,
-                    )
-                write_audio_gap_sidecar(
-                    output_path,
-                    explicit_audio_timeline,
-                    duration,
-                    tracks,
-                )
-            return
         input_arguments: list[str] = []
         if encoded_video_file:
             input_arguments.append('-D')
@@ -2219,7 +1893,6 @@ def mux_with_audio_conversion(
 
         track_order: list[str] = []
         expected_languages: list[str | None] = []
-        output_audio_id_by_source: dict[int, int] = {}
         encoded_video_added = False
         for track in tracks:
             track_id = int(track['id'])
@@ -2237,7 +1910,6 @@ def mux_with_audio_conversion(
             elif track_type == 'audio':
                 if track_id not in kept_audio:
                     continue
-                output_audio_id_by_source[track_id] = len(track_order)
                 if track_id in replacement_input:
                     track_order.append(f'{replacement_input[track_id]}:0')
                 else:
@@ -2307,39 +1979,7 @@ def mux_with_audio_conversion(
                         path=output_path
                     )
                 )
-        if write_audio_gaps:
-            source_timeline_by_output_track: dict[
-                int, tuple[tuple[float, float], ...]
-            ] = {}
-            for track_id, output_track_id in output_audio_id_by_source.items():
-                if track_id in explicit_audio_timeline:
-                    source_timeline_by_output_track[output_track_id] = tuple(
-                        explicit_audio_timeline[track_id]
-                    )
-            duration = float(audio_timeline_duration_seconds or 0.0)
-            if duration <= 0:
-                duration = max(
-                    (
-                        start + run_duration
-                        for runs in source_timeline_by_output_track.values()
-                        for start, run_duration in runs
-                    ),
-                    default=0.0,
-                )
-            write_audio_gap_sidecar(
-                temporary_output,
-                source_timeline_by_output_track,
-                duration,
-                output_tracks,
-            )
         os.replace(temporary_output, output_path)
-        if write_audio_gaps:
-            try:
-                os.replace(audio_gap_sidecar_path(temporary_output), audio_gap_sidecar_path(output_path))
-            except OSError:
-                # Keep this task's media under its temporary name if metadata publication fails.
-                os.replace(output_path, temporary_output)
-                raise
     except TaskCancelled:
         raise
     except Exception as error:
@@ -2365,7 +2005,6 @@ def mux_with_audio_conversion(
 __all__ = [
     'AudioEncodingSettings',
     'AudioMuxFailure',
-    'convert_audio_stream',
     'converted_audio_runs_are_acceptable',
     'encode_fdkaac_from_ffmpeg',
     'audio_gap_sidecar_path',

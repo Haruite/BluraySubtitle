@@ -37,7 +37,7 @@ BluraySubtitle 是一个跨平台的蓝光流程 GUI 工具。它将以下五类
 
 在**编辑轨道**中选择视频、音频和字幕。程序根据选轨和输出区间自动生成混流命令。
 
-- **允许非视频轨道部分缺失**默认关闭。开启后可保留音频／字幕片段缺失形成的空档，缺失视频或整条已选轨道仍会失败。详见[缺轨处理](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#3-轨道对齐的-remux-回退)。
+- **允许非视频轨道部分缺失**默认关闭。开启后，逐段重试仍无法提取的音频或字幕片段留为空档。视频缺段或整条已选轨道缺失仍会失败。详见[缺轨处理](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#3-轨道对齐的-remux-回退)。
 - **自动裁剪多余内容**按 M2TS 分界点裁剪每集开头和结尾，每端最多 30 秒。请核对[裁剪规则](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#分集自动裁剪)，可在[调整时间](docs/wiki/Interface-Guide.zh-Hans.md#调整时间)中预览并修改切点。
 - 所选外挂字幕内封为正片 MKV 的软字幕轨道。
 - **混流 Dolby Vision**将 MEL 转换为 profile 8.1，FEL 或无法识别的增强层保留 profile 7；关闭时排除增强层。详见 [Dolby Vision 分层处理](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#本项目中的-profile-81)。
@@ -104,13 +104,13 @@ python -m pip install PyQt6 numpy soundfile pycountry
 | Remux、压制封装和添加 MKV 章节 | MKVToolNix（`mkvmerge`、`mkvinfo`、`mkvextract`、`mkvpropedit`） |
 | 媒体检测、解码和音频转换 | `ffmpeg`、`ffprobe` |
 | FLAC 或 AAC 音轨转换 | FLAC 用 `flac` 1.5.0 及以上版本，AAC 用 `fdkaac` |
-| Remux 回退抽流 | `tsMuxeR` |
+| 原盘 Remux 和压制 | [teaching-droid/tsMuxer](https://github.com/teaching-droid/tsMuxer) 的 `tsMuxeR` |
 | 动态 HDR 元数据 | Dolby Vision 用 `dovi_tool`，HDR10+ 用 `hdr10plus_tool` |
 | ASS 字幕渲染 | `libass` 供 ASSRender 使用 |
 
 ### 压制模式额外依赖
 
-- VapourSynth 运行时和 .vpy 脚本涉及的插件。
+- VapourSynth 运行时和脚本使用的插件。默认 VPy 读取原盘裸流需要 BestSource，读取 MKV 需要 L-SMASH Works。
 - `x264`、`x265` 或 `SvtAv1EncApp`，按所选编码器安装。
 - VPy 预览使用 `vsedit`。
 
@@ -303,7 +303,7 @@ res = res.std.Trim(first=0, length=720)
 
 ## 鸣谢（Credits）
 
-- [tsMuxer](https://github.com/justdan96/tsMuxer)
+- [tsMuxer](https://github.com/teaching-droid/tsMuxer)
 - [BluRay](https://github.com/lw/BluRay)
 - [shinya](https://github.com/shimamura-hougetsu/shinya)
 - [ass2bdnxml](https://github.com/Masaiki/ass2bdnxml)

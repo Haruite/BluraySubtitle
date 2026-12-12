@@ -17,6 +17,7 @@ from tools.vapoursynth_plugin_releases import (
     LEGACY_SOURCE_KEYS,
     R79_PLUGIN_NAMESPACES,
     ispc_matches,
+    prepare_bestsource,
     resolve_releases,
 )
 
@@ -260,12 +261,16 @@ def build_plugins(ctx, releases, vapoursynth_sdk):
 
             def install(work, stage):
                 src = ctx.source(release.source_url, work / "source", release.sha256)
+                if name == "bestsource":
+                    prepare_bestsource(src)
                 copy_licenses(src, stage / "legal" / source)
                 folder = stage / "plugins"
                 folder.mkdir()
                 builder(ctx, src, work, folder / f"lib{name}.dylib")
 
             deps = ("lsmash", "ffmpeg") if name == "lsmas" else ()
+            if name == "bestsource":
+                deps = ("ffmpeg",)
             if name == "sangnom" and ctx.arch == "arm64":
                 deps += ("sse2neon",)
             meson = build_filter in (build_meson, build_lsmas, build_eedi3m)
@@ -273,11 +278,13 @@ def build_plugins(ctx, releases, vapoursynth_sdk):
             # Include the native SDKs even when upstream finds them automatically.
             packages = {"assrender": ("libass",), "nlm_ispc": ("ispc",), "dfttest": ("fftw",),
                         "placebo": ("shaderc", "libplacebo", "libvulkan-headers"),
-                        "lsmas": ("xxhash",), "mvtools": ("fftw",), "eedi3m": ("fftw",),
+                        "bestsource": ("xxhash",), "lsmas": ("xxhash",), "mvtools": ("fftw",), "eedi3m": ("fftw",),
                         "fmtconv": ("autoconf", "automake", "libtool")}.get(name, ())
             if meson or cmake:
                 packages += ("pkg-config",)
             recipe = [recipe_digest(install, build_filter, *((Build.cmake,) if cmake else ())), vapoursynth_sdk]
+            if name == "bestsource":
+                recipe.append(recipe_digest(prepare_bestsource))
             if name == "lsmas":
                 recipe.append(digest(ROOT / "tools/lsmash_ffmpeg_compat.py"))
             if name == "nlm_ispc":

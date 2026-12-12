@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-from PyQt6.QtCore import QModelIndex, Qt, QProcess
+from PyQt6.QtCore import QModelIndex, QProcess
 from PyQt6.QtWidgets import QWidget, QComboBox, QMenu, QTableWidgetItem, QTableWidget, QToolButton, QGroupBox, QLabel, QSystemTrayIcon
 
 from src.bdmv import Chapter
@@ -20,6 +20,13 @@ from src.runtime.hdr_to_sdr import HdrToSdrSource
 from src.runtime.hardware_encode import VideoEncodeChoice
 from src.runtime.program_update import UpdatePackage
 from src.runtime.vpy_templates import VpyTemplate
+
+
+if TYPE_CHECKING:
+    from src.runtime.audio_conversion import AudioEncodingSettings
+    from src.runtime.gui_runtime_classes.disc_scan_worker import DiscPlaylists, PlaylistInventory
+    from src.runtime.gui_runtime_classes.settings_dialog import SettingsDialog
+    from src.runtime.video_crop import VideoCropPlan
 
 
 class BluraySubtitleGuiBase(QWidget):
@@ -39,7 +46,6 @@ class BluraySubtitleGuiBase(QWidget):
         self._chapter_checkbox_states = None
         self._chapter_combo_debounce = None
         self._chapter_combo_force_mode = None
-        self._chapter_pending_append_episode = None
         self._chapter_pending_remove_row = None
         self._chapter_thread = None
         self._chapter_worker = None
@@ -977,7 +983,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _table2_labels_for_current_mode(self):
         raise NotImplementedError
 
-    def _table3_get_sp_entry_for_row(self, row: int) -> dict[str, int | str]:
+    def _table3_get_sp_entry_for_row(self, row: int) -> dict[str, object]:
         raise NotImplementedError
 
     def _tick_delayed_busy(self, state: Optional[dict[str, object]], text: Optional[str]=None, *, modal: bool=False):
@@ -1082,7 +1088,7 @@ class BluraySubtitleGuiBase(QWidget):
     def on_bdmv_folder_path_change(self):
         raise NotImplementedError
 
-    def on_button_click(self, mpls_path: str, is_main_at_build: bool=True, bdmv_index: int=0):
+    def on_button_click(self, mpls_path: str, bdmv_index: int=0):
         raise NotImplementedError
 
     def on_button_main(self, mpls_path: str, clicked_checked: Optional[bool]=None):

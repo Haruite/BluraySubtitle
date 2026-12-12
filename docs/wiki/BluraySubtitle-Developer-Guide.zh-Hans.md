@@ -104,10 +104,11 @@ mark_info: dict[int, list[int]]
 | `src/runtime/encode.py` | Encode 请求／领域类型 |
 | `src/runtime/audio_conversion.py` | 音频提取、分析、转换和清理辅助逻辑 |
 | `src/runtime/dolby_vision.py` | `dovi_tool` 准备、profile 8.1 转换和 RPU 注入 |
-| `src/runtime/services_split/remux_and_episode_workflows.py` | 主重混流和剧集执行 |
-| `src/runtime/services_split/subtitle_and_chapter_pipeline.py` | 字幕、章节和 SP 规划／执行 |
+| `src/runtime/services_split/remux_and_episode_workflows.py` | 正片与 SP 规划、输出调度 |
+| `src/runtime/disc_demux.py`、`disc_pipeline.py`、`disc_audio.py` | 原盘提取、轨道处理和最终封装 |
+| `src/runtime/services_split/subtitle_and_chapter_pipeline.py` | 字幕、章节和 SP 图片 |
 | `src/runtime/services_split/media_info_and_track_mapping.py` | 媒体探测和标识符映射 |
-| `src/runtime/services_split/encode_and_audio_tasks.py` | Encode 和最终音频处理 |
+| `src/runtime/services_split/encode_and_audio_tasks.py` | 视频压制与成品校验 |
 | `src/runtime/gui_runtime_split/sp_chapter_segment_logic.py` | 主片段与 SP 的 GUI 关系 |
 | `src/runtime/gui_runtime_split/scan_and_worker_hooks.py` | 扫描启动和 Worker 集成 |
 
@@ -225,23 +226,23 @@ MKVToolNix 的 `properties.number` 不是传输 PID。SP 追加／恢复需要�
 
 逻辑轨道身份及编排可见性遵循 [STN 模型](Blu-ray-Disc-Structure.zh-Hans.md#stn-表)。GUI 兼容检查涵盖编码、视频格式／帧率／动态范围、音频格式／采样率及 TextST 字符编码；已捕获的来源 MPLS／STN 槽位须与逐 PlayItem PID 和工具内部 ID 分开。
 
-[Remux 回退](../development/media-pipeline-and-tool-selection.zh-Hans.md#3-轨道对齐的-remux-回退)负责片段校验及直接／回退路径选择。直接混流时，`_main_mux_track_arguments()` 将所选轨道映射到 MKVToolNix 为当前输入识别出的轨道 ID。
+[轨道提取](../development/media-pipeline-and-tool-selection.zh-Hans.md#3-轨道对齐的-remux-回退)按 STN 槽位解析每段 PID。最终封装使用各单轨输入的轨道 ID。
 
 ## 主 Remux 管线
 
-`main_split_plan()` 对未经调整的连续分集保留按章切割，对调整过或不连续的区间生成 `--split parts`。`remux_and_episode_workflows.py` 为每条主 MPLS 规划任务，执行[媒体处理流程](../development/media-pipeline-and-tool-selection.zh-Hans.md#当前处理流程)，并按每个输出的选定起点重算保留章节的相对时间。两条混流路径共用同一份区间和最终验证逻辑。
+`main_windows()` 将章节选择和手动调整换算为播放列表时间区间。`disc_pipeline.py` 组织每个输出所需的来源和相对章节，`disc_demux.py` 对整片或缩短后的临时 MPLS 执行预检和提取。
 
 ## SP 管线
 
 `src/runtime/sp.py` 提供条目／任务类型和精确 M2TS detail 区间。[SP 规则](Blu-ray-Disc-Structure.zh-Hans.md#本项目中的正片与-sp)定义发现、默认选择、输出命名及整条正片／单集匹配。
 
-MPLS 行先直接混流，再使用共用轨道对齐回退。分集关联 SP 优先使用 MPLS `stream_id`；映射缺失或不一致时，先生成 PID 对齐中间输出，再使用其规范映射。原分集轨道顺序保持不变，接受的 SP 轨道按选择顺序追加。
+单集关联 SP 仅提供去重后的附加轨道。提取后，正片和 SP 共用轨道处理及最终封装。
 
-可提前确定时，写入前检查所选来源、已捕获轨道、准确输出路径、冲突及所需语言工具。Remux 中已选行失败会停止任务，只清理任务创建的不完整输出；分集须在追加结果完成并验证后才替换。Encode 批处理的失败规则见[代码规范](../development/code-standards.zh-Hans.md#5-预检查与失败处理)。
+写入前检查所选来源、选轨、输出路径和所需工具。Remux 的选中行失败时任务停止。Encode 的批处理规则见[代码规范](../development/code-standards.zh-Hans.md#5-预检查与失败处理)。
 
 ## 音频处理
 
-`src/runtime/audio_conversion.py` 负责提取、清理、有效位深、转换、区间重建及验证。共用事务见[音频转换规则](../development/media-pipeline-and-tool-selection.zh-Hans.md#音频转换规则)和 [FLAC／中间 PCM](../development/media-pipeline-and-tool-selection.zh-Hans.md#flac-与中间-pcm)；暂存与最终音频处理的区别见[压制管线](Video-Encoding-and-VapourSynth.zh-Hans.md#bluraysubtitle-压制管线)。
+`disc_audio.py` 从裸流准备连续音频区间，与 Remux 来源共用 `audio_conversion.py` 的清理、转换和验证逻辑。详见[音频转换规则](../development/media-pipeline-and-tool-selection.zh-Hans.md#音频转换规则)。
 
 ## 自动裁剪黑边
 

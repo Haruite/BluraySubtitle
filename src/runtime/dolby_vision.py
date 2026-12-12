@@ -150,6 +150,7 @@ def prepare_dolby_vision_encode(
         crop_plan: VideoCropPlan | None = None,
         *,
         default_duration_ns: int | None = None,
+        enhancement_path: str = '',
         check_cancel: Callable[[], None] | None = None,
 ) -> DolbyVisionEncodePlan:
     """Identify the original layer and prepare base video plus profile 8.1 RPU for Encode."""
@@ -157,7 +158,6 @@ def prepare_dolby_vision_encode(
     if not os.path.isfile(source_path):
         raise FileNotFoundError(source_path)
     dovi_tool = require_tool_path("DOVI_TOOL_PATH")
-    mkvextract = require_tool_path("MKV_EXTRACT_PATH")
 
     os.makedirs(temporary_parent, exist_ok=True)
     work_folder = tempfile.mkdtemp(prefix='_dovi_encode_', dir=temporary_parent)
@@ -171,22 +171,26 @@ def prepare_dolby_vision_encode(
         else rpu_path
     )
     try:
-        extract_command = [mkvextract]
-        ui_language = mkvtoolnix_ui_language_arg().strip()
-        if ui_language:
-            extract_command.extend(ui_language.split())
-        extract_command.extend(['tracks', source_path, f'{int(track_id)}:{source_hevc}'])
-        extract_result = run_command(extract_command)
-        if (
-                extract_result.returncode not in (0, 1)
-                or not os.path.isfile(source_hevc)
-                or os.path.getsize(source_hevc) == 0
-        ):
-            raise RuntimeError(
-                translate_text('mkvextract did not create the Dolby Vision video track: {path}').format(
-                    path=source_path
+        if enhancement_path:
+            source_hevc = enhancement_path
+        else:
+            mkvextract = require_tool_path("MKV_EXTRACT_PATH")
+            extract_command = [mkvextract]
+            ui_language = mkvtoolnix_ui_language_arg().strip()
+            if ui_language:
+                extract_command.extend(ui_language.split())
+            extract_command.extend(['tracks', source_path, f'{int(track_id)}:{source_hevc}'])
+            extract_result = run_command(extract_command)
+            if (
+                    extract_result.returncode not in (0, 1)
+                    or not os.path.isfile(source_hevc)
+                    or os.path.getsize(source_hevc) == 0
+            ):
+                raise RuntimeError(
+                    translate_text('mkvextract did not create the Dolby Vision video track: {path}').format(
+                        path=source_path
+                    )
                 )
-            )
 
         source_profile, layer_type = inspect_dolby_vision(
             source_hevc, original_rpu_path, check_cancel=check_cancel,
@@ -194,7 +198,7 @@ def prepare_dolby_vision_encode(
         fel_residual_discarded = source_profile is None or (
             source_profile == 7 and layer_type != 'MEL'
         )
-        if source_profile != 8:
+        if not enhancement_path and source_profile != 8:
             base_hevc = os.path.join(work_folder, 'base-layer.hevc')
             base_command = [dovi_tool, 'remove', source_hevc, '-o', base_hevc]
             if run_command(base_command, cwd=work_folder, timeout=7200,

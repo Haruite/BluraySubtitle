@@ -4,7 +4,7 @@ from typing import Optional
 
 from .clpi import CLPI
 from .core import InfoDict
-from .m2ts import M2TS
+from .m2ts import M2TS, unsupported_disc_stream
 from .structures.mpls_header import MPLSHeader
 from .structures.stn_table import STNTable
 
@@ -62,6 +62,7 @@ class MPLS:
             return []
 
         logical_slots: dict[tuple[str, int], list[Optional[dict[str, object]]]] = {}
+        subclips = {}
         clip_names = [
             str(play_item.get("ClipInformationFileName") or '').strip()
             for play_item in play_items
@@ -105,6 +106,14 @@ class MPLS:
                         "language": language,
                         "stream_type": stream_type,
                     }
+                    if codec_name == "textst" and "RefToSubPathID" in stream_entry:
+                        subpath = stream_entry["RefToSubPathID"]
+                        if subpath not in subclips:
+                            try:
+                                subclips[subpath] = tuple(self.data["PlayList"]["SubPaths"][subpath].clip_windows())
+                            except (IndexError, KeyError, ValueError):
+                                subclips[subpath] = ()
+                        occurrence["subclips"] = subclips[subpath]
                     for field in self._TRACK_PARAMETER_FIELDS[codec_type]:
                         if field in attributes:
                             occurrence[field] = attributes[field]
@@ -137,11 +146,13 @@ class MPLS:
             codec_types = {str(occurrence["codec_type"]) for occurrence in present}
             if len(codec_types) > 1 and "StreamCodingType" not in incompatible_fields:
                 incompatible_fields.insert(0, "StreamCodingType")
-            unsupported_reason = (
-                "Interactive graphics cannot be muxed as a Matroska subtitle track."
-                if str(first["codec_name"]) == "igs"
-                else ""
-            )
+            unsupported_reason = unsupported_disc_stream(str(first["codec_name"]))
+            if any(occ.get("subclips") == () for occ in present):
+                unsupported_reason = "tsMuxer cannot extract this Blu-ray stream type."
+            pairs = []
+            for occ in present:
+                names = [item[0] for item in occ["subclips"]] if "subclips" in occ else [clip_names[occ["play_item_index"]]]
+                pairs.extend((name, int(occ["pid"])) for name in names if name)
             pid = int(first["pid"])
             tracks.append({
                 "index": str(pid),
@@ -160,11 +171,7 @@ class MPLS:
                     int(occurrence["pid"]) if occurrence is not None else None
                     for occurrence in occurrences
                 ),
-                "_mpls_m2ts_pid_pairs": tuple(
-                    (clip_names[index], int(occurrence["pid"]))
-                    for index, occurrence in enumerate(occurrences)
-                    if occurrence is not None and clip_names[index]
-                ),
+                "_mpls_m2ts_pid_pairs": tuple(pairs),
                 "_mpls_source_path": os.path.normpath(self.filename or ''),
                 "_mpls_append_compatible": not incompatible_fields and not unsupported_reason,
                 "_mpls_incompatible_fields": tuple(incompatible_fields),

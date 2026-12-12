@@ -104,10 +104,11 @@ The same directory contains SRT/ASS/SSA models, time/style/event handling, and A
 | `src/runtime/encode.py` | Encode request/domain types |
 | `src/runtime/audio_conversion.py` | Audio extraction, analysis, conversion, and cleanup helpers |
 | `src/runtime/dolby_vision.py` | `dovi_tool` preparation, profile 8.1 conversion, RPU injection |
-| `src/runtime/services_split/remux_and_episode_workflows.py` | Main remux and episode execution |
-| `src/runtime/services_split/subtitle_and_chapter_pipeline.py` | Subtitle, chapter, and SP planning/execution |
+| `src/runtime/services_split/remux_and_episode_workflows.py` | Main and SP planning, output scheduling |
+| `src/runtime/disc_demux.py`, `disc_pipeline.py`, `disc_audio.py` | Disc extraction, track processing and final mux |
+| `src/runtime/services_split/subtitle_and_chapter_pipeline.py` | Subtitles, chapters and SP images |
 | `src/runtime/services_split/media_info_and_track_mapping.py` | Media probing and identifier mapping |
-| `src/runtime/services_split/encode_and_audio_tasks.py` | Encode and final audio processing |
+| `src/runtime/services_split/encode_and_audio_tasks.py` | Video encoding and output verification |
 | `src/runtime/gui_runtime_split/sp_chapter_segment_logic.py` | Main segment/SP GUI relationship |
 | `src/runtime/gui_runtime_split/scan_and_worker_hooks.py` | Scan launch and worker integration |
 
@@ -223,23 +224,23 @@ At minimum, the workflow deals with:
 
 Logical-track identity and authored visibility follow the [STN model](Blu-ray-Disc-Structure.md#stn-table). GUI compatibility checks cover codec, video format/frame rate/dynamic range, audio format/sample rate, and TextST character code. Keep the captured source MPLS/STN slot separate from per-PlayItem PIDs and tool-local IDs.
 
-The [remux fallback](../development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback) owns occurrence validation and direct/fallback selection. For direct muxing, `_main_mux_track_arguments()` maps the selected tracks to the identified input's MKVToolNix IDs.
+[Track extraction](../development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback) resolves the PID per STN occurrence. Final muxing uses the track ID of each single-track input.
 
 ## Main remux pipeline
 
-`main_split_plan()` preserves chapter splitting for continuous, unmodified episodes. It generates `--split parts` for adjusted or discontinuous ranges. `remux_and_episode_workflows.py` plans a job per main MPLS, runs the [media pipeline](../development/media-pipeline-and-tool-selection.md#current-pipeline), and rebases each output's retained chapters to its selected start. Both mux paths share the captured ranges and final verification.
+`main_windows()` resolves chapter choices and manual edits on the playlist timeline. `disc_pipeline.py` collects source tracks and rebased chapters per output. `disc_demux.py` handles preflight and extraction from full or shortened playlists.
 
 ## SP pipeline
 
 `src/runtime/sp.py` supplies the entry/job types and exact M2TS-detail intervals. The [SP rules](Blu-ray-Disc-Structure.md#main-content-and-sp-in-this-project) define discovery, default selection, output naming, and whole-main versus single-episode matching.
 
-MPLS rows try direct muxing, then the common track-aligned fallback. Episode-linked SP first uses the MPLS `stream_id`; missing/inconsistent mapping requires a PID-aligned intermediate and its canonical map. Preserve original episode track order and append accepted SP tracks in selected order.
+Episode-linked SP contributes only distinct selected additional tracks. Main and SP share track processing and the final mux.
 
-Validate selected sources, captured tracks, exact output paths, collisions, and required language tools before writing when possible. In Remux, a selected-row failure stops the task and removes only task-created partial output; replace an episode only after its append result completes and passes verification. Encode batch failure behavior follows the [code standards](../development/code-standards.md#5-preflight-and-failure-handling).
+Validate selected sources, captured tracks, output paths and required tools before writing. A failed selected row stops Remux. Encode batch behavior follows the [code standards](../development/code-standards.md#5-preflight-and-failure-handling).
 
 ## Audio processing
 
-`src/runtime/audio_conversion.py` owns extraction, cleanup, effective-depth selection, conversion, interval rebuilding, and validation. See [audio conversion policy](../development/media-pipeline-and-tool-selection.md#audio-conversion-policy) and [FLAC/intermediate PCM](../development/media-pipeline-and-tool-selection.md#flac-and-intermediate-pcm) for the shared transaction. The [Encode pipeline](Video-Encoding-and-VapourSynth.md#the-bluraysubtitle-encode-pipeline) explains staging versus final audio processing.
+`disc_audio.py` prepares continuous intervals from elementary audio. It shares cleanup, conversion and validation in `audio_conversion.py` with Remux-source Encode. See [audio conversion policy](../development/media-pipeline-and-tool-selection.md#audio-conversion-policy).
 
 ## Automatic black-border cropping
 

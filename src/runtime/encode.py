@@ -18,18 +18,8 @@ from src.runtime.frame_check import frame_check_report_path
 from src.runtime.encode_command import CpuEncodeCommand, capture_cpu_encode_command, default_cpu_encode_command
 from src.runtime.encode_source import probe_svt_av1_bit_depths
 from src.runtime.hardware_encode import GPU_BACKENDS, VideoEncodeChoice, gpu_chroma_candidates, hardware_encoder_parameters
-from src.runtime.remux import remux_output_directory
 from src.runtime.sp import SpEntry
 from src.runtime.vpy_templates import bind_vpy_source
-
-
-def encode_staging_folder(output_folder: str) -> str:
-    return os.path.join(output_folder, '_encode_remux_stage')
-
-
-def planned_encode_source(output_folder: str, source_root: str, output_name: str) -> str:
-    directory = remux_output_directory(encode_staging_folder(output_folder), source_root)
-    return os.path.abspath(os.path.join(directory, output_name))
 
 
 @dataclass(frozen=True)
@@ -102,7 +92,6 @@ class EncodeRequest:
     input_mode: str
     source_root: str
     output_folder: str
-    staging_folder: str
     main_rows: tuple[EncodeRow, ...]
     sp_rows: tuple[EncodeRow, ...]
     settings: EncodeSettings
@@ -265,14 +254,6 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                     path=next(iter(unconfigured_playlists))
                 )
             )
-        if request.staging_folder:
-            staging_folder = os.path.abspath(os.path.normpath(request.staging_folder))
-            if os.path.isdir(staging_folder) and any(os.scandir(staging_folder)):
-                raise FileExistsError(
-                    translate_text('Encode staging folder is not empty: {path}').format(
-                        path=staging_folder
-                    )
-                )
 
     reserved_names = {'CON', 'PRN', 'AUX', 'NUL'} | {
         f'{prefix}{number}'
@@ -514,7 +495,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
             require_tool_path("MKV_INFO_PATH")
     if pending_matroska_rows:
         require_tool_path("MKV_MERGE_PATH")
-        if pending_video_rows:
+        if pending_video_rows and request.input_mode == "remux":
             require_tool_path("MKV_EXTRACT_PATH")
     if request.input_mode == 'bdmv' and any(
             row.audio_tracks or row.audio_codec_choices
@@ -531,11 +512,9 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                 row.audio_tracks,
                 row.audio_codec_choices,
             )
-    if request.input_mode == 'bdmv' and pending_rows and any(
-            (languages or {})
-            for languages in (request.track_language_config or {}).values()
-    ):
-        require_tool_path("MKV_PROP_EDIT_PATH")
+    if request.input_mode == 'bdmv' and pending_rows:
+        require_tool_path('TS_MUXER_PATH')
+        require_tool_path('FFPROBE_PATH')
     if (
             request.settings.output_comparison_images
             or (

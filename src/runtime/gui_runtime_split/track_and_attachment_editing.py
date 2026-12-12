@@ -14,7 +14,6 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QPlainTextEdit, QWidget, QHBoxLayout, QPushButton, \
     QLabel, QTableWidget, QLineEdit, QTableWidgetItem, QToolButton, QHeaderView, QComboBox
 
-from src.bdmv import pid_to_lang_from_m2ts_path
 from src.core import get_mkvtoolnix_ui_language, ENCODE_SP_LABELS
 from src.core.tool_paths import tool_path
 from src.exports.utils import run_command, mkv_codec_id_is_dts_family, print_terminal_line
@@ -132,7 +131,8 @@ def _mpls_logical_track_presentation(stream: dict[str, object], translate) -> di
         )
     unsupported_reason = str(stream.get('_mpls_unsupported_reason') or '').strip()
     if unsupported_reason:
-        status_parts.append(translate('Unsupported in Matroska'))
+        status_parts.append(translate('Unsupported in Matroska') if stream.get('codec_name') == 'igs'
+                            else translate('Unsupported by tsMuxer'))
     elif stream.get('_mpls_append_compatible') is False:
         status_parts.append(translate('Incompatible parameters'))
     status_label = translate('; ').join(status_parts) if status_parts else translate('Complete')
@@ -655,7 +655,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         return out
 
     def _read_m2ts_track_info(self, m2ts_path: str) -> list[dict[str, object]]:
-        streams = BluraySubtitle._m2ts_track_streams(m2ts_path)
+        streams = BluraySubtitle._m2ts_track_streams(m2ts_path, with_languages=True)
         probed_by_pid = {
             pid: stream
             for stream in BluraySubtitle._read_media_streams(m2ts_path)
@@ -1297,6 +1297,8 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 if is_mpls_pid_rows else {}
             )
             row_tooltip = str(mpls_presentation.get('tooltip') or '')
+            if not row_tooltip and s.get('_mpls_unsupported_reason'):
+                row_tooltip = self.t(s['_mpls_unsupported_reason'])
             select_btn = QToolButton(table)
             select_btn.setCheckable(True)
             is_selected = append_compatible and (
@@ -1644,7 +1646,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         return copy_audio_track, copy_sub_track
 
     def _default_track_lists_for_mkv_path(self, mkv_path: str) -> Optional[tuple[list[str], list[str]]]:
-        """Remux MKV defaults: ffprobe streams + same algorithm as ``_select_tracks_for_source``."""
+        """Use the shared track selection rules on the MKV streams."""
         mkv_path = os.path.normpath(str(mkv_path or ''))
         if not mkv_path or not os.path.isfile(mkv_path):
             return None
@@ -2021,15 +2023,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     return
                 streams = self._read_m2ts_track_info(m2ts_path)
                 n_raw = len(streams)
-                try:
-                    pid_lang = dict(pid_to_lang_from_m2ts_path(m2ts_path) or {})
-                except Exception:
-                    pid_lang = {}
-                pid_lang = {
-                    int(pid): pid_lang.get(int(pid), 'und')
-                    for stream in streams
-                    if (pid := self._parse_stream_pid(stream.get('pid'))) is not None
-                }
+                pid_lang = BluraySubtitle._pid_lang_from_media_streams(streams)
                 if not streams:
                     print_terminal_line(
                         f'[edit tracks] table3 SP (orphan m2ts): _read_m2ts_track_info returned no streams '
@@ -2045,6 +2039,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                         str(stream.get('index', ''))
                         for stream in streams
                         if str(stream.get('codec_type') or '') == 'video'
+                        and stream.get('_mpls_append_compatible') is not False
                     ],
                     'audio': a,
                     'subtitle': s,

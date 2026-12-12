@@ -42,6 +42,23 @@ class _BitReader:
         return -value if code_number % 2 == 0 else value
 
 
+# Blu-ray transport types for which the CLI can deliver an elementary track
+# (or a native TextST Matroska track). Actual PID availability is checked at execution.
+DISC_CODECS = {
+    'mpeg1video': 'V_MPEG-2', 'mpeg2video': 'V_MPEG-2', 'h264': 'V_MPEG4/ISO/AVC',
+    'mvc': 'V_MPEG4/ISO/MVC', 'hevc': 'V_MPEGH/ISO/HEVC', 'vc1': 'V_MS/VFW/WVC1',
+    'mp3': 'A_MP3', 'aac': 'A_AAC', 'pcm_bluray': 'A_LPCM', 'ac3': 'A_AC3',
+    'truehd': 'A_MLP', 'eac3': 'A_AC3', 'dts': 'A_DTS', 'dts_hd': 'A_DTS',
+    'dts_hd_ma': 'A_DTS', 'pgs': 'S_HDMV/PGS', 'textst': 'S_TEXT/UTF8',
+}
+
+
+def unsupported_disc_stream(codec: str) -> str:
+    if codec == 'igs':
+        return 'Interactive graphics cannot be muxed as a Matroska subtitle track.'
+    return '' if codec in DISC_CODECS else 'tsMuxer cannot extract this Blu-ray stream type.'
+
+
 class M2TS:
     frame_size = 192
     _TS_PACKET = 188

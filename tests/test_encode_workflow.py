@@ -21,8 +21,6 @@ from src.runtime import dolby_vision
 from src.runtime.encode import EncodeRequest, EncodeRow, EncodeSettings, validate_encode_request
 from src.runtime.encode_command import format_encoder_command
 from src.runtime.encode_results import (
-    EncodeBatchResult,
-    EncodeRowResult,
     EncodeTaskFailure,
 )
 from src.runtime.encode_source import ActualEncodeSource
@@ -82,33 +80,6 @@ class _RowEncodeService(RemuxEpisodeWorkflowsMixin):
             Path(output_file).write_bytes(b'encoded')
 
 
-class _BdmvEncodeService(_RowEncodeService):
-    def __init__(self, batch_result: EncodeBatchResult = EncodeBatchResult(())) -> None:
-        super().__init__()
-        self.batch_result = batch_result
-        self.stage_request = None
-
-    def _prepare_remux_main_jobs(self, request):
-        self.stage_request = request
-        self.configuration = request.configuration
-        return os.path.join(request.output_folder, 'Disc'), []
-
-    def _build_main_episode_mkvs(self, *_args, **_kwargs):
-        return []
-
-    def _post_remux_finalize_episodes(self, _jobs, _cancel_event):
-        staged_output = os.path.join(self.stage_request.output_folder, 'Disc', 'Episode.mkv')
-        Path(staged_output).write_bytes(b'remux')
-        return [staged_output]
-
-    def _build_sp_outputs(self, *_args, **_kwargs):
-        return []
-
-    def _encode_mkv_rows(self, request, main_rows, sp_rows, cancel_event, **_kwargs):
-        self.encode_warnings = []
-        return self.batch_result
-
-
 class _PipelineService(EncodeAudioTasksMixin):
     use_getnative = False
     sub_files = []
@@ -139,7 +110,7 @@ class EncodeWorkflowTests(unittest.TestCase):
             vpy.touch()
             output = root / 'output' / 'episode.mkv'
             request = EncodeRequest(
-                'remux', str(source_dir), str(output.parent), '',
+                'remux', str(source_dir), str(output.parent),
                 (EncodeRow(str(source), str(output), str(vpy)),), (), _settings(),
             )
             tool_paths = dict.fromkeys(
@@ -194,7 +165,7 @@ class EncodeWorkflowTests(unittest.TestCase):
                 rows.append(EncodeRow(str(source / name), str(output / name), str(vpy),
                                       video_encode=device, encoder_parameters=parameters))
             command = format_encoder_command((sys.executable, '--threads', '4', '{params}', '--output={output.hevc}', '-'))
-            request = EncodeRequest('remux', str(source), str(output), '', tuple(rows), (),
+            request = EncodeRequest('remux', str(source), str(output), tuple(rows), (),
                                     replace(_settings(), cpu_command=command))
             paths = dict.fromkeys(
                 ('VSPIPE_PATH', 'FFMPEG_PATH', 'FFPROBE_PATH', 'MKV_MERGE_PATH', 'MKV_EXTRACT_PATH', 'MKV_INFO_PATH'),
@@ -209,7 +180,7 @@ class EncodeWorkflowTests(unittest.TestCase):
                         replace(request, settings=replace(request.settings, cpu_command=no_slot)), check_tools=True,
                     )
                 service = RecordingService()
-                service._encode_mkv_rows(prepared, list(prepared.main_rows), [], None)
+                service._encode_rows(prepared, list(prepared.main_rows), [], None)
             cpu_parameters, cpu = service.calls['cpu-one.mkv']
             self.assertEqual(cpu_parameters, '--crf 24 --preset fast')
             self.assertEqual(cpu['cpu_command'].arguments[1:], (
@@ -373,8 +344,8 @@ class EncodeWorkflowTests(unittest.TestCase):
                 row = EncodeRow(str(source_folder), str(output_path), '')
                 request = EncodeRequest(
                     input_mode='remux', source_root=str(root), output_folder=str(output_folder),
-                    staging_folder='', main_rows=(), sp_rows=(row,), settings=_settings(),
-                )
+                    main_rows=(), sp_rows=(row,), settings=_settings(),
+            )
 
                 def copy_images(_source, temporary, **_kwargs):
                     Path(temporary, 'frame.png').write_bytes(b'partial image')
@@ -388,10 +359,10 @@ class EncodeWorkflowTests(unittest.TestCase):
                 with patch('src.runtime.services_split.remux_and_episode_workflows.shutil.copytree', side_effect=copy_images):
                     if collision:
                         with self.assertRaises(FileExistsError):
-                            service._encode_mkv_rows(request, [], [row], threading.Event())
+                            service._encode_rows(request, [], [row], threading.Event())
                         self.assertEqual((output_path / 'existing.png').read_bytes(), b'existing image')
                     else:
-                        result = service._encode_mkv_rows(request, [], [row], threading.Event())
+                        result = service._encode_rows(request, [], [row], threading.Event())
                         self.assertEqual(result.rows[0].status, 'failed_with_artifacts')
                         artifact = Path(result.rows[0].artifact_paths[0])
                         self.assertNotEqual(artifact, output_path)
@@ -416,7 +387,6 @@ class EncodeWorkflowTests(unittest.TestCase):
                 input_mode='remux',
                 source_root=str(source_folder),
                 output_folder=str(output_folder),
-                staging_folder='',
                 main_rows=(
                     EncodeRow(str(source_a), str(output_path), str(vpy_path)),
                     EncodeRow(str(source_b), str(output_path), str(vpy_path)),
@@ -432,7 +402,6 @@ class EncodeWorkflowTests(unittest.TestCase):
                 input_mode='remux',
                 source_root=str(source_folder),
                 output_folder=str(output_folder),
-                staging_folder='',
                 main_rows=(EncodeRow(str(source_a), str(output_path), str(vpy_path)),),
                 sp_rows=(),
                 settings=_settings(),
@@ -456,7 +425,6 @@ class EncodeWorkflowTests(unittest.TestCase):
                 input_mode='bdmv',
                 source_root=str(disc_folder),
                 output_folder=str(output_folder),
-                staging_folder=str(root / 'stage'),
                 main_rows=(EncodeRow(
                     source_path='',
                     output_path=str(output_path),
@@ -486,7 +454,6 @@ class EncodeWorkflowTests(unittest.TestCase):
                 input_mode='remux',
                 source_root=str(source_folder),
                 output_folder=str(inside_output),
-                staging_folder='',
                 main_rows=(EncodeRow(
                     str(source_path),
                     str(inside_output / 'Episode.mkv'),
@@ -503,7 +470,6 @@ class EncodeWorkflowTests(unittest.TestCase):
                 input_mode='remux',
                 source_root=str(source_folder),
                 output_folder=str(outside_output),
-                staging_folder='',
                 main_rows=(EncodeRow(
                     str(source_path),
                     str(outside_output / 'Episode.mkv'),
@@ -530,12 +496,12 @@ class EncodeWorkflowTests(unittest.TestCase):
                 rows.append(EncodeRow(str(source), str(output_folder / name), str(vpy_path)))
             request = EncodeRequest(
                 input_mode='remux', source_root=str(source_folder), output_folder=str(output_folder),
-                staging_folder='', main_rows=tuple(rows), sp_rows=(), settings=_settings(),
+                main_rows=tuple(rows), sp_rows=(), settings=_settings(),
             )
             existing = Path(rows[0].output_path)
             existing.write_bytes(b'existing')
             service = _RowEncodeService()
-            service._encode_mkv_rows(request, rows, [], threading.Event())
+            service._encode_rows(request, rows, [], threading.Event())
             self.assertEqual(existing.read_bytes(), b'existing')
             self.assertEqual(Path(rows[1].output_path).read_bytes(), b'encoded')
             self.assertEqual(service.encode_calls, [(rows[1].source_path, rows[1].output_path)])
@@ -545,7 +511,7 @@ class EncodeWorkflowTests(unittest.TestCase):
                     existing.write_bytes(payload)
                     service = _RowEncodeService()
                     with self.assertRaises(FileExistsError):
-                        service._encode_mkv_rows(
+                        service._encode_rows(
                             replace(request, input_mode=mode), rows, [], threading.Event(),
                         )
                     self.assertEqual(service.encode_calls, [])
@@ -553,7 +519,7 @@ class EncodeWorkflowTests(unittest.TestCase):
 
             missing_row = replace(rows[1], output_path=str(output_folder / 'Missing.mkv'))
             service = _RowEncodeService(create_outputs=False)
-            result = service._encode_mkv_rows(
+            result = service._encode_rows(
                 replace(request, main_rows=(missing_row,)), [missing_row], [], threading.Event(),
             )
             self.assertEqual(result.rows[0].status, 'failed')
@@ -582,7 +548,6 @@ class EncodeWorkflowTests(unittest.TestCase):
                 input_mode='remux',
                 source_root=str(source_folder),
                 output_folder=str(output_folder),
-                staging_folder='',
                 main_rows=rows,
                 sp_rows=(),
                 settings=_settings(),
@@ -591,7 +556,7 @@ class EncodeWorkflowTests(unittest.TestCase):
                 failing_outputs=(str(first_output),),
             )
 
-            result = service._encode_mkv_rows(
+            result = service._encode_rows(
                 request,
                 list(rows),
                 [],
@@ -647,7 +612,7 @@ class EncodeWorkflowTests(unittest.TestCase):
             )
             sp = replace(sp, video_encode=VideoEncodeChoice('hevc', '10', '-preset p5 -cq 22', device))
             other_sp = replace(other_sp, video_encode=VideoEncodeChoice('hevc', '10', '-preset p3', other_device))
-            request = EncodeRequest('remux', str(sources), str(output), '', (main,), (sp, other_sp), _settings())
+            request = EncodeRequest('remux', str(sources), str(output), (main,), (sp, other_sp), _settings())
 
             with using_tool_paths(default_tool_paths() | {'FFMPEG_PATH': 'captured-ffmpeg'}):
                 result = ConcurrentService().episodes_encode(request, threading.Event())
@@ -708,7 +673,6 @@ class EncodeWorkflowTests(unittest.TestCase):
                 input_mode='remux',
                 source_root=str(source_folder),
                 output_folder=str(output_folder),
-                staging_folder='',
                 main_rows=rows,
                 sp_rows=(),
                 settings=_settings(),
@@ -718,7 +682,7 @@ class EncodeWorkflowTests(unittest.TestCase):
             )
 
             with self.assertRaises(TaskCancelled):
-                service._encode_mkv_rows(
+                service._encode_rows(
                     request,
                     list(rows),
                     [],
@@ -731,48 +695,34 @@ class EncodeWorkflowTests(unittest.TestCase):
             )
             self.assertEqual(list(output_folder.glob('*.encode-error*.txt')), [])
 
-    def test_bdmv_staging_is_removed_when_an_encode_row_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            source_folder = root / 'Disc'
-            source_folder.mkdir()
-            output_folder = root / 'output' / 'Disc'
-            staging_folder = root / 'output' / '_encode_remux_stage'
-            request = EncodeRequest(
-                input_mode='bdmv',
-                source_root=str(source_folder),
-                output_folder=str(output_folder),
-                staging_folder=str(staging_folder),
-                main_rows=(EncodeRow(
-                    source_path='',
-                    output_path=str(output_folder / 'Episode.mkv'),
-                    vpy_path=str(root / 'encode.vpy'),
-                    configuration_key=0,
-                    configuration={
-                        'bdmv_index': 1,
-                        'selected_mpls': '00001',
-                        'start_at_chapter': 1,
-                    },
-                ),),
-                sp_rows=(),
-                settings=_settings(),
-                selected_mpls=((str(source_folder), '00001'),),
-            )
-            failed_result = EncodeBatchResult((EncodeRowResult(
-                row_type='Main row',
-                source_path='',
-                output_path=str(output_folder / 'Episode.mkv'),
-                status='failed',
-            ),))
-            for hdr_to_sdr in (False, True):
-                with self.subTest(hdr_to_sdr=hdr_to_sdr):
-                    service = _BdmvEncodeService(failed_result)
-                    batch = replace(request, settings=replace(request.settings, hdr_to_sdr=hdr_to_sdr))
-                    result = service.episodes_encode(batch, threading.Event())
+    def test_bdmv_feeds_raw_video_and_only_retains_failed_work(self) -> None:
+        from src.runtime.disc_pipeline import DiscJob
 
-                    self.assertIs(result, failed_result)
-                    self.assertFalse(staging_folder.exists())
-                    self.assertEqual(service.stage_request.mux_dolby_vision, not hdr_to_sdr)
+        def prepare(_job, _reader, work, *_args, **_kwargs):
+            video = work / 'base.hevc'
+            video.write_bytes(b'raw')
+            return SimpleNamespace(video=str(video), warnings=())
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            vpy = root / 'encode.vpy'
+            vpy.touch()
+            rows = [EncodeRow('', str(root / 'out' / name), str(vpy)) for name in ('a.mkv', 'b.mkv')]
+            request = EncodeRequest('bdmv', directory, str(root / 'out'), tuple(rows), (), _settings())
+            plans = {row.output_path: DiscJob((), row.output_path) for row in rows}
+            service = _RowEncodeService(failing_outputs=(rows[0].output_path,))
+            service.mux_dolby_vision = True
+            with (
+                patch('src.runtime.services_split.remux_and_episode_workflows.DiscDemuxer'),
+                patch('src.runtime.services_split.remux_and_episode_workflows.prepare_disc', side_effect=prepare),
+            ):
+                result = service._encode_rows(request, rows, [], threading.Event(), disc_jobs=plans)
+            self.assertEqual(result.rows[0].status, 'failed_with_artifacts')
+            self.assertEqual(len(service.encode_calls), 2)
+            failed, done = (Path(source) for source, _ in service.encode_calls)
+            self.assertEqual(failed.read_bytes(), b'raw')
+            self.assertEqual(done.name, 'base.hevc')
+            self.assertFalse(done.parent.exists())
 
     def test_encoder_failure_stops_before_audio_or_mux(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

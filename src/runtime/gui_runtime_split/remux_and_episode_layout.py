@@ -26,7 +26,7 @@ from src.runtime.gui_runtime_classes.file_path_table_widget_item import FilePath
 from src.runtime.gui_runtime_classes.remux_worker import RemuxWorker
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
 from src.runtime.sp import SpEntry
-from src.runtime.remux import RemuxRequest
+from src.runtime.remux import RemuxRequest, validate_remux_tools
 from src.runtime.services import BluraySubtitle
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedMessageBox
 from .gui_base import BluraySubtitleGuiBase
@@ -1077,9 +1077,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             btn2.setChecked(mpls_path in disc.main_playlists)
             btn2.clicked.connect(partial(self.on_button_main, mpls_path))
             btn1.clicked.connect(
-                lambda _checked=False, path=mpls_path, source=source_path, main=btn2:
-                self.on_button_click(path, main.isChecked(),
-                                     self._bdmv_index_for_table1_folder_norm(source)))
+                lambda _checked=False, path=mpls_path, source=source_path:
+                self.on_button_click(path, self._bdmv_index_for_table1_folder_norm(source)))
             table_widget.setCellWidget(mpls_n, info_headers.index('main'), btn2)
             btn3 = QToolButton()
             btn3.setText(play_label)
@@ -1219,6 +1218,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                     ).items()
                 },
             )
+            validate_remux_tools(request)
         except Exception:
             self._show_error_dialog(
                 f"{self.t('Failed to build the task from the current GUI configuration')}"

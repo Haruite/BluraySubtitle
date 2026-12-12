@@ -18,7 +18,6 @@ from src.runtime.audio_conversion import (
     _extract_selected_audio_tracks,
     _mux_converted_audio_runs,
     _selected_audio_after_cleanup,
-    convert_audio_stream,
     converted_audio_runs_are_acceptable,
     audio_gap_sidecar_path,
     load_audio_gap_sidecar,
@@ -34,7 +33,6 @@ from src.runtime.dolby_vision import (
     verify_dolby_vision_rpu,
 )
 from src.runtime.video_crop import VideoCropPlan
-from src.runtime.services import BluraySubtitle
 
 
 def _track(
@@ -113,7 +111,7 @@ class AudioConversionTests(unittest.TestCase):
         self.bit_depth_probe = bit_depth_patcher.start()
         self.addCleanup(bit_depth_patcher.stop)
 
-    def test_remux_dts_keeps_larger_flac_but_falls_back_on_duration_loss(self) -> None:
+    def test_mkv_dts_keeps_larger_flac_but_falls_back_on_duration_loss(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             source = root / 'source.mkv'
@@ -149,6 +147,7 @@ class AudioConversionTests(unittest.TestCase):
 
             with (
                     patch('src.runtime.audio_conversion._identify_tracks', side_effect=[source_tracks, output_tracks]),
+                    patch('src.runtime.audio_conversion.load_audio_gap_sidecar', return_value={}),
                     using_tool_paths({
                         **default_tool_paths(), 'MKV_EXTRACT_PATH': 'mkvextract', 'MKV_MERGE_PATH': 'mkvmerge',
                         'FFMPEG_PATH': 'ffmpeg', 'FFPROBE_PATH': str(ffprobe), 'FLAC_PATH': 'flac',
@@ -174,14 +173,14 @@ class AudioConversionTests(unittest.TestCase):
             ):
                 mux_with_audio_conversion(
                     str(source),
-                    str(source),
-                    selected_audio_tracks=None,
+                    str(root / 'output.mkv'),
+                    selected_audio_tracks=('1', '2'),
                     selected_subtitle_tracks=(),
-                    audio_codec_choices=(),
-                    convert_all_lossless_to_flac=True,
+                    audio_codec_choices=('flac', 'flac'),
                 )
 
-            self.assertEqual(source.read_bytes(), b'muxed')
+            self.assertEqual((root / 'output.mkv').read_bytes(), b'muxed')
+            self.assertEqual(source.read_bytes(), b'source')
             mux_command = commands[-1]
             self.assertEqual(mux_command[mux_command.index('-a') + 1], '2')
             self.assertEqual(
@@ -191,32 +190,33 @@ class AudioConversionTests(unittest.TestCase):
             self.assertTrue(any('track-1-run-000.flac' in argument for argument in mux_command))
             self.assertFalse(any('track-2-run-000.flac' in argument for argument in mux_command))
 
-    def test_failed_gap_metadata_keeps_media_temporary_and_preserves_the_source(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            source = Path(temporary_directory) / 'source.mkv'
-            source.write_bytes(b'original source')
-            output = Path(temporary_directory) / 'output.mkv'
-            tracks = [_track(0, 'video', 'V_MPEGH/ISO/HEVC')]
+    def test_failed_gap_metadata_keeps_output_unpublished(self) -> None:
+        from src.runtime.disc_demux import DiscMedia, Piece, Track
+        from src.runtime.disc_pipeline import mux_disc
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            work = root / 'work'
+            work.mkdir()
+            source = root / 'source.hevc'
+            source.write_bytes(b'video')
+            media = DiscMedia((Track('video', 'hevc', 'und', (Piece(str(source), 0, 90000),)),), 90000)
+            output = root / 'result.mkv'
 
             def mux(command, **_kwargs):
                 Path(command[command.index('-o') + 1]).write_bytes(b'muxed media')
                 return SimpleNamespace(returncode=0)
 
             with (
-                    patch('src.runtime.audio_conversion._identify_tracks', return_value=tracks),
-                    using_tool_paths({**default_tool_paths(), 'MKV_MERGE_PATH': 'mkvmerge'}),
-                    patch('src.runtime.audio_conversion.run_command', side_effect=mux),
-                    patch('src.runtime.audio_conversion.write_audio_gap_sidecar', side_effect=OSError('metadata failed')),
-                    self.assertRaises(AudioMuxFailure) as caught,
+                patch('src.runtime.disc_pipeline.require_tool_path', return_value='mkvmerge'),
+                patch('src.runtime.disc_pipeline._identify_tracks', return_value=[_track(0, 'video', 'V_MPEGH/ISO/HEVC')]),
+                patch('src.runtime.disc_pipeline.run_command', side_effect=mux),
+                patch('src.runtime.disc_pipeline.write_audio_gap_sidecar', side_effect=OSError('metadata failed')),
+                self.assertRaisesRegex(OSError, 'metadata failed'),
             ):
-                mux_with_audio_conversion(
-                    str(source), str(output), selected_audio_tracks=(), selected_subtitle_tracks=(),
-                    audio_codec_choices=(), clean_audio_tracks=False,
-                    write_audio_gaps=True, preserve_failure_artifacts=True,
-                )
+                mux_disc(media, str(output), work, save_gaps=True)
             self.assertFalse(output.exists())
-            self.assertEqual(source.read_bytes(), b'original source')
-            self.assertEqual([Path(path).read_bytes() for path in caught.exception.artifact_paths], [b'muxed media'])
+            self.assertEqual(source.read_bytes(), b'video')
 
     def test_silent_and_duplicate_audio_are_removed_without_reordering_kept_tracks(self) -> None:
         tracks = [
@@ -239,38 +239,24 @@ class AudioConversionTests(unittest.TestCase):
         )
         self.assertEqual(kept, [1, 3, 5, 6])
 
-    def test_sp_flac_rejects_partial_outputs_from_failed_encoders(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            input_wave = root / 'input.wav'
-            output_flac = root / 'output.flac'
-            input_wave.write_bytes(b'wave')
-            commands: list[list[str]] = []
+    def test_disc_audio_falls_back_to_the_whole_track_on_duration_loss(self) -> None:
+        from src.runtime.audio_conversion import AudioEncodingSettings
+        from src.runtime.disc_audio import prepare_audio
+        from src.runtime.disc_demux import DiscMedia, Piece, Track
 
-            def run_command(command, **_kwargs):
-                command = list(command)
-                commands.append(command)
-                if 'w64' in command:
-                    Path(command[-1]).write_bytes(b'wave')
-                    return SimpleNamespace(returncode=0)
-                output_flac.write_bytes(b'partial')
-                return SimpleNamespace(returncode=2)
-
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            track = Track('audio', 'pcm_bluray', 'eng', (Piece('in.w64', 0, 5400000),))
+            media = DiscMedia((track,), 5400000)
+            probe = SimpleNamespace(returncode=0, stdout='{"streams":[{"channels":2}]}')
             with (
-                    using_tool_paths({**default_tool_paths(), 'FLAC_PATH': 'flac', 'FFMPEG_PATH': 'ffmpeg', 'FFPROBE_PATH': 'ffprobe'}),
-                    patch('src.runtime.audio_conversion.get_effective_bit_depth', return_value=24),
-                    patch('src.runtime.audio_conversion.run_command', side_effect=run_command),
+                patch('src.runtime.disc_audio.require_tool_path', side_effect=lambda name: name),
+                patch('src.runtime.disc_audio.run_command', return_value=probe),
+                patch('src.runtime.audio_conversion._encode_wave64_to_codec', return_value=True),
+                patch('src.runtime.audio_conversion.probe_audio_stream', return_value=('', 58.5)),
             ):
-                succeeded = convert_audio_stream(
-                    str(input_wave), '0:0', str(output_flac), target_codec='flac'
-                )
-
-            self.assertFalse(succeeded)
-            self.assertEqual(
-                [command[0] for command in commands],
-                ['ffmpeg', 'flac', 'ffmpeg'],
-            )
-            self.assertFalse(output_flac.exists())
+                result = prepare_audio(media, root, AudioEncodingSettings(), clean=False, lossless=True)
+            self.assertEqual(result.tracks, (track,))
 
     def test_lossless_conversion_failure_keeps_the_original_track(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -298,6 +284,7 @@ class AudioConversionTests(unittest.TestCase):
                         'src.runtime.audio_conversion._identify_tracks',
                         side_effect=[source_tracks, source_tracks],
                     ),
+                    patch('src.runtime.audio_conversion.load_audio_gap_sidecar', return_value={}),
                     using_tool_paths({**default_tool_paths(), 'MKV_EXTRACT_PATH': 'mkvextract', 'MKV_MERGE_PATH': 'mkvmerge', 'FFMPEG_PATH': 'ffmpeg', 'FLAC_PATH': ''}),
                     patch('src.runtime.audio_conversion.run_command', side_effect=run_command),
             ):
@@ -442,13 +429,14 @@ class AudioAnalysisTests(unittest.TestCase):
     def test_sparse_converted_runs_restore_leading_and_middle_gaps(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
-            converted_paths = (root / 'run-0.opus', root / 'run-1.opus')
+            converted_paths = tuple(root / f'run-{n}.opus' for n in range(3))
             for path in converted_paths:
                 path.write_bytes(b'opus')
             output = root / 'timeline.mka'
             extracted_runs = (
                 _ExtractedAudioRun(3.0, 10.0, 'run-0.w64'),
                 _ExtractedAudioRun(15.0, 8.0, 'run-1.w64'),
+                _ExtractedAudioRun(26.0, 6.0, 'run-2.w64'),
             )
 
             def mux_runs(command, **_kwargs):
@@ -465,8 +453,8 @@ class AudioAnalysisTests(unittest.TestCase):
                         side_effect=mux_runs,
                     ) as run,
                     patch(
-                        'src.runtime.audio_conversion._probe_audio_packet_end',
-                        side_effect=(9.9, 8.0),
+                        'src.runtime.audio_conversion.probe_audio_stream',
+                        side_effect=[('', 9.9004), ('', 7.9004)],
                     ),
             ):
                 replacement, initial_delay_ms = _mux_converted_audio_runs(
@@ -483,9 +471,10 @@ class AudioAnalysisTests(unittest.TestCase):
             self.assertEqual(initial_delay_ms, 3000)
             self.assertEqual(
                 command[command.index('--append-to') + 1],
-                '1:0:0:0',
+                '1:0:0:0,2:0:1:0',
             )
-            self.assertIn('0:2100', command)
+            self.assertEqual([command[i + 1] for i, arg in enumerate(command) if arg == '--sync'],
+                             ['0:2100', '0:3099'])
 
     def test_duplicate_fingerprint_includes_sparse_gap_positions(self) -> None:
         audio_tracks = [
@@ -538,14 +527,13 @@ class AudioAnalysisTests(unittest.TestCase):
             with patch(
                     'src.runtime.audio_conversion.run_command',
                     side_effect=extract_tracks,
-            ) as run:
+            ):
                 extracted_audio = _extract_selected_audio_tracks(
                     'ffmpeg',
                     str(source),
                     str(root),
                     {1: 0, 2: 1},
                     (1, 2),
-                    24,
                 )
 
             self.assertEqual(set(extracted_audio), {1})
@@ -553,33 +541,32 @@ class AudioAnalysisTests(unittest.TestCase):
 
 
 class DolbyVisionTests(unittest.TestCase):
-    def test_explicit_dovi_pair_is_not_skipped_when_both_layers_are_mappable(self) -> None:
-        base = {'StreamEntry': {'RefToStreamPID': 4113},
-                'StreamAttributes': {'StreamCodingType': 0x24}}
-        enhancement = {'StreamEntry': {'RefToStreamPID': 4117},
-                       'StreamAttributes': {'StreamCodingType': 0x24}}
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            playlist, source = root / '00000.mpls', root / '00000.m2ts'
-            playlist.touch()
-            source.touch()
-            for bucket in ('DVStreamEntries', 'SecondaryVideoStreamEntries'):
-                with (
-                        self.subTest(bucket=bucket),
-                        patch('src.bdmv.mpls.MPLS', return_value=SimpleNamespace(data={
-                            'PlayList': {'PlayItems': [{'STNTable': {
-                                'PrimaryVideoStreamEntries': [base], bucket: [enhancement],
-                            }}]},
-                        })),
-                        patch.object(BluraySubtitle, '_video_pids_on_m2ts', return_value=[4113, 4117]),
-                        patch.object(BluraySubtitle, '_mkvmerge_tid_for_pid',
-                                     side_effect=lambda _path, pid, _type: int(pid == 4117)),
-                ):
-                    pair = BluraySubtitle.detect_dovi_mux_pair(str(playlist), str(source), True)
-                    if bucket == 'DVStreamEntries':
-                        self.assertEqual((pair['bl_pid'], pair['el_pid']), (4113, 4117))
-                    else:
-                        self.assertIsNone(pair)
+    def test_disc_encode_keeps_bl_and_el_separate_until_rpu_injection(self) -> None:
+        from src.runtime.disc_demux import DiscMedia, Piece, Track, Source
+        from src.runtime.disc_pipeline import DiscJob, prepare_disc
+
+        slots = ({'_mpls_bucket': 'PrimaryVideoStreamEntries'}, {'_mpls_bucket': 'DVStreamEntries'})
+        job = DiscJob((Source('movie.mpls', slots),), 'movie.mkv')
+
+        def extract(source, _work):
+            return DiscMedia(tuple(
+                Track('video', 'hevc', 'und', (Piece(name, 0, 90000),), enhancement=i == 1)
+                for i, name in enumerate(('bl.hevc', 'el.hevc')[:len(source.slots)])
+            ), 90000)
+
+        reader = SimpleNamespace(extract=extract, service=SimpleNamespace(_progress=None), cancel=None)
+        with (
+            patch('src.runtime.disc_pipeline.inspect_dolby_vision', return_value=(7, 'MEL')),
+            patch('src.runtime.disc_pipeline.mux_dolby_vision_layers') as merge,
+        ):
+            encoded = prepare_disc(job, reader, Path('.'), None, encode=True)
+            self.assertEqual((encoded.video, encoded.enhancement), ('bl.hevc', 'el.hevc'))
+            self.assertEqual(len(encoded.tracks), 1)
+            sdr = prepare_disc(job, reader, Path('.'), None, encode=True, keep_dv=False)
+            self.assertEqual(sdr.enhancement, '')
+            merge.assert_not_called()
+            prepare_disc(job, reader, Path('.'), None)
+            merge.assert_called_once_with('bl.hevc', 'el.hevc', convert_to_p81=True)
 
     def test_residuals_are_discarded_only_for_confirmed_mel(self) -> None:
         cases = (

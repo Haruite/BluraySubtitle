@@ -1,0 +1,400 @@
+"""Disc rows share extraction and track preparation across Remux and Encode."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from src.bdmv.chapter import Chapter, PTS_HZ
+from src.core.i18n import translate_text
+from src.core.media_language import normalize_track_language
+from src.core.tool_paths import require_tool_path
+from src.exports.utils import append_ogm_chapter_lines, run_command
+from src.runtime.audio_conversion import _identify_tracks, audio_gap_sidecar_path, write_audio_gap_sidecar
+from src.runtime.disc_audio import prepare_audio
+from src.runtime.disc_demux import DiscDemuxer, DiscMedia, Piece, Source, Track
+from src.runtime.dolby_vision import inspect_dolby_vision, mux_dolby_vision_layers
+from src.runtime.encode_source import matroska_static_hdr_arguments
+from src.runtime.sp import SpJob
+
+
+@dataclass(frozen=True)
+class DiscJob:
+    sources: tuple[Source, ...]
+    output: str
+    chapters: tuple[int, ...] = ()
+    cover: str = ''
+    image: SpJob | None = None
+
+
+def _sources(path, slots, start, end, choices, languages, *, include_video, used, first_order=0):
+    providers = {}
+    for order, slot in enumerate(slots, start=first_order):
+        if slot['type'] == 'video' and not include_video:
+            continue
+        provider = str(slot.get('_mpls_source_path') or path)
+        providers.setdefault(provider, []).append((order, slot))
+
+    sources = []
+    for provider, rows in providers.items():
+        playlist = provider.lower().endswith('.mpls')
+        if playlist:
+            folder = Path(provider).parent.parent / 'STREAM'
+            window = [(i, item.stem) for i, item in enumerate(Chapter(provider).timeline.items)
+                      if item.start < end and item.end > start]
+        selected, relations = [], set()
+        for order, slot in rows:
+            key = str(slot.get('_mpls_selection_key') or slot['index'])
+            pid = str(slot['pid'])
+            if playlist:
+                occurrences = slot.get('_mpls_occurrences')
+                if occurrences is not None and slot.get('codec_name') != 'textst':
+                    pairs = ((stem, occurrences[i]['pid']) for i, stem in window if occurrences[i])
+                else:
+                    pairs = slot.get('_mpls_m2ts_pid_pairs', ())
+                signature = {(os.path.normcase(os.path.abspath(folder / (Path(name).stem + '.m2ts'))), int(value))
+                             for name, value in pairs}
+            else:
+                signature = {(os.path.normcase(os.path.abspath(provider)), int(pid))}
+            if used.intersection(signature):
+                continue
+            relations.update(signature)
+            selected.append(dict(slot, order=order, target=choices.get(key, choices.get(pid, '')),
+                                 language=languages.get(key) or languages.get(pid) or slot.get('language') or 'und'))
+        # STN slots of one provider can exchange PIDs on repeated clips. Only
+        # exclude physical streams already taken from a different provider.
+        used.update(relations)
+        if selected:
+            sources.append(Source(provider, tuple(selected), start, end))
+    return sources
+
+
+def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=()) -> dict[str, DiscJob]:
+    """Resolve attached tracks before decoding or writing any media."""
+    jobs = {}
+    main_by_key = {int(row.configuration_key): row for row in main_rows}
+    linked = {}
+    for job in sp_jobs:
+        if job.episode_main_mpls_path:
+            linked.setdefault(os.path.normcase(os.path.abspath(job.output_path)), []).append(job)
+
+    def choices(row):
+        return dict(zip(map(str, row.audio_tracks), row.audio_codec_choices, strict=True)) if row else {}
+
+    def sp_sources(job, used, first_order=0):
+        row = sp_rows[job.entry_index - 1] if sp_rows else None
+        ext = Path(job.output_path).suffix.lower()
+        start, end = 0, 0
+        if job.entry.mpls_file:
+            timeline = Chapter(job.source_path).timeline
+            end = timeline.duration
+            if job.entry.chapter_window is not None:
+                start, end = job.entry.chapter_window
+                if not 0 <= start < end <= timeline.duration:
+                    raise ValueError(translate_text('SP row {row} has an invalid chapter range').format(
+                        row=job.entry_index))
+            elif job.maximum_clips:
+                end = timeline.items[job.maximum_clips - 1].end
+        return _sources(job.source_path, job.slots, start, end, choices(row), dict(job.track_language_overrides),
+                        include_video=ext == '.mkv' and not job.episode_main_mpls_path, used=used,
+                        first_order=first_order)
+
+    for job in main_jobs:
+        timeline = Chapter(job.mpls_path).timeline
+        for key, name, (start, end) in zip(job.configuration_keys, job.final_outputs, job.windows, strict=True):
+            used = set()
+            row = main_by_key.get(key)
+            sources = _sources(job.mpls_path, job.slots, start, end, choices(row),
+                               dict(job.track_language_overrides), include_video=True, used=used)
+            # One logical track can have zero, one, or several physical PID relations.
+            next_order = len(job.slots)
+            for sp in linked.get(os.path.normcase(os.path.abspath(name)), ()):
+                sources.extend(sp_sources(sp, used, next_order))
+                next_order += len(sp.slots)
+            output = row.output_path if row else name
+            jobs[output] = DiscJob(tuple(sources), output, tuple(timeline.chapter_offsets(start, end)), job.cover_path)
+
+    for job in sp_jobs:
+        if job.episode_main_mpls_path:
+            continue
+        row = sp_rows[job.entry_index - 1] if sp_rows else None
+        output = row.output_path if row else job.output_path
+        if Path(job.output_path).suffix.lower() in ('', '.png'):
+            jobs[output] = DiscJob((), output, image=job)
+            continue
+        sources = sp_sources(job, set())
+        chapters = ()
+        if job.entry.mpls_file and sources:
+            timeline = Chapter(job.source_path).timeline
+            chapters = tuple(timeline.chapter_offsets(sources[0].start, sources[0].end))
+            if chapters == (0,):
+                chapters = ()
+        jobs[output] = DiscJob(tuple(sources), output, chapters)
+    for job in jobs.values():
+        if not job.image and not job.sources:
+            raise ValueError(translate_text('No tracks are selected for output: {path}').format(path=job.output))
+    return jobs
+
+
+def _shared_inputs(sources: tuple[Source, ...]) -> tuple[Source, ...]:
+    """Read identical physical windows once, retaining each provider's STN selections."""
+    if len(sources) < 2:
+        return sources
+    groups = {}
+    combined = []
+    for source in sources:
+        path = Path(source.path)
+        if path.suffix.lower() != '.mpls':
+            combined.append(source)
+            continue
+        items = Chapter(source.path).timeline.items
+        # A one-episode SP may point to item 0 while the same clip is item 3
+        # of the main playlist. Match actual clip clocks, including partial cuts.
+        indexes = [i for i, item in enumerate(items) if item.start < source.end and item.end > source.start]
+        window = tuple(
+            (item.stem, item.source_in + max(0, source.start - item.start),
+             item.source_in + min(item.end, source.end) - item.start)
+            for item in (items[i] for i in indexes)
+        )
+        key = (path.parent.parent.absolute(), window)
+        if key not in groups:
+            groups[key] = len(combined), indexes, len(items)
+            combined.append(source)
+            continue
+        group, original_indexes, count = groups[key]
+        original = combined[group]
+        shared, separate = [], []
+        for slot in source.slots:
+            # External TextST uses its own SubPath and sync PlayItem clock.
+            if slot['codec_name'] == 'textst':
+                separate.append(slot)
+                continue
+            occurrences = [None] * count
+            for dst, src in zip(original_indexes, indexes, strict=True):
+                occurrences[dst] = slot['_mpls_occurrences'][src]
+            shared.append(dict(slot, _mpls_occurrences=tuple(occurrences)))
+        combined[group] = replace(original, slots=original.slots + tuple(shared))
+        if separate:
+            combined.append(replace(source, slots=tuple(separate)))
+    return tuple(combined)
+
+
+def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
+                 encode=False, keep_dv=True, clean=True, lossless=False, immersive=False) -> DiscMedia:
+    tracks = []
+    warnings = []
+    duration, fps = 0, ''
+    video_clips = ()
+    for index, source in enumerate(_shared_inputs(job.sources)):
+        slots = tuple(s for s in source.slots if keep_dv or s.get('_mpls_bucket') != 'DVStreamEntries')
+        if not slots:
+            continue
+        media = reader.extract(replace(source, slots=slots), work / f'source-{index}')
+        tracks.extend(media.tracks)
+        warnings.extend(media.warnings)
+        duration = duration or media.duration
+        fps = fps or media.fps
+        video_clips = video_clips or media.video_clips
+    enhancement = next((t.pieces[0].path for t in tracks if t.enhancement), '')
+    tracks = [t for t in tracks if not t.enhancement]
+    tracks.sort(key=lambda t: (('video', 'audio', 'subtitles').index(t.kind), t.order))
+    media = DiscMedia(tuple(tracks), duration, job.chapters, job.cover, fps, enhancement,
+                      work_folder=str(work), warnings=tuple(warnings), video_clips=video_clips)
+    if enhancement and not encode:
+        profile, layer = inspect_dolby_vision(enhancement, str(work / 'original.rpu'), check_cancel=reader.service._progress)
+        mux_dolby_vision_layers(media.video, enhancement, convert_to_p81=profile == 7 and layer == 'MEL')
+    suffix = Path(job.output).suffix.lower()
+    standalone = suffix not in ('.mkv', '.mka', '.mks')
+    if standalone and len(tracks) == 1 and tracks[0].kind == 'audio':
+        codec = {'.m4a': 'aac', '.flac': 'flac', '.opus': 'opus'}.get(suffix, '')
+        media = replace(media, tracks=(replace(tracks[0], target=codec),))
+    return prepare_audio(media, work, settings, clean=clean and not standalone,
+                         lossless=lossless and not standalone, immersive=immersive or standalone,
+                         cancel_event=reader.cancel, progress=reader.service._progress)
+
+
+def _standalone(media: DiscMedia, output: Path, cancel_event) -> None:
+    track, = media.tracks
+    if track.pieces[0].start or track.pieces[-1].end != media.duration or any(
+            a.end != b.start for a, b in zip(track.pieces, track.pieces[1:])):
+        raise RuntimeError(translate_text('Standalone audio output cannot preserve playlist gaps: {path}').format(path=output))
+    if len(track.pieces) == 1 and Path(track.pieces[0].path).suffix.lower() == output.suffix.lower():
+        shutil.copyfile(track.pieces[0].path, output)
+        return
+    if output.suffix.lower() in ('.flac', '.opus') or (
+            output.suffix.lower() == '.m4a' and track.codec != 'aac'):
+        raise RuntimeError(translate_text('Audio conversion failed for track {track}: {path}').format(
+            track=0, path=output))
+    if len(track.pieces) == 1:
+        inputs = ['-i', track.pieces[0].path]
+    else:
+        manifest = output.with_suffix('.ffconcat')
+        manifest.write_text(''.join("file '" + Path(p.path).as_posix().replace("'", "'\\''") + "'\n"
+                                    for p in track.pieces), encoding='utf-8')
+        inputs = ['-f', 'concat', '-safe', '0', '-i', str(manifest)]
+    result = run_command([require_tool_path('FFMPEG_PATH'), '-nostdin', '-v', 'error', '-n',
+                          *inputs, '-map', '0:0', '-c', 'copy', str(output)], cancel_event=cancel_event)
+    if result.returncode:
+        raise RuntimeError(translate_text('Final track verification failed: {path}').format(path=output))
+
+
+def _join_pgs(track: Track, path: Path) -> Piece:
+    """SUP carries its own cue clock. Preserve the empty time after the last cue of a clip."""
+    with path.open('xb') as out:
+        for piece in track.pieces:
+            with open(piece.path, 'rb') as src:
+                while header := bytearray(src.read(13)):
+                    if len(header) != 13 or header[:2] != b'PG':
+                        raise ValueError(translate_text('Invalid subtitle file: {path}').format(path=piece.path))
+                    for offset in (2, 6):
+                        stamp = int.from_bytes(header[offset:offset + 4], 'big')
+                        if stamp or offset == 2:
+                            header[offset:offset + 4] = ((stamp + piece.start) % 2**32).to_bytes(4, 'big')
+                    size = int.from_bytes(header[11:], 'big')
+                    payload = src.read(size)
+                    if len(payload) != size:
+                        raise ValueError(translate_text('Invalid subtitle file: {path}').format(path=piece.path))
+                    out.write(header)
+                    out.write(payload)
+    return Piece(str(path), 0, track.pieces[-1].end)
+
+
+def _mux(command: list[str], path: Path, cancel_event) -> None:
+    # Long fallback playlists can exceed the Windows command line length.
+    if sum(len(arg) + 3 for arg in command) > 28000:
+        options = path.with_suffix('.options.json')
+        options.write_text(json.dumps(command[1:], ensure_ascii=False), encoding='utf-8')
+        command = [command[0], '@' + str(options)]
+    result = run_command(command, cancel_event=cancel_event, log_template='Mux command: {command}')
+    if result.returncode not in (0, 1) or not path.is_file() or not path.stat().st_size:
+        raise RuntimeError(translate_text('mkvmerge failed for: {path}').format(path=path))
+
+
+def _join_textst(parts: tuple[Piece, ...], path: Path, cancel_event) -> Piece:
+    # mkvmerge appends subtitles at the end of the longest track in the file.
+    # Join in an isolated MKS so the main video's duration cannot move a cue.
+    args = [require_tool_path('MKV_MERGE_PATH'), '-o', str(path), parts[0].path]
+    for previous, current in zip(parts, parts[1:]):
+        first_ms, _ = current.cue_bounds_ms
+        _, last_ms = previous.cue_bounds_ms
+        pause = round((current.start - previous.start) / 90) + first_ms - last_ms
+        args.extend(['+', '--sync', f'0:{pause}', current.path])
+    _mux(args, path, cancel_event)
+    return Piece(str(path), parts[0].start, parts[-1].end)
+
+
+def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_file='',
+             video_timestamps_file='', encoded_video_hdr=None, encoded_video_bt709=False,
+             subtitle_file='', subtitle_language='', save_gaps=False, cancel_event=None):
+    """One final mux. Input-local IDs are independent of transport PIDs and STN slot numbers."""
+    output = Path(output_file)
+    temporary = work / ('output' + output.suffix)
+    if output.exists():
+        raise FileExistsError(output)
+    if output.suffix.lower() not in ('.mkv', '.mka', '.mks'):
+        _standalone(media, temporary, cancel_event)
+    else:
+        tracks = list(media.tracks)
+        if subtitle_file:
+            tracks.append(Track('subtitles', 'external', subtitle_language or 'und',
+                                (Piece(subtitle_file, 0, media.duration),)))
+        if not tracks:
+            raise ValueError(translate_text('No tracks are selected for output: {path}').format(path=output))
+        args = [require_tool_path('MKV_MERGE_PATH'), '-o', str(temporary)]
+        if media.chapters:
+            chapter = work / 'chapters.txt'
+            lines = []
+            for n, mark in enumerate(media.chapters, 1):
+                append_ogm_chapter_lines(lines, n, mark / PTS_HZ)
+            chapter.write_text('\n'.join(lines) + '\n', encoding='utf-8-sig')
+            args.extend(['--chapters', str(chapter)])
+        if media.cover:
+            args.extend(['--attachment-name', 'Cover.jpg', '--attach-file', media.cover])
+        inputs, order, joins = [], [], []
+        audio_runs = {}
+        file_id = 0
+        replaced_video = False
+        for index, track in enumerate(tracks):
+            parts = track.pieces
+            if track.kind == 'audio':
+                runs = track.audio_runs or tuple((p.start / PTS_HZ, (p.end - p.start) / PTS_HZ) for p in parts)
+                offset = (parts[0].delay_ms + media.shift_ms) / 1000
+                audio_runs[index] = tuple((start + offset, length) for start, length in runs)
+            if track.codec == 'pgs' and len(parts) > 1:
+                parts = (_join_pgs(track, work / f'sub-{index}.sup'),)
+            elif track.codec == 'textst' and len(parts) > 1:
+                parts = (_join_textst(parts, work / f'sub-{index}.mks', cancel_event),)
+            encoded = encoded_video_file and track.kind == 'video' and not replaced_video
+            if encoded:
+                parts = (replace(parts[0], path=encoded_video_file),)
+                replaced_video = True
+            order.append(f'{file_id}:0')
+            for part_index, piece in enumerate(parts):
+                if part_index:
+                    inputs.append('+')
+                    joins.append(f'{file_id}:0:{file_id-1}:0')
+                    # Continuous fragments append by duration, including damaged audio.
+                    delay = round((piece.start - parts[part_index - 1].end) / 90)
+                else:
+                    delay = round(piece.start / 90) + piece.delay_ms + media.shift_ms
+                inputs += ['--no-chapters', '--language', f'0:{track.language}']
+                if encoded:
+                    if video_timestamps_file:
+                        inputs += ['--timestamps', f'0:{video_timestamps_file}']
+                        delay = 0
+                    inputs.extend(matroska_static_hdr_arguments(encoded_video_hdr))
+                    if encoded_video_bt709:
+                        inputs.extend(['--color-matrix-coefficients', '0:1', '--color-transfer-characteristics', '0:1',
+                                       '--color-primaries', '0:1', '--color-range', '0:1'])
+                elif track.kind == 'video' and media.fps:
+                    inputs += ['--default-duration', f'0:{media.fps}fps']
+                if delay:
+                    inputs += ['--sync', f'0:{delay}']
+                inputs.append(piece.path)
+                file_id += 1
+        if joins:
+            args += ['--append-mode', 'track', '--append-to', ','.join(joins)]
+        args += ['--track-order', ','.join(order), *inputs]
+        _mux(args, temporary, cancel_event)
+        actual = _identify_tracks(str(temporary))
+        if [row['type'] for row in actual] != [t.kind for t in tracks]:
+            raise RuntimeError(translate_text('Final track verification failed: {path}').format(path=output))
+        for row, track in zip(actual, tracks):
+            props = row['properties']
+            if normalize_track_language(track.language) not in {
+                    normalize_track_language(props.get(k) or 'und') for k in ('language', 'language_ietf')}:
+                raise RuntimeError(translate_text('Final track language verification failed: {path}').format(path=output))
+            expected_codec = {
+                'textst': 'S_HDMV/TEXTST', 'pgs': 'S_HDMV/PGS', 'truehd': 'A_TRUEHD',
+                'ac3': 'A_AC3', 'eac3': 'A_EAC3', 'flac': 'A_FLAC', 'opus': 'A_OPUS',
+                'dts': 'A_DTS', 'dts_hd': 'A_DTS', 'dts_hd_ma': 'A_DTS',
+            }.get(track.codec)
+            if expected_codec and props.get('codec_id') != expected_codec:
+                raise RuntimeError(translate_text('Final track verification failed: {path}').format(path=output))
+            if any(str(props.get(k)) == '0' for k in ('tag_number_of_bytes', 'tag_number_of_frames')):
+                raise RuntimeError(translate_text('Final track verification failed: {path}').format(path=output))
+        if save_gaps:
+            duration = media.duration / PTS_HZ + media.shift_ms / 1000
+            for runs in audio_runs.values():
+                start, length = runs[-1]
+                duration = max(duration, start + length)
+            write_audio_gap_sidecar(str(temporary), audio_runs, duration, actual)
+
+    if output.exists():
+        raise FileExistsError(output)
+    if not temporary.is_file() or not temporary.stat().st_size:
+        raise RuntimeError(translate_text('Final track verification failed: {path}').format(path=output))
+    if save_gaps and os.path.isfile(audio_gap_sidecar_path(str(temporary))):
+        sidecar = Path(audio_gap_sidecar_path(str(output)))
+        if sidecar.exists():
+            raise FileExistsError(sidecar)
+        os.replace(audio_gap_sidecar_path(str(temporary)), sidecar)
+        try:
+            os.replace(temporary, output)
+        except OSError:
+            sidecar.unlink()
+            raise
+    else:
+        os.replace(temporary, output)

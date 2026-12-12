@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import QTableWidgetItem
 
 from src.core.i18n import translate_text
 
+SP_CHAPTER_WINDOW_ROLE = Qt.ItemDataRole.UserRole + 4
 SP_STANDALONE_TRACKS_ROLE = Qt.ItemDataRole.UserRole + 6
 
 

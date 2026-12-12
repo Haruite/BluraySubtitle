@@ -10,13 +10,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from src.core.tool_paths import default_tool_paths, using_tool_paths
-from src.runtime.remux import RemuxMainJob, RemuxRequest
+from src.runtime.disc_demux import Clip, DemuxError, DiscDemuxer, Piece, Source
+from src.runtime.remux import RemuxRequest
 from src.runtime.services import BluraySubtitle  # Import the composed service before its split mixins.
 from src.runtime.services_split import remux_and_episode_workflows as remux_service_module
-from src.runtime.services_split import media_info_and_track_mapping as track_mapping_module
 from src.runtime.services_split import lifecycle_and_configuration as lifecycle_module
-from src.runtime.services_split.media_info_and_track_mapping import MediaInfoTrackMappingMixin
 from src.runtime.services_split.remux_and_episode_workflows import RemuxEpisodeWorkflowsMixin
 
 
@@ -78,10 +76,12 @@ class RemuxWorkflowTests(unittest.TestCase):
 
     @staticmethod
     def _planning_owner():
-        owner = SimpleNamespace(configuration=None)
+        return SimpleNamespace(configuration=None)
 
-        owner._make_main_mpls_remux_cmd = lambda *_: (('mkvmerge',), ((0, 90000),), '', False)
-        return owner
+    def setUp(self):
+        self.enterContext(patch.object(remux_service_module, 'Chapter', return_value=SimpleNamespace(
+            timeline=SimpleNamespace(duration=90000, marks=())
+        )))
 
     def test_same_disc_main_playlists_each_get_one_job_in_selected_order(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -121,10 +121,7 @@ class RemuxWorkflowTests(unittest.TestCase):
                 '_mpls_bucket': 'PrimaryAudioStreamEntries', '_mpls_slot_index': 0,
                 '_mpls_append_compatible': True,
             }
-            executable = root / 'mkvpropedit'
-            executable.touch(mode=0o755)
             with (
-                    using_tool_paths({**default_tool_paths(), 'MKV_PROP_EDIT_PATH': str(executable)}),
                     patch.object(BluraySubtitle, '_mpls_track_streams', return_value=[track_row]),
             ):
                 _destination, jobs = RemuxEpisodeWorkflowsMixin._prepare_remux_main_jobs(
@@ -136,7 +133,7 @@ class RemuxWorkflowTests(unittest.TestCase):
             self.assertEqual([Path(job.final_outputs[0]).name for job in jobs], ['First.mkv', 'Second.mkv'])
             self.assertEqual(
                 jobs[0].track_language_overrides,
-                (('mpls-slot::00001.mpls::PrimaryAudioStreamEntries::0', 'jpn'),),
+                (('1', 'jpn'),),
             )
             self.assertEqual(jobs[1].track_language_overrides, ())
 
@@ -158,13 +155,14 @@ class RemuxWorkflowTests(unittest.TestCase):
                 (str(root / 'Disc'), str(first.with_suffix(''))),
                 (str(root / 'Disc'), str(second.with_suffix(''))),
             ]
+            self.enterContext(patch.object(BluraySubtitle, '_mpls_track_streams', return_value=[]))
             duplicate_request = self._request(root, configuration, selected, ['Same.mkv', 'Same.mkv'])
             with self.assertRaisesRegex(ValueError, 'Duplicate output path'):
                 RemuxEpisodeWorkflowsMixin._prepare_remux_main_jobs(
                     self._planning_owner(), duplicate_request
                 )
 
-            existing_path = root / 'Output' / 'Disc' / 'BD_Vol_001_00001.mkv'
+            existing_path = root / 'Output' / 'Disc' / 'First.mkv'
             existing_path.parent.mkdir(parents=True)
             existing_path.write_bytes(b'existing')
             existing_request = self._request(root, configuration, selected, ['First.mkv', 'Second.mkv'])
@@ -205,250 +203,75 @@ class RemuxWorkflowTests(unittest.TestCase):
 
             self.assertFalse((root / 'Output' / 'Disc').exists())
 
-    def test_failed_main_command_is_not_silently_skipped(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            mpls_path = root / '00001.mpls'
-            mpls_path.write_bytes(b'mpls')
-            expected_output = root / 'expected.mkv'
-            job = RemuxMainJob(
-                configuration_keys=(0,),
-                windows=((0, 90000),),
-                bdmv_index=1,
-                mux_arguments=('mkvmerge', '-o', 'output.mkv'),
-                cover_path='',
-                volume='001',
-                primary_output=str(expected_output),
-                mpls_path=str(mpls_path),
-                audio_tracks=(),
-                subtitle_tracks=(),
-                expected_outputs=(str(expected_output),),
-                final_outputs=(str(root / 'Final.mkv'),),
-                track_pids=(('video', 0x1011),),
-            )
-            owner = SimpleNamespace(
-                track_selection_config={},
-                _validate_mpls_tracks_for_execution=lambda _path, slots, **_kwargs: list(slots),
-                t=lambda text: text,
-                _progress=lambda *args, **kwargs: None,
-                _set_dovi_mux_plan_for_mpls=Mock(),
-                _mkvmerge_identify_covers_remux_slots=lambda *args, **kwargs: True,
-                _run_single_command=lambda command: 2,
-                _try_remux_mpls_split_outputs_track_aligned=lambda *args, **kwargs: False,
-                _try_remux_mpls_track_aligned=lambda *args, **kwargs: False,
-            )
-            fake_service_class = SimpleNamespace(
-                _mkvmerge_identify_json=lambda _path: {'tracks': []},
-                _mkvmerge_pid_id_map=lambda *_args: {('video', 0x1011): 0},
-                _main_mux_track_arguments=lambda *_args: ['-d', '0'],
-            )
 
-            with patch.object(remux_service_module, '_svc_cls', return_value=fake_service_class):
-                with self.assertRaisesRegex(RuntimeError, 'Main remux failed'):
-                    RemuxEpisodeWorkflowsMixin._build_main_episode_mkvs(owner, [job])
-
-            owner._set_dovi_mux_plan_for_mpls.assert_called_once_with(
-                str(mpls_path), report_detected_pair=True
-            )
-            self.assertFalse(expected_output.exists())
-
-    def test_mpls_pid_change_uses_logical_slot_and_stn_gap_enters_fallback(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            playlist_dir = root / 'BDMV' / 'PLAYLIST'
-            stream_dir = root / 'BDMV' / 'STREAM'
-            playlist_dir.mkdir(parents=True)
-            stream_dir.mkdir(parents=True)
-            mpls_path = playlist_dir / '00002.mpls'
-            first_m2ts = stream_dir / '00002.m2ts'
-            second_m2ts = stream_dir / '00003.m2ts'
-            for path in (mpls_path, first_m2ts, second_m2ts):
-                path.write_bytes(b'media')
-            mpls_identification = {'tracks': [
-                {'id': 0, 'type': 'video', 'properties': {'stream_id': 0x1011}},
-                {'id': 1, 'type': 'audio', 'properties': {'stream_id': 0x1100}},
+class DemuxTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.service = Mock(allow_partial_missing_non_video_tracks=False)
+        self.service._m2ts_track_streams.return_value = [
+            {'pid': pid, 'stream_type_id': code} for pid, code in ((4113, 27), (4352, 129), (4353, 129))
+        ]
+        self.enterContext(patch('src.runtime.disc_demux.require_tool_path', return_value='tsMuxer'))
+        self.reader = DiscDemuxer(self.service, None)
+        self.clips = [
+            Clip(i, self.root / f'{i:05d}.m2ts', i * 90000, (i + 1) * 90000, 0, 0, 90000)
+            for i in range(4)
+        ]
+        for clip in self.clips:
+            clip.path.touch()
+            self.reader.reports[clip.path] = {'tracks': [
+                {'id': 4113, 'codec': 'V_MPEG4/ISO/AVC'}, {'id': 4352, 'codec': 'A_AC3'},
+                {'id': 4353, 'codec': 'A_AC3'},
             ]}
-            chapter = SimpleNamespace(in_out_time=[
-                ('00002', 0, 45000),
-                ('00003', 0, 45000),
-            ])
-            owner = SimpleNamespace(_dovi_mux_plan=None)
-            logical_rows = [
-                {
-                    'pid': 0x1011,
-                    '_logical_type': 'video',
-                    '_logical_pid': 0x1011,
-                    '_mpls_occurrences': (
-                        {'pid': 0x1011, 'codec_type': 'video'},
-                        {'pid': 0x1011, 'codec_type': 'video'},
-                    ),
-                },
-                {
-                    'pid': 0x1100,
-                    '_logical_type': 'audio',
-                    '_logical_pid': 0x1100,
-                    '_mpls_occurrences': (
-                        {'pid': 0x1100, 'codec_type': 'audio'},
-                        {'pid': 0x1101, 'codec_type': 'audio'},
-                    ),
-                },
-            ]
+        self.enterContext(patch('src.runtime.disc_demux._source_clips', return_value=self.clips))
+        self.video = {'type': 'video', 'codec_name': 'h264', 'pid': 4113}
+        self.audio = {'type': 'audio', 'codec_name': 'ac3', 'pid': 4352}
+        self.source = Source('movie.mpls', (self.video, self.audio), 0, 360000)
+        self.calls = []
 
-            def identify(path):
-                if os.path.normpath(path) == os.path.normpath(mpls_path):
-                    return mpls_identification
-                audio_pid = 0x1100 if os.path.normpath(path) == os.path.normpath(first_m2ts) else 0x1101
-                return {'tracks': [
-                    {'id': 0, 'type': 'video', 'properties': {'stream_id': 0x1011}},
-                    {'id': 1, 'type': 'audio', 'properties': {'stream_id': audio_pid}},
-                ]}
+    def extract(self, source, clips, selections, work, fps, *, single=False):
+        pids = tuple(s.pid for s in selections)
+        self.calls.append((pids, tuple(c.index for c in clips), single))
+        return {pid: Piece(str(work / str(pid)), clips[0].start, clips[-1].end) for pid in pids}
 
-            with patch.object(track_mapping_module, '_svc_cls', return_value=MediaInfoTrackMappingMixin), patch.object(
-                    track_mapping_module, 'Chapter', return_value=chapter), patch.object(
-                    MediaInfoTrackMappingMixin, '_mpls_logical_slots_for_selection',
-                    return_value=(logical_rows, [])), patch.object(
-                    MediaInfoTrackMappingMixin, '_mkvmerge_identify_json', side_effect=identify):
-                result = MediaInfoTrackMappingMixin._mkvmerge_identify_covers_mpls_pid_slots(
-                    owner,
-                    str(mpls_path),
-                    [('video', 0x1011), ('audio', 0x1100)],
-                )
+    def test_whole_playlist_then_only_failed_audio_retries_by_clip(self):
+        def fail_audio(source, clips, selections, *args, **kwargs):
+            outputs = self.extract(source, clips, selections, *args, **kwargs)
+            if not kwargs.get('single'):
+                outputs.pop(4352, None)
+            elif clips[0].index == 2:
+                raise DemuxError('damaged PES')
+            return outputs
 
-                self.assertTrue(result)
-                logical_rows[1]['_mpls_occurrences'] = (
-                    {'pid': 0x1100, 'codec_type': 'audio'}, None,
-                )
-                result_with_gap = MediaInfoTrackMappingMixin._mkvmerge_identify_covers_mpls_pid_slots(
-                    owner,
-                    str(mpls_path),
-                    [('video', 0x1011), ('audio', 0x1100)],
-                )
+        with patch.object(self.reader, '_extract', side_effect=fail_audio):
+            with self.assertRaisesRegex(RuntimeError, '4352'):
+                self.reader.extract(self.source, self.root / 'strict')
+            self.calls.clear()
+            self.service.allow_partial_missing_non_video_tracks = True
+            media = self.reader.extract(self.source, self.root / 'partial')
+        self.assertEqual(self.calls[0], ((4113, 4352), (0, 1, 2, 3), False))
+        self.assertTrue(all(pids == (4352,) for pids, _, _ in self.calls[1:]))
+        self.assertEqual(len(media.warnings), 1)
+        self.assertIn('00002.m2ts', media.warnings[0])
+        self.assertEqual([p.start for p in media.tracks[1].pieces], [0, 90000, 270000])
 
-            self.assertFalse(result_with_gap)
+    def test_pid_change_and_authored_gap_keep_video_whole(self):
+        self.audio['_mpls_occurrences'] = ({'pid': 4352}, {'pid': 4352}, None, {'pid': 4353})
+        with patch.object(self.reader, '_extract', side_effect=self.extract):
+            media = self.reader.extract(self.source, self.root / 'job')
+        self.assertEqual(self.calls, [
+            ((4113,), (0, 1, 2, 3), False), ((4352,), (0, 1), False), ((4353,), (3,), False),
+        ])
+        self.assertEqual([(p.start, p.end) for p in media.tracks[1].pieces], [(0, 180000), (270000, 360000)])
 
-    def test_track_validation_failure_is_collected_without_failing_remux(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            mpls_path = root / '00001.mpls'
-            expected_output = root / 'expected.mkv'
-            mpls_path.write_bytes(b'mpls')
-            job = RemuxMainJob(
-                configuration_keys=(0,),
-                windows=((0, 90000),),
-                bdmv_index=1,
-                mux_arguments=('mkvmerge', '-o', 'output.mkv'),
-                cover_path='',
-                volume='001',
-                primary_output=str(expected_output),
-                mpls_path=str(mpls_path),
-                audio_tracks=(),
-                subtitle_tracks=(),
-                expected_outputs=(str(expected_output),),
-                final_outputs=(str(root / 'Final.mkv'),),
-                track_pids=(('video', 0x1011),),
-            )
-
-            def primary(_command):
-                expected_output.write_bytes(b'mkv')
-                return 0
-
-            owner = SimpleNamespace(
-                track_selection_config={},
-                remux_warnings=[],
-                _validate_mpls_tracks_for_execution=lambda _path, slots, **_kwargs: list(slots),
-                t=lambda text: text,
-                _progress=lambda *args, **kwargs: None,
-                _set_dovi_mux_plan_for_mpls=lambda _path, **_kwargs: None,
-                _dovi_mux_plan=None,
-                _mkvmerge_identify_covers_remux_slots=lambda *args, **kwargs: True,
-                _run_single_command=primary,
-                _try_remux_mpls_split_outputs_track_aligned=lambda *args, **kwargs: False,
-                _try_remux_mpls_track_aligned=lambda *args, **kwargs: False,
-                _remux_output_track_warnings=Mock(side_effect=RuntimeError('probe failed')),
-            )
-            fake_service_class = SimpleNamespace(
-                _mkvmerge_identify_json=lambda _path: {'tracks': []},
-                _mkvmerge_pid_id_map=lambda *_args: {('video', 0x1011): 0},
-                _main_mux_track_arguments=lambda *_args: ['-d', '0'],
-            )
-
-            with patch.object(remux_service_module, '_svc_cls', return_value=fake_service_class):
-                result = RemuxEpisodeWorkflowsMixin._build_main_episode_mkvs(owner, [job])
-
-            self.assertEqual(result, [str(expected_output)])
-            self.assertEqual(len(owner.remux_warnings), 1)
-            self.assertIn('probe failed', owner.remux_warnings[0])
-
-    def test_track_language_overrides_are_written_with_mkvpropedit_and_verified(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            m2ts_path = root / '00001.m2ts'
-            output_path = root / 'Episode.mkv'
-            executable = root / 'mkvpropedit.exe'
-            m2ts_path.write_bytes(b'm2ts')
-            output_path.write_bytes(b'mkv')
-            executable.write_bytes(b'exe')
-            executable.chmod(0o755)
-            source_streams = [
-                {'index': '0', 'codec_type': 'video', 'pid': 0x1011},
-                {'index': '1', 'codec_type': 'audio', 'pid': 0x1100},
-                {'index': '2', 'codec_type': 'audio', 'pid': 0x1101},
-                {'index': '3', 'codec_type': 'subtitle', 'pid': 0x1200},
-            ]
-            before_tracks = [
-                {'id': 0, 'type': 'video', 'properties': {'language': 'und'}},
-                {'id': 1, 'type': 'audio', 'properties': {'language': 'eng'}},
-                {'id': 2, 'type': 'audio', 'properties': {'language': 'eng'}},
-                {'id': 3, 'type': 'subtitles', 'properties': {'language': 'eng'}},
-            ]
-            after_tracks = [
-                {'id': 0, 'type': 'video', 'properties': {'language': 'eng'}},
-                {'id': 1, 'type': 'audio', 'properties': {'language': 'jpn'}},
-                {'id': 2, 'type': 'audio', 'properties': {'language': 'eng'}},
-                {
-                    'id': 3,
-                    'type': 'subtitles',
-                    'properties': {'language': 'chi', 'language_ietf': 'zh'},
-                },
-            ]
-            identify = Mock(side_effect=[
-                {'tracks': before_tracks},
-                {'tracks': after_tracks},
-            ])
-            fake_service_class = SimpleNamespace(
-                _m2ts_track_streams=lambda path: source_streams,
-                _stream_service_id=lambda stream: int(stream['pid']),
-                _mkvmerge_identify_json=identify,
-            )
-            run = Mock(return_value=SimpleNamespace(returncode=0, stdout='', stderr=''))
-
-            with (
-                    using_tool_paths({**default_tool_paths(), 'MKV_PROP_EDIT_PATH': str(executable)}),
-                    patch.object(track_mapping_module, '_svc_cls', return_value=fake_service_class),
-                    patch.object(track_mapping_module, 'get_mkvtoolnix_ui_language', return_value='en'),
-                    patch.object(track_mapping_module.subprocess, 'run', run),
-            ):
-                MediaInfoTrackMappingMixin._fix_output_track_languages_with_mkvpropedit(
-                    str(output_path),
-                    str(m2ts_path),
-                    ['1', '2'],
-                    ['3'],
-                    {'0': 'eng', '1': 'jpn', '2': 'eng', '3': 'zho'},
-                )
-
-            command = run.call_args.args[0]
-            self.assertEqual(command[:4], [str(executable), '--ui-language', 'en', str(output_path)])
-            self.assertIn(['--edit', 'track:1', '--set', 'language=eng'], [
-                command[index:index + 4] for index in range(len(command) - 3)
-            ])
-            self.assertIn(['--edit', 'track:2', '--set', 'language=jpn'], [
-                command[index:index + 4] for index in range(len(command) - 3)
-            ])
-            self.assertIn(['--edit', 'track:4', '--set', 'language=zho'], [
-                command[index:index + 4] for index in range(len(command) - 3)
-            ])
-            self.assertEqual(identify.call_count, 2)
-
-
-if __name__ == '__main__':
-    unittest.main()
+    def test_unrecognized_pid_is_isolated_and_complete_loss_is_fatal(self):
+        self.reader.reports[self.clips[1].path]['tracks'].pop(1)
+        self.service.allow_partial_missing_non_video_tracks = True
+        with patch.object(self.reader, '_extract', side_effect=self.extract):
+            self.reader.extract(self.source, self.root / 'job')
+        self.assertIn(((4352,), (1,), True), self.calls)
+        self.assertIn(((4352,), (2, 3), False), self.calls)
+        for slot in (self.video, self.audio):
+            with self.subTest(kind=slot['type']), patch.object(self.reader, '_extract', return_value={}):
+                with self.assertRaisesRegex(RuntimeError, str(slot['pid'])):
+                    self.reader.extract(replace(self.source, slots=(slot,)), self.root / slot['type'])

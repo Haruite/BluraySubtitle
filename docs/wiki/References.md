@@ -29,7 +29,7 @@ The complete Blu-ray specification books are licensed by the Blu-ray Disc Associ
 
 - [ISO/IEC 13818-1 overview](https://www.iso.org/standard/87619.html) for MPEG systems/transport streams.
 - [FFmpeg MPEG-TS implementation](https://github.com/FFmpeg/FFmpeg/blob/master/libavformat/mpegts.c) for an additional open-source parser reference.
-- [tsMuxer](https://github.com/justdan96/tsMuxer) for M2TS demux/mux, Blu-ray structures, stream readers, and PGS handling.
+- [tsMuxer](https://github.com/teaching-droid/tsMuxer) for M2TS demux/mux, Blu-ray structures, stream readers, and PGS handling.
 - [mpv manual: Blu-ray input](https://mpv.io/manual/stable/#blu-ray) for `bd://mpls/<number>` and `--bluray-device`.
 
 ## Matroska and MKVToolNix
@@ -75,7 +75,7 @@ The complete Blu-ray specification books are licensed by the Blu-ray Disc Associ
 ## Subtitles
 
 - [Matroska codec specifications](https://www.matroska.org/technical/codec_specs.html) for Matroska subtitle codec identifiers and storage.
-- [tsMuxer PGS reader](https://github.com/justdan96/tsMuxer/blob/master/tsMuxer/pgsStreamReader.cpp) as an open-source Presentation Graphics implementation reference.
+- [tsMuxer PGS reader](https://github.com/teaching-droid/tsMuxer/blob/v4.0.0/tsMuxer/pgsStreamReader.cpp) as an open-source Presentation Graphics implementation reference.
 - [Aegisub ASS tags](https://aegisub.org/docs/latest/ass_tags/) for ASS styling and override tags.
 
 ## Dolby Vision

@@ -27,6 +27,7 @@ R79_PLUGIN_NAMESPACES = {
     "znedi3": "znedi3",
     "fmtconv": "fmtc",
     "lsmas": "lsmas",
+    "bestsource": "bs",
     "sangnom": "sangnom",
     "placebo": "placebo",
     "nlm_ispc": "nlm_ispc",
@@ -57,6 +58,7 @@ class PluginSource:
 
 
 SOURCES = {
+    "ffmpeg": PluginSource("FFmpeg/FFmpeg", r"n[1-9]\d*(?:\.\d+)+"),
     "descale": PluginSource("AmusementClub/descale", r"[rR][0-9]+\.A[0-9]*"),
     "addgrain": PluginSource("HomeOfVapourSynthEvolution/VapourSynth-AddGrain"),
     "assrender": PluginSource("AmusementClub/assrender"),
@@ -66,6 +68,8 @@ SOURCES = {
     "eedi3m": PluginSource("HomeOfVapourSynthEvolution/VapourSynth-EEDI3"),
     "znedi3": PluginSource("vapoursynth/znedi3-pypi"),
     "fmtconv": PluginSource("https://gitlab.com/EleonoreMizo/fmtconv"),
+    # R22 and newer require VapourSynth API 4.3. Classic and R79 expose 4.0 and 4.2.
+    "bestsource": PluginSource("vapoursynth/bestsource", r"R(?:[1-9]|1[0-9]|2[01])"),
     # Numeric release tags of this series exclude old date-based tags.
     "lsmas": PluginSource("HomeOfAviSynthPlusEvolution/L-SMASH-Works", r"[1-9][0-9]{3}(?:\.[0-9]+)*"),
     "sangnom": PluginSource("HomeOfVapourSynthEvolution/VapourSynth-SangNomMod", r"v[0-9]+(?:\.[0-9]+)*(?:-fix)?"),
@@ -137,6 +141,32 @@ def znedi3_release() -> PluginRelease:
     if not latest:
         raise RuntimeError("No stable ZNEDI3 source archive found on PyPI")
     return releases[latest]
+
+
+def prepare_bestsource(source: Path) -> None:
+    """Build the VS interface only and supply an archive for the untagged libp2p dependency."""
+    options = source / "meson_options.txt"
+    text = options.read_text(encoding="utf-8")
+    start = text.index("option('enable_avisynth'")
+    options.write_text(text[:start] + text[start:].replace("value: true", "value: false"), encoding="utf-8")
+    build = source / "meson.build"
+    text = re.sub(
+        r"run_command\(py, .*?\.stdout\(\)\.strip\(\)",
+        "dependency('vapoursynth', method: 'pkg-config').get_variable(pkgconfig: 'includedir')",
+        build.read_text(encoding="utf-8"),
+    )
+    build.write_text(text, encoding="utf-8")
+    revision = "869fa993041f9f3af7d9ac8b10158920c6ddce66"
+    (source / "subprojects/libp2p.wrap").write_text(
+        f"""[wrap-file]
+directory = libp2p-{revision}
+source_url = https://codeload.github.com/sekrit-twc/libp2p/tar.gz/{revision}
+source_filename = libp2p-{revision}.tar.gz
+source_hash = cacef2683a19a8b288cf567544b507f7f06dd66160db566bf3349e5ee0b73d90
+patch_directory = libp2p
+[provide]
+dependency_names = libp2p
+""", encoding="utf-8")
 
 
 def resolve_releases(keys: Iterable[str], git: str = "git", *, classic: bool = False) -> dict[str, PluginRelease]:

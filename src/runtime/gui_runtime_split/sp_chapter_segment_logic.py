@@ -14,14 +14,13 @@ from src.core import ENCODE_SP_LABELS, SUBTITLE_LABELS, MKV_LABELS, ENCODE_LABEL
 from src.exports.utils import (
     get_index_to_m2ts_and_offset,
     get_time_str,
-    parse_time_to_seconds,
     print_exc_terminal,
 )
 from src.runtime.services import BluraySubtitle
 from src.runtime.gui_runtime_classes.custom_table_widget import StyledComboBox
 from src.runtime.gui_runtime_classes.time_adjustment import TimeAdjustmentDialog
 from src.runtime.gui_runtime_classes.disc_scan_worker import SP_ORPHAN_M2TS_SKIP_DURATION_BYTES
-from src.runtime.gui_runtime_classes.sp_table_items import SpOutputNameItem, SpSelectionItem
+from src.runtime.gui_runtime_classes.sp_table_items import SP_CHAPTER_WINDOW_ROLE, SpOutputNameItem, SpSelectionItem
 from src.runtime.sp import SpEntry, media_track_key, parse_m2ts_file_detail_segments
 from src.runtime.services_split.misc_workflows import (
     _movie_main_duration_by_bdmv_from_mpls_paths,
@@ -126,24 +125,14 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
 
     def _add_sp_entries_for_unchecked_segments(self, mpls_path: str, segments: list[tuple[int, int]], bdmv_index: int,
                                                chapter_to_m2ts: dict = None):
-        chapter = Chapter(mpls_path)
-        mark_info = chapter.mark_info
-        in_out_time = chapter.in_out_time
-
+        timeline = Chapter(mpls_path).timeline
         if chapter_to_m2ts is None:
             chapter_to_m2ts = {}
 
         # Get current sp_index for this bdmv_index
         sp_index = self._sp_index_by_bdmv.get(bdmv_index, 0)
 
-        def _chapter_sort_value(name: str) -> int:
-            s = str(name or '')
-            if re.search(r'_beginning_to_', s, re.I):
-                return 0
-            m = re.search(r'_chapter_(\d+)_to_', s, re.I)
-            return int(m.group(1)) if m else 10 ** 9
-
-        def _find_insert_row(target_bdmv: int, target_mpls: str, target_start_chapter: int) -> int:
+        def _find_insert_row(target_bdmv: int, target_mpls: str, start_pts: int) -> int:
             if not hasattr(self, 'table3') or not self.table3:
                 return 0
             bdmv_col = ENCODE_SP_LABELS.index('bdmv_index')
@@ -160,7 +149,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 except Exception:
                     b_val = 0
                 m_val = m_item.text().strip() if m_item and m_item.text() else ''
-                out_val = o_item.text().strip() if o_item and o_item.text() else ''
+                window = o_item.data(SP_CHAPTER_WINDOW_ROLE) if o_item else None
                 if b_val == target_bdmv and first_target_bdmv < 0:
                     first_target_bdmv = r
                 if b_val > target_bdmv:
@@ -177,8 +166,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     continue
                 if m_val_norm != target_mpls_norm:
                     continue
-                cur_start = _chapter_sort_value(out_val)
-                if target_start_chapter <= cur_start:
+                if not window or start_pts <= window[0]:
                     return r
             if first_target_bdmv >= 0:
                 # Append after all rows of this bdmv when no same-mpls chapter slot is found.
@@ -195,18 +183,9 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 return last + 1
             return total
 
-        # Visible chapter boundaries must match ChapterWindow (filter marks too close to MPLS end).
-        mpls_duration = chapter.get_total_time()
-        chapter_bounds: list[float] = []
-        offset = 0
-        for ref_to_play_item_id in range(len(in_out_time)):
-            mark_timestamps = mark_info.get(ref_to_play_item_id) or []
-            for mark_timestamp in mark_timestamps:
-                off = offset + (mark_timestamp - in_out_time[ref_to_play_item_id][1]) / 45000
-                if mpls_duration - off >= 0.001:
-                    chapter_bounds.append(off)
-            offset += (in_out_time[ref_to_play_item_id][2] - in_out_time[ref_to_play_item_id][1]) / 45000
-        chapter_bounds.append(mpls_duration)
+        # Keep the same visible marks as the chapter editor, on the source playlist clock.
+        chapter_bounds = [p for p in timeline.marks if timeline.duration - p >= PTS_HZ // 1000]
+        chapter_bounds.append(timeline.duration)
 
         try:
             self._updating_sp_table = True
@@ -220,9 +199,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 end_chapter = end_row + 2  # end is the next chapter
 
                 # Calculate duration (indices align with view-chapters table rows)
-                start_time = float(chapter_bounds[start_row])
-                end_time = float(chapter_bounds[end_row + 1])
-                duration = end_time - start_time
+                start_pts, end_pts = chapter_bounds[start_row], chapter_bounds[end_row + 1]
+                duration = (end_pts - start_pts) / PTS_HZ
 
                 # Collect m2ts files
                 m2ts_files = []
@@ -248,7 +226,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
 
                 # Add to table3
                 if hasattr(self, 'table3') and self.table3:
-                    row = _find_insert_row(bdmv_index, os.path.basename(mpls_path), start_chapter)
+                    row = _find_insert_row(bdmv_index, os.path.basename(mpls_path), start_pts)
                     self.table3.insertRow(row)
                     sel_col = ENCODE_SP_LABELS.index('select')
                     bdmv_col = ENCODE_SP_LABELS.index('bdmv_index')
@@ -279,7 +257,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     self.table3.setItem(row, dur_col, QTableWidgetItem(get_time_str(duration)))
                     out_item = SpOutputNameItem(out_name)
                     out_item.setData(Qt.ItemDataRole.UserRole + 3, suffix)
-                    out_item.setData(Qt.ItemDataRole.UserRole + 4, 'chapter_segment_sp')
+                    out_item.setData(SP_CHAPTER_WINDOW_ROLE, (start_pts, end_pts))
                     self.table3.setItem(row, out_col, out_item)
 
                     # New chapter-derived SP rows should reuse main MPLS track config directly.
@@ -654,7 +632,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
     def _chapter_label_text(self, value: int, rows: int, has_beginning: bool, for_end: bool = False) -> str:
         if for_end and value >= rows + 1:
             return 'ending'
-        # End selector should show explicit chapter index (same as --split chapters value).
+        # The end selector is the first chapter excluded from this episode.
         if for_end:
             return f'chapter {max(1, int(value)):02d}'
         if has_beginning and value == 1:
@@ -814,14 +792,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
     @staticmethod
     def _is_auto_chapter_segment_sp_item(out_item: Optional[QTableWidgetItem]) -> bool:
         """Identify SP rows regenerated from the main playlist's chapter selection."""
-        if not out_item:
-            return False
-        if out_item.data(Qt.ItemDataRole.UserRole + 4) == 'chapter_segment_sp':
-            return True
-        suf = str(out_item.data(Qt.ItemDataRole.UserRole + 3) or '').strip()
-        if not suf:
-            return False
-        return bool(re.search(r'^_(beginning|chapter_\d+)_to_(chapter_\d+|ending)$', suf, re.I))
+        return out_item is not None and out_item.data(SP_CHAPTER_WINDOW_ROLE) is not None
 
     def _is_mpls_currently_main(self, mpls_path: str) -> bool:
         """True if this playlist file is the checked main MPLS for its disc row in table1."""
@@ -898,7 +869,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 if not mpls_no_ext:
                     mpls_no_ext = bdmv_to_mpls.get(bdmv_index, '')
                 self._chapter_pending_remove_row = -1
-                self._chapter_pending_append_episode = None
                 # Following episode rows must be matched on the same main MPLS.
                 following_rows_same_mpls: list[int] = []
                 for r2 in range(row + 1, self.table2.rowCount()):
@@ -948,10 +918,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                             break
                     if consumed_rows:
                         self._chapter_pending_remove_row = tuple(consumed_rows)
-                        self._chapter_pending_append_episode = None
-                    if total_rows > 0 and int(new_v) >= (total_rows + 1):
-                        self._chapter_pending_append_episode = None
-                    elif next_row_same_mpls >= 0:
+                    if next_row_same_mpls >= 0 and (total_rows == 0 or new_v <= total_rows):
                         # Keep following row start synced to the current end.
                         nxc = self.table2.cellWidget(next_row_same_mpls, start_col)
                         if isinstance(nxc, QComboBox):
@@ -1369,9 +1336,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                                 detail, []
                             ).append(main_path)
 
-            def _physical_track_signature(row: dict[str, object]) -> tuple[tuple[str, int], ...]:
-                return BluraySubtitle._mpls_track_mapping_signature(row)
-
             def _has_relation_collision(
                     signature: tuple[tuple[str, int], ...],
                     existing: list[tuple[tuple[str, int], ...]],
@@ -1395,28 +1359,25 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 if alternate_path not in info['mpls_paths']:
                     info['mpls_paths'].append(alternate_path)
                 signatures = [
-                    _physical_track_signature(row)
-                    for row in info['streams']
-                    if _physical_track_signature(row)
+                    signature for row in info['streams']
+                    if (signature := BluraySubtitle._mpls_track_mapping_signature(row))
                 ]
                 for row in self._main_mpls_track_rows(alternate_chapter.file_path):
-                    signature = _physical_track_signature(row)
+                    signature = BluraySubtitle._mpls_track_mapping_signature(row)
                     if _has_relation_collision(signature, signatures):
                         continue
                     row['_whole_main_alternate_track'] = True
                     info['streams'].append(row)
-                    if signature:
-                        signatures.append(signature)
 
             def _episode_attachment_has_new_tracks(
                     main_path: str, attachment_chapter: Chapter) -> bool:
                 """Find a physical M2TS/PID relation not already exposed by the episode MPLS.
 
                 Only a complete whole-main match may extend the shared main-track configuration. An episode
-                match is appended after splitting and must affect only its uniquely matched output.
+                match contributes tracks to its uniquely matched output during planning.
                 """
                 main_signatures = [
-                    _physical_track_signature(row)
+                    BluraySubtitle._mpls_track_mapping_signature(row)
                     for row in self._main_mpls_track_rows(main_path)
                     if str(row.get('codec_type') or '').strip().lower()
                     in ('audio', 'subtitle', 'subtitles')
@@ -1428,7 +1389,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                             or row.get('_mpls_append_compatible') is False
                     ):
                         continue
-                    signature = _physical_track_signature(row)
+                    signature = BluraySubtitle._mpls_track_mapping_signature(row)
                     if signature and not _has_relation_collision(signature, main_signatures):
                         return True
                 return False
@@ -1498,7 +1459,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     exact_episode_has_new_tracks = False
                     # These are independent rules. A complete match reuses the one main remux.
                     # It exposes non-colliding logical tracks from the alternate MPLS there.
-                    # Only a non-whole match may use the post-split, single-episode append path.
+                    # Only a non-whole match can provide tracks to one episode.
                     # A range spanning several episodes matches neither rule.
                     if len(matching_whole_main_paths) == 1:
                         default_selected = False

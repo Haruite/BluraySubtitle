@@ -81,13 +81,13 @@ rav1e --speed 10 --quantizer 80 -o {output.ivf} -
 
 ## The BluraySubtitle encode pipeline
 
-For Blu-ray input, the high-level path is:
+Each Blu-ray output uses its own time range.
 
 ```text
 selected MPLS and tracks
         │
         ▼
-staging MKV with the authored playlist/chapter range
+tsMuxer extracts the selected interval for separate video, audio and subtitle processing
         │
         ▼
 VapourSynth .vpy script
@@ -104,7 +104,7 @@ vspipe --container y4m
 final MKV with selected audio, subtitles, chapters, attachments, and metadata
 ```
 
-The staging remux preserves source audio. Audio conversion and final audio cleanup happen only in the final mux after video encoding succeeds. This avoids performing a lossy or expensive audio operation before the video result exists.
+The default script reads elementary video with BestSource. Selected SP and main audio undergo cleanup and conversion together before muxing. Remux-source Encode reads the existing MKV directly.
 
 `vspipe` supplies Y4M frames to the encoder through a pipe, so a normal encode does not need a full uncompressed intermediate video file. The encoded video is temporary and becomes a track in the final MKV.
 
@@ -182,7 +182,7 @@ Manage templates under **Settings > VPy templates**. The built-in template is re
 
 Choose **Batch VPy template** on the Encode page. Switching it regenerates the script for every main video and independent SP that follows the batch. Use a video's **VPy template** context menu to assign its own template or choose **Follow batch setting** to regenerate it from the batch template. A script imported through the row's file selector belongs to that video.
 
-Loading a source creates a separate `.vpy` for each video. A Blu-ray row uses the planned Remux MKV. Its path is based on the selected output folder and the row's output name, under `<output folder>/_encode_remux_stage/<source folder>/`. An independent SP includes its relative output subfolder. A Remux source row uses the existing MKV. Changing a Blu-ray row's output name or folder updates its script's source path. Use the row’s **Edit** action to open the current file that Encode will use.
+Loading a source creates a separate `.vpy` per video. Use **Edit** on a row to change it. For Blu-ray, Encode fills in `a` on a working copy once the elementary video path is known. Remux-source rows use the existing MKV.
 
 A template uses one top-level string assignment to `a` for the input path, opens that path, and exposes the processed video at output `0`. Use absolute paths for other files the template needs. The built-in template's text hardsub step uses the selected ASS, SSA, or SRT path. The Encode job prepares its own working copy for the selected output format and optional getnative processing.
 
@@ -272,9 +272,9 @@ Before starting the encoder, BluraySubtitle samples output 0's first, middle, an
 
 When the actual source exposes HDR10+, x265 10/12-bit encoding with 4:2:0 extracts its validated JSON and checks the metadata frame count against the VPy output. When x265 advertises `--dhdr10-info`, the metadata is supplied during encoding; otherwise, or when native verification fails, `hdr10plus_tool` performs verified post-injection. Failures continue without dynamic metadata and retain non-empty JSON for diagnosis. Custom scripts using this path must preserve frame order.
 
-Dolby Vision uses native x265 RPU input when the executable advertises it and the row already has VBV and mastering-display parameters. Otherwise, or when native verification fails, it uses `dovi_tool` injection without changing rate control.
+For dual-layer Dolby Vision discs, Encode reads BL and extracts the RPU from EL for post-encode injection with `dovi_tool`. Remux-source encoding uses native x265 RPU input when supported and when VBV and mastering-display parameters are present. Otherwise, or on failed native verification, it uses post-encode injection.
 
-When both HDR10+ and Dolby Vision are present, x265 writes both in one encode if both native paths qualify. HEVC is checked for both metadata sets after the last injection and before final muxing.
+When retaining both HDR10+ and Dolby Vision, the program verifies both metadata sets after the last injection and before muxing.
 
 Hardware encoding preserves HDR10+ and Dolby Vision with 10-bit 4:2:0 HEVC. It transfers compatible HDR10 mastering-display and light-level metadata to the Matroska track. After encoding, `dovi_tool` and `hdr10plus_tool` inject their respective metadata into temporary HEVC streams. The verified stream replaces the previous stream after checking that existing Dolby Vision metadata was preserved.
 
@@ -290,7 +290,7 @@ CFR and VFR encoding both preserve the source MKV presentation timestamps and vi
 
 ### Implementation notes
 
-Encode restores the source video timeline with `mkvmerge --timestamps`; hardsubs use the same timeline. Full encoding extracts video timestamps with `mkvextract timestamps_v2`.
+For elementary Blu-ray video, the VPy frame count and rate plus the start offset define the timeline. Remux input uses video presentation timestamps from `mkvextract timestamps_v2`. The output mux applies the timeline with `mkvmerge --timestamps`.
 
 [Prefix tests](../../README.md#how-do-i-run-a-short-encode-test) read timestamps for the actual output frame count and its end boundary. An unavailable source frame count or timestamps requiring sub-microsecond precision requires full-track extraction.
 
@@ -330,7 +330,8 @@ Text composited at the final master resolution normally differs strongly from th
 
 | Namespace/package | Role in the generated script |
 | --- | --- |
-| `lsmas.LWLibavSource` | Indexed source reader |
+| `bs.VideoSource` | Blu-ray elementary streams, indexed in the task directory |
+| `lsmas.LWLibavSource` | MKV and other containers |
 | `fmtc` | Bit-depth conversion and resampling |
 | `descale` | Optional inverse scaling from detected native resolution |
 | `nlm_ispc` | Denoising |

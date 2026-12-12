@@ -3,7 +3,6 @@
 import locale
 import multiprocessing
 import os
-import shutil
 import threading
 import xml.etree.ElementTree as et
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -416,10 +415,8 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
     def _finalize_configuration_episode_rows(
             configuration: dict[int, dict[str, int | str]],
     ) -> dict[int, dict[str, int | str]]:
-        """Enrich chapter bounds, defaults, then drop invalid episodes."""
+        """Enrich chapter bounds and drop invalid episodes."""
         LifecycleConfigurationMixin._enrich_configuration_chapter_bounds(configuration)
-        for row in configuration.values():
-            row.setdefault('chapter_segments_fully_checked', True)
         return LifecycleConfigurationMixin._configuration_drop_invalid_episode_rows(configuration)
 
     @staticmethod

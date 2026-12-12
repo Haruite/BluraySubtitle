@@ -194,11 +194,15 @@ def _dering_luma(clip, strength):
         clip, core.std.Merge(source_y, ringed_y, weight=strength)
     )
 
-_source_key = hashlib.sha1(
-    os.path.normcase(os.path.abspath(a)).encode("utf-8")
-).hexdigest()
-_lwi = os.path.join(tempfile.gettempdir(), "bluraysub_lwlibav_" + _source_key + ".lwi")
-src8 = core.lsmas.LWLibavSource(a, cache=1, cachefile=_lwi)
+if os.path.splitext(a)[1].lower() in (".264", ".h264", ".avc", ".265", ".h265", ".hevc", ".vc1", ".m2v", ".mpv", ".mvc"):
+    # Elementary streams have no container timestamps. Keep the index with the task's demux files.
+    src8 = core.bs.VideoSource(a, cachemode=4, cachepath=a)
+else:
+    _source_key = hashlib.sha1(
+        os.path.normcase(os.path.abspath(a)).encode("utf-8")
+    ).hexdigest()
+    _lwi = os.path.join(tempfile.gettempdir(), "bluraysub_lwlibav_" + _source_key + ".lwi")
+    src8 = core.lsmas.LWLibavSource(a, cache=1, cachefile=_lwi)
 if int(src8.get_frame(0).props.get("_FieldBased", 0)) != 0:
     raise ValueError("The default VPy supports progressive video only; deinterlace the source first.")
 src16 = core.fmtc.bitdepth(src8, bits=16)

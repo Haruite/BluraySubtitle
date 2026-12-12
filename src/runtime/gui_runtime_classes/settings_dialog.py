@@ -720,10 +720,8 @@ class SettingsDialog(AnimatedDialog):
         )
         self.allow_partial_missing_non_video_tracks_checkbox.setToolTip(
             self.t(
-                "If a selected audio or subtitle track is missing from only some "
-                "M2TS clips and tsMuxer cannot recover it, preserve those clips as "
-                "timeline gaps. A completely missing selected track or any missing "
-                "video track still stops the task."
+                "Retry failed audio or subtitle tracks one M2TS at a time. Leave gaps where "
+                "extraction still fails. A completely missing track or any missing video stops the task."
             )
         )
         audio_form.addRow(self.allow_partial_missing_non_video_tracks_checkbox)

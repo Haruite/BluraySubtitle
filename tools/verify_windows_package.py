@@ -127,7 +127,7 @@ def verify(bundle: Path, work: Path) -> None:
                 raise RuntimeError(f"Expected one bundled copy of {name}")
         run(internal / "ffmpeg.exe", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=24",
             "-frames:v", "2", "-c:v", "ffv1", "-pix_fmt", "yuv420p10le", work / "source.mkv")
-        clip_source = "clip = vs.core.lsmas.LWLibavSource('source.mkv', cache=0)"
+        clip_source = "assert vs.core.bs.VideoSource\nclip = vs.core.lsmas.LWLibavSource('source.mkv', cache=0)"
     else:
         clip_source = (
             "fmt = vs.core.query_video_format(vs.ColorFamily.YUV, vs.SampleType.INTEGER, 10, 1, 1)\n"

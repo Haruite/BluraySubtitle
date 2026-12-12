@@ -7,7 +7,7 @@ from collections.abc import Generator
 from functools import partial
 from typing import Optional
 
-from PyQt6.QtCore import QSignalBlocker, Qt, QTimer
+from PyQt6.QtCore import QSignalBlocker, Qt
 from PyQt6.QtWidgets import QComboBox, QTableWidgetItem, QToolButton, QTableWidget
 
 from src.bdmv.chapter import Chapter
@@ -338,10 +338,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             self._chapter_combo_force_mode = None
             self._last_config_inputs = inputs
 
-            def _chapter_seg_fully_checked(_mpls_key: str, checked_list: list[bool], total: int) -> bool:
-                if total <= 0:
-                    return True
-                return all(checked_list[:total])
             selected_mpls = list(inputs.get('selected_mpls') or [])
             if not selected_mpls:
                 return {}
@@ -461,7 +457,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 )
                 if freeze_chapter_edit_row:
                     conf[r] = dict(prev_conf[r])
-                    conf[r]['chapter_segments_fully_checked'] = _chapter_seg_fully_checked(mpls_no_ext, checked, total_rows)
                     last_end_by_mpls[mpls_no_ext] = int(conf[r].get('end_at_chapter') or 0)
                     continue
                 if (
@@ -473,7 +468,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         and str(prev_conf[r].get('selected_mpls') or '').strip() == mpls_no_ext
                 ):
                     conf[r] = dict(prev_conf[r])
-                    conf[r]['chapter_segments_fully_checked'] = _chapter_seg_fully_checked(mpls_no_ext, checked, total_rows)
                     last_end_by_mpls[mpls_no_ext] = int(conf[r].get('end_at_chapter') or 0)
                     continue
                 raw_start = int(starts.get(r, 1) or 1)
@@ -573,7 +567,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                     'offset': get_time_str(float(offsets.get(start_idx, 0.0))),
                     'ep_duration': get_time_str(dur),
                     'disc_output_name': disc_output_name,
-                    'chapter_segments_fully_checked': _chapter_seg_fully_checked(mpls_no_ext, checked, total_rows),
                 }
                 last_end_by_mpls[mpls_no_ext] = int(chosen_end)
             # Sync continuation markers from actual conf (includes frozen start/end rows that skipped updates).
@@ -657,14 +650,12 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         'offset': get_time_str(float(offsets.get(start_idx, 0.0))),
                         'ep_duration': get_time_str(dur),
                         'disc_output_name': disc_output_name,
-                        'chapter_segments_fully_checked': _chapter_seg_fully_checked(mpls_no_ext, checked, total_rows),
                     }
                     last_end_by_mpls[mpls_no_ext] = int(chosen_end)
                     _expanded = True
                     break
                 if not _expanded:
                     break
-            self._chapter_pending_append_episode = None
             bounded_conf: dict[int, dict[str, int | str]] = {}
             for conf_key, conf_row in conf.items():
                 conf_mpls = str(conf_row.get('selected_mpls') or '').strip()

@@ -66,6 +66,7 @@ PLUGIN_PROJECTS = {
     "libsangnommod.so": ("SangNomMod", "HomeOfVapourSynthEvolution/VapourSynth-SangNomMod"),
     "libvivtc.so": ("VIVTC", "vapoursynth/vivtc"),
     "libvs_placebo.so": ("vs-placebo", "Lypheo/vs-placebo"),
+    "libbestsource.so": ("BestSource", "vapoursynth/bestsource"),
     "libvslsmashsource.so": ("LSMASHSource", "HomeOfAviSynthPlusEvolution/L-SMASH-Works"),
     "libvsnlm_ispc.so": ("vs-nlm-ispc", "AmusementClub/vs-nlm-ispc"),
     f"libzsmooth.{MULTIARCH.split('-', 1)[0]}-gnu.so": ("zsmooth", "adworacz/zsmooth"),

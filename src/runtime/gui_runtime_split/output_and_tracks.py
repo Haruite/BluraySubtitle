@@ -11,7 +11,9 @@ from PyQt6.QtWidgets import QComboBox, QTableWidgetItem, QTableWidget, QToolButt
 from src.core import REMUX_LABELS, DIY_REMUX_LABELS, ENCODE_LABELS, ENCODE_REMUX_LABELS, CURRENT_UI_LANGUAGE, ENCODE_SP_LABELS, \
     DIY_SP_LABELS, MPLS_INFO_LABELS
 from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_ROLE
-from src.runtime.gui_runtime_classes.sp_table_items import SP_STANDALONE_TRACKS_ROLE, SpOutputNameItem, SpSelectionItem
+from src.runtime.gui_runtime_classes.sp_table_items import (
+    SP_CHAPTER_WINDOW_ROLE, SP_STANDALONE_TRACKS_ROLE, SpOutputNameItem, SpSelectionItem,
+)
 from src.runtime.services import BluraySubtitle
 from src.exports.utils import parse_time_to_seconds
 from src.runtime.audio_conversion import is_immersive_audio_codec
@@ -119,7 +121,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             langs.append(v or default_lang)
         return langs
 
-    def _table3_get_sp_entry_for_row(self, row: int) -> dict[str, int | str]:
+    def _table3_get_sp_entry_for_row(self, row: int) -> dict[str, object]:
         bdmv_col = ENCODE_SP_LABELS.index('bdmv_index')
         mpls_col = ENCODE_SP_LABELS.index('mpls_file')
         m2ts_col = ENCODE_SP_LABELS.index('m2ts_file')
@@ -155,6 +157,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             'mpls_file': mpls_item.text().strip() if mpls_item and mpls_item.text() else '',
             'm2ts_file': m2ts_item.text().strip() if m2ts_item and m2ts_item.text() else '',
             'm2ts_file_detail': det_txt,
+            'chapter_window': out_item.data(SP_CHAPTER_WINDOW_ROLE) if out_item else None,
             'm2ts_type': type_item.text().strip() if type_item and type_item.text() else '',
             'output_name': out_item.text().strip() if out_item and out_item.text() else '',
             'selected': bool(
@@ -943,7 +946,9 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                                             continue
                                         if str(s.get('index', '')) == str(sel_sub[0]):
                                             c = str(s.get('codec_name') or '').lower()
-                                            if c in ('subrip', 'srt'):
+                                            if c == 'textst':
+                                                ext = 'mks'
+                                            elif c in ('subrip', 'srt'):
                                                 ext = 'srt'
                                             else:
                                                 ext = 'sup'

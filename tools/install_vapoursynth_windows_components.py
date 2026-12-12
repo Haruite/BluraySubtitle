@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT))
 from src.core.i18n import translate_text
 from tools import build_vsedit_windows as vsedit_build
 from tools.vapoursynth_plugin_releases import (
-    LEGACY_SOURCE_KEYS, R79_PLUGIN_NAMESPACES, SOURCES, ispc_matches, latest_tag, resolve_releases,
+    LEGACY_SOURCE_KEYS, R79_PLUGIN_NAMESPACES, SOURCES, ispc_matches, latest_tag, prepare_bestsource, resolve_releases,
 )
 from tools.vapoursynth_plugin_versions import fallback_version, normalize_version, record_version, version_satisfies
 from tools.vulkan_device import vulkan_device_available
@@ -95,6 +95,7 @@ COMPONENTS = (
     upstream_component("eedi3m", "eedi3m.dll", asset=r"win64.*[.](?:7z|zip)$"),
     upstream_component("znedi3", "znedi3.dll", "znedi3", data_files=("nnedi3_weights.bin",)),
     upstream_component("fmtconv", "fmtconv.dll", "autotools"),
+    upstream_component("bestsource", "bestsource.dll", asset=r"win64-clang-vs-only\.zip$"),
     upstream_component("lsmas", "libvslsmashsource.dll", "lsmash", fallback_ref="ae51313"),
     upstream_component("sangnom", "vs_sangnommod.dll", "configure", r"[.]zip$"),
     upstream_component("placebo", "libvs_placebo.dll"),
@@ -191,7 +192,11 @@ class Installer:
         if args.compatibility_plugins:
             if self.arm64 or not self.r79:
                 raise ValueError("The Windows 7 shared plugins require an x64 VapourSynth R79 runtime")
-            self.components = tuple(component for component in self.components if component.key in WIN7_SHARED_PLUGINS)
+            # The upstream BestSource DLL imports GetSystemTimePreciseAsFileTime.
+            self.components = tuple(
+                replace(component, asset="") if component.key == "bestsource" else component
+                for component in self.components if component.key in WIN7_SHARED_PLUGINS
+            )
         self.use_vulkan = (
             args.build_with_vulkan
             or (not self.arm64 and not args.windows_on_arm and not self.r79)
@@ -229,6 +234,9 @@ class Installer:
             inputs.append(FFTW_CACHE_RECIPE)
         if component.key == "assrender":
             inputs += [self.args.libass_version, file_hash(self.args.libass)]
+        if component.key == "bestsource":
+            recipe.append(prepare_bestsource)
+            inputs.append(self.bestsource_ffmpeg_ref)
         if component.key == "placebo":
             recipe.append(self.prepare_static_placebo)
         if component.recipe == "meson":
@@ -1011,6 +1019,40 @@ class Installer:
         path.write_text("\n".join(line.replace("data->", "d.") if "vsapi->createVideoFilter" in line else line
                                   for line in text.split("\n")), encoding="utf-8")
 
+    def prepare_bestsource_source(self, component, source, commands):
+        # A private static decoder avoids shipping the complete MSYS2 FFmpeg DLL tree.
+        self.ensure_packages("xxhash")
+        prepare_bestsource(source)
+        ref = self.bestsource_ffmpeg_ref or latest_tag(SOURCES["ffmpeg"], self.args.git)
+        ffmpeg = self.dependency_source("bestsource-ffmpeg", "FFmpeg/FFmpeg", ref)
+        self.source_licenses.extend(("ffmpeg", ffmpeg / name) for name in ("LICENSE.md", "COPYING.LGPLv2.1"))
+        build = self.work / component.key / ("decoder-" + ref)
+        prefix = build / "inst"
+        build.mkdir(parents=True, exist_ok=True)
+        options = [
+            "--target-os=mingw32", "--arch=" + ("aarch64" if self.arm64 else "x86_64"),
+            "--disable-autodetect", "--disable-programs", "--disable-doc", "--disable-debug", "--disable-network",
+            "--disable-everything", "--disable-avfilter", "--disable-avdevice", "--disable-swresample", "--disable-swscale",
+            "--disable-shared", "--enable-static", "--enable-w32threads", "--enable-protocol=file",
+            "--enable-demuxer=h264,hevc,mpegvideo,vc1,matroska", "--enable-decoder=h264,hevc,mpeg1video,mpeg2video,vc1,ffv1",
+            "--enable-parser=h264,hevc,mpegvideo,vc1", "--prefix=" + prefix.as_posix(),
+        ]
+        if self.arm64:
+            options.extend(("--cc=clang", "--cxx=clang++", "--ar=llvm-ar", "--nm=llvm-nm",
+                            "--ranlib=llvm-ranlib", "--strip=llvm-strip", "--windres=windres"))
+        else:
+            options.append("--extra-cflags=-D_WIN32_WINNT=0x0601")
+        self.run_msys([shlex.join([self.posix(ffmpeg / "configure"), *options]),
+                       f"make -j{self.args.jobs} install"], build)
+        if self.args.compatibility_plugins:
+            # MinGW's static winpthread uses the Windows 8 wall clock even with a Windows 7 SDK target.
+            commands.append(
+                'export LDFLAGS="$LDFLAGS -Wl,--wrap=__imp_GetSystemTimePreciseAsFileTime,'
+                '--defsym=__wrap___imp_GetSystemTimePreciseAsFileTime=__imp_GetSystemTimeAsFileTime"'
+            )
+        paths = [prefix / "lib/pkgconfig", self.sdk / "lib/pkgconfig"]
+        commands.append("export PKG_CONFIG_PATH=" + shlex.quote(";".join(p.as_posix() for p in paths)))
+
     def prepare_placebo_source(self, component, source, commands):
         pc = self.prepare_static_placebo()
         commands.append("export PKG_CONFIG_PATH=" + shlex.quote(pc.as_posix() + ";" + (self.sdk / "lib/pkgconfig").as_posix()))
@@ -1266,6 +1308,8 @@ class Installer:
             build_profile += "-ispc-" + self.ispc_version
         if self.arm64 and component.key == "sangnom":
             build_profile += "-sse2neon-" + self.sse2neon_version
+        if component.key == "bestsource" and self.bestsource_ffmpeg_ref:
+            build_profile += "-" + self.bestsource_ffmpeg_ref
         if component.key == "lsmas" and not self.use_vulkan:
             build_profile += "-without-vulkan"
         if self.arm64 and component.key == "placebo":
@@ -1360,6 +1404,8 @@ class Installer:
                 release_archive = self.download_release_asset(artifact, self.work / component.key / target_ref / artifact["name"])
                 package = self.unpack(release_archive, release_archive.parent / ("release-" + release_archive.stem))
                 names = {component.filename.lower()} | ({"lsmashsource.dll"} if component.key == "lsmas" else set())
+                if component.key == "bestsource":
+                    names.add(f"bestsource-{target_ref.lower()}-win64-clang-vs-only.dll")
                 if component.key == "zsmooth":
                     names.add("zsmooth.avx2.dll")
                 candidates = [path for path in package.rglob("*.dll") if path.name.lower() in names and has_pe_machine(path)]
@@ -1597,9 +1643,12 @@ class Installer:
         active = [component for component in self.components if component.key not in skipped]
         sources = [LEGACY_SOURCE_KEYS.get(component.key, component.key) for component in active]
         sources.append("ispc")
+        if self.arm64 or self.args.compatibility_plugins:
+            sources.append("ffmpeg")
         if self.arm64:
             sources.append("sse2neon")
         releases = resolve_releases(sources, self.args.git, classic=not self.r79)
+        self.bestsource_ffmpeg_ref = releases["ffmpeg"].ref if "ffmpeg" in releases else ""
         self.ispc_version = releases["ispc"].ref.removeprefix("v")
         if self.arm64:
             self.sse2neon_version = releases["sse2neon"].ref.removeprefix("v")
@@ -1632,7 +1681,7 @@ class Installer:
                 "assert c.descale.Debilinear(clip,48,32).get_frame(0).width==48; "
                 "assert c.rgvs.RemoveGrain(clip,mode=1).get_frame(0).width==64; "
                 "assert c.znedi3.nnedi3(clip, field=0, dh=True).get_frame(0).height==96; "
-                "assert c.lsmas.LWLibavSource and c.eedi2.EEDI2 and c.nlm_ispc.NLMeans and c.assrender.TextSub"
+                "assert c.lsmas.LWLibavSource and c.bs.VideoSource and c.eedi2.EEDI2 and c.nlm_ispc.NLMeans and c.assrender.TextSub"
             )
             subprocess.run([sys.executable, "-I", "-c", code], check=True, timeout=120)
         self.log("Independent VapourSynth components verified: {count}", count=len(self.state["components"]))

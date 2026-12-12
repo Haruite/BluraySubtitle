@@ -5,9 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 
-from src.bdmv.chapter import PTS_HZ, PlaylistTimeline
+from src.bdmv.chapter import PlaylistTimeline
 from src.core.i18n import translate_text
-from src.runtime.audio_conversion import AudioEncodingSettings
+from src.core.tool_paths import require_tool_path
+from src.runtime.audio_conversion import AudioEncodingSettings, validate_audio_cleanup_tools
 from src.runtime.sp import SpEntry
 
 
@@ -45,21 +46,21 @@ class RemuxRequest:
     save_audio_gaps: bool = False
 
 
-def split_timecode(ticks: int) -> str:
-    # Rounding up by even a fraction of a millisecond can select the following GOP.
-    milliseconds = ticks * 1000 // PTS_HZ
-    minutes, milliseconds = divmod(milliseconds, 60000)
-    return f'{minutes // 60:02d}:{minutes % 60:02d}:{milliseconds // 1000:02d}.{milliseconds % 1000:03d}'
+def validate_remux_tools(request: RemuxRequest) -> None:
+    require_tool_path('TS_MUXER_PATH')
+    require_tool_path('MKV_MERGE_PATH')
+    if request.clean_audio_tracks or request.convert_lossless_audio_to_flac:
+        validate_audio_cleanup_tools()
+        require_tool_path('FFPROBE_PATH')
 
 
-def main_split_plan(
+def main_windows(
         timeline: PlaylistTimeline, rows: list[dict[str, int | str]], movie: bool,
-) -> tuple[str, tuple[tuple[int, int], ...]]:
-    """Keep the chapter-based split for contiguous, unedited episodes."""
+) -> tuple[tuple[int, int], ...]:
+    """Resolve chapter bounds and edited cuts once on the original playlist clock."""
     final = len(timeline.marks) + 1
     starts = [int(row.get('start_at_chapter') or row.get('chapter_index') or 1) for row in rows]
     windows: list[tuple[int, int]] = []
-    use_parts = False
     for index, row in enumerate(rows):
         first = starts[index]
         next_start = starts[index + 1] if index + 1 < len(rows) else final
@@ -70,50 +71,27 @@ def main_split_plan(
             if not 1 <= first < after <= final:
                 raise ValueError(translate_text('Invalid task configuration in row {row}').format(row=index + 1))
             lower, upper = timeline.chapter_range(first, after)
-            use_parts |= (after != next_start or (index == 0 and first != 1)
-                          or not row.get('chapter_segments_fully_checked', True))
         start = int(row.get('cut_start_pts', lower))
         end = int(row.get('cut_end_pts', upper))
         if not lower <= start < end <= upper or (windows and start < windows[-1][1]):
             raise ValueError(translate_text('Invalid or overlapping time range in row {row}').format(row=index + 1))
-        use_parts |= (start, end) != (lower, upper)
         windows.append((start, end))
-    split = ''
-    if use_parts:
-        split = 'parts:' + ','.join(f'{split_timecode(a)}-{split_timecode(b)}' for a, b in windows)
-    elif len(windows) > 1:
-        split = 'chapters:' + ','.join(str(start) for start in starts[1:])
-    return split, tuple(windows)
+    return tuple(windows)
 
 
 @dataclass(frozen=True)
 class RemuxMainJob:
-    """One selected main playlist, its PID selection, command, and planned outputs."""
+    """All output windows sharing a selected playlist and its resolved STN rows."""
 
     configuration_keys: tuple[int, ...]
     bdmv_index: int
-    mux_arguments: tuple[str, ...]
     windows: tuple[tuple[int, int], ...]
     cover_path: str
-    volume: str
-    primary_output: str
     mpls_path: str
-    # Main-job values are decimal PID strings retained for fallback and logs.
-    audio_tracks: tuple[str, ...]
-    subtitle_tracks: tuple[str, ...]
-    expected_outputs: tuple[str, ...]
     final_outputs: tuple[str, ...]
+    slots: tuple[dict, ...]
     m2ts_file_details: tuple[str, ...] = ()
     track_language_overrides: tuple[tuple[str, str], ...] = ()
-    # Canonical main-track contract: (``video`` | ``audio`` | ``subtitles``, MPEG PID).
-    # Tuple order follows ascending MPLS PID; GUI row order has no runtime meaning.
-    track_pids: tuple[tuple[str, int], ...] = ()
-    starts_on_later_clip: bool = False
-    # Whole-main alternate playlists may expose additional logical tracks over the
-    # exact same PlayItem timeline.
-    alternate_mpls_paths: tuple[str, ...] = ()
-    # Provider-qualified logical selections: (MPLS path, STN bucket, slot index).
-    track_source_slots: tuple[tuple[str, str, int], ...] = ()
 
 
-__all__ = ['RemuxMainJob', 'RemuxRequest', 'main_split_plan', 'remux_output_directory', 'split_timecode']
+__all__ = ['RemuxMainJob', 'RemuxRequest', 'main_windows', 'remux_output_directory']
