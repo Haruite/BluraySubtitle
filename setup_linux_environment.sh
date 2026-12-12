@@ -50,6 +50,7 @@ FFMPEG_SOURCE_REPOSITORY="https://github.com/FFmpeg/FFmpeg.git"
 SVT_AV1_SOURCE_REPOSITORY="https://gitlab.com/AOMediaCodec/SVT-AV1.git"
 FDK_AAC_SOURCE_REPOSITORY="https://github.com/mstorsjo/fdk-aac.git"
 FDKAAC_SOURCE_REPOSITORY="https://github.com/nu774/fdkaac.git"
+FLAC_SOURCE_REPOSITORY="https://github.com/xiph/flac.git"
 VSEDIT_SOURCE_REPOSITORY="https://github.com/YomikoR/VapourSynth-Editor.git"
 LSMASH_SOURCE_REPOSITORY="https://github.com/l-smash/l-smash.git"
 # L-SMASH Works uses the liblsmash 2.x API.
@@ -877,16 +878,12 @@ mkvtoolnix_installed_version() {
   printf '%s\n' "$version"
 }
 
-mkvtoolnix_latest_version() {
-  local tag
-  tag="$(latest_stable_tag https://codeberg.org/mbunkus/mkvtoolnix.git '^release-[0-9]+([.][0-9]+)+$' 'release-*')" || return $?
-  printf '%s\n' "${tag#release-}"
-}
-
 install_mkvtoolnix() {
+  local version current_version
+  version="${MKVTOOLNIX_VERSION:-$(/usr/bin/python3 -B "$SETUP_ROOT/tools/mkvtoolnix_source.py")}" || return $?
+  [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] \
+    || die "$(msg 'Failed to determine the MKVToolNix release version' '无法确定 MKVToolNix 发布版本')"
   if "$package_build"; then
-    local version="${MKVTOOLNIX_VERSION:-$(mkvtoolnix_latest_version)}" current_version
-    [[ "$version" =~ ^[0-9]+([.][0-9]+)+$ ]] || return 1
     current_version="$(mkvtoolnix_installed_version || true)"
     if [[ -n "$current_version" ]] && dpkg --compare-versions "$current_version" gt "$version"; then
       version="$current_version"
@@ -927,10 +924,6 @@ install_mkvtoolnix() {
   else
     apt_update
   fi
-
-  local version="${MKVTOOLNIX_VERSION:-$(mkvtoolnix_latest_version)}" current_version
-  [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] \
-    || die "$(msg 'Failed to determine the MKVToolNix release version' '无法确定 MKVToolNix 发布版本')"
 
   current_version="$(mkvtoolnix_installed_version || true)"
   if [[ -n "$current_version" ]] && dpkg --compare-versions "$current_version" ge "$version"; then
@@ -2004,11 +1997,8 @@ install_x265() {
 
   (
     cd "$build_dir" || exit 1
-    local archive="x265_${x265_version}.tar.gz"
-    tmux_run "$(msg "Download x265 ${x265_version} source" "下载 x265 ${x265_version} 源码")" \
-      download_github_release_asset "$X265_SOURCE_REPOSITORY" "$x265_version" "$archive" || exit 1
-    mkdir -p x265 || exit 1
-    tar -xf "$archive" --strip-components=1 -C x265 || exit 1
+    download_source_archive "x265 ${x265_version}" \
+      "$(github_archive_url "$X265_SOURCE_REPOSITORY" "refs/tags/$x265_version")" x265 || exit 1
     __build_x265_official_multilib "${build_dir}/x265" || exit 1
   ) || die "$(msg 'x265 build or install failed' 'x265 编译或安装过程中出错')"
 
@@ -2336,7 +2326,7 @@ install_fdk_aac() {
 install_flac() {
   local flac_tag latest_flac_version flac_bin=""
   local flac_source_path="/usr/local/bin/flac"
-  flac_tag="${FLAC_VERSION:-$(latest_stable_tag https://github.com/xiph/flac.git)}"
+  flac_tag="${FLAC_VERSION:-$(latest_stable_tag "$FLAC_SOURCE_REPOSITORY")}"
   latest_flac_version="${flac_tag#[vV]}"
   log "$(msg "Installing latest flac (${latest_flac_version}, build from source)" "安装最新 flac（${latest_flac_version}，从源码编译并安装）")"
 
@@ -2371,7 +2361,7 @@ install_flac() {
   fi
   require_native_build FLAC
 
-  local deps=(libogg-dev libtool-bin gettext git xz-utils)
+  local deps=(build-essential autoconf automake libtool libtool-bin pkg-config gettext git libogg-dev)
   local missing_deps=()
   for dep in "${deps[@]}"; do
     if ! dpkg-query -W -f='${Status}' "$dep" 2>/dev/null | grep -q "install ok installed"; then
@@ -2389,10 +2379,11 @@ install_flac() {
   (
     cd "$build_dir" || exit 1
     download_source_archive "FLAC ${latest_flac_version}" \
-      "https://downloads.xiph.org/releases/flac/flac-${latest_flac_version}.tar.xz" flac || exit 1
+      "$(github_archive_url "$FLAC_SOURCE_REPOSITORY" "refs/tags/$flac_tag")" flac || exit 1
     cd flac || exit 1
 
     log "$(msg 'Configuring and building flac' '配置与编译 flac')"
+    tmux_run "flac autogen" sh ./autogen.sh || exit 1
     tmux_run "flac configure" ./configure --enable-static --enable-shared --enable-64-bit-words || exit 1
     tmux_run "flac make" make -j"$(nproc)" || exit 1
     install_component "flac install" make install || exit 1
@@ -3788,7 +3779,7 @@ collect_linux_build_inputs() {
       cache_build_tag "$FDKAAC_SOURCE_REPOSITORY" "${FDKAAC_VERSION:-}" || return $?
       ;;
     flac)
-      cache_build_tag https://github.com/xiph/flac.git "${FLAC_VERSION:-}" || return $?
+      cache_build_tag "$FLAC_SOURCE_REPOSITORY" "${FLAC_VERSION:-}" || return $?
       ;;
     7zip)
       cache_build_tag https://github.com/ip7z/7zip.git "${SEVENZIP_VERSION:-}" '^[0-9]+[.][0-9]+$' || return $?
@@ -4005,7 +3996,7 @@ if ! "$package_build"; then
   "$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/build_ass_extension.py"
 fi
 linux_cache_abi="" qt_cache_abi="" vapoursynth_cache_abi=""
-declare -A linux_recipe_revisions=([vsedit]=2 [mkvtoolnix]=2 [mpv-ffmpeg]=2 [vapoursynth-sdk]=2 [lsmash-works]=2 [eedi3m]=2 [mvtools]=2 [bm3d]=2 [ispc]=2 [vs-nlm-ispc]=3)
+declare -A linux_recipe_revisions=([vsedit]=2 [mkvtoolnix]=2 [mpv-ffmpeg]=2 [x265]=2 [flac]=2 [vapoursynth-sdk]=2 [lsmash-works]=2 [eedi3m]=2 [mvtools]=2 [bm3d]=2 [ispc]=2 [vs-nlm-ispc]=3)
 if [[ "$APT_ARCH" == arm64 ]]; then linux_recipe_revisions[sangnom]=2; fi
 declare -A vs_plugin_tags=() vs_plugin_sources=() vs_plugin_digests=()
 if "$package_build"; then

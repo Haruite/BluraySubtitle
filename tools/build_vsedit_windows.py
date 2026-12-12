@@ -10,12 +10,14 @@ import subprocess
 import urllib.request
 import xml.etree.ElementTree as ET
 
+from tools.vapoursynth_plugin_releases import PluginSource
 from tools.windows_native_tools import (
     VSEDIT_PLUGINS, VSEDIT_PROGRAMS, exports_imported_symbols, fetch_verified, imported_symbols,
     runtime_dependencies, tool_version,
 )
 
 
+VSEDIT_SOURCE = PluginSource("YomikoR/VapourSynth-Editor", r"R\d+-mod-\d+(?:\.\d+)*")
 JOM_URL = "https://download.qt.io/official_releases/jom/jom_1_1_7.zip"
 JOM_SHA256 = "4c8af345586a9a08fbfd2f613fcac748226d91a75627aa3581b297dd513046fe"
 

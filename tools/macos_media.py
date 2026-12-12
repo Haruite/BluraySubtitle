@@ -7,11 +7,11 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
-import urllib.request
 from pathlib import Path
 
 from tools.macos_build_support import Build, copy, copy_licenses, digest, download, output, recipe_digest
 from tools.macos_macho import inspect_macho
+from tools.mkvtoolnix_source import latest_mkvtoolnix_version
 from tools.vapoursynth_plugin_releases import SOURCES, latest_tag
 
 
@@ -35,12 +35,6 @@ def github(repo, pattern=r"([vV]?\d+(?:\.\d+)+)"):
     return tag, f"https://codeload.github.com/{repo}/tar.gz/{commit}"
 
 
-def release_index(url, pattern):
-    with urllib.request.urlopen(url, timeout=45) as response:
-        versions = re.findall(pattern, response.read().decode())
-    return max(versions, key=lambda s: tuple(map(int, s.split("."))))
-
-
 def releases(arch):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -50,6 +44,7 @@ def releases(arch):
         "fdk-aac": lambda: github("mstorsjo/fdk-aac"),
         "fdkaac": lambda: github("nu774/fdkaac"),
         "flac": lambda: github("xiph/flac"),
+        "ffmpeg": lambda: github("FFmpeg/FFmpeg", r"n(\d+(?:\.\d+)+)"),
         "tsmuxer": lambda: github("justdan96/tsMuxer"),
         "dovi": lambda: github("quietvoid/dovi_tool"),
         "hdr10plus": lambda: github("quietvoid/hdr10plus_tool"),
@@ -71,17 +66,11 @@ def releases(arch):
     repo = "https://gitlab.com/AOMediaCodec/SVT-AV1"
     tag, commit = tags(repo + ".git", r"(v\d+(?:\.\d+)+)")
     versions["svt-av1"] = tag, f"{repo}/-/archive/{commit}/SVT-AV1-{commit}.tar.gz"
-    version = release_index("https://ffmpeg.org/releases/", r'href="ffmpeg-(\d+(?:\.\d+)+)\.tar\.xz"')
-    versions["ffmpeg"] = version, f"https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz"
     for name in ("libudfread", "libbluray"):
-        server = f"https://download.videolan.org/pub/videolan/{name}/"
-        if name == "libudfread":
-            version = release_index(server, r'href="libudfread-(\d+(?:\.\d+)+)\.tar\.xz"')
-        else:
-            version = release_index(server, r'href="(\d+(?:\.\d+)+)/"')
-            server += version + "/"
-        versions[name] = version, f"{server}{name}-{version}.tar.xz"
-    version, _ = tags("https://codeberg.org/mbunkus/mkvtoolnix.git", r"release-([0-9]+(?:\.[0-9]+)+)")
+        repo = f"https://code.videolan.org/videolan/{name}"
+        tag, _ = tags(repo + ".git", r"(\d+(?:\.\d+)+)")
+        versions[name] = tag, f"{repo}/-/archive/{tag}/{name}-{tag}.tar.gz"
+    version = latest_mkvtoolnix_version()
     versions["mkvtoolnix"] = version, f"https://mkvtoolnix.download/sources/mkvtoolnix-{version}.tar.xz"
     if arch == "arm64":
         tag = latest_tag(SOURCES["sse2neon"])
@@ -302,6 +291,8 @@ def build_bluray(name, ctx, src, work, stage):
 
 
 def build_ffmpeg(name, ctx, src, work, stage):
+    # Prevent version.sh from reporting the parent application's Git revision.
+    shutil.copyfile(src / "RELEASE", src / "FF_VERSION")
     autotools(
         ctx,
         src,

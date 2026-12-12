@@ -893,10 +893,16 @@ function Get-GitHubLatestTaggedSource {
         $tags = @(Get-SetupJsonFromUri `
             -Uri ([Uri]"https://api.github.com/repos/$Repository/tags?per_page=100") `
             -CacheName "$safeName-tags.json")
-        $tagNames = @($tags | ForEach-Object { [string]$_.name })
     }
     catch {
+        $tags = @()
+    }
+    # A full first page can hide the stable tag behind nightly tags, as with tsMuxeR.
+    if ($tags.Count -eq 0 -or $tags.Count -eq 100) {
         $tagNames = @(Get-GitHubTagsFromGit -Repository $Repository)
+    }
+    else {
+        $tagNames = @($tags | ForEach-Object { [string]$_.name })
     }
     $candidates = @(
         foreach ($tagName in $tagNames) {
@@ -3384,7 +3390,7 @@ function Get-MkvToolNixRelease {
     }
 
     $version = Invoke-SetupCommand -FilePath $script:ToolPaths.Python -Arguments @(
-        "-B", (Join-Path $script:SetupDirectory "tools/build_mkvtoolnix_windows.py"), "latest-version", "--git", $script:ToolPaths.Git
+        "-B", (Join-Path $script:SetupDirectory "tools/mkvtoolnix_source.py"), $script:SelectedLanguage
     )
     $name = "mkvtoolnix-$version.tar.xz"
     $sourceUri = [Uri]"https://mkvtoolnix.download/sources/$name"
@@ -3454,20 +3460,13 @@ function Test-MkvToolNix {
 }
 
 function Get-TsMuxerRelease {
-    $release = Get-GitHubLatestReleaseAsset `
+    if ($script:IsArm64) {
+        return Get-GitHubLatestTaggedSource -Repository "justdan96/tsMuxer" `
+            -TagPattern '^(?<version>[0-9]+(?:\.[0-9]+){1,3})$' -ArchiveBaseName "tsMuxer"
+    }
+    return Get-GitHubLatestReleaseAsset `
         -Repository "justdan96/tsMuxer" `
         -AssetPattern '^tsMuxer-[0-9]+(?:\.[0-9]+){1,3}-win64\.zip$'
-    if (-not $script:IsArm64) {
-        return $release
-    }
-    # Use the stable release tag. The tags API page can contain only nightlies.
-    $escapedTag = [Uri]::EscapeDataString($release.Tag)
-    return [pscustomobject]@{
-        Version = $release.Version
-        Tag = $release.Tag
-        Name = "tsMuxer-$($release.Version)-source.zip"
-        Uri = [Uri]"https://codeload.github.com/justdan96/tsMuxer/zip/refs/tags/$escapedTag"
-    }
 }
 
 function Get-InstalledTsMuxerVersion {

@@ -565,6 +565,7 @@ I18N_ZH_TO_EN = {
     '无法更新程序。': 'Could not update the program.',
     '此安装正在更新。': 'An update is already running for this installation.',
     'Windows 更新包不完整或目录结构不符合预期。': 'The Windows update package is incomplete or has an unexpected layout.',
+    '未找到附带 SHA-256 校验文件的 MKVToolNix 源码包': 'No MKVToolNix source archive with a SHA-256 checksum found',
     '下载的更新包未通过 SHA-256 校验。': 'The downloaded package failed SHA-256 verification.',
     '无法使用 {path} 的 7-Zip 解压更新包。': '7-Zip could not extract the update package using {path}.',
     '更新后的程序无法启动。': 'The updated program could not start.',

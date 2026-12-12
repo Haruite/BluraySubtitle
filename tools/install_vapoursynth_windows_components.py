@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT))
 from src.core.i18n import translate_text
 from tools import build_vsedit_windows as vsedit_build
 from tools.vapoursynth_plugin_releases import (
-    LEGACY_SOURCE_KEYS, R79_PLUGIN_NAMESPACES, SOURCES, ispc_matches, resolve_releases,
+    LEGACY_SOURCE_KEYS, R79_PLUGIN_NAMESPACES, SOURCES, ispc_matches, latest_tag, resolve_releases,
 )
 from tools.vapoursynth_plugin_versions import fallback_version, normalize_version, record_version, version_satisfies
 from tools.vulkan_device import vulkan_device_available
@@ -108,7 +108,7 @@ R79_ADDITIONAL_COMPONENTS = (
     upstream_component("misc", "MiscFilters.dll", "legacy-core"),
     upstream_component("vivtc", "VIVTC.dll", "legacy-core"),
 )
-EDITOR = Component("vsedit", "YomikoR/VapourSynth-Editor", "", "vsedit.exe", "")
+EDITOR = Component("vsedit", vsedit_build.VSEDIT_SOURCE.repository, "", "vsedit.exe", "")
 PROBE = r"""
 import ctypes, json, os, sys
 from pathlib import Path
@@ -422,15 +422,6 @@ class Installer:
             return self.download(direct_url, destination, digest)
 
     def web_release(self, repository, ref):
-        if not ref:
-            with self.http.open(f"https://github.com/{repository}/releases/latest", timeout=90) as response:
-                location = urllib.parse.urlsplit(response.geturl())
-            match = re.fullmatch(r"/([^/]+/[^/]+)/releases/tag/(.+)", location.path)
-            if location.scheme != "https" or location.hostname != "github.com" or not match:
-                raise RuntimeError(f"Unable to resolve the latest release for {repository}")
-            repository, encoded_ref = match.groups()
-            ref = urllib.parse.unquote(encoded_ref)
-
         assets_url = f"https://github.com/{repository}/releases/expanded_assets/{urllib.parse.quote(ref, safe='')}"
         with self.http.open(assets_url, timeout=90) as response:
             page = response.read().decode("utf-8")
@@ -446,9 +437,8 @@ class Installer:
             assets.append({"name": name, "url": url, "digest": digest[0] if digest else ""})
         return {"tag_name": ref, "assets": assets}
 
-    def release(self, repository, ref="", *, missing_ok=False):
-        suffix = "tags/" + urllib.parse.quote(ref, safe="") if ref else "latest"
-        url = f"https://api.github.com/repos/{repository}/releases/{suffix}"
+    def release(self, repository, ref, *, missing_ok=False):
+        url = f"https://api.github.com/repos/{repository}/releases/tags/{urllib.parse.quote(ref, safe='')}"
         if url not in self.json_cache:
             try:
                 with self.open_url(url, timeout=90) as response:
@@ -1439,7 +1429,7 @@ class Installer:
         return True
 
     def install_editor(self):
-        ref = self.release(EDITOR.repository)["tag_name"]
+        ref = latest_tag(vsedit_build.VSEDIT_SOURCE, self.args.git)
         recipe = VSEDIT_ARM64_RECIPE if self.arm64 else VSEDIT_RECIPE
         qt_version, qt = pyqt_runtime()
         qt_plugins = qt / "plugins"

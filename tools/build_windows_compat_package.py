@@ -19,7 +19,9 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import build_vsedit_windows as vsedit
-from tools.build_mkvtoolnix_windows import MSYS2_REQUIRED, latest_mkvtoolnix_version
+from tools.build_mkvtoolnix_windows import MSYS2_REQUIRED
+from tools.mkvtoolnix_source import latest_mkvtoolnix_version
+from tools.vapoursynth_plugin_releases import PluginSource, latest_tag
 from tools.windows_build_cache import files_under, publish, restore
 from tools.windows_native_tools import (
     VSEDIT_PLUGINS, VSEDIT_PROGRAMS, VSEDIT_QT_LIBRARIES, VSEDIT_WIN7_RECIPE, build_record, fetch_verified,
@@ -99,28 +101,18 @@ def pip(python: Path, *arguments: str | Path) -> None:
     subprocess.run([python, "-I", "-m", "pip", "--disable-pip-version-check", *arguments], check=True)
 
 
-def source_zip(repository: str, ref: str, work: Path, digest: str) -> Path:
+def source_zip(repository: str, ref: str, work: Path, digest: str | None = None) -> Path:
     name = f"{repository.rsplit('/', 1)[-1]}-{ref.removeprefix('v')}"
     source = work / "deps" / name
     if not source.is_dir():
-        archive = fetch_verified(f"https://codeload.github.com/{repository}/zip/refs/tags/{ref}",
-                                 work / "downloads" / (source.name + ".zip"), digest)
+        url = f"https://codeload.github.com/{repository}/zip/refs/tags/{ref}"
+        archive = work / "downloads" / (source.name + ".zip")
+        if digest is not None:
+            fetch_verified(url, archive, digest)
+        elif not archive.is_file():
+            download_source(url, archive)
         with zipfile.ZipFile(archive) as package:
             package.extractall(source.parent)
-    return source
-
-
-def checkout_release(repository: str, destination: Path, ref: str) -> Path:
-    if not re.fullmatch(r"[\w.-]+", ref, re.ASCII) or ref.startswith("-"):
-        raise ValueError(f"Unexpected release tag for {repository}: {ref}")
-    if destination.is_dir():
-        current = subprocess.check_output(["git", "-C", destination, "describe", "--tags", "--exact-match"], text=True).strip()
-        if current == ref:
-            return destination
-    source = destination.with_name(f"{destination.name}-{ref}")
-    if not source.is_dir():
-        source.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["git", "clone", "--depth=1", "--branch", ref, "https://github.com/" + repository, source], check=True)
     return source
 
 
@@ -325,11 +317,11 @@ def build_zsmooth(work: Path, jobs: int) -> None:
         shutil.copytree(payload, work / "zsmooth", dirs_exist_ok=True)
 
 
-def build_mkvtoolnix(work: Path, msys2: Path, seven_zip: Path, jobs: int, *, defer_msys2: bool, git: str = "git",
-                     python: Path) -> None:
+def build_mkvtoolnix(work: Path, msys2: Path, seven_zip: Path, jobs: int, *, defer_msys2: bool, python: Path,
+                     language: str) -> None:
     sdk = work / f"qt-sdk-mingw-{WIN7_QT_SDK_VERSION}"
     source = work / "deps" / f"qtbase-{WIN7_QT_SDK_VERSION}"
-    version = latest_mkvtoolnix_version(git)
+    version = latest_mkvtoolnix_version(language)
     name = f"mkvtoolnix-{version}.tar.xz"
     url = f"https://mkvtoolnix.download/sources/{name}"
     with urllib.request.urlopen(url + ".sha256", timeout=60) as response:
@@ -370,11 +362,10 @@ def build_mkvtoolnix(work: Path, msys2: Path, seven_zip: Path, jobs: int, *, def
     subprocess.run(command, check=True)
 
 
-def build_vsedit(work: Path, python: Path, seven_zip: Path, jobs: int) -> None:
+def build_vsedit(work: Path, python: Path, seven_zip: Path, jobs: int, git: str) -> None:
     sdk = work / f"qt-sdk-msvc-{WIN7_QT_SDK_VERSION}"
     qt = python.parent / "Lib/site-packages/PyQt6/Qt6"
-    repository = "YomikoR/VapourSynth-Editor"
-    ref = github_release(repository)["tag_name"]
+    ref = latest_tag(vsedit.VSEDIT_SOURCE, git)
     websocket = "Qt6WebSockets.dll"
     runtime = [qt / "bin" / name for name in VSEDIT_QT_LIBRARIES if name != websocket]
     runtime.extend(qt / "plugins" / name for name in VSEDIT_PLUGINS)
@@ -386,7 +377,7 @@ def build_vsedit(work: Path, python: Path, seven_zip: Path, jobs: int) -> None:
                 vsedit.prepare_qt_sdk(WIN7_QT_SDK_VERSION, work / "downloads" / sdk.name, sdk, str(seven_zip))
             # WebSockets uses the stable Qt 6.8 ABI of the patched QtBase and Multimedia libraries.
             shutil.copy2(sdk / "bin" / websocket, qt / "bin")
-            source = checkout_release(repository, work / "deps/vsedit", ref)
+            source = source_zip(vsedit.VSEDIT_SOURCE.repository, ref, work)
             include = source_zip("vapoursynth/vapoursynth", "R79", work, R79_SHA256) / "include"
             jom_archive = fetch_verified(vsedit.JOM_URL, work / "downloads/jom.zip", vsedit.JOM_SHA256)
             jom = work / "jom/jom.exe"
@@ -436,7 +427,7 @@ def prepare_rust(work: Path) -> tuple[Path, dict[str, str]]:
     return rustup, environment
 
 
-def build_rust_tools(work: Path, jobs: int) -> None:
+def build_rust_tools(work: Path, jobs: int, git: str) -> None:
     # This target selects the Win7 standard library and the legacy getrandom backend.
     target = "x86_64-win7-windows-msvc"
     output = work / "rust-tools"
@@ -444,14 +435,14 @@ def build_rust_tools(work: Path, jobs: int) -> None:
     toolchain = None
     for tool in ("dovi_tool", "hdr10plus_tool"):
         repository = f"quietvoid/{tool}"
-        ref = github_release(repository)["tag_name"]
+        ref = latest_tag(PluginSource(repository, r"v?\d+(?:\.\d+)+"), git)
         binary = tool + ".exe"
         with component_payload(work, tool, "rust-build-std-1", target, ref) as (payload, cached, _):
             if not cached:
                 if toolchain is None:
                     toolchain = prepare_rust(work)
                 rustup, environment = toolchain
-                source = checkout_release(repository, work / "deps" / tool, ref)
+                source = source_zip(repository, ref, work)
                 subprocess.run([rustup, "run", "nightly", "cargo", "build", "--locked", "--release", "--target", target,
                                 "-Zbuild-std", "--bin", tool, "-j", str(jobs)], cwd=source, env=environment, check=True)
                 payload.mkdir()
@@ -581,15 +572,15 @@ def main() -> int:
             install_shared_plugins(work, python, args)
         if args.component in (None, "mkvtoolnix"):
             build_mkvtoolnix(work, args.msys2_root, args.seven_zip, args.jobs, defer_msys2=args.defer_msys2,
-                             git=args.git, python=python)
+                             python=python, language=args.language)
     except Msys2Required:
         return MSYS2_REQUIRED
     if args.component in (None, "zsmooth"):
         build_zsmooth(work, args.jobs)
     if args.component in (None, "vsedit"):
-        build_vsedit(work, python, args.seven_zip, args.jobs)
+        build_vsedit(work, python, args.seven_zip, args.jobs, args.git)
     if args.component in (None, "rust-tools"):
-        build_rust_tools(work, args.jobs)
+        build_rust_tools(work, args.jobs, args.git)
     if args.component in (None, "package"):
         print(package(work, python, args.seven_zip, args.dist_dir.resolve()), flush=True)
     return 0
