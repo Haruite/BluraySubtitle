@@ -91,7 +91,6 @@ def verify_runtime(runtime):
             ("7zz", "i"),
             ("dovi_tool", "--version"),
             ("hdr10plus_tool", "--version"),
-            ("tsMuxeR", "--version"),
             ("mkvinfo", "--version"),
             ("mkvextract", "--version"),
             ("mkvpropedit", "--version"),
@@ -137,6 +136,8 @@ def verify_runtime(runtime):
             "main.hevc",
         )
         execute("x264", "--demuxer", "y4m", "--preset", "ultrafast", "-o", "main.264", "frames.y4m")
+        if json.loads(execute("tsMuxeR", "--json", "main.264"))["tracks"][0]["codec"] != "V_MPEG4/ISO/AVC":
+            raise RuntimeError("tsMuxeR did not identify the AVC sample")
         execute("SvtAv1EncApp", "-i", "frames.y4m", "-b", "main.ivf", "--input-depth", "10", "--preset", "12")
         execute("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=0.25", "audio.wav")
         execute(

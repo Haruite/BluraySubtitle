@@ -23,7 +23,7 @@ from src.bdmv.m2ts import M2TSTiming
 from src.runtime.remux import split_timecode
 from src.core import get_mkvtoolnix_ui_language, mkvtoolnix_ui_language_arg
 from src.core.i18n import translate_text
-from src.core.tool_paths import require_tool_path, tool_path, tool_path_exists
+from src.core.tool_paths import require_tool_path, tool_path
 from src.core.media_language import normalize_track_language
 from src.exports.utils import force_remove_file, get_time_str, parse_time_to_seconds, print_exc_terminal, quote_tool_executable, run_command
 from .service_base import BluraySubtitleServiceBase
@@ -2699,64 +2699,43 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         return [os.path.join(d, f'{stem}-{k + 1:03d}{ex}') for k in range(n_segments)]
 
     @staticmethod
-    def _tsmuxer_exe() -> str:
-        path = tool_path("TS_MUXER_PATH")
-        return path if tool_path_exists("TS_MUXER_PATH", path) else ''
-
-    @staticmethod
-    def _run_tsmuxer_probe(m2ts_path: str) -> str:
-        exe = _svc_cls()._tsmuxer_exe()
-        if not exe or not m2ts_path or not os.path.isfile(m2ts_path):
-            return ''
+    def _run_tsmuxer_probe(m2ts_path: str) -> Optional[dict[int, dict[str, object]]]:
+        """Index the offered M2TS tracks by transport PID. A failed probe cannot establish absence."""
         try:
-            p = run_command(
-                [exe, m2ts_path],
+            result = run_command(
+                [require_tool_path("TS_MUXER_PATH"), '--json', m2ts_path],
                 capture_output=True,
                 text=True,
-                encoding='utf-8',
+                encoding='utf-8-sig',
                 errors='replace',
                 timeout=120,
             )
-            return (p.stdout or '') + ('\n' + (p.stderr or '') if p.stderr else '')
-        except Exception:
-            return ''
-
-    @staticmethod
-    def _parse_tsmuxer_probe_output(text: str) -> list[dict[str, object]]:
-        lines = (text or '').replace('\r\n', '\n').split('\n')
-        tracks: list[dict[str, object]] = []
-        cur: Optional[dict[str, object]] = None
-        for raw in lines:
-            line = raw.strip()
-            if line.startswith('Track ID:'):
-                if isinstance(cur, dict) and cur.get('track_id') is not None:
-                    tracks.append(cur)
-                m = re.search(r'Track ID:\s*(\d+)', line, re.I)
-                cur = {'track_id': int(m.group(1)) if m else None, 'stream_type': '', 'stream_id': '',
-                       'delay_ms': None, 'fps': ''}
-                continue
-            if not isinstance(cur, dict):
-                continue
-            if line.startswith('Stream type:'):
-                cur['stream_type'] = line.split(':', 1)[1].strip() if ':' in line else ''
-                continue
-            if line.startswith('Stream ID:'):
-                cur['stream_id'] = line.split(':', 1)[1].strip() if ':' in line else ''
-                continue
-            if line.startswith('Stream info:'):
-                inf = line.split(':', 1)[-1]
-                mf = re.search(r'Frame rate:\s*([\d.]+)', inf, re.I)
-                if mf:
-                    cur['fps'] = mf.group(1).strip()
-                continue
-            if line.startswith('Stream delay:'):
-                md = re.search(r'Stream delay:\s*(-?\d+)', line, re.I)
-                if md:
-                    cur['delay_ms'] = int(md.group(1))
-                continue
-        if isinstance(cur, dict) and cur.get('track_id') is not None:
-            tracks.append(cur)
-        return [t for t in tracks if t.get('track_id') is not None and str(t.get('stream_id') or '').strip()]
+            try:
+                report = json.loads(result.stdout)
+            except json.JSONDecodeError as error:
+                raise ValueError(translate_text('Use the tsMuxer executable from teaching-droid/tsMuxer.')) from error
+            failure = report.get('error') if isinstance(report, dict) else None
+            if isinstance(failure, dict) and failure.get('message'):
+                raise ValueError(failure['message'])
+            result.check_returncode()
+            if (not isinstance(report, dict) or report.get('listing') != 'tracks' or 'error' in report
+                    or not isinstance(report.get('tracks'), list) or not report['tracks']):
+                raise ValueError(translate_text('Invalid tsMuxer JSON track listing.'))
+            tracks = {}
+            for track in report['tracks']:
+                pid = track.get('id') if isinstance(track, dict) else None
+                if (not isinstance(pid, int) or not 0x20 <= pid < 0x1fff or pid in tracks
+                        or not isinstance(track.get('codec'), str) or not track['codec']):
+                    raise ValueError(translate_text('Invalid tsMuxer M2TS track.'))
+                tracks[pid] = track
+            return tracks
+        except TaskCancelled:
+            raise
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            print(translate_text(
+                '[remux-fallback] tsMuxer JSON probe failed for {clip}. {error}'
+            ).format(clip=m2ts_path, error=error))
+            return None
 
     @staticmethod
     def _norm_lang_mkv(lcode: str) -> str:
@@ -2768,62 +2747,69 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
     @staticmethod
     def _write_tsmuxer_demux_meta(
             m2ts_path: str,
-            tracks: list[dict[str, object]],
+            tracks: dict[int, dict[str, object]],
+            requested_pids: set[int],
             pid_to_lang: dict[int, str],
             out_meta_path: str,
-            fps_default: str,
     ) -> bool:
+        # A subtitle-only demux still uses the source video's frame rate.
+        fps = '23.976'
+        for track in tracks.values():
+            if track.get('kind') == 'video':
+                match = re.search(r'Frame rate:\s*([\d.]+)', str(track.get('info') or ''), re.I)
+                if match:
+                    fps = match.group(1)
+                    break
+        lines = ['MUXOPT --no-pcr-on-video-pid --new-audio-pes --demux --vbr --vbv-len=500']
+        source = m2ts_path.replace('"', '\\"')
         try:
-            rows = list(tracks or [])
-            lines = [
-                'MUXOPT --no-pcr-on-video-pid --new-audio-pes --demux --vbr --vbv-len=500',
-            ]
-            qm = m2ts_path.replace('"', '\\"')
-            for t in rows:
-                tid = _svc_cls()._tsmuxer_mpeg_pid(t)
-                if tid is None:
-                    continue
-                sid = str(t.get('stream_id') or '').strip()
-                if not sid:
-                    continue
-                lang = _svc_cls()._norm_lang_mkv(str(pid_to_lang.get(tid) or 'und'))
-                seg = [sid, f'"{qm}"']
-                dm = t.get('delay_ms')
-                if dm is not None and int(dm) != 0:
-                    seg.append(f'timeshift={int(dm)}ms')
-                if sid.upper().startswith('S_') or 'PGS' in sid.upper():
-                    fps = str(t.get('fps') or fps_default or '23.976').strip() or '23.976'
-                    seg.append(f'fps={fps}')
-                seg.append(f'track={tid}')
-                seg.append(f'lang={lang}')
-                lines.append(', '.join(seg))
+            for pid in sorted(requested_pids):
+                track = tracks[pid]
+                codec = str(track['codec'])
+                fields = [codec, f'"{source}"']
+                delay_ms = int(track.get('delayMs') or 0)
+                if delay_ms:
+                    fields.append(f'timeshift={delay_ms}ms')
+                if codec.startswith('S_'):
+                    fields.append(f'fps={fps}')
+                if codec == 'A_LPCM':
+                    # RIFF WAV splits at 4 GiB. Wave64 keeps one file per source PID.
+                    fields.append('w64')
+                if codec == 'S_HDMV/PGS':
+                    # Keep the full PID, including forced pictures, without a second forced-only file.
+                    fields.append('no-forced-track')
+                lang = _svc_cls()._norm_lang_mkv(pid_to_lang.get(pid, 'und'))
+                fields.extend((f'track={pid}', f'lang={lang}'))
+                lines.append(', '.join(fields))
+            meta_text = '\n'.join(lines) + '\n'
             with open(out_meta_path, 'w', encoding='utf-8', newline='\n') as fp:
-                fp.write('\n'.join(lines) + '\n')
+                fp.write(meta_text)
+            print(f'[remux-fallback] tsMuxer meta ({out_meta_path}):')
+            print(meta_text)
             return True
-        except Exception:
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            print(translate_text('[remux-fallback] tsMuxer demux failed for {clip}. {error}').format(
+                clip=m2ts_path, error=error,
+            ))
             return False
 
     @staticmethod
-    def _collect_tsmuxer_demux_files(demux_dir: str, stem_hint: str) -> list[tuple[int, str]]:
-        out: list[tuple[int, str]] = []
+    def _collect_tsmuxer_demux_files(demux_dir: str, stem_hint: str) -> dict[int, str]:
+        files = {}
+        pattern = re.compile(rf'{re.escape(stem_hint)}\.track_(\d+)(?:_\w+)?(?: DELAY [+-]?\d+ms)?\.[^.]+', re.I)
         try:
-            for fn in os.listdir(demux_dir):
-                if fn.lower().endswith('.meta'):
-                    continue
-                m = re.search(r'\.track_(\d+)_', fn, re.I)
-                if not m:
-                    m = re.search(r'\.track_(\d+)\.', fn, re.I)
-                if not m:
-                    continue
-                pid = int(m.group(1))
-                out.append((pid, os.path.join(demux_dir, fn)))
-        except Exception:
-            return []
-        out.sort(key=lambda x: x[0])
-        return out
-
-
-
+            with os.scandir(demux_dir) as entries:
+                for entry in entries:
+                    match = pattern.fullmatch(entry.name)
+                    if not match or not entry.is_file() or not entry.stat().st_size:
+                        continue
+                    pid = int(match.group(1))
+                    if pid in files:
+                        return {}
+                    files[pid] = entry.path
+        except OSError:
+            return {}
+        return files
 
     @staticmethod
     def _tsmuxer_demux_audio_use_track0_after_identify(media_path: str, slot_type: str) -> bool:
@@ -2844,7 +2830,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
             if lowercase_name.endswith(('.hevc', '.h264', '.264', '.sup', '.sub', '.jpg', '.png')):
                 return False
         basename = os.path.basename(media_path).lower()
-        if basename.endswith('.pcm') or (basename.endswith('.ac3') and '+' not in basename):
+        if basename.endswith(('.pcm', '.wav', '.w64')) or (basename.endswith('.ac3') and '+' not in basename):
             return False
         identification = _svc_cls()._mkvmerge_identify_json(media_path)
         return sum(
@@ -2853,31 +2839,13 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         ) > 1
 
     @staticmethod
-    def _tsmuxer_mpeg_pid(track: dict[str, object]) -> Optional[int]:
-        """Return the MPEG transport PID represented by one tsMuxer probe track."""
-        try:
-            track_id = int(track.get('track_id'))
-        except Exception:
-            track_id = None
-        if track_id is not None and track_id >= 0x20:
-            return track_id
-        stream_id = str(track.get('stream_id') or '')
-        pid_match = re.search(r'(?:^|[^0-9])(\d{3,5})(?:[^0-9]|$)', stream_id)
-        if pid_match:
-            try:
-                return int(pid_match.group(1))
-            except Exception:
-                pass
-        return track_id
-
-    @staticmethod
     def _remux_fallback_run_tsmuxer_demux_subset(
             m2ts_path: str,
             work_dir: str,
             part_tag: str,
             pid_to_lang: dict[int, str],
             requested_pids: set[int],
-            tsmuxer_tracks: list[dict[str, object]],
+            tsmuxer_tracks: dict[int, dict[str, object]],
             *,
             path_tag: Optional[str] = None,
     ) -> Optional[dict[int, str]]:
@@ -2887,59 +2855,36 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         requested elementary stream must be produced. The caller can therefore merge the returned
         mapping without silently dropping a selected video, audio, or subtitle slot.
         """
-        track_by_pid: dict[int, dict[str, object]] = {}
-        for track in tsmuxer_tracks:
-            pid = _svc_cls()._tsmuxer_mpeg_pid(track)
-            if pid is not None and pid in requested_pids:
-                track_by_pid[pid] = track
-        if set(track_by_pid) != requested_pids:
+        if not requested_pids or not requested_pids <= tsmuxer_tracks.keys():
             return None
-        selected_tracks = [track_by_pid[pid] for pid in sorted(requested_pids)]
-        frame_rate = next(
-            (str(track.get('fps') or '').strip() for track in selected_tracks
-             if str(track.get('stream_id') or '').upper().startswith('V_')
-             and str(track.get('fps') or '').strip()),
-            '23.976',
-        )
         artifact_tag = path_tag or part_tag
         meta_path = os.path.join(work_dir, f'{artifact_tag}_tsmux.meta')
         if not _svc_cls()._write_tsmuxer_demux_meta(
-                m2ts_path, selected_tracks, pid_to_lang, meta_path, frame_rate):
+                m2ts_path, tsmuxer_tracks, requested_pids, pid_to_lang, meta_path):
             return None
-        try:
-            with open(meta_path, 'r', encoding='utf-8', errors='replace') as meta_file:
-                meta_text = meta_file.read()
-            print(f'[remux-fallback] tsMuxer meta ({meta_path}):')
-            print(meta_text.rstrip('\r\n') + '\n')
-        except Exception as error:
-            print(f'[remux-fallback] tsMuxer meta written {meta_path} (read-back failed: {error})')
         demux_dir = os.path.join(work_dir, f'{artifact_tag}_tsmux_out')
         os.makedirs(demux_dir, exist_ok=True)
-        tsmuxer_executable = _svc_cls()._tsmuxer_exe()
-        if not tsmuxer_executable:
-            print('[remux-fallback] tsMuxeR executable not found')
-            return None
-        command = f'"{tsmuxer_executable}" "{meta_path}" "{demux_dir}"'
-        print(f'[remux-fallback] {command}')
         try:
-            return_code = run_command(
+            command = [require_tool_path("TS_MUXER_PATH"), meta_path, demux_dir]
+            print(f'[remux-fallback] {subprocess.list2cmdline(command)}')
+            result = run_command(
                 command,
                 capture_output=True,
                 text=True,
                 encoding='utf-8',
                 errors='replace',
                 timeout=7200,
-            ).returncode
+            )
+            result.check_returncode()
         except TaskCancelled:
             raise
-        except Exception:
-            return None
-        if return_code != 0:
-            print(f'[remux-fallback] tsMuxer demux failed rc={return_code}')
+        except (OSError, subprocess.SubprocessError) as error:
+            print(translate_text('[remux-fallback] tsMuxer demux failed for {clip}. {error}').format(
+                clip=m2ts_path, error=getattr(error, 'stderr', '') or error,
+            ))
             return None
         clip_stem = os.path.splitext(os.path.basename(m2ts_path))[0]
-        demux_files = _svc_cls()._collect_tsmuxer_demux_files(demux_dir, clip_stem)
-        demux_by_pid = {pid: demux_path for pid, demux_path in demux_files if pid in requested_pids}
+        demux_by_pid = _svc_cls()._collect_tsmuxer_demux_files(demux_dir, clip_stem)
         if set(demux_by_pid) != requested_pids:
             print('[remux-fallback] tsMuxer demux did not yield all requested PIDs')
             return None
@@ -3015,12 +2960,31 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         command_parts: list[str] = [quote_tool_executable(mkvmerge_executable)]
         if ui_language_argument:
             command_parts.append(ui_language_argument)
-        first_demux_input_index = 0
-        if base_mkv and os.path.isfile(base_mkv):
+        # tsMuxeR records offsets relative to the video in the demuxed filenames. An MKV
+        # made from the same clip may already leave room for sound before the first picture.
+        delay_by_pid = {}
+        for pid, path in demux_by_pid.items():
+            delay = re.search(r' DELAY ([+-]?\d+)ms\.[^.]+$', os.path.basename(path), re.I)
+            delay_by_pid[pid] = int(delay.group(1)) if delay else 0
+        video_start_ms = 0
+        if base_mkv:
+            base_tracks = _svc_cls()._mkvmerge_identify_json(base_mkv).get('tracks') or []
+            if not base_tracks:
+                return False
+            for track in base_tracks:
+                if track.get('type') == 'video':
+                    timestamp_ns = (track.get('properties') or {}).get('minimum_timestamp') or 0
+                    video_start_ms = round(timestamp_ns / 1_000_000)
+                    break
+        # A negative mkvmerge timestamp discards the packet. Move the origin only as far as necessary.
+        earliest_ms = video_start_ms + min(delay_by_pid.values())
+        shift_ms = max(0, -earliest_ms)
+        if base_mkv:
+            if shift_ms:
+                command_parts.append(f'--sync -1:{shift_ms}')
             command_parts.append(f'"{base_mkv}"')
-            first_demux_input_index = 1
         demux_input_by_pid: dict[int, int] = {}
-        for input_index, pid in enumerate(demux_pids, start=first_demux_input_index):
+        for input_index, pid in enumerate(demux_pids, start=1 if base_mkv else 0):
             elementary_path = demux_by_pid[pid]
             language = _svc_cls()._norm_lang_mkv(str(pid_to_lang.get(pid) or 'und'))
             command_parts.append(f'--language 0:{language}')
@@ -3032,6 +2996,9 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
                 '.264': 'video',
                 '.mkv': 'video',
             }.get(extension, 'audio')
+            delay_ms = video_start_ms + delay_by_pid[pid] + shift_ms
+            if delay_ms:
+                command_parts.append(f'--sync 0:{delay_ms}')
             if _svc_cls()._tsmuxer_demux_audio_use_track0_after_identify(elementary_path, track_type):
                 command_parts += ['-a', '0']
             command_parts.append(f'"{elementary_path}"')
@@ -3042,7 +3009,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
             base_track_ids = {pid: track_id for track_id, pid in enumerate(base_pid_list)}
         track_order_parts: list[str] = []
         for pid in ordered_pids:
-            if pid in base_pids and base_mkv and os.path.isfile(base_mkv):
+            if pid in base_pids and base_mkv:
                 if pid not in base_track_ids:
                     print(f'[remux-fallback] merge: PID 0x{pid:04x} not in base track map')
                     return False
@@ -3178,14 +3145,12 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
             track_id = _svc_cls()._mkvmerge_tid_for_pid(m2ts_path, pid, track_type)
             if track_id is not None:
                 mappable_slots.append((slot, track_id))
-        directly_expected_slots = [
-            slot for slot in clip_slots
-            if not (dovi_mux_video and str(slot.get('type') or '') == 'video')
-        ]
-        defer_split = bool(
-            split_argument
-            and (dovi_mux_video or len(mappable_slots) != len(directly_expected_slots))
-        )
+        needs_recovery = dovi_mux_video or len(mappable_slots) != len(clip_slots)
+        tsmuxer_tracks = _svc_cls()._run_tsmuxer_probe(m2ts_path) if needs_recovery else {}
+        if tsmuxer_tracks is None:
+            return False
+        probed_pids = set(tsmuxer_tracks)
+        defer_split = bool(split_argument and needs_recovery)
         # Recovered elementary streams still use the original M2TS timeline. When recovery is needed,
         # build the complete track set first and apply the PlayItem window exactly once at the end.
         step_mkv = (
@@ -3242,15 +3207,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
                 el_pid = int(dovi_plan['el_pid'])
             except Exception:
                 return False
-            probe_output = _svc_cls()._run_tsmuxer_probe(m2ts_path)
-            tsmuxer_tracks = _svc_cls()._parse_tsmuxer_probe_output(probe_output)
             required_dolby_vision_pids = {bl_pid, el_pid}
-            probed_pids = {
-                transport_pid
-                for track in tsmuxer_tracks
-                for transport_pid in (_svc_cls()._tsmuxer_mpeg_pid(track),)
-                if transport_pid is not None
-            }
             if not required_dolby_vision_pids <= probed_pids:
                 print(
                     '[remux-fallback] tsMuxer cannot supply Dolby Vision BL/EL PIDs; '
@@ -3336,15 +3293,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
                     if int(slot.get('pid') or -1) not in skip_pids
                 ]
         if missing_non_audio_slots:
-            probe_output = _svc_cls()._run_tsmuxer_probe(m2ts_path)
-            tsmuxer_tracks = _svc_cls()._parse_tsmuxer_probe_output(probe_output)
             required_pids = {int(slot['pid']) for slot in missing_non_audio_slots}
-            probed_pids = {
-                transport_pid
-                for track in tsmuxer_tracks
-                for transport_pid in (_svc_cls()._tsmuxer_mpeg_pid(track),)
-                if transport_pid is not None
-            }
             unavailable_pids = required_pids - probed_pids
             if unavailable_pids and not discard_unrecoverable_non_video_slots(
                     missing_non_audio_slots, unavailable_pids
@@ -3386,15 +3335,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         ]
         if missing_audio_slots:
             required_audio_pids = {int(slot['pid']) for slot in missing_audio_slots}
-            audio_probe_output = _svc_cls()._run_tsmuxer_probe(m2ts_path)
-            audio_tsmuxer_tracks = _svc_cls()._parse_tsmuxer_probe_output(audio_probe_output)
-            probed_audio_pids = {
-                transport_pid
-                for track in audio_tsmuxer_tracks
-                for transport_pid in (_svc_cls()._tsmuxer_mpeg_pid(track),)
-                if transport_pid is not None
-            }
-            unavailable_audio_pids = required_audio_pids - probed_audio_pids
+            unavailable_audio_pids = required_audio_pids - probed_pids
             if unavailable_audio_pids and not discard_unrecoverable_non_video_slots(
                     missing_audio_slots, unavailable_audio_pids
             ):
@@ -3403,14 +3344,14 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
                     'need {required}, probed {probed}; abort'
                 ).format(
                     required=sorted(required_audio_pids),
-                    probed=sorted(probed_audio_pids),
+                    probed=sorted(probed_pids),
                 ))
                 return False
             required_audio_pids -= unavailable_audio_pids
             if required_audio_pids:
                 audio_recovery_tag = f'{part_tag}_audrec'
                 demuxed_audio_paths = self._remux_fallback_run_tsmuxer_demux_subset(
-                    m2ts_path, work_dir, part_tag, pid_to_lang, required_audio_pids, audio_tsmuxer_tracks,
+                    m2ts_path, work_dir, part_tag, pid_to_lang, required_audio_pids, tsmuxer_tracks,
                     path_tag=audio_recovery_tag,
                 )
                 if demuxed_audio_paths is None:

@@ -159,6 +159,9 @@ def verify(bundle: Path, work: Path) -> None:
     with wave.open(os.fspath(audio), "wb") as output:
         output.setparams((1, 2, 48000, 0, "NONE", ""))
         output.writeframes(b"\0" * 9600)
+    tracks = json.loads(run(internal / "tsMuxeR.exe", "--json", audio))["tracks"]
+    if [track["codec"] for track in tracks] != ["A_LPCM"]:
+        raise RuntimeError("tsMuxeR did not identify the PCM sample")
     flac = work / "audio.flac"
     run(internal / "flac.exe", "--silent", "-o", flac, audio)
     mux = work / "audio and subtitles.mkv"

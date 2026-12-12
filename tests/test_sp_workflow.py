@@ -662,30 +662,27 @@ class TrackAlignmentTests(unittest.TestCase):
                 _mkvmerge_select_flags_from_mapped=lambda _ids, _ident: ('0', '', ''),
                 _slot_pids_in_order=lambda slots: [int(slot['pid']) for slot in slots],
                 _ref_slot_pid_set=lambda slots: {int(slot['pid']) for slot in slots},
-                _run_tsmuxer_probe=lambda _path: '',
-                _parse_tsmuxer_probe_output=lambda _text: [],
-                _tsmuxer_mpeg_pid=lambda _track: None,
+                _run_tsmuxer_probe=lambda _path: {0x1011: {'codec': 'V_MPEG4/ISO/AVC'}},
             )
             reference_slots = [
                 {'type': 'video', 'pid': 0x1011},
                 {'type': 'subtitles', 'pid': 0x1200},
             ]
-            with patch.object(track_module, '_svc_cls', return_value=fake_service_class):
-                result = MediaInfoTrackMappingMixin._remux_aligned_clip(
+
+            def remux():
+                return MediaInfoTrackMappingMixin._remux_aligned_clip(
                     owner, str(m2ts), str(mpls), reference_slots,
                     str(output), '', 1.0, str(work), 'part', 'mkvmerge', '',
                 )
 
-            self.assertFalse(result)
-
-            owner.allow_partial_missing_non_video_tracks = True
             with patch.object(track_module, '_svc_cls', return_value=fake_service_class):
-                allowed_result = MediaInfoTrackMappingMixin._remux_aligned_clip(
-                    owner, str(m2ts), str(mpls), reference_slots,
-                    str(output), '', 1.0, str(work), 'part', 'mkvmerge', '',
-                )
+                self.assertFalse(remux())
+                owner.allow_partial_missing_non_video_tracks = True
+                # A failed JSON probe cannot confirm a gap even if the transport table lacks the PID.
+                with patch.object(fake_service_class, '_run_tsmuxer_probe', return_value=None):
+                    self.assertFalse(remux())
+                self.assertTrue(remux())
 
-            self.assertTrue(allowed_result)
             self.assertEqual(reference_slots, [
                 {'type': 'video', 'pid': 0x1011},
             ])

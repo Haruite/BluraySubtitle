@@ -304,6 +304,7 @@ def stage(support: Path, uosc_bundle: Path) -> None:
         "/usr/local/share/doc/bluraysubtitle-ffmpeg/hardware.txt",
         support / "legal/ffmpeg-hardware.txt",
     )
+    shutil.copy2("/usr/local/share/doc/bluraysubtitle-tsmuxer/tsmuxer-licenses.txt", support / "legal")
     if MULTIARCH == "x86_64-linux-gnu":
         vpl_copyright = Path("/usr/share/doc/libvpl2/copyright")
         shutil.copy2(vpl_copyright, support / "legal/onevpl-copyright")

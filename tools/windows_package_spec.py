@@ -219,6 +219,7 @@ datas = [
     (str(PROJECT_ROOT / DOCS_DIRECTORY), str(DOCS_DIRECTORY)),
     *((str(PROJECT_ROOT / readme), ".") for readme in README_PAGES),
     (str(SETTINGS_PATH), "src/core"),
+    (str(required_path(Path(SETTINGS["TS_MUXER_PATH"]).with_name("tsmuxer-licenses.txt"), "tsMuxeR notices")), "legal"),
     *((str(path), "legal") for path in third_party_notices_paths.values()),
     # Keep CPython's DLLs directory available as its platform-library landmark.
     (str(required_path(Path(sys.base_prefix) / "LICENSE.txt", "CPython license")), "DLLs"),

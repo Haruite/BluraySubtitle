@@ -1257,6 +1257,11 @@ I18N_ZH_TO_EN = {
     '[混流回退] “编辑轨道”的选择没有产生可用轨位': '[remux-fallback] no track slots from edit-tracks selection',
     '[混流回退] 缺少 m2ts: ': '[remux-fallback] missing m2ts: ',
     '[混流回退] 无法映射 PID 到 mkvmerge 轨道 ID: ': '[remux-fallback] could not map PIDs to mkvmerge ids for ',
+    'tsMuxer 返回的 JSON 轨道列表无效。': 'Invalid tsMuxer JSON track listing.',
+    'tsMuxer 返回的 M2TS 轨道无效。': 'Invalid tsMuxer M2TS track.',
+    '[混流回退] tsMuxer 分离 {clip} 的轨道失败。{error}': '[remux-fallback] tsMuxer demux failed for {clip}. {error}',
+    '请使用 teaching-droid/tsMuxer 提供的 tsMuxer 程序。': 'Use the tsMuxer executable from teaching-droid/tsMuxer.',
+    '[混流回退] tsMuxer 无法探测 {clip} 的轨道。{error}': '[remux-fallback] tsMuxer JSON probe failed for {clip}. {error}',
     '[混流回退] tsMuxer 无法提供全部缺失音频 PID；需要 {required}，探测到 {probed}，中止':
         '[remux-fallback] tsMuxer cannot supply all missing audio PIDs; need {required}, probed {probed}; abort',
     '[混流回退] 分片混流失败 rc=': '[remux-fallback] part mux failed rc=',

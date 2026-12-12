@@ -15,6 +15,7 @@ from tools.mkvtoolnix_source import latest_mkvtoolnix_version
 from tools.vapoursynth_plugin_releases import SOURCES, latest_tag
 
 
+TSMUXER_SOURCE = ("teaching-droid/tsMuxer", r"(v\d+(?:\.\d+)+)")
 GPU_CAPABILITIES_SOURCE = Path(__file__).with_name("gpu_encode_capabilities.cpp")
 
 
@@ -45,7 +46,7 @@ def releases(arch):
         "fdkaac": lambda: github("nu774/fdkaac"),
         "flac": lambda: github("xiph/flac"),
         "ffmpeg": lambda: github("FFmpeg/FFmpeg", r"n(\d+(?:\.\d+)+)"),
-        "tsmuxer": lambda: github("justdan96/tsMuxer"),
+        "tsmuxer": lambda: github(*TSMUXER_SOURCE),
         "dovi": lambda: github("quietvoid/dovi_tool"),
         "hdr10plus": lambda: github("quietvoid/hdr10plus_tool"),
         "7zip": lambda: github("ip7z/7zip"),
@@ -335,8 +336,9 @@ def build_cmake_media(name, ctx, src, work, stage):
 
 
 def build_tsmuxer(name, ctx, src, work, stage):
-    file = src / "tsMuxer/srtStreamReader.cpp"
-    file.write_text("#include <algorithm>\n" + file.read_text())
+    cmake = src / "CMakeLists.txt"
+    cmake.write_text(cmake.read_text().replace("set(TSMUXER_RELEASE FALSE)", "set(TSMUXER_RELEASE TRUE)"))
+    copy(src / "NOTICE", stage / "legal" / name / "NOTICE")
     ctx.cmake(
         src,
         work / "build",

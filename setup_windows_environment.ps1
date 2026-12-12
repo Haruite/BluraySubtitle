@@ -110,7 +110,7 @@ $script:BuildCacheRoot = ""
 $script:NativeToolCacheRoot = Join-Path $commonApplicationData "BluraySubtitle\build-cache\artifacts"
 $script:LegacyBuildRecipeHashes = @()
 # Increment the affected component when changing inline build flags or patches.
-$script:WindowsComponentRevisions = @{}
+$script:WindowsComponentRevisions = @{ tsmuxer = 2 }
 $script:X265Arm64BuildProfile = "arm64-assembly"
 $script:BuildToolchains = @{
     msvc = @("git", "visual-studio-build-tools", "cmake", "ninja", "nasm")
@@ -897,7 +897,7 @@ function Get-GitHubLatestTaggedSource {
     catch {
         $tags = @()
     }
-    # A full first page can hide the stable tag behind nightly tags, as with tsMuxeR.
+    # A full first page can hide the stable tag behind nightly tags.
     if ($tags.Count -eq 0 -or $tags.Count -eq 100) {
         $tagNames = @(Get-GitHubTagsFromGit -Repository $Repository)
     }
@@ -1521,7 +1521,7 @@ function Get-ComponentBuildCache {
             }
         }
         "flac" { $files = @($script:ToolPaths.Flac, $script:ToolPaths.FlacLibrary) }
-        "tsmuxer" { $files = @($script:ToolPaths.TsMuxer) }
+        "tsmuxer" { $files = @($script:ToolPaths.TsMuxer, $script:ToolPaths.TsMuxerNotices) }
         "dovi-tool" { $files = @($script:ToolPaths.DoviTool) }
         "hdr10plus-tool" { $files = @($script:ToolPaths.Hdr10PlusTool) }
         "x264" {
@@ -1882,6 +1882,7 @@ function Initialize-ConfiguredToolPaths {
     $script:ToolPaths["FfmpegNotices"] = Join-Path (Split-Path -Parent $script:ToolPaths.Ffmpeg) "ffmpeg-licenses.txt"
     $script:ToolPaths["GpuCapabilities"] = Join-Path (Split-Path -Parent $script:ToolPaths.Ffmpeg) "bluraysub-gpu-capabilities.exe"
     $script:ToolPaths["FlacLibrary"] = Join-Path (Split-Path -Parent $script:ToolPaths.Flac) "libFLAC.dll"
+    $script:ToolPaths["TsMuxerNotices"] = Join-Path (Split-Path -Parent $script:ToolPaths.TsMuxer) "tsmuxer-licenses.txt"
     $script:ToolPaths["X264Version"] = Join-Path (Split-Path -Parent $script:ToolPaths.X264) "x264-version.txt"
     $script:ToolPaths["X265Version"] = Join-Path (Split-Path -Parent $script:ToolPaths.X265) "x265-version.txt"
     $script:ToolPaths["FdkAacBuildRecord"] = "$($script:ToolPaths.FdkAac).build.txt"
@@ -3460,23 +3461,23 @@ function Test-MkvToolNix {
 }
 
 function Get-TsMuxerRelease {
+    $repository = "teaching-droid/tsMuxer"
     if ($script:IsArm64) {
-        return Get-GitHubLatestTaggedSource -Repository "justdan96/tsMuxer" `
-            -TagPattern '^(?<version>[0-9]+(?:\.[0-9]+){1,3})$' -ArchiveBaseName "tsMuxer"
+        return Get-GitHubLatestTaggedSource -Repository $repository `
+            -TagPattern '^v(?<version>[0-9]+(?:\.[0-9]+){1,3})$' -ArchiveBaseName "tsMuxer"
     }
-    return Get-GitHubLatestReleaseAsset `
-        -Repository "justdan96/tsMuxer" `
-        -AssetPattern '^tsMuxer-[0-9]+(?:\.[0-9]+){1,3}-win64\.zip$'
+    return Get-GitHubLatestReleaseAsset -Repository $repository `
+        -AssetPattern '^tsMuxeR-[0-9]+(?:\.[0-9]+){1,3}-windows-x64-standalone\.zip$'
 }
 
 function Get-InstalledTsMuxerVersion {
-    if (-not (Test-SetupBinary $script:ToolPaths.TsMuxer)) {
+    param([string]$Path = $script:ToolPaths.TsMuxer)
+
+    if (-not (Test-SetupBinary $Path)) {
         return ""
     }
-    $output = Invoke-SetupCommand `
-        -FilePath $script:ToolPaths.TsMuxer `
-        -AcceptedExitCodes @(0, -1)
-    $match = [regex]::Match($output, 'tsMuxeR version\s+([0-9]+(?:\.[0-9]+){1,3})', 'IgnoreCase')
+    $output = Invoke-SetupCommand -FilePath $Path -Arguments @("--help")
+    $match = [regex]::Match($output, '^tsMuxeR version\s+([0-9]+(?:\.[0-9]+){1,3}).*github\.com/teaching-droid/tsMuxer')
     return $(if ($match.Success) { $match.Groups[1].Value } else { "" })
 }
 
@@ -3484,24 +3485,20 @@ function Install-TsMuxer {
     param([string]$Version)
 
     $release = Get-TsMuxerRelease
+    $archive = Join-Path $script:TempRoot $release.Name
+    $extracted = Join-Path $script:TempRoot "tsmuxer-extracted"
     if ($script:IsArm64) {
-        $archive = Join-Path $script:TempRoot $release.Name
-        $extracted = Join-Path $script:TempRoot "tsmuxer-extracted"
-        $build = Join-Path $script:TempRoot "tsmuxer-build"
         Invoke-SetupDownload -Uri $release.Uri -Destination $archive | Out-Null
-        Expand-SetupZip -Archive $archive -Destination $extracted
-        $source = Join-Path $extracted "tsMuxer-$($release.Tag)"
-        $helper = Join-Path $source "tsMuxer\blurayHelper.cpp"
-        $text = [IO.File]::ReadAllText($helper)
-        if ($text.Contains("std::is_pod<T>")) {
-            Set-SourceTextReplacement $helper "std::is_pod<T>" `
-                "std::bool_constant<std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T>>" "tsMuxeR libc++ type traits"
-        }
-        $reader = Join-Path $source "tsMuxer\srtStreamReader.cpp"
-        $text = [IO.File]::ReadAllText($reader)
-        if (-not $text.Contains("#include <algorithm>")) {
-            [IO.File]::WriteAllText($reader, "#include <algorithm>`n" + $text, $script:Utf8Encoding)
-        }
+    }
+    else {
+        Invoke-SetupDownload -Uri $release.Uri -FallbackUri $release.DirectUri -Destination $archive -Sha256 $release.Sha256 | Out-Null
+    }
+    Expand-SetupZip -Archive $archive -Destination $extracted
+    if ($script:IsArm64) {
+        $build = Join-Path $script:TempRoot "tsmuxer-build"
+        $source = Join-Path $extracted "tsMuxer-$($release.Version)"
+        Set-SourceTextReplacement (Join-Path $source "CMakeLists.txt") `
+            "set(TSMUXER_RELEASE FALSE)" "set(TSMUXER_RELEASE TRUE)" "tsMuxeR release version"
         $scriptFile = Write-SetupTempScript -Name "build-tsmuxer.sh" -Content (@(
             'set -eu',
             'cmake -S "$1" -B "$2" -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.10 -DCMAKE_BUILD_TYPE=Release -DTSMUXER_GUI=OFF -DTSMUXER_STATIC_BUILD=ON -DWITHOUT_PKGCONFIG=OFF "-DCMAKE_CXX_FLAGS=-L$3"',
@@ -3512,30 +3509,24 @@ function Install-TsMuxer {
             -Arguments @((ConvertTo-Msys2Path $scriptFile), (ConvertTo-Msys2Path $source), (ConvertTo-Msys2Path $build),
                 ($libraryDirectory.Replace('\', '/')), [string]$script:BuildJobs)
         $executable = Join-Path $build "tsMuxer\tsmuxer.exe"
-        if (-not (Test-SetupBinary $executable)) {
-            throw (Get-SetupText "The tsMuxeR source build did not produce an ARM64 executable." "tsMuxeR 源码构建未生成 ARM64 可执行文件。")
-        }
-        Install-ConfiguredFile -Source $executable -Destination $script:ToolPaths.TsMuxer
-        return
     }
-    $archive = Join-Path $script:TempRoot $release.Name
-    $extracted = Join-Path $script:TempRoot "tsmuxer-extracted"
-    Invoke-SetupDownload -Uri $release.Uri -FallbackUri $release.DirectUri -Destination $archive -Sha256 $release.Sha256 | Out-Null
-    Expand-SetupZip -Archive $archive -Destination $extracted
-    $executable = Get-ChildItem -LiteralPath $extracted -Filter "tsMuxeR.exe" -File -Recurse |
-        Select-Object -First 1
-    if ($null -eq $executable) {
-        throw (Get-SetupText "tsMuxeR.exe is missing from the release archive." "发布压缩包中缺少 tsMuxeR.exe。")
+    else {
+        $source = $extracted
+        $executable = Join-Path $source "tsMuxeR.exe"
     }
-    Initialize-SetupBuildToolchain "msys2"
-    Invoke-SetupCommand -FilePath (Join-Path $script:ToolPaths.Msys2Root "ucrt64\bin\strip.exe") `
-        -Arguments @("--strip-unneeded", $executable.FullName) | Out-Null
-    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($script:ToolPaths.TsMuxer)) | Out-Null
-    Copy-Item -LiteralPath $executable.FullName -Destination $script:ToolPaths.TsMuxer -Force
+    if ((Get-InstalledTsMuxerVersion $executable) -ne $Version) {
+        throw (Get-SetupText "Expected teaching-droid/tsMuxer $Version." "需要 teaching-droid/tsMuxer $Version。")
+    }
+    $notices = foreach ($name in @("NOTICE", "LICENSE", "licenses\zlib.txt")) {
+        [IO.File]::ReadAllText((Join-Path $source $name))
+    }
+    Install-ConfiguredFile -Source $executable -Destination $script:ToolPaths.TsMuxer
+    [IO.File]::WriteAllText($script:ToolPaths.TsMuxerNotices, ($notices -join "`n"), $script:Utf8Encoding)
 }
 
 function Test-TsMuxer {
-    return [bool](Get-InstalledTsMuxerVersion)
+    return [bool](Get-InstalledTsMuxerVersion) -and
+        ($Mode -ne "Build" -or (Test-Path -LiteralPath $script:ToolPaths.TsMuxerNotices -PathType Leaf))
 }
 
 function Get-DoviToolRelease {

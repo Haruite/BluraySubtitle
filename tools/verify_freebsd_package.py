@@ -73,6 +73,8 @@ def verify_runtime(runtime: Path, work: Path):
     meta.write_text(f'MUXOPT --vbr\nV_MPEG4/ISO/AVC, "{avc}", fps=24\n', encoding="utf-8")
     transport = work / "sample.m2ts"
     run("tsMuxeR", meta, transport)
+    video = json.loads(run("tsMuxeR", "--json", transport))["tracks"][0]
+    assert video["id"] == 0x1011 and video["codec"] == "V_MPEG4/ISO/AVC"
     assert "h264" in run("ffprobe", "-v", "error", "-select_streams", "v:0",
                          "-show_entries", "stream=codec_name", "-of", "csv=p=0", transport).splitlines()
 

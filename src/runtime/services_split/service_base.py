@@ -77,7 +77,7 @@ class BluraySubtitleServiceBase:
         raise NotImplementedError
 
     @staticmethod
-    def _collect_tsmuxer_demux_files(demux_dir: str, stem_hint: str) -> list[tuple[int, str]]:
+    def _collect_tsmuxer_demux_files(demux_dir: str, stem_hint: str) -> dict[int, str]:
         raise NotImplementedError
 
     def _compute_mkv_id_to_mpls_track_signature_for_main_mpls(self, mpls_path: str) -> dict[int, tuple[tuple[str, int], ...]]:
@@ -276,10 +276,6 @@ class BluraySubtitleServiceBase:
         raise NotImplementedError
 
     @staticmethod
-    def _parse_tsmuxer_probe_output(text: str) -> list[dict[str, object]]:
-        raise NotImplementedError
-
-    @staticmethod
     def _pid_lang_from_media_streams(streams: list[dict[str, object]]) -> dict[int, str]:
         raise NotImplementedError
 
@@ -327,7 +323,7 @@ class BluraySubtitleServiceBase:
         raise NotImplementedError
 
     @staticmethod
-    def _remux_fallback_run_tsmuxer_demux_subset(m2ts_path: str, work_dir: str, part_tag: str, pid_to_lang: dict[int, str], requested_pids: set[int], tsmuxer_tracks: list[dict[str, object]], *, path_tag: Optional[str]=None) -> Optional[dict[int, str]]:
+    def _remux_fallback_run_tsmuxer_demux_subset(m2ts_path: str, work_dir: str, part_tag: str, pid_to_lang: dict[int, str], requested_pids: set[int], tsmuxer_tracks: dict[int, dict[str, object]], *, path_tag: Optional[str]=None) -> Optional[dict[int, str]]:
         raise NotImplementedError
 
     @staticmethod
@@ -345,7 +341,7 @@ class BluraySubtitleServiceBase:
         raise NotImplementedError
 
     @staticmethod
-    def _run_tsmuxer_probe(m2ts_path: str) -> str:
+    def _run_tsmuxer_probe(m2ts_path: str) -> Optional[dict[int, dict[str, object]]]:
         raise NotImplementedError
 
     def _select_tracks_for_source(self, source_path: str, pid_to_lang: Optional[dict[int, str]]=None, config_key: Optional[str]=None) -> tuple[list[str], list[str]]:
@@ -383,14 +379,6 @@ class BluraySubtitleServiceBase:
     def _tsmuxer_demux_audio_use_track0_after_identify(media_path: str, slot_type: str) -> bool:
         raise NotImplementedError
 
-    @staticmethod
-    def _tsmuxer_exe() -> str:
-        raise NotImplementedError
-
-    @staticmethod
-    def _tsmuxer_mpeg_pid(track: dict[str, object]) -> Optional[int]:
-        raise NotImplementedError
-
     def _validate_mpls_tracks_for_execution(self, mpls_path: str, selected_pid_slots: list[tuple[str, int]], *, max_play_items: Optional[int]=None, alternate_mpls_paths: tuple[str, ...]=(), selected_source_slots: tuple[tuple[str, str, int], ...]=()) -> list[tuple[str, int]]:
         raise NotImplementedError
 
@@ -415,7 +403,7 @@ class BluraySubtitleServiceBase:
         raise NotImplementedError
 
     @staticmethod
-    def _write_tsmuxer_demux_meta(m2ts_path: str, tracks: list[dict[str, object]], pid_to_lang: dict[int, str], out_meta_path: str, fps_default: str) -> bool:
+    def _write_tsmuxer_demux_meta(m2ts_path: str, tracks: dict[int, dict[str, object]], requested_pids: set[int], pid_to_lang: dict[int, str], out_meta_path: str) -> bool:
         raise NotImplementedError
 
     def add_chapters_to_mkv(self, mkv_targets: list[tuple[str, str]], selected_mpls: list[str], edit_original: bool, cancel_event: Optional[threading.Event]=None) -> None:

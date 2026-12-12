@@ -231,7 +231,6 @@ def verify(bundle: Path, work: Path) -> None:
     assert "Core R79" in "".join(run("vspipe", "--version"))
     assert "VapourSynth Editor" in "".join(run("vsedit", "--version"))
     assert "7-Zip" in "".join(run("7zz", "i"))
-    assert "tsMuxeR" in "".join(run("tsMuxeR", "--help"))
     for tool in ("x264", "dovi_tool", "hdr10plus_tool"):
         assert any(run(tool, "--version"))
 
@@ -248,6 +247,7 @@ def verify(bundle: Path, work: Path) -> None:
     count, _ = run("ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
                    "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", avc)
     assert count.strip() == "4", count
+    assert json.loads(run("tsMuxeR", "--json", avc)[0])["tracks"][0]["codec"] == "V_MPEG4/ISO/AVC"
     flac = work / "sample.flac"
     aac = work / "sample.m4a"
     opus = work / "sample.opus"

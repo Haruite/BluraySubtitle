@@ -68,7 +68,8 @@ RIFE_MESON_OPTIONS=(-Db_lto=false -Dcpp_args=-march=armv8-a)
 RIFE_NCNN_OPTIONS=(-DNCNN_INSTALL_SDK=ON -DNCNN_RUNTIME_CPU=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_INSTALL_LIBDIR=lib)
 TSMUXER_CMAKE_OPTIONS=(-DCMAKE_POLICY_VERSION_MINIMUM=3.10 -DCMAKE_BUILD_TYPE=Release
   -DTSMUXER_GUI=OFF -DTSMUXER_STATIC_BUILD=OFF -DWITHOUT_PKGCONFIG=OFF)
-TSMUXER_INCLUDE_PATCH='1i#include <algorithm>'
+TSMUXER_REPOSITORY="https://github.com/teaching-droid/tsMuxer.git"
+TSMUXER_NOTICES="/usr/local/share/doc/bluraysubtitle-tsmuxer/tsmuxer-licenses.txt"
 DFTTEST_MESON_OPTIONS=(-Dcpp_link_args=-lfftw3f_threads)
 SANGNOM_SSE2NEON_PATCH='s/^#include <emmintrin.h>$/#include <sse2neon.h>/'
 SETUP_ROOT="$(dirname -- "$BLURAY_SETUP_SOURCE")"
@@ -2178,20 +2179,23 @@ install_svt_av1() {
 # ---------------------------------------------------------------------------
 
 TSMUXER_VERSION="${TSMUXER_VERSION:-}"
+if [[ -n "$TSMUXER_VERSION" ]]; then TSMUXER_VERSION="v${TSMUXER_VERSION#[vV]}"; fi
+
+tsmuxer_matches() {
+  local banner pattern='^tsMuxeR version ([0-9]+([.][0-9]+)+).*github\.com/teaching-droid/tsMuxer'
+  [[ -x "$1" ]] && banner="$("$1" --help 2>/dev/null)" || return 1
+  [[ "${banner%%$'\n'*}" =~ $pattern && "${BASH_REMATCH[1]}" == "$2" ]]
+}
 
 install_tsmuxer() {
-  local repository=https://github.com/justdan96/tsMuxer
-  local tsmuxer_tag tsmuxer_version installed_version
-  if [[ -x "$TS_MUXER_PATH" ]] && installed_version="$("$TS_MUXER_PATH" --version 2>/dev/null)"; then
-    installed_version="${installed_version#tsMuxeR version }"
-    installed_version="${installed_version%% *}"
-    if [[ -z "$TSMUXER_VERSION" || "${installed_version%.}" == "${TSMUXER_VERSION#[vV]}" ]]; then
-      log "$(msg 'tsMuxeR already installed, skipping' '检测到 tsMuxeR 已安装，跳过')"
-      return 0
-    fi
-  fi
-  tsmuxer_tag="${TSMUXER_VERSION:-$(latest_stable_tag "$repository.git")}"
+  local tsmuxer_tag tsmuxer_version
+  tsmuxer_tag="${TSMUXER_VERSION:-$(latest_stable_tag "$TSMUXER_REPOSITORY")}" || return 1
   tsmuxer_version="${tsmuxer_tag#[vV]}"
+  if tsmuxer_matches "$TS_MUXER_PATH" "$tsmuxer_version" &&
+      { ! "$package_build" || [[ -s "$TSMUXER_NOTICES" ]]; }; then
+    log "$(msg 'tsMuxeR already installed, skipping' '检测到 tsMuxeR 已安装，跳过')"
+    return
+  fi
   log "$(msg "Installing tsMuxer ${tsmuxer_version}" "安装 tsMuxer ${tsmuxer_version}")"
 
   local deps=(git curl)
@@ -2199,7 +2203,7 @@ install_tsmuxer() {
     require_native_build tsMuxeR
     deps+=(build-essential cmake ninja-build pkg-config zlib1g-dev libfreetype-dev)
   else
-    deps+=(unzip)
+    deps+=(unzip libfreetype6 zlib1g)
   fi
   local missing_deps=()
   local dep
@@ -2218,23 +2222,26 @@ install_tsmuxer() {
 
   (
     cd "$build_dir" || exit 1
-    local executable=tsMuxeR
+    local executable=./tsMuxeR source_dir=.
     if [[ "$APT_ARCH" == arm64 ]]; then
       download_source_archive "tsMuxeR ${tsmuxer_version}" \
-        "$(github_archive_url "$repository" "refs/tags/$tsmuxer_tag")" source || exit 1
-      # std::all_of requires its own header in this release.
-      if ! grep -Fxq '#include <algorithm>' source/tsMuxer/srtStreamReader.cpp; then
-        sed -i "$TSMUXER_INCLUDE_PATCH" source/tsMuxer/srtStreamReader.cpp || exit 1
-      fi
+        "$(github_archive_url "$TSMUXER_REPOSITORY" "refs/tags/$tsmuxer_tag")" source || exit 1
+      source_dir=source
+      sed -i 's/^set(TSMUXER_RELEASE FALSE)$/set(TSMUXER_RELEASE TRUE)/' source/CMakeLists.txt || exit 1
       tmux_run "tsMuxeR cmake" cmake -S source -B build -G Ninja \
         "${TSMUXER_CMAKE_OPTIONS[@]}" || exit 1
       tmux_run "tsMuxeR ninja" cmake --build build --target tsmuxer --parallel "$(nproc)" || exit 1
       executable=build/tsMuxer/tsmuxer
     else
-      local archive="tsMuxer-${tsmuxer_version}-linux.zip"
+      local archive="tsMuxeR-${tsmuxer_version}-linux-x64.zip"
       tmux_run "$(msg "Download ${archive}" "下载 ${archive}")" \
-        download_github_release_asset "$repository" "$tsmuxer_tag" "$archive" || exit 1
+        download_github_release_asset "$TSMUXER_REPOSITORY" "$tsmuxer_tag" "$archive" || exit 1
       tmux_run "$(msg 'Extract tsMuxer zip package' '解压 tsMuxer 压缩包')" unzip "$archive" || exit 1
+    fi
+    tsmuxer_matches "$executable" "$tsmuxer_version" || exit 1
+    if "$package_build"; then
+      cat "$source_dir/NOTICE" "$source_dir/LICENSE" > tsmuxer-licenses.txt || exit 1
+      bluray_sudo install -D -m 0644 tsmuxer-licenses.txt "$TSMUXER_NOTICES" || exit 1
     fi
     install_configured_executable "$executable" "$TS_MUXER_PATH" || exit 1
   ) || die "$(msg 'tsMuxer install failed' 'tsMuxer 安装失败')"
@@ -3761,10 +3768,10 @@ collect_linux_build_inputs() {
       cache_build_tag "$SVT_AV1_SOURCE_REPOSITORY" "${SVT_AV1_VERSION:-}" || return $?
       ;;
     tsmuxer)
-      cache_build_tag https://github.com/justdan96/tsMuxer.git "$TSMUXER_VERSION" || return $?
+      cache_build_tag "$TSMUXER_REPOSITORY" "$TSMUXER_VERSION" || return $?
       TSMUXER_VERSION="${linux_build_inputs[-1]}"
       if [[ "$APT_ARCH" == arm64 ]]; then
-        linux_build_inputs+=("${TSMUXER_CMAKE_OPTIONS[@]}" "$TSMUXER_INCLUDE_PATCH")
+        linux_build_inputs+=("${TSMUXER_CMAKE_OPTIONS[@]}")
       fi
       ;;
     dovi-tool)
@@ -3996,7 +4003,7 @@ if ! "$package_build"; then
   "$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/build_ass_extension.py"
 fi
 linux_cache_abi="" qt_cache_abi="" vapoursynth_cache_abi=""
-declare -A linux_recipe_revisions=([vsedit]=2 [mkvtoolnix]=2 [mpv-ffmpeg]=2 [x265]=2 [flac]=2 [vapoursynth-sdk]=2 [lsmash-works]=2 [eedi3m]=2 [mvtools]=2 [bm3d]=2 [ispc]=2 [vs-nlm-ispc]=3)
+declare -A linux_recipe_revisions=([vsedit]=2 [mkvtoolnix]=2 [tsmuxer]=2 [mpv-ffmpeg]=2 [x265]=2 [flac]=2 [vapoursynth-sdk]=2 [lsmash-works]=2 [eedi3m]=2 [mvtools]=2 [bm3d]=2 [ispc]=2 [vs-nlm-ispc]=3)
 if [[ "$APT_ARCH" == arm64 ]]; then linux_recipe_revisions[sangnom]=2; fi
 declare -A vs_plugin_tags=() vs_plugin_sources=() vs_plugin_digests=()
 if "$package_build"; then
@@ -4058,7 +4065,7 @@ cached_linux_build x264 install_x264 files \
 cached_linux_build x265 install_x265 files "${X265_LINK:-auto}" "$X265_PATH" "$X265_FEATURE_FILE"
 cached_linux_build svt-av1 install_svt_av1 files "$SVT_AV1_SOURCE_REPOSITORY ${SVT_AV1_VERSION:-}" \
   "$SVT_AV1_PATH" "$SVT_AV1_PATH.portable.sha256"
-cached_linux_build tsmuxer install_tsmuxer files "$TSMUXER_VERSION" "$TS_MUXER_PATH"
+cached_linux_build tsmuxer install_tsmuxer files "$TSMUXER_VERSION" "$TS_MUXER_PATH" "$TSMUXER_NOTICES"
 cached_linux_build dovi-tool install_dovi_tool files "$DOVI_TOOL_VERSION" "$DOVI_TOOL_PATH"
 cached_linux_build hdr10plus-tool install_hdr10plus_tool files "" "$HDR10PLUS_TOOL_PATH"
 cached_linux_build fdkaac install_fdk_aac system \

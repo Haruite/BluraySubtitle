@@ -19,7 +19,7 @@ from zipfile import ZipFile
 
 from tools.lsmash_ffmpeg_compat import adapt_sources
 from tools.macos_build_support import Build, copy, copy_licenses, digest, download, fingerprint, output, recipe_digest
-from tools.macos_media import build_tsmuxer, github
+from tools.macos_media import TSMUXER_SOURCE, build_tsmuxer, github
 from tools.macos_python_runtime import pypi
 from tools.mpv.install import UOSC_DIR, UOSC_FONTS
 from tools.mpv.vapoursynth.rife_assets import RIFE_LIBRARY, RIFE_MODEL_DIR
@@ -33,7 +33,7 @@ PYTHON_SITE = Path("lib") / f"python{PYTHON_VERSION}" / "site-packages"
 VAPOURSYNTH_VERSION = "79"
 PLUGIN_NAMESPACES = R79_PLUGIN_NAMESPACES | {"ccd": "ccd", "bm3d": "bm3d", "rife": "rife"}
 SOURCE_TOOLS = {
-    "tsmuxer": ("justdan96/tsMuxer", r"(v?\d+(?:\.\d+)+)"),
+    "tsmuxer": TSMUXER_SOURCE,
     "vsedit": ("YomikoR/VapourSynth-Editor", r"(R\d+-mod-[\d.]+)"),
     "hdr10plus_tool": ("quietvoid/hdr10plus_tool", r"(v?\d+(?:\.\d+)+)"),
     "fdkaac": ("nu774/fdkaac", r"(v?\d+(?:\.\d+)+)"),

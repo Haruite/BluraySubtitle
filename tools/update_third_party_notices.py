@@ -66,8 +66,6 @@ def _common_versions(
     settings: Mapping[str, object],
     pyinstaller_version: str,
     libsndfile_version: str,
-    tsmuxer_arguments: tuple[str, ...],
-    tsmuxer_return_codes: tuple[int, ...],
 ) -> dict[str, str]:
     ffmpeg_build = _command_version(
         settings["FFMPEG_PATH"],
@@ -103,9 +101,8 @@ def _common_versions(
         ),
         "TSMUXER_VERSION": _command_version(
             settings["TS_MUXER_PATH"],
-            tsmuxer_arguments,
-            rf"tsMuxeR version\s+({VERSION})",
-            tsmuxer_return_codes,
+            ("--help",),
+            rf"^tsMuxeR version\s+({VERSION}).*github\.com/teaching-droid/tsMuxer",
         ),
         "DOVI_TOOL_VERSION": _command_version(
             settings["DOVI_TOOL_PATH"],
@@ -166,7 +163,7 @@ def generate_third_party_notices(
         vs_license = "LGPL-3.0-or-later"
 
     versions = {
-        **_common_versions(settings, pyinstaller_version, libsndfile_version, (), (0, 4294967295)),
+        **_common_versions(settings, pyinstaller_version, libsndfile_version),
         "FDK_AAC_VERSION": "2.0.3",
         "X264_OPTIMIZATIONS": "NEON" if arm64 else "PGO + LTO",
         "X265_VERSION": _marker(software_root / "x265-version.txt"),
@@ -216,7 +213,7 @@ def generate_linux_third_party_notices(
         "aarch64-linux-gnu": "arm64",
     }[sysconfig.get_config_var("MULTIARCH")]
     versions = {
-        **_common_versions(settings, pyinstaller_version, libsndfile_version, ("--help",), (0,)),
+        **_common_versions(settings, pyinstaller_version, libsndfile_version),
         "PYTHON_LIBRARY": sysconfig.get_config_var("INSTSONAME"),
         "GLIBC_VERSION": os.confstr("CS_GNU_LIBC_VERSION").split()[-1],
         "PYTHON_ARCHITECTURE": python_architecture,
@@ -250,6 +247,12 @@ def generate_linux_third_party_notices(
 def render_notices(template_outputs: Mapping[Path, Path], versions: Mapping[str, str], *, windows_variant: str = "") -> None:
     for template_path, output_path in template_outputs.items():
         template = template_path.read_text(encoding="utf-8-sig")
+        # Older templates embed the repository URL and an unprefixed tag.
+        template = re.sub(
+            r"https://github\.com/[^/\s]+/tsMuxer/(tree|archive/refs/tags)/(?=\{\{TSMUXER_VERSION\}\})",
+            r"https://github.com/teaching-droid/tsMuxer/\1/v",
+            template,
+        )
         if windows_variant:
             template = re.sub(r"<!-- windows:(standard|compat) -->\n(.*?)<!-- /windows -->\n",
                               lambda match: match[2] if match[1] == windows_variant else "", template, flags=re.S)
