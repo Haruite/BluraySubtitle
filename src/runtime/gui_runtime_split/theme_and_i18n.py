@@ -12,7 +12,6 @@ import src.core.settings as core_settings
 from src.core.i18n import I18N_EN_TO_ZH, I18N_ZH_TO_EN, translate_text
 from src.runtime.gui_runtime_classes.custom_table_widget import editable_table_border_color
 from src.runtime.gui_runtime_classes.desktop_appearance import apply_title_bar_theme, desktop_appearance
-from src.runtime.gui_runtime_classes.disc_table_widget import DiscCommandEdit
 from src.runtime.gui_runtime_classes.widget_animations import set_window_opacity, supports_window_opacity
 from .gui_base import BluraySubtitleGuiBase
 
@@ -229,7 +228,6 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
     subtitle_box = 'QGroupBox[subtitlePathBox="true"]'
     encode_box = 'QGroupBox#encodeBox'
     documentation = 'QFrame#projectDocumentationWorkspace'
-    command_edit = 'QPlainTextEdit#discCommandEdit'
     encode_params = 'QPlainTextEdit#encodeParametersEdit'
     encode_command = 'QPlainTextEdit#encodeCommandEdit'
     conversation = 'QTextBrowser#encodeChatTranscript'
@@ -312,11 +310,11 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
         f'{toggle}:checked:hover{{background:{checked_hover};}}'
         f'{toggle}:disabled{{background:{alternate};border-color:{edge};}}'
         f'{toggle}:checked:disabled{{background:{checked_disabled};}}'
-        f'{command_edit},{encode_params},{encode_command},QDialog QPlainTextEdit{{color:{text};'
+        f'{encode_params},{encode_command},QDialog QPlainTextEdit{{color:{text};'
         f'border:1px solid {edge};border-radius:5px;padding:3px;}}'
-        f'{command_edit},{encode_params},{encode_command}{{background:{tinted_editor_background};border-color:{table_colors[3]};}}'
-        f'{command_edit}:enabled,{encode_params}:enabled,{encode_command}:enabled{{border-color:{control_edge};}}'
-        f'{command_edit}:disabled,{encode_params}:disabled,{encode_command}:disabled'
+        f'{encode_params},{encode_command}{{background:{tinted_editor_background};border-color:{table_colors[3]};}}'
+        f'{encode_params}:enabled,{encode_command}:enabled{{border-color:{control_edge};}}'
+        f'{encode_params}:disabled,{encode_command}:disabled'
         f'{{background:{tinted_editor_disabled_background};color:{muted_text};}}'
         f'QDialog QPlainTextEdit{{background:{editor};}}'
         f'{conversation}{{background:{pane};color:{text};border:1px solid {edge};border-radius:10px;}}'
@@ -339,7 +337,7 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
         f'QPlainTextEdit#vpyTemplateCode{{background:{tinted_editor_background};border-radius:7px;padding:2px;}}'
         f'QPlainTextEdit#externalToolsEditor{{background:{tinted_editor_background};}}'
         f'QPlainTextEdit#externalToolsDetectionView{{background:{tool_result_background};}}'
-        f'{command_edit}:focus,{encode_params}:focus:!read-only,{encode_command}:focus,QDialog QPlainTextEdit:focus:!read-only'
+        f'{encode_params}:focus:!read-only,{encode_command}:focus,QDialog QPlainTextEdit:focus:!read-only'
         f'{{border-bottom-color:{focus};}}'
         f'QDialog QTabWidget::pane{{background:{pane};border:1px solid {edge};border-radius:6px;}}'
         'QDialog QScrollArea{background:transparent;border:0;}'
@@ -891,8 +889,6 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
             # Unmarked tooltips can contain file paths. Only translate a complete catalog entry.
             if source or tooltip in tooltip_catalog:
                 widget.setToolTip(self.t(source or tooltip))
-            if isinstance(widget, DiscCommandEdit):
-                widget.setAccessibleName(self.t('remux cmd'))
             if widget.objectName() == 'encodeParametersEdit':
                 widget.setAccessibleName(self.t('Encoder parameters'))
             if widget.objectName() == 'encodeCommandEdit':
@@ -1030,8 +1026,9 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
 
     def _localized_headers_for_keys(self, keys: list[str]) -> list[str]:
         header_text = {
-            'disc_volume': 'Disc volume',
+            'disc_path': 'Disc path',
             'm2ts_file_detail': 'm2ts detail',
+            'adjust_time': 'Adjust time',
             'warning': 'Prompt',
             'language': 'Language',
             'lang': 'Language',

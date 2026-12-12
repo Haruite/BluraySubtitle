@@ -1,8 +1,15 @@
 import os
+import struct
 import tempfile
 import unittest
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from src.bdmv import MPLS
+from src.bdmv.access_points import ClipVideo, search_access_points
+from src.bdmv.chapter import PlaylistTimeline
+from src.bdmv.clpi import CLPI
 from src.bdmv.m2ts import M2TS
 
 
@@ -66,6 +73,32 @@ class M2TSParserTest(unittest.TestCase):
         self.assertEqual(parser.get_duration(prefer_pcr=False), 90_000)
         self.assertAlmostEqual(parser.read_frame_rate_from_m2ts(), 23.976, places=3)
         self.assertEqual(parser.get_total_frames(), 24)
+
+    def test_indexed_idr_and_non_idr_points_use_exact_pts_for_each_clip_occurrence(self):
+        pid = 0x1011
+        start = 1_600_000
+        pts = (start + 25, start + 44_800)
+        # One coarse entry and two fine entries. The first lies just below the
+        # requested range after rounding down to the CPI's 512-tick resolution.
+        info = CLPI()
+        info._cpi = (b'\x00\x01' + struct.pack('>H6sI', pid, ((1 << 18) | 2).to_bytes(6, 'big'), 14)
+                     + struct.pack('>III', 12, start >> 19, 0)
+                     + b''.join(struct.pack('>I', ((t >> 9) & 0x7ff) << 17 | i) for i, t in enumerate(pts)))
+        chapter = SimpleNamespace(file_path='', mark_info={}, in_out_time=[('00001', 800000, 845000)] * 2)
+        chapter.timeline = PlaylistTimeline(chapter)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, '00001.m2ts')
+            for coding, slices in ((0x1b, (0x65, 0x41)), (0x24, (19 << 1, 21 << 1)), (0x24, (20 << 1, 21 << 1))):
+                with self.subTest(coding=coding, slices=slices):
+                    with open(path, 'wb') as stream:
+                        for timestamp, nal in zip(pts, slices):
+                            data = self._pes(b'\x00\x00\x01' + bytes([nal, 1]), timestamp)
+                            stream.write(self._transport_packet(pid, data, payload_unit_start=True))
+                    video = ClipVideo(path, pid, coding, 24, start, info)
+                    with patch('src.bdmv.access_points.clip_video', return_value=video):
+                        idrs, keys = search_access_points(chapter, (25, 134800), Event(), lambda value: None)
+                    self.assertEqual(idrs, [25, 90025])
+                    self.assertEqual(keys, [25, 44800, 90025])
 
     def test_duration_across_clock_wrap(self) -> None:
         parser = M2TS(self._write_stream(first_clock=(1 << 33) - 45_000, last_clock=45_000))

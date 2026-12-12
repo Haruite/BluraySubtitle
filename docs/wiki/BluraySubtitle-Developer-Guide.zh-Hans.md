@@ -71,11 +71,11 @@ mark_info: dict[int, list[int]]
 
 `get_total_time()` 对 `(out_time - in_time) / 45000` 求和。
 
-`chapter_play_item_file_ranges()` 会把这些不可变的播放项行与对应 CLPI 呈现范围组合起来；`episode_tail_trim_plan()` 根据该结构推导每集的 parts 结束时间和受影响的 M2TS 名称，但不会替换 `in_out_time` 或 `mark_info`。GUI 会把推导出的结束时间捕获到行配置中，只从可见 M2TS 列移除受影响的名称，并在启动 Worker 前生成可执行的 `--split parts` 区间。
+`chapter_play_item_file_ranges()` 为时间查看界面提供 CLPI 呈现范围。`Chapter.timeline` 把播放项和章节点映射到 90 kHz 的播放列表时间轴。分集仍使用原盘章节点。界面将[自动裁剪或手动选定的区间](Interface-Guide.zh-Hans.md#调整时间)记录为 `[cut_start_pts, cut_end_pts)`，并据此计算时长和 M2TS 明细。
 
 ### CLPI
 
-`src/bdmv/clpi.py` 读取序列／节目元数据和呈现区间，将 M2TS 映射到同编号 CLPI，并建立 PID 语言映射；中文语言变体统一为 `zho`。解析器未实现完整 CPI 跳转索引，字段说明见 [CLPI 结构](Blu-ray-Disc-Structure.zh-Hans.md#clpi-二进制结构)。
+`src/bdmv/clpi.py` 读取序列／节目元数据和呈现区间，将 M2TS 映射到同编号 CLPI，并建立 PID 语言映射。中文语言变体统一为 `zho`。`CLPI.access_points()` 解析 [CPI 入口点表](Blu-ray-Disc-Structure.zh-Hans.md#cpi)。`src/bdmv/access_points.py` 按需读取索引指向的图像头，将时间戳映射到每次引用该文件的播放项。
 
 ### M2TS
 
@@ -225,11 +225,11 @@ MKVToolNix 的 `properties.number` 不是传输 PID。SP 追加／恢复需要�
 
 逻辑轨道身份及编排可见性遵循 [STN 模型](Blu-ray-Disc-Structure.zh-Hans.md#stn-表)。GUI 兼容检查涵盖编码、视频格式／帧率／动态范围、音频格式／采样率及 TextST 字符编码；已捕获的来源 MPLS／STN 槽位须与逐 PlayItem PID 和工具内部 ID 分开。
 
-[Remux 回退](../development/media-pipeline-and-tool-selection.zh-Hans.md#3-轨道对齐的-remux-回退)负责片段校验及直接／回退路径选择。主混流命令使用 `{video_opts}`、`{audio_opts}`、`{sub_opts}`，执行时根据已捕获选择填入。
+[Remux 回退](../development/media-pipeline-and-tool-selection.zh-Hans.md#3-轨道对齐的-remux-回退)负责片段校验及直接／回退路径选择。直接混流时，`_main_mux_track_arguments()` 将所选轨道映射到 MKVToolNix 为当前输入识别出的轨道 ID。
 
 ## 主 Remux 管线
 
-`remux_and_episode_workflows.py` 执行已捕获请求：预检查、每条主 MPLS 的单条命令、SP、章节／语言、最终音频／Dolby Vision 处理及输出验证。[媒体处理流程](../development/media-pipeline-and-tool-selection.zh-Hans.md#当前处理流程)定义直接 MPLS 混流、逐 PlayItem 恢复及多输出分集；这些路径共用同一请求和最终验证契约。
+`main_split_plan()` 对未经调整的连续分集保留按章切割，对调整过或不连续的区间生成 `--split parts`。`remux_and_episode_workflows.py` 为每条主 MPLS 规划任务，执行[媒体处理流程](../development/media-pipeline-and-tool-selection.zh-Hans.md#当前处理流程)，并按每个输出的选定起点重算保留章节的相对时间。两条混流路径共用同一份区间和最终验证逻辑。
 
 ## SP 管线
 

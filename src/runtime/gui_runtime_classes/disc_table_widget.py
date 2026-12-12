@@ -6,36 +6,29 @@ from html import escape
 from PyQt6.QtCore import QEvent, QPersistentModelIndex, QPoint, QRect, Qt, pyqtSignal
 from PyQt6.QtGui import QCursor, QPainter, QPalette, QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QAbstractItemView, QLabel, QPlainTextEdit, QTableWidgetItem, QToolTip, QWidget,
+    QApplication, QAbstractItemView, QLabel, QStyle, QStyleOptionViewItem, QTableWidgetItem, QToolTip, QWidget,
 )
 
 from src.core.i18n import translate_text
 from .custom_table_widget import CustomTableWidget, TableCellDelegate
 
 
-class _DiscNameDelegate(TableCellDelegate):
+class _DiscPathDelegate(TableCellDelegate):
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
-        option.text = os.path.basename(option.text) or option.text
-
-
-class DiscCommandEdit(QPlainTextEdit):
-    def __init__(self, command: str, label: str, parent: QWidget):
-        super().__init__(command, parent)
-        self.setObjectName('discCommandEdit')
-        self.setAccessibleName(label)
-        tooltip = 'Click to edit the mux command.'
-        self.setProperty('toolTipSource', tooltip)
-        self.setToolTip(translate_text(tooltip))
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._generated_command = command
-
-    def update_generated_command(self, command: str, *, reset: bool = False) -> None:
-        current = self.toPlainText()
-        if reset or not current.strip() or current == self._generated_command:
-            self._generated_command = command
-            if command != current:
-                self.setPlainText(command)
+        if option.rect.width() <= 0:
+            return
+        # Prefer breaks at directory and title boundaries. Split a long name only if
+        # it cannot fit on its own line. The model and clipboard keep the original path.
+        view = option.widget
+        style = view.style()
+        rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, option, view)
+        width = rect.width() - 2 * (style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, option, view) + 1)
+        gap = '\u200b'
+        parts = option.text.replace(os.sep, os.sep + gap).replace('[', gap + '[').split(gap)
+        option.text = gap.join(
+            gap.join(part) if option.fontMetrics.horizontalAdvance(part) > width else part for part in parts
+        )
 
 
 class DiscTableWidget(CustomTableWidget):
@@ -48,7 +41,7 @@ class DiscTableWidget(CustomTableWidget):
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.setItemDelegateForColumn(0, _DiscNameDelegate(self))
+        self.setItemDelegateForColumn(0, _DiscPathDelegate(self))
         self._header_press_position: QPoint | None = None
         self._header_press_row = -1
         self._dragged_disc = QPersistentModelIndex()
@@ -59,7 +52,29 @@ class DiscTableWidget(CustomTableWidget):
         self._disc_header_viewport = header.viewport()
         self._disc_header_viewport.installEventFilter(self)
         self.horizontalHeader().setSectionsClickable(False)
+        self.horizontalHeader().sectionResized.connect(self._fit_disc_path_heights)
         self.itemChanged.connect(self._disc_checked)
+
+    def _fit_disc_path_heights(self, column: int, _old_width: int, width: int) -> None:
+        if column != 0 or width <= 0:
+            return
+        option = QStyleOptionViewItem()
+        self.initViewItemOption(option)
+        option.rect = QRect(0, 0, width, self.verticalHeader().defaultSectionSize())
+        delegate = self.itemDelegateForColumn(0)
+        for row in range(self.rowCount()):
+            item = self.item(row, 0)
+            if item is None:
+                continue
+            # Restore the user's row height once the complete path fits again.
+            current = self.rowHeight(row)
+            preferred, previous = getattr(item, '_path_heights', (current, current))
+            if current != previous:
+                preferred = current
+            height = max(preferred, delegate.sizeHint(option, self.indexFromItem(item)).height())
+            if height != current:
+                self.setRowHeight(row, height)
+                item._path_heights = preferred, height
 
     def currentChanged(self, current, previous):
         cell = self.indexWidget(current)
@@ -191,7 +206,6 @@ class DiscTableWidget(CustomTableWidget):
     def _disc_drag_preview(self, row: int) -> QPixmap:
         item = self.item(row, 0)
         path = item.text() if item is not None else ''
-        name = os.path.basename(path) or path
         margin = 8
         pointer_gap = 12
         width = 240
@@ -225,7 +239,7 @@ class DiscTableWidget(CustomTableWidget):
         painter.setFont(self.font())
         text_rect = QRect(pointer_gap + margin, pointer_gap, width - 2 * margin, title_height)
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter, metrics.elidedText(
-            name, Qt.TextElideMode.ElideMiddle, text_rect.width(),
+            path, Qt.TextElideMode.ElideMiddle, text_rect.width(),
         ))
         if not thumbnail.isNull():
             painter.drawPixmap(QPoint(pointer_gap + margin, pointer_gap + title_height), thumbnail)
@@ -261,6 +275,6 @@ class DiscTableWidget(CustomTableWidget):
         self.discsChanged.emit()
         if path and self.isVisible():
             message = translate_text('Moved {disc} to row {row}.').format(
-                disc=os.path.basename(path) or path, row=row + 1,
+                disc=path, row=row + 1,
             )
             QToolTip.showText(QCursor.pos(), f'<qt>{escape(message)}</qt>', self, msecShowTime=3000)

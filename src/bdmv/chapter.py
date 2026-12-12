@@ -1,4 +1,6 @@
 import os
+from dataclasses import dataclass
+from functools import cached_property
 from typing import Optional
 
 from .clpi import CLPI
@@ -35,60 +37,57 @@ def chapter_play_item_file_ranges(
     return ranges
 
 
-def episode_tail_trim_plan(
-        chapter: 'Chapter',
-        episode_start: float,
-        episode_end: float,
-        max_tail_seconds: float = 30.0,
-) -> tuple[float, tuple[str, ...]]:
-    """Trim complete trailing play items only when the episode ends at the current clip's file end."""
-    start = max(0.0, float(episode_start))
-    end = max(start, float(episode_end))
-    window_start = max(start, end - max(0.0, float(max_tail_seconds)))
-    epsilon = 1.0 / 45000.0
-    timeline: list[tuple[float, float, str, int, Optional[int]]] = []
-    offset = 0.0
-    for clip_name, in_time, out_time, _file_start, file_end in chapter_play_item_file_ranges(chapter):
-        item_start = offset
-        item_end = item_start + max(0.0, (out_time - in_time) / 45000.0)
-        timeline.append((item_start, item_end, clip_name, out_time, file_end))
-        offset = item_end
+PTS_HZ = 90000
 
-    last_index = next(
-        (index for index in range(len(timeline) - 1, -1, -1)
-         if abs(timeline[index][1] - end) <= epsilon),
-        -1,
-    )
-    if last_index < 0:
-        return end, ()
-    _item_start, _item_end, _clip_name, item_out_time, file_end = timeline[last_index]
-    if file_end is None or item_out_time != file_end:
-        return end, ()
 
-    trim_end = end
-    removed_indexes: list[int] = []
-    index = last_index
-    while index >= 0:
-        item_start, item_end, _clip_name, _item_out_time, _file_end = timeline[index]
-        if abs(item_end - trim_end) > epsilon or item_start < window_start - epsilon:
-            break
-        if not any(previous_end > start + epsilon for _, previous_end, *_ in timeline[:index]):
-            break
-        removed_indexes.append(index)
-        trim_end = item_start
-        index -= 1
+@dataclass(frozen=True)
+class PlayInterval:
+    """Half-open playlist interval, with the original clip clock at its start."""
 
-    retained_names = {
-        clip_name
-        for item_start, item_end, clip_name, _item_out_time, _file_end in timeline
-        if item_end > start + epsilon and item_start < trim_end - epsilon
-    }
-    removed_names = tuple(dict.fromkeys(
-        f'{timeline[index][2]}.m2ts'
-        for index in reversed(removed_indexes)
-        if timeline[index][2] not in retained_names
-    ))
-    return trim_end, removed_names
+    stem: str
+    start: int
+    end: int
+    source_in: int
+
+
+class PlaylistTimeline:
+    """Use 90 kHz ticks for both authored marks and frame-accurate PES timestamps."""
+
+    def __init__(self, chapter: 'Chapter'):
+        self.items: list[PlayInterval] = []
+        self.marks: list[int] = []
+        offset = 0
+        for index, (stem, time_in, time_out) in enumerate(chapter.in_out_time):
+            end = offset + 2 * (time_out - time_in)
+            self.items.append(PlayInterval(stem, offset, end, time_in * 2))
+            self.marks.extend(offset + 2 * (mark - time_in) for mark in chapter.mark_info.get(index, ()))
+            offset = end
+        self.duration = offset
+
+    def chapter_range(self, first: int, after: int) -> tuple[int, int]:
+        """Chapter numbers are one-based and the end selector is exclusive."""
+        if not self.marks:
+            return 0, self.duration
+        start = 0 if first == 1 else self.marks[first - 1]
+        return start, self.marks[after - 1] if after <= len(self.marks) else self.duration
+
+    def trim_edges(self, start: int, end: int) -> tuple[int, int]:
+        """Only discard play-item intersections wholly covered by each 30-second edge."""
+        limit = 30 * PTS_HZ
+        left, right = start, end
+        for item in self.items:
+            boundary = item.end
+            if start < boundary < end:
+                if boundary - start <= limit:
+                    left = boundary
+                if end - boundary <= limit:
+                    right = min(right, boundary)
+        # Short selections can have overlapping trim windows. Keep the original selection in that case.
+        return (left, right) if left < right else (start, end)
+
+    def chapter_offsets(self, start: int, end: int) -> list[int]:
+        """Rebase retained marks and create a chapter at a newly selected start."""
+        return [0, *(mark - start for mark in self.marks if start < mark < end)]
 
 
 class Chapter:
@@ -134,6 +133,10 @@ class Chapter:
                 else:
                     self.mark_info[ref_to_play_item_id] = [mark_timestamp]
 
+    @cached_property
+    def timeline(self) -> PlaylistTimeline:
+        return PlaylistTimeline(self)
+
     def get_total_time(self):
         return sum(map(lambda x: (x[2] - x[1]) / 45000, self.in_out_time))
 
@@ -143,5 +146,7 @@ class Chapter:
 __all__ = [
     'Chapter',
     'chapter_play_item_file_ranges',
-    'episode_tail_trim_plan',
+    'PlaylistTimeline',
+    'PlayInterval',
+    'PTS_HZ',
 ]

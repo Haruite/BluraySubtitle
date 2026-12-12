@@ -1,0 +1,57 @@
+"""Read a short strip of adjacent frames across playlist clip boundaries."""
+from threading import Event
+
+from src.bdmv.access_points import clip_video
+from src.bdmv.chapter import Chapter, PTS_HZ
+from src.core.i18n import translate_text
+from src.core.tool_paths import require_tool_path
+from src.exports.utils import run_command
+
+WIDTH = 384
+HEIGHT = 216
+FRAME_BYTES = WIDTH * HEIGHT * 3
+STRIP_RADIUS = 10
+
+
+def preview_strip(
+        chapter: Chapter, edge: int, end: bool, offset: int, cancel: Event,
+) -> tuple[int, list[tuple[int, bytes] | None]]:
+    """Return the clamped frame offset and a buffer around it for local scrubbing."""
+    timeline = chapter.timeline
+    target = edge - 1 if end else edge
+    anchor = next(item for item in timeline.items if item.start <= target < item.end)
+    video = clip_video(chapter.file_path, anchor.stem)
+    step = PTS_HZ / video.fps
+    center = edge + round((offset - int(end)) * step)
+    center = max(0, min(timeline.duration - round(step), center))
+    times = [center + round(i * step) for i in range(-STRIP_RADIUS, STRIP_RADIUS + 1)]
+    frames = [None] * len(times)
+    ffmpeg = require_tool_path("FFMPEG_PATH")
+    for item in timeline.items:
+        if cancel.is_set():
+            break
+        positions = [i for i, t in enumerate(times) if item.start <= t < item.end]
+        if not positions:
+            continue
+        if item.stem != anchor.stem:
+            source = clip_video(chapter.file_path, item.stem)
+        else:
+            source = video
+        # Seek before the GOP and let the decoder discard preroll. Include a small tolerance
+        # for 45 kHz chapter marks, which can fall a tick either side of the video PTS.
+        start = (item.source_in - source.origin + times[positions[0]] - item.start) / PTS_HZ
+        seek = max(0, start - 2)
+        command = [
+            ffmpeg, '-nostdin', '-v', 'error', '-ss', f'{seek:.6f}', '-i', source.path,
+            '-ss', f'{max(0, start - seek - 0.001):.6f}', '-map', f'0:i:{source.pid}',
+            '-frames:v', str(len(positions)), '-fps_mode', 'passthrough',
+            '-vf', f'scale={WIDTH}:{HEIGHT}:flags=fast_bilinear', '-pix_fmt', 'rgb24',
+            '-f', 'rawvideo', 'pipe:1',
+        ]
+        result = run_command(command, capture_output=True, cancel_event=cancel)
+        if result.returncode or len(result.stdout) != len(positions) * FRAME_BYTES:
+            reason = result.stderr.decode('utf-8', 'replace').strip()[-250:]
+            raise RuntimeError(translate_text("Could not preview {file}").format(file=source.path) + ' ' + reason)
+        for i, pos in enumerate(positions):
+            frames[pos] = (times[pos], result.stdout[i * FRAME_BYTES:(i + 1) * FRAME_BYTES])
+    return round((center - edge) / step) + int(end), frames

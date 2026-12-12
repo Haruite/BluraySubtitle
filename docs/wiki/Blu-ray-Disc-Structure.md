@@ -299,7 +299,7 @@ The project uses this information when repairing or reconstructing playlist stre
 
 The **Characteristic Point Information** index maps presentation times to source-packet numbers at usable access points. A player or demuxer can use it to seek near the requested playlist time without scanning the entire M2TS.
 
-BluraySubtitle’s lightweight CLPI parser currently reads sequence and program information. Its primary high-level workflows rely on playlist windows, transport timestamps, MKVToolNix, and targeted recovery paths rather than implementing the complete CLPI CPI seek model itself.
+For [Adjust time](Interface-Guide.md#adjust-time), BluraySubtitle uses the primary video's CPI entry-point map to locate source packets. It reads the PES presentation timestamp at each indexed position and checks the first AVC or HEVC slice header to distinguish IDRs from other access points.
 
 ## M2TS binary layout
 
@@ -443,17 +443,13 @@ BluraySubtitle handles both layouts through its MPLS-based slicing model. It use
 
 Anime discs commonly have one main MPLS that concatenates every episode. Some discs instead expose one MPLS per episode and require the viewer to choose episodes individually in the authored disc interface. The latter layout is especially common on US television releases. BluraySubtitle allows multiple main MPLS selections; select the episode playlists and keep them in the desired processing order.
 
-### Short copyright bumpers at the end
+### Automatic episode trimming
 
-Many anime playlists place a separate copyright-information M2TS after each episode, often only a few seconds long. Removing it normally does not affect the episode. The **View Chapters** dialog and episode selectors continue to use authored chapter marks, so a file boundary between two marks cannot be isolated by changing chapter data.
+**Automatically trim extra content** runs after episode grouping in Blu-ray Remux and Encode. For each episode, it moves the start to the last PlayItem boundary within the first 30 seconds and the end to the earliest boundary within the last 30 seconds. The 30-second limit applies to the total removed at each end. If the resulting interval would be empty or reversed, the original range is retained.
 
-For this case, episode-mode remux and encode workflows provide **Trim copyright bumper**. Each visible episode is evaluated independently. Trimming is considered only when the authored episode end coincides with the current play item's CLPI presentation end, meaning that the range reaches the underlying M2TS file end. The program then looks backward 30 seconds from that episode end, removes complete consecutive M2TS play items wholly contained in the window, and moves the `--split parts` end to the end of the last retained M2TS. This also handles master playlists that insert a short copyright file after every episode and tails made of several consecutive short files.
+Only the part used by this episode counts. For example, when an episode ends 1.001 seconds into the next M2TS, trimming can drop those 1.001 seconds even if that file also contains the next episode. The chapter selectors and the next episode's start stay unchanged.
 
-The mux command shows the adjusted range, and affected filenames are removed from the main-output table's **M2TS file** column. Use [M2TS timing](Interface-Guide.md#view-m2ts-time) to check play-item boundaries.
-
-This is a structural heuristic and can remove legitimate short material. Verify the M2TS timing and generated command on unusual discs. If the automatic boundary is wrong, disable the option or manually edit the visible mux command and specify the verified `--split parts:start-end` interval. A copyright screen embedded inside a longer play item still cannot be removed automatically because no complete M2TS boundary exists inside the final 30-second window.
-
-For example, some first-season *Horizon in the Middle of Nowhere* playlists embed copyright notices inside longer play items. Check `INTime`/`OUTTime` manually; automatic tail trimming cannot isolate these notices.
+The rule uses playlist structure. It can remove a short scene and cannot detect black frames embedded within a long PlayItem. Check the first and last frames in [Adjust time](Interface-Guide.md#adjust-time) before accepting the cuts.
 
 ## Main content and SP in this project
 

@@ -20,14 +20,12 @@ class ServiceRunConfigurationTests(unittest.TestCase):
                 "metadata": {"language": "eng"},
             }
         }
-        applied: list[dict[int, dict[str, object]]] = []
         owner = SimpleNamespace(
             _last_configuration_34={0: {"selected_mpls": "stale"}},
             _is_movie_mode=lambda: False,
             _generate_configuration_from_ui_inputs=lambda: current,
             _table2_labels_for_current_mode=lambda: (),
             on_configuration=Mock(),
-            _apply_main_remux_cmds_to_configuration=lambda value: applied.append(value),
             t=lambda text: text,
         )
 
@@ -37,7 +35,6 @@ class ServiceRunConfigurationTests(unittest.TestCase):
 
         self.assertEqual(current[0]["track_ids"], ["4352", "4608"])
         self.assertEqual(current[0]["metadata"], {"language": "eng"})
-        self.assertEqual(applied, [current])
         self.assertIsNot(configuration, current)
         self.assertIsNot(configuration[0], current[0])
         owner.on_configuration.assert_not_called()
@@ -51,7 +48,6 @@ class ServiceRunConfigurationTests(unittest.TestCase):
             _is_movie_mode=lambda: False,
             _generate_configuration_from_ui_inputs=fail,
             on_configuration=lambda configuration, update_sp_table=True: None,
-            _apply_main_remux_cmds_to_configuration=lambda value: None,
             t=lambda text: text,
         )
 

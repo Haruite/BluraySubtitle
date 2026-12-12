@@ -1,4 +1,5 @@
 import os
+import struct
 from pathlib import Path
 
 from .core import InfoDict, unpack_bytes
@@ -8,6 +9,7 @@ class CLPI:
     def __init__(self, filename=None, strict=True):
         self.strict = strict
         self.data = {}
+        self._cpi = b""
         if filename:
             self.load(filename, strict)
 
@@ -39,6 +41,12 @@ class CLPI:
     def load(self, filename, strict):
         with open(filename, "rb") as f:
             data = f.read()
+        cpi_start = int.from_bytes(data[16:20], "big")
+        if cpi_start:
+            length = int.from_bytes(data[cpi_start:cpi_start + 4], "big")
+            self._cpi = data[cpi_start + 6:cpi_start + 4 + length]
+        else:
+            self._cpi = b""
         seq_start = unpack_bytes(data, 8, 4)
         prog_start = unpack_bytes(data, 12, 4)
         seq_len = unpack_bytes(data, seq_start, 4)
@@ -92,6 +100,40 @@ class CLPI:
             "SequenceInfo": sequence_info,
             "ProgramInfo": program_info,
         }
+
+    def access_points(self, pid: int) -> list[tuple[int, int]]:
+        """Return approximate 90 kHz presentation times and source packet numbers for one PID."""
+        table = self._cpi
+        if len(table) < 2:
+            return []
+        for index in range(table[1]):
+            offset = 2 + index * 12
+            stream_pid, counts, address = struct.unpack_from(">H6sI", table, offset)
+            if stream_pid != pid:
+                continue
+            encoded = int.from_bytes(counts, "big")
+            coarse_count = (encoded >> 18) & 0xffff
+            fine_count = encoded & 0x3ffff
+            fine_start = address + struct.unpack_from(">I", table, address)[0]
+            if fine_start + fine_count * 4 > len(table):
+                return []
+            coarse = [struct.unpack_from(">II", table, address + 4 + i * 8) for i in range(coarse_count)]
+            coarse.append((fine_count << 14, 0))
+            entries = []
+            for i in range(coarse_count):
+                reference, packet = coarse[i]
+                first = reference >> 14
+                limit = coarse[i + 1][0] >> 14
+                if first != len(entries) or not first <= limit <= fine_count:
+                    return []
+                # Coarse and fine PTS overlap by one bit. The low nine bits come from the PES.
+                for j in range(first, limit):
+                    fine = struct.unpack_from(">I", table, fine_start + j * 4)[0]
+                    pts = ((reference & 0x3ffe) << 19) | (((fine >> 17) & 0x7ff) << 9)
+                    spn = (packet & ~0x1ffff) | (fine & 0x1ffff)
+                    entries.append((pts, spn))
+            return entries
+        return []
 
 
 def clpi_path_from_m2ts_path(m2ts_path: str) -> str:

@@ -9,7 +9,7 @@ from typing import Optional
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QTableWidgetItem, QToolButton, QComboBox, QTableWidget, QHeaderView
 
-from src.bdmv import Chapter, episode_tail_trim_plan
+from src.bdmv.chapter import Chapter, PTS_HZ
 from src.core import ENCODE_SP_LABELS, SUBTITLE_LABELS, MKV_LABELS, ENCODE_LABELS, REMUX_LABELS, MPLS_INFO_LABELS
 from src.exports.utils import (
     get_index_to_m2ts_and_offset,
@@ -19,6 +19,7 @@ from src.exports.utils import (
 )
 from src.runtime.services import BluraySubtitle
 from src.runtime.gui_runtime_classes.custom_table_widget import StyledComboBox
+from src.runtime.gui_runtime_classes.time_adjustment import TimeAdjustmentDialog
 from src.runtime.gui_runtime_classes.disc_scan_worker import SP_ORPHAN_M2TS_SKIP_DURATION_BYTES
 from src.runtime.gui_runtime_classes.sp_table_items import SpOutputNameItem, SpSelectionItem
 from src.runtime.sp import SpEntry, media_track_key, parse_m2ts_file_detail_segments
@@ -323,47 +324,61 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         if self.table3.rowCount() > 0:
             self.table3_section.setVisible(True)
 
-    def _table2_m2ts_detail_duration_from_chapter_bounds(
-            self, mpls_selected: str, j1: int, j2: int, *, chapter: Chapter | None = None,
-    ) -> tuple[str, str, str]:
-        """``(m2ts_file, m2ts_file_detail, ep_duration)`` for mark bounds ``[j1, j2)`` on playlist timeline.
-
-        ``j1``/``j2`` are the same 1-based indices as ``start_at_chapter`` / ``end_at_chapter`` combo
-        ``itemData`` (``j2`` exclusive end on the mark axis). Timeline overlap matches
-        ``BluraySubtitle.m2ts_file_detail_for_mpls_timeline_window`` and the README multi-file fallback.
-        """
-        stem = str(mpls_selected or '').strip()
-        if not stem:
-            return '', '', '00:00:00.000'
-        mpl_full = stem if stem.lower().endswith('.mpls') else f'{stem}.mpls'
-        mpl_full = os.path.normpath(mpl_full)
-        playlist = self._loaded_playlist(mpl_full)
-        if chapter is None:
-            try:
-                chapter = playlist.chapter if playlist is not None else Chapter(mpl_full)
-            except Exception:
-                return '', '', '00:00:00.000'
-        rows = sum(map(len, chapter.mark_info.values()))
-        j1c = max(1, min(int(j1), rows + 1))
-        j2c = max(j1c + 1, min(int(j2), rows + 1))
-        index_to_m2ts, index_to_offset = get_index_to_m2ts_and_offset(chapter)
-        total_time = chapter.get_total_time()
-        start_off = float(index_to_offset.get(j1c, total_time))
-        end_off = float(index_to_offset.get(j2c, total_time))
-        if end_off < start_off:
-            end_off = start_off
-        dur_str = get_time_str(end_off - start_off)
-        try:
+    def _set_output_time(
+            self, row: int, labels: list[str], chapter: Chapter, first: int, after: int,
+    ) -> None:
+        timeline = chapter.timeline
+        movie = self._is_movie_mode()
+        bounds = (0, timeline.duration) if movie else timeline.chapter_range(first, after)
+        default = bounds
+        if 'adjust_time' in labels and not movie and self.auto_trim_checkbox.isChecked():
+            default = timeline.trim_edges(*bounds)
+        key = (os.path.normcase(os.path.abspath(chapter.file_path)), movie, *bounds)
+        adjustment = self._time_adjustments.get(key) if 'adjust_time' in labels else None
+        start, end = adjustment[:2] if adjustment else default
+        if movie and (start, end) == bounds:
+            detail = self._m2ts_file_detail_from_mpls_path(chapter.file_path)
+        else:
+            playlist = self._loaded_playlist(chapter.file_path)
             detail = BluraySubtitle.m2ts_file_detail_for_mpls_timeline_window(
-                mpl_full, start_off, end_off, chapter=chapter,
+                chapter.file_path, start / PTS_HZ, end / PTS_HZ, chapter=chapter,
                 stream_timings=playlist.stream_timings if playlist is not None else None,
             )
-        except Exception:
-            detail = ''
-        basenames = dict.fromkeys(name for name, _, _ in parse_m2ts_file_detail_segments(detail))
-        if not basenames:
-            basenames = dict.fromkeys(index_to_m2ts[i] for i in range(j1c, j2c) if i in index_to_m2ts)
-        return ', '.join(basenames), detail, dur_str
+        names = dict.fromkeys(name for name, _, _ in parse_m2ts_file_detail_segments(detail))
+        if not names:
+            names = dict.fromkeys(
+                f'{item.stem}.m2ts' for item in timeline.items if item.start < end and item.end > start
+            )
+        detail_item = QTableWidgetItem(detail)
+        detail_item.setData(Qt.ItemDataRole.UserRole, (start, end))
+        self.table2.setItem(row, labels.index('m2ts_file_detail'), detail_item)
+        self.table2.setItem(row, labels.index('m2ts_file'), QTableWidgetItem(', '.join(names)))
+        self.table2.setItem(row, labels.index('ep_duration'), QTableWidgetItem(get_time_str((end - start) / PTS_HZ)))
+        if 'adjust_time' not in labels:
+            return
+        button = QToolButton(self.table2)
+        button.setText(self.t('Adjusted' if adjustment else 'Adjust time'))
+        button.setEnabled(end > start)
+        button.setToolTip(f'{get_time_str(start / PTS_HZ)} – {get_time_str(end / PTS_HZ)}')
+        self.table2.setCellWidget(row, labels.index('adjust_time'), button)
+
+        def adjust():
+            dialog = TimeAdjustmentDialog(self, chapter, bounds, default, adjustment)
+            try:
+                self._apply_window_opacity(dialog)
+                if not dialog.exec():
+                    return
+                if dialog.selection is None:
+                    self._time_adjustments.pop(key, None)
+                else:
+                    self._time_adjustments[key] = dialog.selection
+                self._set_output_time(row, labels, chapter, first, after)
+                if not movie:
+                    self.refresh_sp_table(self._last_configuration_34)
+            finally:
+                dialog.deleteLater()
+
+        button.clicked.connect(adjust)
 
     def _apply_end_combo_min_constraint(self, combo: QComboBox, min_allowed: int):
         model = combo.model()
@@ -463,10 +478,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             return
         start_col = labels.index('start_at_chapter')
         end_col = labels.index('end_at_chapter')
-        m2ts_col = labels.index('m2ts_file')
-        duration_col = labels.index('ep_duration')
         bdmv_col = labels.index('bdmv_index')
-        m2ts_detail_col = labels.index('m2ts_file_detail') if 'm2ts_file_detail' in labels else -1
         nrows = self.table2.rowCount()
         bdmv_to_mpls = self._bdmv_to_first_main_mpls_from_table1()
         chapter_cache: dict[str, Chapter] = {}
@@ -521,51 +533,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             j2 = _combo_int(ec, j2_fb)
             j1 = max(1, min(j1, rows + 1))
             j2 = max(j1 + 1, min(j2, rows + 1))
-            index_to_m2ts, index_to_offset = get_index_to_m2ts_and_offset(chapter)
-            start_off = float(index_to_offset.get(j1, chapter.get_total_time()))
-            end_off = float(index_to_offset.get(j2, chapter.get_total_time()))
-            if end_off < start_off:
-                end_off = start_off
-            # Loading disables the parent table without changing the chapter control's mode.
-            movie_style = sc.testAttribute(Qt.WidgetAttribute.WA_ForceDisabled)
-            new_detail_str = ''
-            if movie_style:
-                m2ts_files = list(dict.fromkeys(
-                    [f'{stem}.m2ts' for stem, _, _ in (chapter.in_out_time or [])]))
-                if not m2ts_files:
-                    m2ts_files = list(dict.fromkeys(index_to_m2ts[k] for k in index_to_m2ts))
-                new_m2_str = ', '.join(m2ts_files)
-                new_dur_str = get_time_str(max(0.0, end_off - start_off))
-            else:
-                new_m2_str, new_detail_str, new_dur_str = self._table2_m2ts_detail_duration_from_chapter_bounds(
-                    mpls_no_ext, j1, j2, chapter=chapter)
-                trim_checkbox = getattr(self, 'trim_copyright_tail_checkbox', None)
-                if trim_checkbox and trim_checkbox.isChecked() and self.get_selected_function_id() in (3, 4):
-                    trimmed_end, removed_m2ts = episode_tail_trim_plan(chapter, start_off, end_off)
-                    if removed_m2ts:
-                        removed_set = set(removed_m2ts)
-                        new_m2_str = ', '.join(
-                            name for name in self._split_m2ts_files(new_m2_str)
-                            if name not in removed_set
-                        )
-                        try:
-                            mpl_full = (
-                                mpls_no_ext
-                                if mpls_no_ext.lower().endswith('.mpls')
-                                else f'{mpls_no_ext}.mpls'
-                            )
-                            path = os.path.normpath(mpl_full)
-                            playlist = self._loaded_playlist(path)
-                            new_detail_str = BluraySubtitle.m2ts_file_detail_for_mpls_timeline_window(
-                                path, start_off, trimmed_end, chapter=chapter,
-                                stream_timings=playlist.stream_timings if playlist is not None else None,
-                            )
-                        except Exception:
-                            new_detail_str = ''
-            self.table2.setItem(r, m2ts_col, QTableWidgetItem(new_m2_str))
-            self.table2.setItem(r, duration_col, QTableWidgetItem(new_dur_str))
-            if m2ts_detail_col >= 0:
-                self.table2.setItem(r, m2ts_detail_col, QTableWidgetItem(new_detail_str))
+            self._set_output_time(r, labels, chapter, j1, j2)
             yield
 
     def _build_end_chapter_combo(self, rows: int, has_beginning: bool, start_value: int,
@@ -1703,11 +1671,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     'audio': list(audio),
                     'subtitle': list(subtitle),
                 }
-
-            if whole_main_track_info:
-                # Encode stages through the same main remux command, so alternate-MPLS PIDs must be
-                # reflected in that automatic command before either workflow captures the GUI state.
-                yield from self._build_table1_remux_cmds()
 
             def _sp_entry_sort_key(e: dict[str, object]):
                 return (

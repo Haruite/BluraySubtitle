@@ -1,48 +1,47 @@
-"""Episode tail trimming must preserve content and respect clip boundaries."""
+"""Play-item intersections, manual intervals, and chapter-based splitting."""
 
 import unittest
 from types import SimpleNamespace
 
-from src.bdmv.chapter import episode_tail_trim_plan
+from src.bdmv.chapter import PlaylistTimeline, PTS_HZ
+from src.runtime.remux import main_split_plan
 
 
-def _chapter(*ranges):
-    # Fixture times are seconds; MPLS and CLPI use a 45 kHz clock.
-    return SimpleNamespace(_play_item_file_ranges_cache=tuple(
-        (name, start * 45000, end * 45000, 0, file_end * 45000 if file_end is not None else None)
-        for name, start, end, file_end in ranges
-    ))
+def _timeline(seconds, marks):
+    items = [(f'{i:05d}', 450000, 450000 + length * 45000) for i, length in enumerate(seconds)]
+    return PlaylistTimeline(SimpleNamespace(in_out_time=items, mark_info={
+        index: [(10 + mark) * 45000 for mark in times] for index, times in marks.items()
+    }))
 
 
 class ChapterTimelineTests(unittest.TestCase):
-    def test_trim_window_removes_only_complete_trailing_play_items(self) -> None:
-        chapter = _chapter(('00001', 10, 100, 100), ('00002', 20, 40, 40), ('00003', 50, 60, 60))
-        for window, expected in (
-            (30, (90, ('00002.m2ts', '00003.m2ts'))),
-            (29.9, (110, ('00003.m2ts',))),
-            (9.9, (120, ())),
-        ):
-            with self.subTest(window=window):
-                self.assertEqual(episode_tail_trim_plan(chapter, 0, 120, window), expected)
+    def test_trim_both_edges_including_partial_items_with_cumulative_limit(self):
+        timeline = _timeline([100, 10, 80, 10, 100], {})
+        for lo, hi, expected in [
+            (80, 220, (110, 190)), (79, 221, (100, 200)), (99, 201, (110, 190)),
+            (110, 190, (110, 190)), (99, 120, (99, 120)), (0, 300, (0, 300)),
+        ]:
+            with self.subTest(lo=lo, hi=hi):
+                self.assertEqual(timeline.trim_edges(lo * PTS_HZ, hi * PTS_HZ),
+                                 tuple(t * PTS_HZ for t in expected))
 
-    def test_partial_or_unverified_file_end_is_preserved(self) -> None:
-        for episode_end, file_end in ((115, 60), (120, 70), (120, None)):
-            with self.subTest(episode_end=episode_end, file_end=file_end):
-                chapter = _chapter(('00001', 0, 100, 100), ('00002', 40, 60, file_end))
-                self.assertEqual(episode_tail_trim_plan(chapter, 0, episode_end), (episode_end, ()))
+    def test_adjustment_keeps_episode_count_and_rebases_chapters(self):
+        timeline = _timeline([90, 90], {0: [0, 60], 1: [1, 45]})
+        rows = [{'chapter_index': 1, 'end_at_chapter': 3}, {'chapter_index': 3, 'end_at_chapter': 5}]
+        self.assertEqual(main_split_plan(timeline, rows, False)[0], 'chapters:3')
+        rows[0].update(cut_start_pts=15 * PTS_HZ, cut_end_pts=90 * PTS_HZ)
+        split, windows = main_split_plan(timeline, rows, False)
+        self.assertEqual(split, 'parts:00:00:15.000-00:01:30.000,00:01:31.000-00:03:00.000')
+        self.assertEqual(timeline.chapter_offsets(*windows[0]), [0, 45 * PTS_HZ])
+        self.assertEqual(timeline.chapter_offsets(*windows[1]), [0, 44 * PTS_HZ])
+        rows[0]['cut_end_pts'] = 92 * PTS_HZ
+        with self.assertRaises(ValueError):
+            main_split_plan(timeline, rows, False)
 
-    def test_trim_never_empties_an_episode_or_removes_a_still_used_clip(self) -> None:
-        chapter = _chapter(
-            ('00001', 0, 100, 100), ('00002', 0, 10, 20),
-            ('00001', 40, 50, 100), ('00002', 10, 20, 20),
-        )
-        for start, expected in (
-            (0, (100, ('00002.m2ts',))),
-            (110, (120, ('00002.m2ts',))),
-            (120, (130, ())),
-        ):
-            with self.subTest(episode_start=start):
-                self.assertEqual(episode_tail_trim_plan(chapter, start, 130), expected)
+    def test_single_movie_window_is_not_widened_to_the_whole_playlist(self):
+        timeline = _timeline([10, 100], {0: [0]})
+        row = {'cut_start_pts': PTS_HZ * 10, 'cut_end_pts': PTS_HZ * 20}
+        self.assertEqual(main_split_plan(timeline, [row], True)[0], 'parts:00:00:10.000-00:00:20.000')
 
 
 if __name__ == '__main__':

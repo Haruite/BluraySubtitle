@@ -67,15 +67,14 @@ if sys.platform != "win32":
     MPV_CONFIG_PATH = _bundled_path("mpv", "")
 
 
-BDMV_LABELS = ["path", "size", "info", "remux_cmd"]
-DIY_BDMV_LABELS = ["path", "size", "info"]
+BDMV_LABELS = ["path", "size", "info"]
 MPLS_INFO_LABELS = ["mpls_file", "duration", "chapters", "m2ts_timing", "main", "play"]
 MPLS_INFO_TRACKS_LABELS = MPLS_INFO_LABELS + ["tracks"]
 SUBTITLE_LABELS = ["select", "path", "sub_duration", "ep_duration", "bdmv_index", "chapter_index", "offset", "warning"]
 MKV_LABELS = ["path", "duration"]
-REMUX_LABELS = ["sub_path", "language", "ep_duration", "bdmv_index", "start_at_chapter", "end_at_chapter", "m2ts_file", "m2ts_file_detail", "output_name", "play"]
+REMUX_LABELS = ["sub_path", "language", "ep_duration", "bdmv_index", "start_at_chapter", "end_at_chapter", "adjust_time", "m2ts_file", "m2ts_file_detail", "output_name", "play"]
 DIY_REMUX_LABELS = ["sub_path", "language", "ep_duration", "bdmv_index", "start_at_chapter", "end_at_chapter", "m2ts_file", "m2ts_file_detail", "play"]
-ENCODE_LABELS = ["sub_path", "language", "ep_duration", "bdmv_index", "start_at_chapter", "end_at_chapter", "m2ts_file", "m2ts_file_detail", "output_name", "vpy_path", "edit_vpy", "preview_script", "play", "video_encode_device"]
+ENCODE_LABELS = ["sub_path", "language", "ep_duration", "bdmv_index", "start_at_chapter", "end_at_chapter", "adjust_time", "m2ts_file", "m2ts_file_detail", "output_name", "vpy_path", "edit_vpy", "preview_script", "play", "video_encode_device"]
 ENCODE_SP_LABELS = ["select", "bdmv_index", "mpls_file", "m2ts_file", "m2ts_file_detail", "m2ts_type", "duration", "output_name", "tracks", "vpy_path", "edit_vpy", "preview_script", "play", "video_encode_device"]
 DIY_SP_LABELS = ["select", "bdmv_index", "mpls_file", "m2ts_file", "m2ts_file_detail", "m2ts_type", "duration", "tracks", "vpy_path", "edit_vpy", "preview_script", "play"]
 ENCODE_REMUX_LABELS = ["sub_path", "language", "ep_duration", "output_name", "vpy_path", "edit_vpy", "preview_script", "play", "edit_tracks", "edit_chapters", "edit_attachments", "video_encode_device"]

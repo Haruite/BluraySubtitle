@@ -56,7 +56,7 @@ Multiple long playlists do not necessarily mean multiple editions. For example, 
 
 ## Inspecting MPLS chapters, PlayItems, and tracks
 
-**View chapters**, **View timing**, and **Edit tracks** show different layers of the same MPLS. Chapters are useful for choosing output ranges, M2TS time shows the exact source interval used by each PlayItem, and track editing determines which logical tracks reach the final output.
+Use **View chapters** to select the main content, **View timing** to check M2TS boundaries, and **Edit tracks** to choose which tracks to keep.
 
 ### View chapters
 
@@ -77,9 +77,15 @@ This produces 7 + 6 TV episode ranges. The excluded dramas appear as separate ch
 
 ### View M2TS time
 
-**View timing** lists each PlayItem's M2TS, `INTime`, `OUTTime`, duration, and start/end positions on the MPLS timeline. The IN/OUT columns use 45 kHz ticks; duration and timeline positions use timecodes. An MPLS commonly references only part of an M2TS, so “this M2TS is used” does not mean that the complete file should be copied.
+**View timing** shows each PlayItem’s M2TS file, source interval (`INTime` and `OUTTime` in 45 kHz ticks), duration, and start and end times on the MPLS timeline.
 
 [![Zootopia 2 M2TS time view](https://sbx.mysmy.top/pictures/interface-20260910-movie-playitems-en.jpg)](https://sbx.mysmy.top/pictures/interface-20260910-movie-playitems-en.jpg)
+
+### Adjust time
+
+Choose **Adjust time** on a main output row. Drag a handle or enter a time measured from the start of the MPLS. Cuts snap to the nearest chapter mark or M2TS boundary by default. You can also enable IDR frames or all keyframes. Video is copied without re-encoding, so non-IDR cuts may lose nearby frames.
+
+Drag the preview strips to inspect the first and last frames kept and their neighbors. Manual cuts override [automatic trimming](Blu-ray-Disc-Structure.md#automatic-episode-trimming). Choose **Reset range** and **Apply** to restore the default range.
 
 ### Edit tracks
 

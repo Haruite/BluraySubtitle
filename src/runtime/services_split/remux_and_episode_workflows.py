@@ -4,7 +4,7 @@ import errno
 import os
 import re
 import shutil
-import sys
+import subprocess
 import tempfile
 import threading
 import time
@@ -15,14 +15,13 @@ from contextvars import copy_context
 from dataclasses import replace
 from typing import Optional
 
-from src.bdmv import Chapter
-from src.core import mkvtoolnix_ui_language_arg
+from src.bdmv.chapter import Chapter, PTS_HZ
+from src.core import get_mkvtoolnix_ui_language
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path, tool_path
 from src.domain import MKV
 from src.exports.utils import (
-    quote_tool_executable,
-    get_index_to_m2ts_and_offset,
+    append_ogm_chapter_lines,
     get_time_str,
     force_remove_file,
     mkvmerge_cancellation_scope,
@@ -36,7 +35,7 @@ from src.runtime.audio_conversion import (
     validate_audio_conversion_tools,
 )
 from src.runtime.sp import SpEntry, SpJob, media_track_key
-from src.runtime.remux import RemuxMainJob, RemuxRequest, remux_output_directory
+from src.runtime.remux import RemuxMainJob, RemuxRequest, main_split_plan, remux_output_directory
 from src.runtime.encode import EncodeRequest, EncodeRow
 from src.runtime.encode_results import (
     EncodeBatchResult,
@@ -166,7 +165,6 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
         self.configuration = configuration
         row_position = {key: position for position, key in enumerate(ordered_keys)}
         dst_folder = remux_output_directory(request.output_folder, request.bdmv_path)
-        disc_count = len({int(configuration[key].get('bdmv_index') or 0) for key in ordered_keys})
         unmatched_keys = set(ordered_keys)
         selected_paths: set[str] = set()
         jobs: list[RemuxMainJob] = []
@@ -229,53 +227,18 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                         )
                     )
 
-            explicit_commands = {
-                str(conf.get('main_remux_cmd') or '').strip()
-                for conf in configurations
-                if str(conf.get('main_remux_cmd') or '').strip()
-            }
-            if len(explicit_commands) > 1:
-                raise ValueError(
-                    translate_text('Main playlist task rows have conflicting remux commands: {path}').format(
-                        path=selected_path
-                    )
-                )
-
-            built = self._make_main_mpls_remux_cmd(
-                configurations,
-                dst_folder,
-                next(iter(bdmv_indexes)),
-                max(disc_count, 1),
-                ensure_disc_out_dir=False,
+            mpls_path = selected_path
+            volume = f'{next(iter(bdmv_indexes)):03d}'
+            output_stem = os.path.splitext(os.path.basename(mpls_path))[0]
+            # Several main playlists on one disc must have distinct staging paths.
+            primary_output = os.path.join(dst_folder, f'BD_Vol_{volume}_{output_stem}.mkv')
+            mux_arguments, windows, cover, starts_on_later_clip = self._make_main_mpls_remux_cmd(
+                mpls_path, configurations, primary_output, request.movie_mode,
             )
-            command, m2ts_file, volume, default_output, mpls_path, audio_tracks, subtitle_tracks = built
-            command_lines = _svc_cls()._remux_cmd_shell_lines(command)
-            if len(command_lines) != 1:
-                raise ValueError(
-                    translate_text('Each selected main playlist must have exactly one remux command: {path}').format(
-                        path=mpls_path
-                    )
-                )
-            expected_outputs = _svc_cls().theoretical_remux_output_paths_ordered(
-                command, configurations, mpls_path
-            )
-            if not expected_outputs:
-                raise ValueError(
-                    translate_text('Could not derive remux outputs from the command for: {path}').format(
-                        path=mpls_path
-                    )
-                )
-            if len(expected_outputs) != len(configurations):
-                raise ValueError(translate_text(
-                    'The remux output count ({output_count}) must match the task row count ({row_count}) for: {path}'
-                ).format(
-                    output_count=len(expected_outputs),
-                    row_count=len(configurations),
-                    path=mpls_path,
-                ))
+            expected_outputs = _svc_cls()._expected_mkvmerge_split_output_paths(primary_output, len(windows))
 
             final_outputs: list[str] = []
-            for key, expected_output in zip(matching_keys, expected_outputs):
+            for key in matching_keys:
                 output_name = str(request.episode_output_names[row_position[key]] or '')
                 if not output_name.strip():
                     raise ValueError(
@@ -303,19 +266,20 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     )
                 if not output_name.lower().endswith('.mkv'):
                     output_name += '.mkv'
-                final_folder = dst_folder if request.stage_main_in_output_directory else os.path.dirname(expected_output)
-                final_outputs.append(os.path.join(final_folder, output_name))
+                final_outputs.append(os.path.join(dst_folder, output_name))
 
-            command_output = next(
-                (path for line in _svc_cls()._remux_cmd_shell_lines(command)
-                 if (path := _svc_cls()._mkvmerge_output_path_from_line(line))),
-                None,
-            ) or _svc_cls()._mkvmerge_output_path_from_line(command)
-            main_track_configuration = dict(
-                self.track_selection_config.get(media_track_key('main', mpls_path)) or {}
-            )
-            main_track_configuration.setdefault('audio', list(audio_tracks))
-            main_track_configuration.setdefault('subtitle', list(subtitle_tracks))
+            selection_key = media_track_key('main', mpls_path)
+            main_track_configuration = dict(self.track_selection_config.get(selection_key) or {})
+            if selection_key not in self.track_selection_config:
+                streams = _svc_cls()._mpls_track_streams(mpls_path)
+                pid_languages = {
+                    int(stream['pid']): str(stream.get('language') or 'und')
+                    for stream in streams if stream.get('pid') is not None
+                }
+                audio_tracks, subtitle_tracks = _svc_cls()._default_track_selection_from_streams(
+                    streams, pid_languages,
+                )
+                main_track_configuration.update(audio=audio_tracks, subtitle=subtitle_tracks)
             alternate_mpls_paths = tuple(
                 os.path.normpath(path)
                 for path in alternate_mpls_by_main.get(selected_norm, ())
@@ -348,16 +312,16 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             )
             jobs.append(RemuxMainJob(
                 configuration_keys=tuple(matching_keys),
-                configurations=tuple(configurations),
                 bdmv_index=next(iter(bdmv_indexes)),
-                command=command_lines[0],
-                m2ts_file=m2ts_file,
+                mux_arguments=mux_arguments,
+                windows=windows,
+                cover_path=cover,
+                starts_on_later_clip=starts_on_later_clip,
                 volume=volume,
-                primary_output=os.path.normpath(command_output or default_output),
-
+                primary_output=primary_output,
                 mpls_path=mpls_path,
-                audio_tracks=tuple(audio_tracks),
-                subtitle_tracks=tuple(subtitle_tracks),
+                audio_tracks=tuple(main_track_configuration.get('audio') or ()),
+                subtitle_tracks=tuple(main_track_configuration.get('subtitle') or ()),
                 expected_outputs=tuple(os.path.normpath(path) for path in expected_outputs),
                 final_outputs=tuple(os.path.normpath(path) for path in final_outputs),
                 m2ts_file_details=tuple(
@@ -599,9 +563,6 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                             path=output_path,
                         )
                     )
-                # A user-edited main remux command owns the actual staging directory.
-                # The linked SP row names the episode, so append to that command-derived
-                # output instead of the default stage.
                 output_path = os.path.abspath(os.path.normpath(target_output))
                 normalized_output = os.path.normcase(output_path)
             else:
@@ -682,7 +643,6 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             mux_progress_span: int = 380,
     ) -> list[str]:
         """Execute each planned main-playlist command and require every planned output."""
-        self._remux_chapter_skip_paths = set()
         self._remux_fallback_track_slots = {}
         self._remux_fallback_track_source_slots = {}
         self._remux_fallback_track_signatures = {}
@@ -698,7 +658,6 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             job_progress_end = mux_progress_base + int(
                 job_index / max(len(jobs), 1) * mux_progress_span
             )
-            configurations = [dict(conf) for conf in job.configurations]
             if job.mpls_path:
                 config_key = media_track_key('main', job.mpls_path)
                 tracks_cfg = getattr(self, 'track_selection_config', {}) or {}
@@ -737,6 +696,10 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     'main MPLS job has no captured PID selection',
                 )
                 identify_ok = False
+            elif job.starts_on_later_clip:
+                # A direct MPLS split at a later PlayItem can retain the skipped prefix as
+                # the first MKV timestamp. Start on the selected clip's clock instead.
+                identify_ok = False
             else:
                 mpls_identification = _svc_cls()._mkvmerge_identify_json(job.mpls_path)
                 self._set_dovi_mux_plan_for_mpls(
@@ -751,24 +714,20 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     alternate_mpls_paths=job.alternate_mpls_paths,
                     selected_source_slots=job.track_source_slots,
                 )
-            if not identify_ok:
-                print('[remux-fallback] skipping primary mkvmerge (see identify check lines above)')
-            resolved_command = job.command
-            if identify_ok and main_pid_slots and mpls_identification is not None:
-                resolved_command = _svc_cls()._resolve_main_remux_track_placeholders(
-                    job.command,
-                    main_pid_slots,
-                    mpls_identification,
-                    getattr(self, '_dovi_mux_plan', None),
-                )
-            print(f'{self.t("Mux command: ")}{resolved_command}')
+            resolved_command = list(job.mux_arguments)
+            if identify_ok:
+                resolved_command.extend(_svc_cls()._main_mux_track_arguments(
+                    main_pid_slots, mpls_identification, getattr(self, '_dovi_mux_plan', None),
+                ))
+                resolved_command.append(job.mpls_path)
+                print(f'{self.t("Mux command: ")}{subprocess.list2cmdline(resolved_command)}')
             job_progress_name = (
                 f'BD_Vol_{job.volume} [{os.path.basename(job.mpls_path)}]'
             )
             self._progress(text=f'{self.t("Muxing: ")}{job_progress_name}')
             if identify_ok:
                 try:
-                    return_code, _line_return_codes = self._run_shell_command_detailed(resolved_command)
+                    return_code = self._run_single_command(resolved_command)
                 except TaskCancelled:
                     for output_path in job.expected_outputs:
                         if os.path.isfile(output_path):
@@ -787,23 +746,8 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                         primary_ok = True
                         break
 
-            cover = ''
-            try:
-                bdmv_dir = os.path.normpath(os.path.join(os.path.dirname(job.mpls_path), '..'))
-                meta_folder = os.path.join(bdmv_dir, 'META', 'DL')
-                cover_size = 0
-                if os.path.exists(meta_folder):
-                    for filename in os.listdir(meta_folder):
-                        if filename.endswith(('.jpg', '.JPG', '.JPEG', '.jpeg', '.png', '.PNG')):
-                            fp = os.path.join(meta_folder, filename)
-                            sz = os.path.getsize(fp)
-                            if sz > cover_size:
-                                cover = fp
-                                cover_size = sz
-            except Exception:
-                cover = ''
-
-            split_output = len(job.expected_outputs) > 1
+            cover = job.cover_path
+            split_output = '--split' in job.mux_arguments
             if not primary_ok:
                 for output_path in job.expected_outputs:
                     if os.path.isfile(output_path):
@@ -811,10 +755,11 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 fallback_ok = False
                 if split_output and main_pid_slots:
                     self._progress(text=self.t(
-                        'Multi-output track-aligned fallback: {name}'
+                        'Muxing selected intervals: {name}'
                     ).format(name=job_progress_name))
                     fallback_kwargs = {
                         'cancel_event': cancel_event,
+                        'bdmv_index': job.bdmv_index,
                         'progress_base': job_progress_base,
                         'progress_span': job_progress_end - job_progress_base,
                         'alternate_mpls_paths': job.alternate_mpls_paths,
@@ -824,7 +769,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     fallback_ok = self._try_remux_mpls_split_outputs_track_aligned(
                         job.mpls_path,
                         job.primary_output,
-                        configurations,
+                        job.windows,
                         cover,
                         **fallback_kwargs,
                     )
@@ -880,7 +825,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                         )
                         language_args = [
                             output_path,
-                            job.mpls_path if main_pid_slots else job.m2ts_file,
+                            job.mpls_path,
                             list(job.audio_tracks),
                             list(job.subtitle_tracks),
                             dict(job.track_language_overrides),
@@ -933,248 +878,34 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             self._progress(job_progress_end)
         return completed_outputs
 
-    @staticmethod
-    def _dedupe_remux_shell_lines(cmd: str) -> str:
-        """Drop duplicate non-empty lines so the same mkvmerge invocation is not run twice."""
-        lines = [ln.strip() for ln in (cmd or '').splitlines() if ln.strip()]
-        if len(lines) <= 1:
-            return (cmd or '').strip()
-        seen: set[str] = set()
-        uniq: list[str] = []
-        for ln in lines:
-            if ln in seen:
-                continue
-            seen.add(ln)
-            uniq.append(ln)
-        return '\n'.join(uniq)
-
-    def _run_shell_command_detailed(self, cmd: str) -> tuple[int, list[int]]:
-        """Run ``remux_cmd`` line-by-line; return (max exit code, per-line codes)."""
-        commands = [line.strip() for line in cmd.splitlines() if line.strip()]
-        if not commands:
-            return 0, []
-        if len(commands) <= 1:
-            r = self._run_single_command(cmd)
-            return r, [int(r)]
-        rets = [int(self._run_single_command(c)) for c in commands]
-        return (max(rets) if rets else 0), rets
-
-    def _run_single_command(self, cmd: str) -> int:
-        if sys.platform != 'win32':
-            cmd = self._fix_remux_shell_rm_glob(cmd)
+    def _run_single_command(self, cmd: str | list[str]) -> int:
         return int(run_command(cmd).returncode)
 
     @staticmethod
-    def _fix_remux_shell_rm_glob(raw: str) -> str:
-        def _fix_quoted_token(m):
-            token = m.group(1)
-            if '*' not in token or '/' not in token:
-                return m.group(0)
-            i = token.rfind('/')
-            if i < 0:
-                return m.group(0)
-            prefix = token[:i + 1]
-            suffix = token[i + 1:]
-            if '*' not in suffix:
-                return m.group(0)
-            return f'"{prefix}"{suffix}'
-
-        out = re.sub(r'"([^"]*\*[^"]*)"', _fix_quoted_token, raw)
-        out = re.sub(r'\s*&&\s*rm\b', r'; rm -f', out)
-        return out
-
     def _make_main_mpls_remux_cmd(
-            self,
-            confs: list[dict[str, int | str]],
-            dst_folder: str,
-            bdmv_index: int,
-            disc_count: int,
-            *,
-            ensure_disc_out_dir: bool = False,
-    ) -> tuple[str, str, str, str, str, list[str], list[str]]:
-        conf0 = confs[0]
-        mpls_path = _svc_cls()._resolve_mpls_path_from_conf(
-            conf0, str(getattr(self, 'bdmv_path', '') or ''))
-        if not mpls_path or not os.path.isfile(mpls_path):
-            raise FileNotFoundError(mpls_path or str(conf0.get('selected_mpls') or ''))
-        try:
-            disc_name = os.path.basename(os.path.normpath(str(getattr(self, 'bdmv_path', '') or '')).rstrip(os.sep))
-        except Exception:
-            disc_name = ''
-        disc_name = disc_name or 'BDMV'
-        disc_out_dir = ''
-        if dst_folder:
-            try:
-                if os.path.basename(os.path.normpath(dst_folder).rstrip(os.sep)) == disc_name:
-                    disc_out_dir = dst_folder
-                else:
-                    disc_out_dir = os.path.join(dst_folder, disc_name)
-            except Exception:
-                disc_out_dir = os.path.join(dst_folder, disc_name)
-        if disc_out_dir and ensure_disc_out_dir:
-            try:
-                os.makedirs(disc_out_dir, exist_ok=True)
-            except Exception:
-                disc_out_dir = dst_folder
-
-        chapter = Chapter(mpls_path)
-        m2ts_file = ''
-        if chapter.in_out_time:
-            m2ts_file = os.path.normpath(os.path.join(
-                os.path.dirname(mpls_path), '..', 'STREAM',
-                f'{chapter.in_out_time[0][0]}.m2ts',
-            ))
-        config_key = media_track_key('main', mpls_path)
-        tracks_cfg = getattr(self, 'track_selection_config', {}) or {}
-        if isinstance(tracks_cfg, dict) and config_key in tracks_cfg:
-            selected_track_pids = tracks_cfg.get(config_key) or {}
-            copy_audio_track = list(selected_track_pids.get('audio') or [])
-            copy_sub_track = list(selected_track_pids.get('subtitle') or [])
-        else:
-            mpls_streams = _svc_cls()._mpls_track_streams(mpls_path)
-            pid_to_lang = {
-                int(stream['pid']): str(stream.get('language') or 'und')
-                for stream in mpls_streams
-                if stream.get('pid') is not None
-            }
-            copy_audio_track, copy_sub_track = _svc_cls()._default_track_selection_from_streams(
-                mpls_streams,
-                pid_to_lang,
-            )
-        bdmv_dir = os.path.normpath(os.path.join(os.path.dirname(mpls_path), '..'))
-        meta_folder = os.path.join(bdmv_dir, 'META', 'DL')
+            mpls_path: str, rows: list[dict[str, int | str]], output_file: str, movie: bool,
+    ) -> tuple[tuple[str, ...], tuple[tuple[int, int], ...], str, bool]:
+        """Plan the output once. Resolve input-local track IDs only after identification."""
+        timeline = Chapter(mpls_path).timeline
+        split, windows = main_split_plan(timeline, rows, movie)
+        arguments = [require_tool_path("MKV_MERGE_PATH"), '--ui-language', get_mkvtoolnix_ui_language()]
+        if movie:
+            arguments.extend(['--chapter-language', 'eng'])
+        if split:
+            arguments.extend(['--split', split])
+            if split.startswith('parts:'):
+                arguments.append('--no-chapters')
+        arguments.extend(['-o', output_file])
+        meta_folder = os.path.join(os.path.dirname(os.path.dirname(mpls_path)), 'META', 'DL')
         cover = ''
-        cover_size = 0
-        if os.path.exists(meta_folder):
-            for filename in os.listdir(meta_folder):
-                if filename.endswith('.jpg') or filename.endswith('.JPG') or filename.endswith(
-                        '.JPEG') or filename.endswith('.jpeg') or filename.endswith('.png') or filename.endswith(
-                        '.PNG'):
-                    if os.path.getsize(os.path.join(meta_folder, filename)) > cover_size:
-                        cover = os.path.join(meta_folder, filename)
-                        cover_size = os.path.getsize(os.path.join(meta_folder, filename))
-        stem = os.path.splitext(os.path.basename(mpls_path))[0]
-        try:
-            output_name = str(conf0.get('disc_output_name') or '').strip()
-        except Exception:
-            output_name = ''
-        resolved_title = self._resolve_disc_output_name(stem)
-        bdmv_bn = ''
-        try:
-            bdmv_bn = os.path.basename(os.path.normpath(str(getattr(self, 'bdmv_path', '') or '')).rstrip(os.sep))
-        except Exception:
-            bdmv_bn = ''
-        if not output_name or (bdmv_bn and output_name == bdmv_bn):
-            output_name = resolved_title
-
-        bdmv_vol = '0' * (3 - len(str(bdmv_index))) + str(bdmv_index)
-        mkvmerge_exe = quote_tool_executable(tool_path("MKV_MERGE_PATH"))
-        if getattr(self, 'movie_mode', False):
-            try:
-                output_name_from_conf = str(confs[0].get('output_name') or '').strip()
-            except Exception:
-                output_name_from_conf = ''
-            if output_name_from_conf:
-                base = output_name_from_conf
-                if not base.lower().endswith('.mkv'):
-                    base += '.mkv'
-                output_file = base if os.path.isabs(base) else os.path.join(disc_out_dir or dst_folder, base)
-            else:
-                output_file = f'{os.path.join(disc_out_dir or dst_folder, output_name)}_BD_Vol_{bdmv_vol}.mkv'
-            if disc_count == 1:
-                out_dir = os.path.dirname(output_file)
-                out_base = os.path.basename(output_file)
-                out_base = re.sub(rf'(?i)^BD_Vol_{bdmv_vol}_', '', out_base)
-                out_base = re.sub(rf'(?i)_BD_Vol_{bdmv_vol}(?=\.mkv$)', '', out_base)
-                output_file = os.path.join(out_dir, out_base)
-            default_cover_opts = (f'--attachment-name Cover.jpg --attach-file "{cover}"' if cover else '')
-            default_cmd = (
-                f'{mkvmerge_exe} {mkvtoolnix_ui_language_arg()} '
-                f'--chapter-language eng -o "{output_file}" '
-                f'{default_cover_opts} "{mpls_path}"').strip()
-            # A main playlist owns one command; placeholders cover all output ranges for that playlist.
-            custom_cmd = str(conf0.get('main_remux_cmd') or '').strip()
-            remux_cmd = (
-                custom_cmd.replace('{output_file}', output_file)
-                .replace('{mpls_path}', mpls_path)
-                .replace('{cover_opts}', default_cover_opts)
-                .replace('{chapter_split}', '')
-                .replace('{parts_split}', '')
-                if custom_cmd
-                else default_cmd
-            )
-        else:
-            rows = sum(map(len, chapter.mark_info.values()))
-            total_end = rows + 1
-            _, index_to_offset = get_index_to_m2ts_and_offset(chapter)
-
-            def _off(idx: int) -> float:
-                if idx >= total_end:
-                    return chapter.get_total_time()
-                return float(index_to_offset.get(idx, 0.0))
-
-            def _parts_chapter_for_sub_confs(sub_confs: list[dict[str, int | str]]) -> tuple[str, str, bool]:
-                if not sub_confs:
-                    return '', '', False
-                segl = _svc_cls()._series_episode_segments_bounds(chapter, sub_confs)
-                cstarts = [int(s) for s, _ in segl]
-                cafter = [s for s in cstarts[1:] if 1 < s <= rows]
-                csplit = ','.join(map(str, cafter))
-                use_parts = not bool(sub_confs[0].get('chapter_segments_fully_checked', True))
-                trim_end_by_start: dict[int, float] = {}
-                for sub_conf in sub_confs:
-                    raw_trim_end = str(sub_conf.get('copyright_trim_end_offset') or '').strip()
-                    if not raw_trim_end:
-                        continue
-                    try:
-                        trim_start = int(sub_conf.get('start_at_chapter') or sub_conf.get('chapter_index') or 1)
-                        trim_end_by_start[trim_start] = float(raw_trim_end)
-                    except (TypeError, ValueError):
-                        continue
-                pl: list[str] = []
-                for s, e in segl:
-                    start_offset = _off(s)
-                    end_offset = _off(e)
-                    trimmed_end = trim_end_by_start.get(int(s))
-                    if trimmed_end is not None and start_offset < trimmed_end < end_offset:
-                        end_offset = trimmed_end
-                        use_parts = True
-                    st = get_time_str(start_offset)
-                    ed = get_time_str(end_offset)
-                    if st == '0':
-                        st = '00:00:00.000'
-                    if ed == '0':
-                        ed = '00:00:00.000'
-                    pl.append(f'{st}-{ed}')
-                return ','.join(pl), csplit, use_parts
-
-            parts_split, chapter_split, use_split_parts = _parts_chapter_for_sub_confs(confs)
-            output_file = f'{os.path.join(disc_out_dir or dst_folder, output_name)}_BD_Vol_{bdmv_vol}.mkv'
-            default_cover_opts = (f'--attachment-name Cover.jpg --attach-file "{cover}"' if cover else '')
-            if use_split_parts:
-                split_arg = (f'--split parts:{parts_split}' if parts_split else '')
-            else:
-                split_arg = (f'--split chapters:{chapter_split}' if chapter_split else '')
-            default_cmd = (
-                f'{mkvmerge_exe} {mkvtoolnix_ui_language_arg()} {split_arg} '
-                f'-o "{output_file}" {default_cover_opts} '
-                f'"{mpls_path}"').strip()
-            # A main playlist owns one command; split placeholders describe every selected episode range.
-            custom_cmd = str(conf0.get('main_remux_cmd') or '').strip()
-            remux_cmd = (
-                custom_cmd.replace('{output_file}', output_file)
-                .replace('{mpls_path}', mpls_path)
-                .replace('{cover_opts}', default_cover_opts)
-                .replace('{chapter_split}', chapter_split)
-                .replace('{parts_split}', parts_split)
-                if custom_cmd
-                else default_cmd
-            )
-        remux_cmd = _svc_cls()._main_remux_command_with_track_placeholders(
-            self._dedupe_remux_shell_lines(remux_cmd),
-            mpls_path,
-        )
-        return remux_cmd, m2ts_file, bdmv_vol, output_file, mpls_path, copy_audio_track, copy_sub_track
+        if os.path.isdir(meta_folder):
+            with os.scandir(meta_folder) as entries:
+                images = (e.path for e in entries if e.is_file() and e.name.lower().endswith(('.png', '.jpg', '.jpeg')))
+                cover = max(images, key=os.path.getsize, default='')
+        if cover:
+            arguments.extend(['--attachment-name', 'Cover.jpg', '--attach-file', cover])
+        starts_on_later_clip = any(item.start == windows[0][0] for item in timeline.items[1:])
+        return tuple(arguments), windows, cover, starts_on_later_clip
 
     def _post_remux_finalize_episodes(
             self,
@@ -1188,29 +919,9 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             for job in jobs:
                 if cancel_event and cancel_event.is_set():
                     raise TaskCancelled()
-                configurations = [dict(conf) for conf in job.configurations]
-                bounds = _svc_cls()._remux_parsed_chapter_bounds_for_theory_count(
-                    job.command,
-                    configurations,
-                    job.mpls_path,
-                    len(job.expected_outputs),
-                )
-                if bounds is None:
-                    bounds = _svc_cls()._series_episode_segments_bounds(
-                        Chapter(job.mpls_path), configurations
-                    )
-                if len(bounds) != len(job.expected_outputs):
-                    raise ValueError(
-                        translate_text('Could not map chapter ranges to remux outputs for: {path}').format(
-                            path=job.mpls_path
-                        )
-                    )
-
-                for configuration_key, expected_output, final_output, (start_chapter, end_chapter) in zip(
-                        job.configuration_keys,
-                        job.expected_outputs,
-                        job.final_outputs,
-                        bounds,
+                timeline = Chapter(job.mpls_path).timeline
+                for configuration_key, expected_output, final_output, (start, end) in zip(
+                        job.configuration_keys, job.expected_outputs, job.final_outputs, job.windows, strict=True,
                 ):
                     if cancel_event and cancel_event.is_set():
                         raise TaskCancelled()
@@ -1227,12 +938,11 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     chapter_path = os.path.join(
                         temporary_directory, f'chapter-{chapter_index:04d}.txt'
                     )
-                    self._write_remux_segment_chapter_txt(
-                        job.mpls_path,
-                        start_chapter,
-                        end_chapter,
-                        chapter_path,
-                    )
+                    lines = []
+                    for number, pts in enumerate(timeline.chapter_offsets(start, end), 1):
+                        append_ogm_chapter_lines(lines, number, pts / PTS_HZ)
+                    with open(chapter_path, 'w', encoding='utf-8-sig') as chapter_file:
+                        chapter_file.write('\n'.join(lines) + '\n')
                     MKV(expected_output).add_chapter(True, chapter_path)
                     if os.path.normcase(expected_output) != os.path.normcase(final_output):
                         source_key = os.path.normcase(os.path.abspath(expected_output))
@@ -2187,7 +1897,6 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 request.allow_partial_missing_non_video_tracks
             ),
             clean_audio_tracks=False,
-            stage_main_in_output_directory=True,
             track_selection_config=copy.deepcopy(request.track_selection_config or {}),
             track_language_config=copy.deepcopy(request.track_language_config or {}),
             main_alternate_mpls=copy.deepcopy(request.main_alternate_mpls or {}),

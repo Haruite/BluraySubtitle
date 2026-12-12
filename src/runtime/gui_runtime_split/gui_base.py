@@ -77,13 +77,13 @@ class BluraySubtitleGuiBase(QWidget):
         self._language_updating = None
         self._last_config_inputs = None
         self._last_configuration_34 = None
+        self._time_adjustments = {}
         self._merge_thread = None
         self._merge_worker = None
         self._mode_group = None
         self._movie_configuration = None
         self._pending_chapter_combo_index = None
         self._pending_subtitle_folder = None
-        self._remux_cmd_refresh_timer = None
         self._remux_folder_debounce = None
         self._remux_thread = None
         self._remux_worker = None
@@ -155,7 +155,7 @@ class BluraySubtitleGuiBase(QWidget):
         self.remux_path_box = None
         self.select_all_tracks_checkbox = None
         self.select_all_tracks_row = None
-        self.trim_copyright_tail_checkbox = None
+        self.auto_trim_checkbox = None
         self.mux_dolby_vision_checkbox = None
         self.remux_flac_checkbox = None
         self.series_mode_radio = None
@@ -244,7 +244,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _append_compat_arg_if_missing(base: str, option_name: str, option_value: str='') -> str:
         raise NotImplementedError
 
-    def _apply_configuration(self, configuration: dict[int, dict[str, int | str]], update_sp_table: bool=True, *, refresh_main_commands: bool=True) -> Generator[None, None, None]:
+    def _apply_configuration(self, configuration: dict[int, dict[str, int | str]], update_sp_table: bool=True) -> Generator[None, None, None]:
         raise NotImplementedError
 
     def _apply_configuration_after_subtitle_change(self, sub_files: list[str]) -> None:
@@ -265,9 +265,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _apply_end_combo_min_constraint(self, combo: QComboBox, min_allowed: int):
         raise NotImplementedError
 
-    def _apply_episode_copyright_trim_to_configuration(self, configuration: dict[int, dict[str, int | str]], enabled: bool) -> None:
-        raise NotImplementedError
-
     def _apply_episode_mode_to_table2(self):
         raise NotImplementedError
 
@@ -278,9 +275,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _apply_log_dialog_theme(self) -> None:
-        raise NotImplementedError
-
-    def _apply_main_remux_cmds_to_configuration(self, configuration: dict[int, dict[str, int | str]]):
         raise NotImplementedError
 
     def _apply_movie_mode_table2_chapter_widgets(self, row: int, labels: list[str], mpls_no_ext: str, *, connect_end_handler: bool=False) -> None:
@@ -337,9 +331,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _build_episode_output_name_map(self, configuration: dict[int, dict[str, int | str]]) -> dict[int, str]:
         raise NotImplementedError
 
-    def _build_main_remux_cmd_template(self, mpls_path: str, bdmv_index: int, root: str, *, name_seq_index: int=0, name_seq_total: int=1) -> str:
-        raise NotImplementedError
-
     def _build_remux_encode_tables_for_mode(self) -> Generator[None, None, None]:
         raise NotImplementedError
 
@@ -347,9 +338,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _build_sp_table(self, configuration: dict[int, dict[str, int | str]]) -> Generator[None, None, None]:
-        raise NotImplementedError
-
-    def _build_table1_remux_cmds(self) -> Generator[None, None, None]:
         raise NotImplementedError
 
     def _build_table2_m2ts_duration_from_widgets(self, labels: list[str]) -> Generator[None, None, None]:
@@ -383,9 +371,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _collect_config_inputs(self) -> dict[str, object]:
-        raise NotImplementedError
-
-    def _collect_main_remux_cmd_map_from_table1(self) -> dict[str, str]:
         raise NotImplementedError
 
     def _configuration_for_service_run(self) -> dict[int, dict[str, int | str]]:
@@ -590,10 +575,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _m2ts_file_detail_from_mpls_path(self, mpls_path: str) -> str:
         raise NotImplementedError
 
-    @staticmethod
-    def _main_mpls_abs_path_for_remux_cmd_lookup(conf: dict[str, int | str]) -> str:
-        raise NotImplementedError
-
     def _main_mpls_track_rows(self, mpls_path: str) -> list[dict[str, object]]:
         raise NotImplementedError
 
@@ -610,6 +591,9 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _normalize_path_input(self, text: str) -> str:
+        raise NotImplementedError
+
+    def _on_auto_trim_toggled(self, _checked: bool=False) -> None:
         raise NotImplementedError
 
     def _on_bdmv_playlists_ready(self, row: int, disc: DiscPlaylists) -> None:
@@ -679,9 +663,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
-        raise NotImplementedError
-
-    def _on_trim_copyright_tail_toggled(self, _checked: bool=False) -> None:
         raise NotImplementedError
 
     def _open_third_party_notices_dialog(self):
@@ -786,9 +767,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _refresh_subtitle_suffix_options(self):
         raise NotImplementedError
 
-    def _refresh_table1_remux_cmds(self):
-        raise NotImplementedError
-
     def _refresh_table2_m2ts_duration_from_widgets(self, labels: list[str]) -> None:
         raise NotImplementedError
 
@@ -819,9 +797,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _remove_table3_rows_for_main_mpls(self, bdmv_index: int, mpls_path: str):
         raise NotImplementedError
 
-    def _remux_dst_folder_for_cmd_template(self, root: str) -> str:
-        raise NotImplementedError
-
     def _remux_mkv_source_for_edit(self, table: QTableWidget, row_or_source: int | str) -> str:
         raise NotImplementedError
 
@@ -835,9 +810,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _resize_table_columns_for_language(self, table: QTableWidget):
-        raise NotImplementedError
-
-    def _resolve_bdmv_index_for_main_mpls(self, mpls_path: str, fallback_index: int) -> int:
         raise NotImplementedError
 
     def _resolve_output_name_from_mpls(self, mpls_no_ext: str) -> str:
@@ -897,6 +869,9 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _set_compact_table(self, table: QTableWidget, row_height: int=28, header_height: int | None=None):
+        raise NotImplementedError
+
+    def _set_output_time(self, row: int, labels: list[str], chapter: Chapter, first: int, after: int) -> None:
         raise NotImplementedError
 
     def _set_segment_states_for_range(self, mpls_no_ext: str, start_idx: int, end_idx: int, checked: bool):
@@ -1002,9 +977,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _table2_labels_for_current_mode(self):
         raise NotImplementedError
 
-    def _table2_m2ts_detail_duration_from_chapter_bounds(self, mpls_selected: str, j1: int, j2: int, *, chapter: Chapter | None=None) -> tuple[str, str, str]:
-        raise NotImplementedError
-
     def _table3_get_sp_entry_for_row(self, row: int) -> dict[str, int | str]:
         raise NotImplementedError
 
@@ -1026,6 +998,9 @@ class BluraySubtitleGuiBase(QWidget):
     def _unchecked_segments_from_checkbox_states(self, mpls_path: str) -> tuple[list[tuple[int, int]], dict[int, str]]:
         raise NotImplementedError
 
+    def _update_auto_trim_checkbox_for_episode_movie_mode(self) -> None:
+        raise NotImplementedError
+
     def _update_builtin_vpy_strength(self, name: str, value: float) -> None:
         raise NotImplementedError
 
@@ -1039,9 +1014,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _update_main_row_play_button(self):
-        raise NotImplementedError
-
-    def _update_trim_copyright_tail_checkbox_for_episode_movie_mode(self) -> None:
         raise NotImplementedError
 
     def _window_geometry_text(self, window: QWidget | None=None) -> str:

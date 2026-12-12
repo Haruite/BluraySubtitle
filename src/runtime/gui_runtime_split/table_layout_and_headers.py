@@ -4,7 +4,7 @@ from PyQt6.QtGui import QFontMetrics, QPainter, QPalette, QPen
 from PyQt6.QtWidgets import QTableWidget, QComboBox, QDialog, QHeaderView, QGroupBox, QLabel, QVBoxLayout, QSizePolicy, QAbstractItemView, QWidget
 
 from src.core import BDMV_LABELS, SUBTITLE_LABELS, MKV_LABELS, REMUX_LABELS, ENCODE_REMUX_LABELS, ENCODE_LABELS, \
-    ENCODE_REMUX_SP_LABELS, ENCODE_SP_LABELS, DIY_BDMV_LABELS, DIY_SP_LABELS, DIY_REMUX_LABELS, CURRENT_UI_LANGUAGE, \
+    ENCODE_REMUX_SP_LABELS, ENCODE_SP_LABELS, DIY_SP_LABELS, DIY_REMUX_LABELS, CURRENT_UI_LANGUAGE, \
     MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
 from .gui_base import BluraySubtitleGuiBase
 
@@ -155,10 +155,8 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         table.setShowGrid(False)
         if table.objectName() in ('table3', 'playlistTable') or isinstance(table.window(), QDialog):
             table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        if disc_table and 'remux_cmd' in keys:
-            table.setColumnHidden(keys.index('remux_cmd'), self.get_selected_function_id() in (1, 2))
         try:
-            display_keys = ['disc_volume' if disc_table and key == 'path' else key for key in keys]
+            display_keys = ['disc_path' if disc_table and key == 'path' else key for key in keys]
             # For table2 (remux/encode views), show the language column as sub_language.
             if table is getattr(self, 'table2', None) and 'language' in display_keys:
                 function_id = self.get_selected_function_id() if hasattr(self, 'get_selected_function_id') else 0
@@ -171,8 +169,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
     def _refresh_all_table_headers(self):
         try:
             if hasattr(self, 'table1') and self.table1:
-                function_id = self.get_selected_function_id() if hasattr(self, 'get_selected_function_id') else 0
-                self._set_table_headers(self.table1, DIY_BDMV_LABELS if function_id == 5 else BDMV_LABELS)
+                self._set_table_headers(self.table1, BDMV_LABELS)
         except Exception:
             pass
 
@@ -254,7 +251,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         header.setStretchLastSection(False)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        table.setWordWrap(False)
+        table.setWordWrap(disc_table)
         table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         table.ensurePolished()
         if not disc_table:
@@ -277,7 +274,10 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                     # Native item painting needs room for its text margins as well as the timestamp.
                     width = max(width, text_width + 16)
             elif key == 'path' and disc_table:
-                width = max(minimum, min(260, max(160, width)))
+                # Keep the playlist controls at their natural widths and give spare space to the path.
+                header.setMinimumSectionSize(max(96, minimum))
+                header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+                continue
             elif key in ('path', 'sub_path'):
                 width = max(minimum, min(360, max(220, width)))
             elif key == 'vpy_path':
@@ -289,21 +289,17 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                 ), default=0))
             elif key in ('m2ts_file', 'm2ts_file_detail'):
                 width = max(minimum, min(280, width))
-            elif key == 'remux_cmd':
-                width = max(minimum, 480)
+            elif key == 'adjust_time':
+                width = max(minimum, cell_metrics.horizontalAdvance(self.t('Adjust time')) + 32)
             elif key == 'info' and disc_table:
-                width = max(620, max((
-                    (child.property('playlistColumnsWidth') or child.horizontalHeader().length())
+                width = max((
+                    child.horizontalHeader().length()
                     + child.verticalHeader().sizeHint().width()
                     + child.verticalScrollBar().sizeHint().width() + child.frameWidth() * 2
                     for row in range(table.rowCount())
                     if isinstance((child := table.cellWidget(row, column)), QTableWidget)
-                ), default=0))
+                ), default=620)
             table.setColumnWidth(column, width)
-        if playlist:
-            # Size table1 from the content widths before the final column fills any extra space.
-            table.setProperty('playlistColumnsWidth', header.length())
-            header.setStretchLastSection(True)
         self._apply_hidden_m2ts_file_detail_columns()
 
     def _set_compact_table(self, table: QTableWidget, row_height: int = 28, header_height: int | None = None):
@@ -378,7 +374,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
             handle.setAccessibleName(tooltip)
         function_id = self.get_selected_function_id()
         self.table1_description.setText(self.t(
-            'Check the discs to process. Drag the row numbers or disc names to set episode order. '
+            'Check the discs to process. Drag the row numbers or disc paths to set episode order. '
             'Review regenerated outputs after changing the selection or order.'
         ))
         if function_id == 1:

@@ -71,11 +71,11 @@ mark_info: dict[int, list[int]]
 
 `get_total_time()` sums `(out_time - in_time) / 45000`.
 
-`chapter_play_item_file_ranges()` combines these immutable play-item rows with the corresponding CLPI presentation range. `episode_tail_trim_plan()` uses that structure to derive a per-episode parts end and affected M2TS names; it never replaces `in_out_time` or `mark_info`. The GUI captures the derived end in the row configuration, removes affected names only from the visible M2TS column, and generates the executable `--split parts` range before worker launch.
+`chapter_play_item_file_ranges()` supplies CLPI presentation ranges for the timing view. `Chapter.timeline` maps PlayItems and chapter marks to 90 kHz playlist ticks. Episode grouping uses the authored marks. The GUI captures the [trimmed or manually selected interval](Interface-Guide.md#adjust-time) as `[cut_start_pts, cut_end_pts)` and computes the duration and M2TS details from it.
 
 ### CLPI
 
-`src/bdmv/clpi.py` reads sequence/program metadata and presentation ranges, maps M2TS paths to same-numbered CLPI files, and builds PID-language mappings. Chinese language variants normalize to `zho`. The parser does not implement the complete CPI seek index; see [CLPI layout](Blu-ray-Disc-Structure.md#clpi-binary-layout).
+`src/bdmv/clpi.py` reads sequence/program metadata and presentation ranges, maps M2TS paths to same-numbered CLPI files, and builds PID-language mappings. Chinese language variants normalize to `zho`. `CLPI.access_points()` decodes the [CPI entry-point map](Blu-ray-Disc-Structure.md#cpi). On demand, `src/bdmv/access_points.py` reads indexed picture headers and maps timestamps to each PlayItem occurrence.
 
 ### M2TS
 
@@ -223,11 +223,11 @@ At minimum, the workflow deals with:
 
 Logical-track identity and authored visibility follow the [STN model](Blu-ray-Disc-Structure.md#stn-table). GUI compatibility checks cover codec, video format/frame rate/dynamic range, audio format/sample rate, and TextST character code. Keep the captured source MPLS/STN slot separate from per-PlayItem PIDs and tool-local IDs.
 
-The [remux fallback](../development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback) owns occurrence validation and direct/fallback selection. Main mux commands contain `{video_opts}`, `{audio_opts}`, and `{sub_opts}`; execution fills them from the captured choices.
+The [remux fallback](../development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback) owns occurrence validation and direct/fallback selection. For direct muxing, `_main_mux_track_arguments()` maps the selected tracks to the identified input's MKVToolNix IDs.
 
 ## Main remux pipeline
 
-`remux_and_episode_workflows.py` executes the captured request: preflight, one command per selected main MPLS, SP work, chapters/languages, final audio/Dolby Vision processing, and output verification. The [media-pipeline document](../development/media-pipeline-and-tool-selection.md#current-pipeline) defines direct MPLS muxing, per-PlayItem recovery, and multi-output splitting. Keep those paths under the same request and final verification contract.
+`main_split_plan()` preserves chapter splitting for continuous, unmodified episodes. It generates `--split parts` for adjusted or discontinuous ranges. `remux_and_episode_workflows.py` plans a job per main MPLS, runs the [media pipeline](../development/media-pipeline-and-tool-selection.md#current-pipeline), and rebases each output's retained chapters to its selected start. Both mux paths share the captured ranges and final verification.
 
 ## SP pipeline
 

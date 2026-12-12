@@ -1952,7 +1952,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     dict(getattr(self, '_last_track_language_map', {}) or {}),
                     dict(getattr(self, '_last_track_lossless_audio_map', {}) or {}),
                 )
-            self._refresh_table1_remux_cmds()
             if self.get_selected_function_id() == 5:
                 self.on_select_function(force=True, keep_inputs=True, keep_state=True)
         except Exception:
@@ -2109,10 +2108,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     keep_item = self.table3.item(keep_row, keep_col) or self.table3.item(keep_row, 0)
                     if keep_item:
                         self.table3.setCurrentItem(keep_item)
-            except Exception:
-                pass
-            try:
-                self._refresh_table1_remux_cmds()
             except Exception:
                 pass
             if self.get_selected_function_id() == 5:

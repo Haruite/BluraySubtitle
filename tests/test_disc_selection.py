@@ -5,9 +5,9 @@ import os
 import unittest
 
 from PyQt6.QtCore import QPointF, Qt
-from PyQt6.QtWidgets import QApplication, QPlainTextEdit, QTableWidget, QTableWidgetItem, QToolButton
+from PyQt6.QtWidgets import QApplication, QTableWidget, QTableWidgetItem, QToolButton
 
-from src.core import MPLS_INFO_LABELS, REMUX_LABELS
+from src.core import BDMV_LABELS, MPLS_INFO_LABELS, REMUX_LABELS
 from src.runtime.gui_runtime_classes.disc_table_widget import DiscTableWidget
 from src.runtime.gui_runtime_split.configuration_and_modes import ConfigurationModesMixin
 from src.runtime.gui_runtime_split.remux_and_episode_layout import RemuxEpisodeLayoutMixin
@@ -18,10 +18,11 @@ class DiscSelectionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_move_and_uncheck_keep_editors_attached_to_the_selected_disc(self):
+    def test_move_and_uncheck_keep_playlists_attached_to_the_selected_disc(self):
         table = DiscTableWidget()
         table.blockSignals(True)
-        table.setColumnCount(4)
+        table.setColumnCount(len(BDMV_LABELS))
+        by_folder = {}
         table.setRowCount(3)
         for row, folder in enumerate(('/disc-a', '/disc-b', '/disc-c')):
             item = QTableWidgetItem(folder)
@@ -35,7 +36,7 @@ class DiscSelectionTests(unittest.TestCase):
             main.setChecked(True)
             playlists.setCellWidget(0, MPLS_INFO_LABELS.index('main'), main)
             table.setCellWidget(row, 2, playlists)
-            table.setCellWidget(row, 3, QPlainTextEdit(folder + ' edited command'))
+            by_folder[folder] = playlists
             table.setRowHeight(row, 30)
         table.sync_selection()
         table.blockSignals(False)
@@ -53,8 +54,8 @@ class DiscSelectionTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual([table.item(row, 0).text() for row in range(3)],
                          ['/disc-b', '/disc-c', '/disc-a'])
-        self.assertEqual([table.cellWidget(row, 3).toPlainText() for row in range(3)],
-                         ['/disc-b edited command', '/disc-c edited command', '/disc-a edited command'])
+        for row in range(3):
+            self.assertIs(table.cellWidget(row, 2), by_folder[table.item(row, 0).text()])
         table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
         self.assertFalse(table.cellWidget(0, 2).isEnabled())
         owner = SimpleNamespace(table1=table)

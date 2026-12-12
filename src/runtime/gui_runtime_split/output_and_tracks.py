@@ -1040,10 +1040,6 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             }
 
         try:
-            self._refresh_table1_remux_cmds()
-        except Exception:
-            pass
-        try:
             self._recompute_sp_output_names()
         except Exception:
             pass

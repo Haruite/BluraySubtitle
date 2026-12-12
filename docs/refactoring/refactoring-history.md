@@ -1569,3 +1569,11 @@ On Windows, loading the first volume of Run with the Wind produced eight indepen
 Each package job uses the current combined snapshot as its restore path. Linux keeps the assembled uosc bundle and APT archives referenced by the runtime manifest, and drops source downloads after building. FFmpeg takes its AMF headers and license from a sparse checkout. FreeBSD drops Ports downloads after packaging. The Windows compatibility snapshot keeps the compiled zsmooth plugin and drops its Zig compiler download. On macOS, uv prunes downloaded wheels, and changes to native components and Conda packages advance the cache key.
 
 Windows and Ubuntu-26.04 WSL checks exercised snapshot compaction, archive reuse, and stable keys for unchanged build data. A sparse AMF checkout matched the headers and license from the full upstream archive byte for byte.
+
+## Blu-ray output ranges and generated mux commands
+
+2026-12-12 · Based on `630b9f9`
+
+Main jobs now derive MKVToolNix arguments from the track selection and per-output intervals. A 90 kHz playlist timeline carries the same cuts from the main table to direct and track-aligned muxing and to chapter rebasing. Automatic trimming examines both episode edges, including partial PlayItems, after chapter grouping. The time editor previews adjacent frames and reads CLPI entry points and indexed AVC or HEVC picture headers on demand.
+
+On Windows, the first volumes of *The Morose Mononokean* and *The Ice Guy and His Cool Female Colleague* exercised 1.001-second cuts at opposite ends. Six short MKVs were compared with decoded source frames. The five IDR tests retained the expected frame counts. An open-GOP non-IDR end dropped two frames. A cut starting on the next PlayItem used the track-aligned path to avoid carrying the skipped prefix into the first timestamps.

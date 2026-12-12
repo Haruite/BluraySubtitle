@@ -35,10 +35,10 @@ BluraySubtitle is a cross-platform GUI tool for Blu-ray workflows. It brings the
 
 ### Remux controls
 
-Choose video, audio, and subtitles in **Edit Tracks**. Edit the command for a main MPLS when needed; manually entered track-selection flags are replaced by the UI choices.
+Choose video, audio, and subtitles in **Edit tracks**. The program builds the mux command from the selected tracks and output ranges.
 
 - **Allow partially missing non-video tracks** is disabled by default. It permits gaps from missing audio/subtitle intervals; missing video or a whole selected track still fails. See [missing-track handling](docs/development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback).
-- **Trim copyright bumper** attempts to remove short trailing copyright clips. Review the result; see the [conditions](docs/wiki/Blu-ray-Disc-Structure.md#short-copyright-bumpers-at-the-end).
+- **Automatically trim extra content** trims up to 30 seconds from each end of an episode at M2TS boundaries. Review the [trimming rules](docs/wiki/Blu-ray-Disc-Structure.md#automatic-episode-trimming) and use [Adjust time](docs/wiki/Interface-Guide.md#adjust-time) to preview or change the cuts.
 - Selected external subtitles are soft-muxed into the main MKV.
 - **Mux Dolby Vision** converts MEL to profile 8.1 and retains profile 7 for FEL or unrecognized enhancement layers; disabling it excludes the enhancement layer. See [Dolby Vision layer handling](docs/wiki/Media-Formats-and-Dolby-Vision.md#profile-81-in-this-project).
 
@@ -175,7 +175,7 @@ Typical flow:
 1. Load Blu-ray folder.
 2. (Optional) Load subtitle folder.
 3. Verify main MPLS and chapter span.
-4. (Optional) Edit remux command.
+4. Review each output range with **Adjust time**.
 5. Choose output folder and run.
 
 Check [Remux settings](#remux-controls) and output names before running. Existing or duplicate outputs stop the task without overwriting files.
@@ -187,7 +187,7 @@ Typical flow:
 1. Choose input source (**Blu-ray / Remux**).
 2. Configure the enabled encoding devices, choose a device for each video, and review VPy and subtitle packaging.
 3. (Optional) Edit tracks / **select all tracks**.
-4. (Optional) Set **start / end chapter** per row.
+4. For Blu-ray input, select the chapter range and use **Adjust time** to check the first and last frames.
 5. Run encode.
 
 Blu-ray input rejects existing outputs. Remux input skips completed main/SP, external-subtitle, and companion outputs and continues the remaining work, allowing interrupted encodes to resume. Empty main/SP files cause an error and must be addressed first.

@@ -133,6 +133,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._bdmv_table_updates = None
         self._bdmv_table_update_queue = deque()
         self._bdmv_inventory = {}
+        self._time_adjustments = {}
         self._disc_scan_worker = None
         self._bdmv_load_timer = QTimer(self)
         self._bdmv_load_timer.setSingleShot(True)
@@ -383,15 +384,10 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             enabled = self.series_mode_radio.isChecked()
             self.approx_episode_minutes_combo.setEnabled(enabled)
             try:
-                self._update_trim_copyright_tail_checkbox_for_episode_movie_mode()
+                self._update_auto_trim_checkbox_for_episode_movie_mode()
             except Exception:
                 pass
             self._apply_episode_mode_to_table2()
-            if self.get_selected_function_id() in (3, 4, 5):
-                try:
-                    self._refresh_table1_remux_cmds()
-                except Exception:
-                    pass
 
         self.series_mode_radio.toggled.connect(update_episode_length_enabled_state)
         self.movie_mode_radio.toggled.connect(update_episode_length_enabled_state)
@@ -523,10 +519,10 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.select_all_tracks_checkbox.setChecked(False)
         self.select_all_tracks_checkbox.toggled.connect(self._on_select_all_tracks_toggled)
         select_all_tracks_layout.addWidget(self.select_all_tracks_checkbox)
-        self.trim_copyright_tail_checkbox = QCheckBox(self.t('Trim copyright bumper'), select_all_tracks_row)
-        self.trim_copyright_tail_checkbox.setChecked(True)
-        self.trim_copyright_tail_checkbox.toggled.connect(self._on_trim_copyright_tail_toggled)
-        select_all_tracks_layout.addWidget(self.trim_copyright_tail_checkbox)
+        self.auto_trim_checkbox = QCheckBox(self.t('Automatically trim extra content'), select_all_tracks_row)
+        self.auto_trim_checkbox.setChecked(True)
+        self.auto_trim_checkbox.toggled.connect(self._on_auto_trim_toggled)
+        select_all_tracks_layout.addWidget(self.auto_trim_checkbox)
         self.mux_dolby_vision_checkbox = QCheckBox(self.t('Mux Dolby Vision'), select_all_tracks_row)
         self.mux_dolby_vision_checkbox.setChecked(True)
         select_all_tracks_layout.addWidget(self.mux_dolby_vision_checkbox)
@@ -549,7 +545,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.bdmv_folder_path.textChanged.connect(self.on_bdmv_folder_path_change)
         self.table1_section, self.table1_description = self._create_table_section(
             self.table1, 'Sources and playlists',
-            'Check the discs to process. Drag the row numbers or disc names to set episode order. '
+            'Check the discs to process. Drag the row numbers or disc paths to set episode order. '
             'Review regenerated outputs after changing the selection or order.',
             480,
         )
@@ -878,13 +874,6 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.output_folder_path.setText(
             self._output_folder_values.get(self.get_selected_function_id(), '')
         )
-        self._remux_cmd_refresh_timer = QTimer(self)
-        self._remux_cmd_refresh_timer.setSingleShot(True)
-        self._remux_cmd_refresh_timer.setInterval(300)
-        self._remux_cmd_refresh_timer.timeout.connect(
-            lambda: self._refresh_table1_remux_cmds()
-            if not self._bdmv_load_pending and self.get_selected_function_id() in (3, 4, 5) else None)
-        self.output_folder_path.textChanged.connect(lambda _=None: self._remux_cmd_refresh_timer.start())
         self._vpy_binding_timer = QTimer(self)
         self._vpy_binding_timer.setSingleShot(True)
         self._vpy_binding_timer.setInterval(120)

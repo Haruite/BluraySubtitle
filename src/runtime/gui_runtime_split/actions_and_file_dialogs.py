@@ -2217,10 +2217,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 break
         if self.get_selected_function_id() in (3, 4, 5):
             self._refresh_track_selection_config_for_selected_main()
-            try:
-                self._refresh_table1_remux_cmds()
-            except Exception:
-                pass
         if self.get_selected_function_id() in (3, 4, 5) and self._is_movie_mode():
             self._refresh_movie_table2()
         else:

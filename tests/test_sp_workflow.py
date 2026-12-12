@@ -58,10 +58,10 @@ def _main_job(
     playlist = root / 'BDMV' / 'PLAYLIST' / '00001.mpls'
     return RemuxMainJob(
         configuration_keys=(0,),
-        configurations=({'bdmv_index': 1, 'selected_mpls': str(playlist.with_suffix(''))},),
+        windows=((0, 90000),),
         bdmv_index=1,
-        command='mkvmerge -o temporary.mkv 00001.mpls',
-        m2ts_file=str(root / 'BDMV' / 'STREAM' / '00001.m2ts'),
+        mux_arguments=('mkvmerge', '-o', 'output.mkv'),
+        cover_path='',
         volume='001',
         primary_output=str(destination / 'temporary.mkv'),
         mpls_path=str(playlist),

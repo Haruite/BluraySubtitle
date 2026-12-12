@@ -77,17 +77,10 @@ class RemuxWorkflowTests(unittest.TestCase):
         )
 
     @staticmethod
-    def _planning_owner(root: Path):
+    def _planning_owner():
         owner = SimpleNamespace(configuration=None)
 
-        def make_command(confs, dst_folder, bdmv_index, disc_count, ensure_disc_out_dir=False):
-            mpls_path = BluraySubtitle._resolve_mpls_path_from_conf(confs[0], str(root / 'Disc'))
-            stem = Path(mpls_path).stem
-            output_path = os.path.join(dst_folder, f'{stem}.mkv')
-            command = f'mkvmerge -o "{output_path}" "{mpls_path}"'
-            return command, '', f'{bdmv_index:03d}', output_path, mpls_path, [], []
-
-        owner._make_main_mpls_remux_cmd = make_command
+        owner._make_main_mpls_remux_cmd = lambda *_: (('mkvmerge',), ((0, 90000),), '', False)
         return owner
 
     def test_same_disc_main_playlists_each_get_one_job_in_selected_order(self) -> None:
@@ -115,6 +108,7 @@ class RemuxWorkflowTests(unittest.TestCase):
                 request,
                 track_selection_config={
                     f'main::{os.path.normpath(str(first))}': {'audio': ['1']},
+                    f'main::{os.path.normpath(str(second))}': {'audio': []},
                 },
                 track_language_config={
                     f'main::{os.path.normpath(str(first))}': {'1': 'jpn'},
@@ -134,7 +128,7 @@ class RemuxWorkflowTests(unittest.TestCase):
                     patch.object(BluraySubtitle, '_mpls_track_streams', return_value=[track_row]),
             ):
                 _destination, jobs = RemuxEpisodeWorkflowsMixin._prepare_remux_main_jobs(
-                    self._planning_owner(root), request
+                    self._planning_owner(), request
                 )
 
             self.assertEqual([Path(job.mpls_path).name for job in jobs], ['00001.mpls', '00002.mpls'])
@@ -167,16 +161,16 @@ class RemuxWorkflowTests(unittest.TestCase):
             duplicate_request = self._request(root, configuration, selected, ['Same.mkv', 'Same.mkv'])
             with self.assertRaisesRegex(ValueError, 'Duplicate output path'):
                 RemuxEpisodeWorkflowsMixin._prepare_remux_main_jobs(
-                    self._planning_owner(root), duplicate_request
+                    self._planning_owner(), duplicate_request
                 )
 
-            existing_path = root / 'Output' / 'Disc' / '00001.mkv'
+            existing_path = root / 'Output' / 'Disc' / 'BD_Vol_001_00001.mkv'
             existing_path.parent.mkdir(parents=True)
             existing_path.write_bytes(b'existing')
             existing_request = self._request(root, configuration, selected, ['First.mkv', 'Second.mkv'])
             with self.assertRaisesRegex(FileExistsError, 'Output file already exists'):
                 RemuxEpisodeWorkflowsMixin._prepare_remux_main_jobs(
-                    self._planning_owner(root), existing_request
+                    self._planning_owner(), existing_request
                 )
             self.assertEqual(existing_path.read_bytes(), b'existing')
 
@@ -206,7 +200,7 @@ class RemuxWorkflowTests(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, 'End chapter must be greater'):
                 RemuxEpisodeWorkflowsMixin._prepare_remux_main_jobs(
-                    self._planning_owner(root), request
+                    self._planning_owner(), request
                 )
 
             self.assertFalse((root / 'Output' / 'Disc').exists())
@@ -219,10 +213,10 @@ class RemuxWorkflowTests(unittest.TestCase):
             expected_output = root / 'expected.mkv'
             job = RemuxMainJob(
                 configuration_keys=(0,),
-                configurations=({'selected_mpls': str(mpls_path.with_suffix('')), 'bdmv_index': 1},),
+                windows=((0, 90000),),
                 bdmv_index=1,
-                command='mkvmerge -o expected.mkv 00001.mpls',
-                m2ts_file='',
+                mux_arguments=('mkvmerge', '-o', 'output.mkv'),
+                cover_path='',
                 volume='001',
                 primary_output=str(expected_output),
                 mpls_path=str(mpls_path),
@@ -239,14 +233,14 @@ class RemuxWorkflowTests(unittest.TestCase):
                 _progress=lambda *args, **kwargs: None,
                 _set_dovi_mux_plan_for_mpls=Mock(),
                 _mkvmerge_identify_covers_remux_slots=lambda *args, **kwargs: True,
-                _run_shell_command_detailed=lambda command: (2, [2]),
+                _run_single_command=lambda command: 2,
                 _try_remux_mpls_split_outputs_track_aligned=lambda *args, **kwargs: False,
                 _try_remux_mpls_track_aligned=lambda *args, **kwargs: False,
             )
             fake_service_class = SimpleNamespace(
                 _mkvmerge_identify_json=lambda _path: {'tracks': []},
                 _mkvmerge_pid_id_map=lambda *_args: {('video', 0x1011): 0},
-                _resolve_main_remux_track_placeholders=lambda command, *_args: command,
+                _main_mux_track_arguments=lambda *_args: ['-d', '0'],
             )
 
             with patch.object(remux_service_module, '_svc_cls', return_value=fake_service_class):
@@ -340,10 +334,10 @@ class RemuxWorkflowTests(unittest.TestCase):
             mpls_path.write_bytes(b'mpls')
             job = RemuxMainJob(
                 configuration_keys=(0,),
-                configurations=({'selected_mpls': str(mpls_path.with_suffix('')), 'bdmv_index': 1},),
+                windows=((0, 90000),),
                 bdmv_index=1,
-                command='mkvmerge -o expected.mkv 00001.mpls',
-                m2ts_file='',
+                mux_arguments=('mkvmerge', '-o', 'output.mkv'),
+                cover_path='',
                 volume='001',
                 primary_output=str(expected_output),
                 mpls_path=str(mpls_path),
@@ -356,7 +350,7 @@ class RemuxWorkflowTests(unittest.TestCase):
 
             def primary(_command):
                 expected_output.write_bytes(b'mkv')
-                return 0, [0]
+                return 0
 
             owner = SimpleNamespace(
                 track_selection_config={},
@@ -367,7 +361,7 @@ class RemuxWorkflowTests(unittest.TestCase):
                 _set_dovi_mux_plan_for_mpls=lambda _path, **_kwargs: None,
                 _dovi_mux_plan=None,
                 _mkvmerge_identify_covers_remux_slots=lambda *args, **kwargs: True,
-                _run_shell_command_detailed=primary,
+                _run_single_command=primary,
                 _try_remux_mpls_split_outputs_track_aligned=lambda *args, **kwargs: False,
                 _try_remux_mpls_track_aligned=lambda *args, **kwargs: False,
                 _remux_output_track_warnings=Mock(side_effect=RuntimeError('probe failed')),
@@ -375,7 +369,7 @@ class RemuxWorkflowTests(unittest.TestCase):
             fake_service_class = SimpleNamespace(
                 _mkvmerge_identify_json=lambda _path: {'tracks': []},
                 _mkvmerge_pid_id_map=lambda *_args: {('video', 0x1011): 0},
-                _resolve_main_remux_track_placeholders=lambda command, *_args: command,
+                _main_mux_track_arguments=lambda *_args: ['-d', '0'],
             )
 
             with patch.object(remux_service_module, '_svc_cls', return_value=fake_service_class):

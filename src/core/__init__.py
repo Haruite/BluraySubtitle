@@ -3,7 +3,6 @@
 from .version import APP_TITLE
 from .version import APP_VERSION
 from .settings import BDMV_LABELS
-from .settings import DIY_BDMV_LABELS
 from .settings import CURRENT_UI_LANGUAGE
 from .settings import DEFAULT_APPROX_EPISODE_DURATION_SECONDS
 from .settings import ENCODE_LABELS
@@ -22,7 +21,6 @@ from .settings import mkvtoolnix_ui_language_arg
 
 __all__ = [
     "BDMV_LABELS",
-    "DIY_BDMV_LABELS",
     "SUBTITLE_LABELS",
     "MKV_LABELS",
     "MPLS_INFO_LABELS",
