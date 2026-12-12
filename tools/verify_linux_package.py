@@ -248,6 +248,15 @@ def verify(bundle: Path, work: Path) -> None:
                    "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", avc)
     assert count.strip() == "4", count
     assert json.loads(run("tsMuxeR", "--json", avc)[0])["tracks"][0]["codec"] == "V_MPEG4/ISO/AVC"
+    # Plugin registration succeeds even if no Vulkan device can render the first frame.
+    template = (support / "resource/vpy/default.vpy").read_text(encoding="utf-8")
+    cpu_script = work / "elementary.vpy"
+    cpu_script.write_text(
+        f'import os\nos.environ["VK_DRIVER_FILES"] = {str(work / "missing-icd.json")!r}\n'
+        + template.replace('a = r""', f'a = {str(avc)!r}', 1),
+        encoding="utf-8",
+    )
+    run("vspipe", cpu_script, "--")
     flac = work / "sample.flac"
     aac = work / "sample.m4a"
     opus = work / "sample.opus"

@@ -238,11 +238,16 @@ deband_strength = max(0.0, min(float(deband_strength), 1.0))
 if deband_strength == 0.0:
     dbed = _nr_pl
 else:
+    dbed_candidate = None
     if hasattr(core, "placebo"):
-        dbed_candidate = core.placebo.Deband(
-            _nr_pl, planes=7, iterations=2, threshold=4.5, radius=16.0, grain=0.0
-        )
-    else:
+        try:
+            dbed_candidate = core.placebo.Deband(
+                _nr_pl, planes=7, iterations=2, threshold=4.5, radius=16.0, grain=0.0
+            )
+        except vs.Error as error:
+            if "vs-placebo: Vulkan initialization failed" not in str(error):
+                raise
+    if dbed_candidate is None:
         from muvsfunc import SmoothGrad
         dbed_candidate = SmoothGrad(_nr_pl, radius=9, thr=0.55, elast=1.5)
     dbed_candidate = mvf.LimitFilter(

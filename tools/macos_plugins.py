@@ -13,6 +13,7 @@ from pathlib import Path
 from tools.macos_build_support import ROOT, Build, copy, copy_licenses, digest, message, recipe_digest
 
 from tools.lsmash_ffmpeg_compat import adapt_sources
+from tools.vs_placebo_compat import guard_placebo_context
 from tools.vapoursynth_plugin_releases import (
     LEGACY_SOURCE_KEYS,
     R79_PLUGIN_NAMESPACES,
@@ -236,6 +237,11 @@ def build_lsmas(ctx, src, work, dest):
     build_meson(ctx, src / "VapourSynth", work, dest)
 
 
+def build_placebo(ctx, src, work, dest):
+    guard_placebo_context(src)
+    build_meson(ctx, src, work, dest)
+
+
 def build_bestsource(ctx, src, work, dest):
     # R21 writes fixed-precision timecodes. Apple's floating-point to_chars requires macOS 13.3.
     cpp = src / "src/videosource.cpp"
@@ -259,7 +265,8 @@ PLUGIN_BUILDERS = {
     "eedi3": build_eedi3, "miscfilters": build_miscfilters, "lsmas": build_lsmas, "eedi3m": build_eedi3m,
     "vivtc": build_vivtc, "removegrain": build_removegrain, "bilateral": build_bilateral,
     "sangnom": build_sangnom, "znedi3": build_znedi3, "fmtconv": build_fmtconv, "zsmooth": build_zsmooth,
-    "assrender": build_cmake_plugin, "nlm_ispc": build_cmake_plugin, "bestsource": build_bestsource,
+    "assrender": build_cmake_plugin, "nlm_ispc": build_cmake_plugin,
+    "bestsource": build_bestsource, "placebo": build_placebo,
 }
 
 
@@ -284,7 +291,7 @@ def build_plugins(ctx, releases, vapoursynth_sdk):
                 deps = ("ffmpeg",)
             if name == "sangnom" and ctx.arch == "arm64":
                 deps += ("sse2neon",)
-            meson = build_filter in (build_meson, build_lsmas, build_bestsource, build_eedi3m)
+            meson = build_filter in (build_meson, build_lsmas, build_bestsource, build_placebo, build_eedi3m)
             build_tools = ("cmake", "ninja") if cmake else (("meson", "ninja") if meson else ())
             # Include the native SDKs even when upstream finds them automatically.
             packages = {"assrender": ("libass",), "nlm_ispc": ("ispc",), "dfttest": ("fftw",),
@@ -297,6 +304,8 @@ def build_plugins(ctx, releases, vapoursynth_sdk):
             recipe = [recipe_digest(install, build_filter, *((Build.cmake,) if cmake else ())), vapoursynth_sdk]
             if name == "bestsource":
                 recipe.append(recipe_digest(prepare_bestsource))
+            if name == "placebo":
+                recipe.append(recipe_digest(guard_placebo_context))
             if name == "lsmas":
                 recipe.append(digest(ROOT / "tools/lsmash_ffmpeg_compat.py"))
             if name == "nlm_ispc":

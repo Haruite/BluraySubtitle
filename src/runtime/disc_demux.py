@@ -368,8 +368,8 @@ class DiscDemuxer:
                 if start < end:
                     yield clip.path.with_name(name + '.m2ts'), pid, start, end, begin * 2 + start - position
 
-    def _missing(self, slot, path, pid, error) -> str:
-        if slot['type'] == 'video' or not self.service.allow_partial_missing_non_video_tracks:
+    def _missing(self, slot, path, pid, error, *, entire_track=False) -> str:
+        if entire_track or slot['type'] == 'video' or not self.service.allow_partial_missing_non_video_tracks:
             raise RuntimeError(translate_text('Unable to extract {clip} PID {pid}. {error}').format(
                 clip=path, pid=pid, error=error)) from error
         warning = translate_text('Leaving a gap for {clip} PID {pid}. {error}').format(
@@ -465,7 +465,10 @@ class DiscDemuxer:
             if not missing:
                 continue
             if len(missing) < len(batch):
-                pending.append(missing)
+                # A successful single-clip pass already identified the missing
+                # PIDs. Go straight to the M2TS retry instead of replaying the MPLS.
+                if len(clips) > 1 or not source.path.lower().endswith('.mpls'):
+                    pending.append(missing)
             else:
                 # With a shared buffer overflow tsMuxer may not identify a PID.
                 # Separate high-bitrate video first, then audio from subtitles.
@@ -561,7 +564,8 @@ class DiscDemuxer:
                             raise DemuxError(translate_text('No data for PID {pid}.').format(pid=sel.pid))
                         pieces[index].append(piece)
                     except DemuxError as error:
-                        warnings.append(self._missing(sel.slot, clip.path, sel.pid, error))
+                        warnings.append(self._missing(sel.slot, clip.path, sel.pid, error,
+                                                      entire_track=len(clips) == 1))
 
         tracks = []
         for index, (slot, parts) in enumerate(zip(source.slots, pieces)):

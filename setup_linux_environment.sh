@@ -3139,6 +3139,7 @@ install_vs_placebo() (
     log "$(msg "Building vs-placebo ($tag)" "编译 vs-placebo ($tag)")"
     download_source_archive "placebo $tag" "${vs_plugin_sources[placebo]}" placebo || exit 1
     cd placebo || exit 1
+    /usr/bin/python3 -B "$SETUP_ROOT/tools/vs_placebo_compat.py" || exit 1
     export C_INCLUDE_PATH="$HOME/.local/include:${C_INCLUDE_PATH:-}"
     export LIBRARY_PATH="$HOME/.local/lib/$LINUX_MULTIARCH:${LIBRARY_PATH:-}"
     export LD_LIBRARY_PATH="$HOME/.local/lib/$LINUX_MULTIARCH:${LD_LIBRARY_PATH:-}"
@@ -3347,7 +3348,8 @@ build_vs_plugins() {
   fi
   cached_linux_build sangnom install_vs_sangnom files "$sangnom_inputs" \
     "${sangnom_outputs[@]}" -- "$build_dir" "$plugins_dir" "$sse2neon_version"
-  cached_linux_build vs-placebo install_vs_placebo system "$vapoursynth_cache_abi ${vs_plugin_tags[placebo]}" \
+  cached_linux_build vs-placebo install_vs_placebo system \
+    "$vapoursynth_cache_abi ${vs_plugin_tags[placebo]} $(sha256sum < "$SETUP_ROOT/tools/vs_placebo_compat.py")" \
     "$plugins_dir/libvs_placebo.so" -- "$build_dir" "$plugins_dir"
   local ispc_version compiler compiler_id
   ispc_version="$(latest_stable_tag https://github.com/ispc/ispc.git '^v[0-9]+([.][0-9]+)+$' 'v*')" || return $?

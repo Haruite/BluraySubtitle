@@ -18,6 +18,7 @@ from urllib.request import urlopen
 from zipfile import ZipFile
 
 from tools.lsmash_ffmpeg_compat import adapt_sources
+from tools.vs_placebo_compat import guard_placebo_context
 from tools.macos_build_support import Build, copy, copy_licenses, digest, download, fingerprint, output, recipe_digest
 from tools.macos_media import TSMUXER_SOURCE, build_tsmuxer, github
 from tools.macos_python_runtime import pypi
@@ -447,6 +448,17 @@ def build_filters(ctx, releases):
         builders = {"bestsource": prepare_bestsource, "rife": build_rife, "zsmooth": build_zsmooth, "lsmas": adapt_sources}
         builder = builders.get(name, make_filter)
         recipe = [recipe_digest(install, builder, FreeBSDBuild.cmake, FreeBSDBuild.meson), direct_filters.get(name)]
+        if name == "placebo":
+            # Keep the Vulkan patch out of the shared recipe for all other filters.
+            def install_placebo(work, stage):
+                source = ctx.source(release.source_url, work / "source", release.sha256)
+                copy_licenses(source, stage / "legal/vs-placebo")
+                guard_placebo_context(source)
+                ctx.meson(source, work / "build", PYTHONPATH=sdk)
+                copy(work / "build/libvs_placebo.so", stage / "plugins/libvs_placebo.so")
+
+            install = install_placebo
+            recipe = [recipe_digest(install, guard_placebo_context, FreeBSDBuild.meson)]
         if name == "rife":
             recipe.extend((RIFE_LIBRARY, RIFE_MODEL_DIR))
         ctx.component("vs-" + name, [release.ref, release.source_url, release.sha256], install, recipe=recipe,

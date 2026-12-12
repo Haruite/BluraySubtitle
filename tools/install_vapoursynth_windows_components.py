@@ -33,6 +33,7 @@ from tools.vapoursynth_plugin_releases import (
     LEGACY_SOURCE_KEYS, R79_PLUGIN_NAMESPACES, SOURCES, ispc_matches, latest_tag, prepare_bestsource, resolve_releases,
 )
 from tools.vapoursynth_plugin_versions import fallback_version, normalize_version, record_version, version_satisfies
+from tools.vs_placebo_compat import guard_placebo_context
 from tools.vulkan_device import vulkan_device_available
 from tools.windows_build_cache import files_under, publish as publish_build_cache, restore as restore_build_cache
 from tools.windows_native_tools import (
@@ -238,7 +239,7 @@ class Installer:
             recipe.append(prepare_bestsource)
             inputs.append(self.bestsource_ffmpeg_ref)
         if component.key == "placebo":
-            recipe.append(self.prepare_static_placebo)
+            recipe.extend((self.prepare_static_placebo, guard_placebo_context))
         if component.recipe == "meson":
             if options := getattr(self, f"{component.key}_meson_options", None):
                 recipe.append(options)
@@ -1059,6 +1060,7 @@ class Installer:
         commands.append("export PKG_CONFIG_PATH=" + shlex.quote(";".join(p.as_posix() for p in paths)))
 
     def prepare_placebo_source(self, component, source, commands):
+        guard_placebo_context(source)
         pc = self.prepare_static_placebo()
         commands.append("export PKG_CONFIG_PATH=" + shlex.quote(pc.as_posix() + ";" + (self.sdk / "lib/pkgconfig").as_posix()))
         # Populate Meson's package cache through the setup downloader.

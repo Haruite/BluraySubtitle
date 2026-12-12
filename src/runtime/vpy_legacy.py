@@ -355,11 +355,16 @@ _VPY_POST_FILTER_BLOCK = _PREVIOUS_VPY_POST_FILTER_BLOCK_V3.replace(
     '    dbed_candidate = core.placebo.Deband(\n'
     '        _nr_pl, planes=7, iterations=2, threshold=4.5, radius=16.0, grain=0.0\n'
     '    )\n',
+    '    dbed_candidate = None\n'
     '    if hasattr(core, "placebo"):\n'
-    '        dbed_candidate = core.placebo.Deband(\n'
-    '            _nr_pl, planes=7, iterations=2, threshold=4.5, radius=16.0, grain=0.0\n'
-    '        )\n'
-    '    else:\n'
+    '        try:\n'
+    '            dbed_candidate = core.placebo.Deband(\n'
+    '                _nr_pl, planes=7, iterations=2, threshold=4.5, radius=16.0, grain=0.0\n'
+    '            )\n'
+    '        except vs.Error as error:\n'
+    '            if "vs-placebo: Vulkan initialization failed" not in str(error):\n'
+    '                raise\n'
+    '    if dbed_candidate is None:\n'
     '        from muvsfunc import SmoothGrad\n'
     '        dbed_candidate = SmoothGrad(_nr_pl, radius=9, thr=0.55, elast=1.5)\n',
 )

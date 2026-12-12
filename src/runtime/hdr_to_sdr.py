@@ -35,11 +35,22 @@ def vpy_hdr_to_sdr(source: HdrToSdrSource) -> str:
         if tone_map is None or not props.get('DolbyVisionRPU') or clip.format is None or clip.format.color_family != vs.YUV:
             raise ValueError({dolby_error!r})
         working = clip.std.SetFrameProps(_ColorRange=0).resize.Point(format=vs.YUV420P16, range_s='full')
-        mapped = tone_map(working, src_csp=3, dst_csp=0, src_max={source.peak_nits!r}, dst_max=100.0, use_dovi=True)
+        mapped = try_tonemap(working, 3, use_dovi=True)
+        if mapped is None:
+            raise ValueError({dolby_error!r})
         return finish_sdr(mapped)
 '''
     return f'''
 def _bluraysub_hdr_to_sdr(clip, vs):
+    def try_tonemap(working, src_csp, use_dovi=False):
+        try:
+            return tone_map(working, src_csp=src_csp, dst_csp=0,
+                            src_max={source.peak_nits!r}, dst_max=100.0, use_dovi=use_dovi)
+        except vs.Error as error:
+            if 'vs-placebo: Vulkan initialization failed' not in str(error):
+                raise
+            return None
+
     def finish_sdr(mapped):
         # Tonemap changes samples and can copy the input color properties.
         mapped = mapped.std.SetFrameProps(_Primaries=1, _Transfer=1, _Matrix=1).resize.Point(range_s='limited')
@@ -73,22 +84,23 @@ def _bluraysub_hdr_to_sdr(clip, vs):
         clip = clip.std.SetFrameProps(_ColorRange=int(not full_range)).std.RemoveFrameProps(props=['DolbyVisionRPU'])
         working_format = clip.format.replace(bits_per_sample=16, sample_type=vs.INTEGER).id
         working = clip.resize.Point(format=working_format, range_s=input_range)
-        clip = tone_map(working, src_csp=2 if transfer == 18 else 1, dst_csp=0,
-                        src_max={source.peak_nits!r}, dst_max=100.0, use_dovi=False)
-    else:
-        # CPU fallback uses extended Reinhard with the source peak as its white point.
-        rgb = clip.std.SetFrameProps(_Transfer=transfer).resize.Bicubic(
-            format=vs.RGBS, matrix_in=matrix if clip.format.color_family == vs.YUV else 0,
-            primaries_in=primaries, range_in_s=input_range, primaries=1, transfer=8,
-            nominal_luminance=100.0,
-        )
-        channels = [core.std.ShufflePlanes(rgb, plane, vs.GRAY) for plane in range(3)]
-        maximum = core.std.Expr(channels, 'x y max z max 0 max')
-        white_squared = ({source.peak_nits!r} / 100.0) ** 2
-        gain = maximum.std.Expr(f'1 x {{white_squared}} / + 1 x + /')
-        channels = [core.std.Expr([channel, gain], 'x y * 0 max 1 min') for channel in channels]
-        rgb = core.std.ShufflePlanes(channels, [0, 0, 0], vs.RGB)
-        clip = rgb.resize.Bicubic(format=vs.YUV444P16, matrix=1, primaries=1, transfer=1, range_s='limited')
+        mapped = try_tonemap(working, 2 if transfer == 18 else 1)
+        if mapped is not None:
+            return finish_sdr(mapped)
+
+    # CPU fallback uses extended Reinhard with the source peak as its white point.
+    rgb = clip.std.SetFrameProps(_Transfer=transfer).resize.Bicubic(
+        format=vs.RGBS, matrix_in=matrix if clip.format.color_family == vs.YUV else 0,
+        primaries_in=primaries, range_in_s=input_range, primaries=1, transfer=8,
+        nominal_luminance=100.0,
+    )
+    channels = [core.std.ShufflePlanes(rgb, plane, vs.GRAY) for plane in range(3)]
+    maximum = core.std.Expr(channels, 'x y max z max 0 max')
+    white_squared = ({source.peak_nits!r} / 100.0) ** 2
+    gain = maximum.std.Expr(f'1 x {{white_squared}} / + 1 x + /')
+    channels = [core.std.Expr([channel, gain], 'x y * 0 max 1 min') for channel in channels]
+    rgb = core.std.ShufflePlanes(channels, [0, 0, 0], vs.RGB)
+    clip = rgb.resize.Bicubic(format=vs.YUV444P16, matrix=1, primaries=1, transfer=1, range_s='limited')
 
     return finish_sdr(clip)
 '''
