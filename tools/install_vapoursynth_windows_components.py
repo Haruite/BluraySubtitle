@@ -1023,6 +1023,11 @@ class Installer:
         # A private static decoder avoids shipping the complete MSYS2 FFmpeg DLL tree.
         self.ensure_packages("xxhash")
         prepare_bestsource(source)
+        # R21 uses std::vector for the Windows cache path without including its header.
+        cpp = source / "src/bsshared.cpp"
+        text = cpp.read_text(encoding="utf-8")
+        if "#include <vector>" not in text:
+            cpp.write_text(text.replace("#include <string>", "#include <string>\n#include <vector>"), encoding="utf-8")
         ref = self.bestsource_ffmpeg_ref or latest_tag(SOURCES["ffmpeg"], self.args.git)
         ffmpeg = self.dependency_source("bestsource-ffmpeg", "FFmpeg/FFmpeg", ref)
         self.source_licenses.extend(("ffmpeg", ffmpeg / name) for name in ("LICENSE.md", "COPYING.LGPLv2.1"))

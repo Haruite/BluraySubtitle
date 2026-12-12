@@ -236,6 +236,17 @@ def build_lsmas(ctx, src, work, dest):
     build_meson(ctx, src / "VapourSynth", work, dest)
 
 
+def build_bestsource(ctx, src, work, dest):
+    # R21 writes fixed-precision timecodes. Apple's floating-point to_chars requires macOS 13.3.
+    cpp = src / "src/videosource.cpp"
+    text = cpp.read_text().replace("#include <charconv>", "#include <boost/charconv.hpp>")
+    text = text.replace("std::to_chars(", "boost::charconv::to_chars(")
+    cpp.write_text(text.replace("std::chars_format::fixed", "boost::charconv::chars_format::fixed"))
+    meson = src / "meson.build"
+    meson.write_text(meson.read_text().replace("link_args = []", "link_args = ['-lboost_charconv']"))
+    build_meson(ctx, src, work, dest)
+
+
 def build_eedi3m(ctx, src, work, dest):
     for path in src.rglob("EEDI3.cpp"):
         path.write_text(path.read_text().replace("std::max_align_t", "max_align_t"))
@@ -248,7 +259,7 @@ PLUGIN_BUILDERS = {
     "eedi3": build_eedi3, "miscfilters": build_miscfilters, "lsmas": build_lsmas, "eedi3m": build_eedi3m,
     "vivtc": build_vivtc, "removegrain": build_removegrain, "bilateral": build_bilateral,
     "sangnom": build_sangnom, "znedi3": build_znedi3, "fmtconv": build_fmtconv, "zsmooth": build_zsmooth,
-    "assrender": build_cmake_plugin, "nlm_ispc": build_cmake_plugin,
+    "assrender": build_cmake_plugin, "nlm_ispc": build_cmake_plugin, "bestsource": build_bestsource,
 }
 
 
@@ -273,12 +284,13 @@ def build_plugins(ctx, releases, vapoursynth_sdk):
                 deps = ("ffmpeg",)
             if name == "sangnom" and ctx.arch == "arm64":
                 deps += ("sse2neon",)
-            meson = build_filter in (build_meson, build_lsmas, build_eedi3m)
+            meson = build_filter in (build_meson, build_lsmas, build_bestsource, build_eedi3m)
             build_tools = ("cmake", "ninja") if cmake else (("meson", "ninja") if meson else ())
             # Include the native SDKs even when upstream finds them automatically.
             packages = {"assrender": ("libass",), "nlm_ispc": ("ispc",), "dfttest": ("fftw",),
                         "placebo": ("shaderc", "libplacebo", "libvulkan-headers"),
-                        "bestsource": ("xxhash",), "lsmas": ("xxhash",), "mvtools": ("fftw",), "eedi3m": ("fftw",),
+                        "bestsource": ("xxhash", "libboost-devel"), "lsmas": ("xxhash",),
+                        "mvtools": ("fftw",), "eedi3m": ("fftw",),
                         "fmtconv": ("autoconf", "automake", "libtool")}.get(name, ())
             if meson or cmake:
                 packages += ("pkg-config",)
