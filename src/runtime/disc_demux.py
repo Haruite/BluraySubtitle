@@ -1,19 +1,21 @@
 """Plan Blu-ray intervals from STN slots and extract only their selected transport streams."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event, Lock
+from typing import Callable
 
 from src.bdmv.chapter import Chapter, PTS_HZ, clip_file_range
 from src.bdmv.m2ts import DISC_CODECS, M2TS
 from src.bdmv.mpls import MPLS
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
-from src.exports.utils import run_command
+from src.exports.utils import run_command, run_command_with_progress
 from src.runtime import TaskCancelled
 
 # PlayItem clocks are 45 kHz, while the editor and all intervals below use 90 kHz.
@@ -109,11 +111,20 @@ def _no_data(path: str, pid: int) -> RuntimeError:
         clip=path, pid=pid, error=translate_text('No data for PID {pid}.').format(pid=pid)))
 
 
-def _run(command, cancel_event: Event | None, *, probe=False):
-    result = run_command(
-        command, capture_output=True, text=True, encoding='utf-8-sig', errors='replace',
-        timeout=120 if probe else None, cancel_event=cancel_event,
-    )
+def _run(command, cancel_event: Event | None, *, probe=False, progress: Callable[[int], None] | None = None):
+    if probe:
+        # The JSON listing is input to the parser, not a human-readable log.
+        result = run_command(
+            command, capture_output=True, text=True, encoding='utf-8-sig', errors='replace',
+            timeout=120, cancel_event=cancel_event,
+        )
+        if result.stderr:
+            print(result.stderr, end='', flush=True)
+    else:
+        result = run_command_with_progress(
+            command, progress_pattern=r'(\d{1,3}(?:\.\d+)?)% complete', progress=progress,
+            cancel_event=cancel_event, log_template='tsMuxer command: {command}',
+        )
     if result.returncode:
         error = (result.stderr or result.stdout or '').strip()
         if probe:
@@ -229,9 +240,19 @@ class DiscDemuxer:
     def __init__(self, service, cancel_event: Event | None):
         self.service = service
         self.cancel = cancel_event
+        self.progress: Callable[[int], None] | None = None
         self.exe = require_tool_path('TS_MUXER_PATH')
         self.reports = {}
         self.lock = Lock()
+
+    def for_part(self, index: int, count: int, progress: Callable[[int], None] | None = None) -> DiscDemuxer:
+        """Give a provider or track group its own progress range, sharing the probe cache."""
+        report = progress or self.progress
+        if report is None or (count == 1 and progress is None):
+            return self
+        reader = copy.copy(self)
+        reader.progress = lambda value: report((index * 1000 + value) // count)
+        return reader
 
     def probe(self, path: Path, *, cache=True) -> dict:
         with self.lock:
@@ -304,7 +325,7 @@ class DiscDemuxer:
         target.mkdir()
         print(translate_text('Extracting {source} with tsMuxer. PIDs {pids}').format(
             source=path, pids=', '.join(str(t.pid) for t in selections)))
-        log = _run([self.exe, str(meta), str(target)], self.cancel)
+        log = _run([self.exe, str(meta), str(target)], self.cancel, progress=self.progress)
         files = _read_files(target)
         # At a cut, the final packet-aligned offset may be reported only in the log.
         for number, delay in re.findall(r'The sound of track (\d+) starts (\d+) ms after the first picture', log):
@@ -328,7 +349,7 @@ class DiscDemuxer:
         line = f'S_TEXT/UTF8, "{path}", track={pid}, keep-text, keep-textst'
         meta = folder / 'text.meta'
         meta.write_text(' '.join(flags) + '\n' + line + '\n', encoding='utf-8')
-        _run([self.exe, str(meta), str(target)], self.cancel)
+        _run([self.exe, str(meta), str(target)], self.cancel, progress=self.progress)
         if not target.is_file() or not target.stat().st_size:
             raise DemuxError(translate_text('No data for PID {pid}.').format(pid=pid))
         info = self.service._mkvmerge_identify_json(str(target))
@@ -503,19 +524,13 @@ class DiscDemuxer:
         # A stable PID across adjacent PlayItems can be read in one pass. Group equal
         # windows so a changing commentary track never splits the main video.
         groups = {}
+        text_jobs = []
         warnings = []
         pieces = [[] for _ in source.slots]
         for index, plan in enumerate(plans):
             slot = source.slots[index]
             if slot['codec_name'] == 'textst':
-                for number, (path, pid, start, end, cut) in enumerate(self._text_clips(source, slot, clips)):
-                    try:
-                        self.probe(path)
-                        pieces[index].append(self._textst(
-                            path, pid, work / f'text-{index}-{number}', start, end, cut=cut,
-                        ))
-                    except DemuxError as error:
-                        warnings.append(self._missing(slot, path, pid, error))
+                text_jobs.extend((index, clip) for clip in self._text_clips(source, slot, clips))
                 continue
             i = 0
             while i < len(plan):
@@ -541,13 +556,25 @@ class DiscDemuxer:
                 groups.setdefault(key, []).append((index, selection, end))
                 i = end
 
+        # A completed pass only finishes its own group. Retries reuse the same range.
+        passes = len(text_jobs) + len(groups)
+        for number, (index, (path, pid, start, end, cut)) in enumerate(text_jobs):
+            try:
+                self.probe(path)
+                pieces[index].append(self.for_part(number, passes)._textst(
+                    path, pid, work / f'text-{index}-{number}', start, end, cut=cut,
+                ))
+            except DemuxError as error:
+                warnings.append(self._missing(source.slots[index], path, pid, error))
+
         for number, ((first, end, recognised), members) in enumerate(groups.items()):
+            reader = self.for_part(len(text_jobs) + number, passes)
             window = clips[first:end]
             files = {}
             if recognised:
                 # Multiple logical slots can use one physical PID in this interval.
                 selected = {s.pid: s for _, s, _ in members}
-                files = self._batch(source, window, list(selected.values()), work / f'group-{number}', fps)
+                files = reader._batch(source, window, list(selected.values()), work / f'group-{number}', fps)
             for index, selection, track_end in members:
                 if selection.pid in files:
                     pieces[index].append(replace(files[selection.pid], end=clips[track_end - 1].end))
@@ -559,7 +586,7 @@ class DiscDemuxer:
                     sel = plans[index][pos][0]
                     folder = work / f'clip-{index}-{pos}'
                     try:
-                        piece = self._extract(source, [clip], [sel], folder, fps, single=True).get(sel.pid)
+                        piece = reader._extract(source, [clip], [sel], folder, fps, single=True).get(sel.pid)
                         if piece is None:
                             raise DemuxError(translate_text('No data for PID {pid}.').format(pid=sel.pid))
                         pieces[index].append(piece)

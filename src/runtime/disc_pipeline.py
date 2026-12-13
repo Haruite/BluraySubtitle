@@ -6,18 +6,21 @@ import os
 import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Callable
 
 from src.bdmv.chapter import Chapter, PTS_HZ
 from src.core.i18n import translate_text
 from src.core.media_language import normalize_track_language
 from src.core.tool_paths import require_tool_path
-from src.exports.utils import append_ogm_chapter_lines, run_command
+from src.exports.utils import append_ogm_chapter_lines, run_command, run_command_with_progress
 from src.runtime.audio_conversion import _identify_tracks, audio_gap_sidecar_path, write_audio_gap_sidecar
 from src.runtime.disc_audio import prepare_audio
 from src.runtime.disc_demux import DiscDemuxer, DiscMedia, Piece, Source, Track
 from src.runtime.dolby_vision import inspect_dolby_vision, mux_dolby_vision_layers
 from src.runtime.encode_source import matroska_static_hdr_arguments
 from src.runtime.sp import SpJob
+
+MATROSKA_SUFFIXES = ('.mkv', '.mka', '.mks')
 
 
 @dataclass(frozen=True)
@@ -182,21 +185,34 @@ def _shared_inputs(sources: tuple[Source, ...]) -> tuple[Source, ...]:
 
 
 def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
-                 encode=False, keep_dv=True, clean=True, lossless=False, immersive=False) -> DiscMedia:
+                 encode=False, keep_dv=True, clean=True, lossless=False, immersive=False,
+                 progress_name: str = '', extraction_progress: Callable[[int], None] | None = None) -> DiscMedia:
+    def report_track_progress(text: str) -> None:
+        reader.service._progress(text=reader.service.t('{operation}: {name}').format(
+            operation=text, name=progress_name,
+        ))
+
     tracks = []
     warnings = []
     duration, fps = 0, ''
     video_clips = ()
-    for index, source in enumerate(_shared_inputs(job.sources)):
+    sources = []
+    for source in _shared_inputs(job.sources):
         slots = tuple(s for s in source.slots if keep_dv or s.get('_mpls_bucket') != 'DVStreamEntries')
-        if not slots:
-            continue
-        media = reader.extract(replace(source, slots=slots), work / f'source-{index}')
+        if slots:
+            sources.append(replace(source, slots=slots))
+    for index, source in enumerate(sources):
+        provider = reader.for_part(index, len(sources), extraction_progress) if extraction_progress else reader
+        media = provider.extract(source, work / f'source-{index}')
         tracks.extend(media.tracks)
         warnings.extend(media.warnings)
         duration = duration or media.duration
         fps = fps or media.fps
         video_clips = video_clips or media.video_clips
+    if extraction_progress:
+        extraction_progress(1000)
+    if progress_name:
+        report_track_progress(reader.service.t('Processing tracks'))
     enhancement = next((t.pieces[0].path for t in tracks if t.enhancement), '')
     tracks = [t for t in tracks if not t.enhancement]
     tracks.sort(key=lambda t: (('video', 'audio', 'subtitles').index(t.kind), t.order))
@@ -206,13 +222,14 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
         profile, layer = inspect_dolby_vision(enhancement, str(work / 'original.rpu'), check_cancel=reader.service._progress)
         mux_dolby_vision_layers(media.video, enhancement, convert_to_p81=profile == 7 and layer == 'MEL')
     suffix = Path(job.output).suffix.lower()
-    standalone = suffix not in ('.mkv', '.mka', '.mks')
+    standalone = suffix not in MATROSKA_SUFFIXES
     if standalone and len(tracks) == 1 and tracks[0].kind == 'audio':
         codec = {'.m4a': 'aac', '.flac': 'flac', '.opus': 'opus'}.get(suffix, '')
         media = replace(media, tracks=(replace(tracks[0], target=codec),))
     return prepare_audio(media, work, settings, clean=clean and not standalone,
                          lossless=lossless and not standalone, immersive=immersive or standalone,
-                         cancel_event=reader.cancel, progress=reader.service._progress)
+                         cancel_event=reader.cancel,
+                         progress=report_track_progress if progress_name else reader.service._progress)
 
 
 def _standalone(media: DiscMedia, output: Path, cancel_event) -> None:
@@ -261,13 +278,23 @@ def _join_pgs(track: Track, path: Path) -> Piece:
     return Piece(str(path), 0, track.pieces[-1].end)
 
 
-def _mux(command: list[str], path: Path, cancel_event) -> None:
+def _mux(command: list[str], path: Path, cancel_event, progress: Callable[[int], None] | None = None) -> None:
+    if progress is not None:
+        # GUI mode distinguishes actual mux progress from localized input preparation messages.
+        command = [command[0], '--gui-mode', '--output-charset', 'UTF-8', *command[1:]]
     # Long fallback playlists can exceed the Windows command line length.
     if sum(len(arg) + 3 for arg in command) > 28000:
         options = path.with_suffix('.options.json')
         options.write_text(json.dumps(command[1:], ensure_ascii=False), encoding='utf-8')
         command = [command[0], '@' + str(options)]
-    result = run_command(command, cancel_event=cancel_event, log_template='Mux command: {command}')
+    if progress is None:
+        result = run_command(command, cancel_event=cancel_event, log_template='Mux command: {command}')
+    else:
+        result = run_command_with_progress(
+            command, progress_pattern=r'#GUI#progress\s+(\d{1,3})%', progress=progress,
+            progress_template=translate_text('Progress: {percent}%'),
+            cancel_event=cancel_event, log_template='Mux command: {command}',
+        )
     if result.returncode not in (0, 1) or not path.is_file() or not path.stat().st_size:
         raise RuntimeError(translate_text('mkvmerge failed for: {path}').format(path=path))
 
@@ -287,13 +314,14 @@ def _join_textst(parts: tuple[Piece, ...], path: Path, cancel_event) -> Piece:
 
 def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_file='',
              video_timestamps_file='', encoded_video_hdr=None, encoded_video_bt709=False,
-             subtitle_file='', subtitle_language='', save_gaps=False, cancel_event=None):
+             subtitle_file='', subtitle_language='', save_gaps=False, cancel_event=None,
+             mux_progress: Callable[[int], None] | None = None):
     """One final mux. Input-local IDs are independent of transport PIDs and STN slot numbers."""
     output = Path(output_file)
     temporary = work / ('output' + output.suffix)
     if output.exists():
         raise FileExistsError(output)
-    if output.suffix.lower() not in ('.mkv', '.mka', '.mks'):
+    if output.suffix.lower() not in MATROSKA_SUFFIXES:
         _standalone(media, temporary, cancel_event)
     else:
         tracks = list(media.tracks)
@@ -357,7 +385,7 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
         if joins:
             args += ['--append-mode', 'track', '--append-to', ','.join(joins)]
         args += ['--track-order', ','.join(order), *inputs]
-        _mux(args, temporary, cancel_event)
+        _mux(args, temporary, cancel_event, mux_progress)
         actual = _identify_tracks(str(temporary))
         if [row['type'] for row in actual] != [t.kind for t in tracks]:
             raise RuntimeError(translate_text('Final track verification failed: {path}').format(path=output))

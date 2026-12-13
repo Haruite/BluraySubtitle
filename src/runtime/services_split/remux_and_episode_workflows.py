@@ -32,7 +32,7 @@ from src.runtime.audio_conversion import (
 from src.runtime.sp import SpEntry, SpJob, media_track_key
 from src.runtime.remux import validate_remux_tools, RemuxMainJob, RemuxRequest, main_windows, remux_output_directory
 from src.runtime.disc_demux import DiscDemuxer, DiscMedia
-from src.runtime.disc_pipeline import DiscJob, plan_outputs, prepare_disc, mux_disc
+from src.runtime.disc_pipeline import MATROSKA_SUFFIXES, DiscJob, plan_outputs, prepare_disc, mux_disc
 from src.runtime.encode import EncodeRequest, EncodeRow
 from src.runtime.encode_results import (
     EncodeBatchResult,
@@ -47,6 +47,51 @@ from .. import TaskCancelled
 def _svc_cls():
     from ..services.bluray_subtitle_entry import BluraySubtitle
     return BluraySubtitle
+
+
+def _output_labels(t, is_sp: bool, current: int, total: int, name: str) -> tuple[str, str, str]:
+    fields = dict(current=current, total=total, name=name)
+    if is_sp:
+        preparing = t('Preparing SP {current}/{total}: {name}')
+        extracting = t('Extracting SP {current}/{total}: {name}')
+        title = t('SP {current}/{total} · {name}')
+    else:
+        preparing = t('Preparing episode {current}/{total}: {name}')
+        extracting = t('Extracting main title {current}/{total}: {name}')
+        title = t('Main title {current}/{total} · {name}')
+    return preparing.format(**fields), extracting.format(**fields), title.format(**fields)
+
+
+def _mux_label(t, output: str, progress_name: str) -> str:
+    operation = t('Muxing final Matroska output') if Path(output).suffix.lower() in MATROSKA_SUFFIXES else t('Saving track')
+    return t('{operation}: {name}').format(operation=operation, name=progress_name)
+
+
+def _batch_progress(report, main_count: int, counted_sp: list[bool]):
+    """Share one 0–1000 bar across independent outputs, including concurrent encoders."""
+    # An SP-only export without videos can still advance by completed output.
+    if not main_count and not any(counted_sp):
+        counted_sp = [True] * len(counted_sp)
+    sp_count = sum(counted_sp)
+    main_weight = (600 if sp_count else 1000) / main_count if main_count else 0
+    sp_weight = (400 if main_count else 1000) / sp_count if sp_count else 0
+    weights = [main_weight] * main_count + [sp_weight if counted else 0 for counted in counted_sp]
+    completed = [0.0] * len(weights)
+    previous = -1
+    lock = threading.Lock()
+
+    def update(index: int, fraction: float, text: str | None = None) -> None:
+        nonlocal previous
+        with lock:
+            # Retries can restart at zero. Only the workflow can report 100%,
+            # after final muxing, verification and any companion file copies.
+            completed[index] = max(completed[index], weights[index] * fraction)
+            value = min(999, round(sum(completed)))
+            if text or value != previous:
+                report(value, text)
+                previous = value
+
+    return update
 
 
 def _remove_disc_work(work: Path) -> None:
@@ -525,7 +570,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 occupied_outputs[normalized_output] = 'sp'
 
             language_overrides = track_language_config.get(entry.track_key) or {}
-            if language_overrides and Path(output_path).suffix.lower() not in ('.mkv', '.mka', '.mks'):
+            if language_overrides and Path(output_path).suffix.lower() not in MATROSKA_SUFFIXES:
                 # The editor also snapshots unchanged languages and unselected tracks.
                 changed = is_image_output
                 for slot in selected_pid_slots:
@@ -585,13 +630,21 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                                           for key, path in zip(job.configuration_keys, job.final_outputs))
             ) if position < len(request.subtitle_files) and request.subtitle_files[position]
         }
+        # plan_outputs emits all main windows first, then only independent SP outputs.
+        main_count = sum(len(job.final_outputs) for job in jobs)
+        progress = _batch_progress(self._progress, main_count, [True] * (len(plans) - main_count))
+        # Within each output, reserve the middle quarter for track preparation.
+        extraction_share, mux_start = 0.50, 0.75
         for index, (name, plan) in enumerate(plans.items()):
             if cancel_event and cancel_event.is_set():
                 raise TaskCancelled()
             output = Path(name)
             output.parent.mkdir(parents=True, exist_ok=True)
-            self._progress(int(1000 * index / len(plans)), self.t('Preparing episode {current}/{total}: {name}').format(
-                current=index + 1, total=len(plans), name=output.name))
+            is_sp = index >= main_count
+            current = index + 1 - (main_count if is_sp else 0)
+            total = len(plans) - main_count if is_sp else main_count
+            preparing, extracting, progress_name = _output_labels(self.t, is_sp, current, total, output.name)
+            progress(index, 0, preparing)
             work = Path(tempfile.mkdtemp(prefix='.disc-', dir=output.parent))
             try:
                 if plan.image:
@@ -600,17 +653,25 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     if output.exists():
                         raise FileExistsError(output)
                     target.rename(output)
+                    progress(index, 1)
                     continue
                 media = prepare_disc(
                     plan, reader, work, request.audio_encoding, keep_dv=request.mux_dolby_vision,
                     clean=request.clean_audio_tracks, lossless=request.convert_lossless_audio_to_flac,
-                    immersive=request.convert_immersive_audio_to_flac,
+                    immersive=request.convert_immersive_audio_to_flac, progress_name=progress_name,
+                    extraction_progress=lambda value: progress(
+                        index, extraction_share * value / 1000, extracting if value == 0 else None,
+                    ),
                 )
                 self.remux_warnings.extend(media.warnings)
                 subtitle, language = subtitle_by_output.get(name, ('', ''))
-                self._progress(text=self.t('Muxing final Matroska output'))
-                mux_disc(media, name, work, subtitle_file=subtitle, subtitle_language=language,
-                         save_gaps=request.save_audio_gaps, cancel_event=cancel_event)
+                progress(index, mux_start, _mux_label(self.t, name, progress_name))
+                mux_disc(
+                    media, name, work, subtitle_file=subtitle, subtitle_language=language,
+                    save_gaps=request.save_audio_gaps, cancel_event=cancel_event,
+                    mux_progress=lambda value: progress(index, mux_start + (1 - mux_start) * value / 1000),
+                )
+                progress(index, 1)
             finally:
                 _remove_disc_work(work)
         self.completion()
@@ -904,15 +965,17 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
 
         def execute_video_row(
                 row_service,
+                row_index: int,
                 row: EncodeRow,
                 source_path: str,
                 progress_name: str,
-                video_progress_name: str = '',
                 disc_media: Optional[DiscMedia] = None,
         ) -> None:
-            video_progress_name = str(
-                video_progress_name or os.path.basename(row.output_path)
-            ).strip()
+            def frame_progress(current: int, total: int) -> None:
+                progress(row_index, current / total, self.t('Encoding video: {name} ({current}/{total} frames)').format(
+                    name=progress_name, current=current, total=total,
+                ))
+
             choice = row.video_encode or cpu_choice
             parameters = choice.parameters if row.encoder_parameters is None else row.encoder_parameters
             cpu_command = request.settings.cpu_command if choice.device is None else None
@@ -963,7 +1026,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     request.settings.frame_check_chroma_psnr_threshold_db
                 ),
                 progress_name=progress_name,
-                video_progress_name=video_progress_name,
+                frame_progress=frame_progress,
                 cancel_event=cancel_event,
             )
             if not os.path.isfile(row.output_path):
@@ -1091,6 +1154,9 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 lane = choice.device.key if choice.device is not None else 'cpu'
             planned_rows.append((row_index, row, is_sp, sequence, video, lane))
 
+        # Disc Encode spends its progress budget on video frames alone.
+        counted_sp = [video or disc_jobs is None for _, _, is_sp, _, video, _ in planned_rows if is_sp]
+        progress = _batch_progress(self._progress, len(main_rows), counted_sp)
         lanes = dict.fromkeys(item[-1] for item in planned_rows if item[-1] is not None)
         fallback_lane = 'cpu' if 'cpu' in lanes else next(iter(lanes), 'cpu')
         queues = {lane: [] for lane in lanes or (fallback_lane,)}
@@ -1104,17 +1170,16 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
         source_locks = {
             key: threading.Lock() for key, count in source_counts.items() if parallel and count > 1
         }
-        progress_lock = threading.Lock()
         row_results: dict[int, EncodeRowResult] = {}
 
         def run_row(row_index: int, row: EncodeRow, is_sp: bool, sequence: int, video: bool) -> EncodeRowResult:
             row_type = 'SP row' if is_sp else 'Main row'
             row_service = copy.copy(self)
             row_service.encode_warnings = []
-            progress_name = f'SP{sequence:02d}' if is_sp else f'EP{sequence:02d}'
-            self._progress(text=self.t(
-                'Preparing SP {current}/{total}: {name}' if is_sp else 'Preparing episode {current}/{total}: {name}'
-            ).format(current=sequence, total=sp_number if is_sp else len(main_rows), name=progress_name))
+            preparing, extracting, progress_name = _output_labels(
+                self.t, is_sp, sequence, sp_number if is_sp else len(main_rows), Path(row.output_path).name,
+            )
+            progress(row_index, 0, preparing)
             source_path = os.path.normpath(row.source_path)
             if os.path.exists(row.output_path):
                 if not resume_existing_outputs:
@@ -1146,7 +1211,8 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     else:
                         disc_media = prepare_disc(
                             job, reader, work, request.settings.audio_encoding, encode=True,
-                            keep_dv=self.mux_dolby_vision,
+                            keep_dv=self.mux_dolby_vision, progress_name=progress_name,
+                            extraction_progress=lambda value: self._progress(text=extracting) if value == 0 else None,
                         )
                         row_service.encode_warnings.extend(disc_media.warnings)
                         if video:
@@ -1154,9 +1220,9 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                             if not source_path:
                                 raise ValueError(translate_text('No video track found: {path}').format(path=row.output_path))
                         else:
+                            self._progress(text=_mux_label(self.t, row.output_path, progress_name))
                             mux_disc(disc_media, row.output_path, work, cancel_event=cancel_event)
                 if video:
-                    video_name = os.path.basename(row.sp_entry.output_name) if is_sp and row.sp_entry else ''
                     # VPy preparation rewrites source paths and output format. Keep each row's
                     # script in the original directory for relative imports.
                     with source_locks.get(source_key(source_path), nullcontext()):
@@ -1173,7 +1239,8 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                                 with open(script, 'w', encoding='utf-8', newline='\r\n') as stream:
                                     stream.write(row.vpy_script)
                             execute_video_row(
-                                row_service, replace(row, vpy_path=script), source_path, progress_name, video_name, disc_media,
+                                row_service, row_index, replace(row, vpy_path=script), source_path,
+                                progress_name, disc_media,
                             )
                         finally:
                             force_remove_file(script)
@@ -1220,9 +1287,8 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     if cancel_event is not None and cancel_event.is_set():
                         raise TaskCancelled()
                     result = run_row(row_index, row, is_sp, sequence, video)
-                    with progress_lock:
-                        row_results[row_index] = result
-                        self._progress(1000 * len(row_results) // len(planned_rows))
+                    row_results[row_index] = result
+                    progress(row_index, 1)
 
         if parallel:
             with ThreadPoolExecutor(max_workers=len(queues)) as executor:

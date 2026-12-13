@@ -2,6 +2,7 @@
 
 import ctypes
 import hashlib
+import io
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import tempfile
 import threading
 import traceback
 import uuid
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from configparser import ConfigParser
 from contextvars import ContextVar
@@ -21,7 +23,7 @@ from functools import partial
 from importlib import import_module
 from fractions import Fraction
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from ...core.tool_paths import bundle_directory, is_bundled_tool, tool_path
 from ...core.video_format import OutputResolution, yuv_format_matches
@@ -521,15 +523,31 @@ def _pump_subprocess_stderr_raw(stream) -> None:
             pass
 
 
+def _read_vspipe_stderr(stream, frames: deque[tuple[int, int]]) -> None:
+    """Separate VSPipe's carriage-return progress from script diagnostics."""
+    with io.TextIOWrapper(stream, encoding='utf-8', errors='replace', newline='') as lines:
+        for line in lines:
+            match = re.fullmatch(r'Frame: (\d+)/(\d+)(?: \([^)]+ fps\))?', line.strip())
+            if match:
+                current, total = map(int, match.groups())
+                if 0 < current <= total:
+                    frames.append((current, total))
+            else:
+                _emit_encode_log_line(line.rstrip('\r\n'), translate=False)
+
+
 def _wait_encode_process(
         process,
         cancel_event: Optional[threading.Event],
         process_group: tuple[object, ...],
+        on_poll: Callable[[], None] | None = None,
 ) -> int:
     while True:
         if cancel_event is not None and cancel_event.is_set():
             terminate_process_trees(process_group, grace=2.0)
             raise TaskCancelled()
+        if on_poll is not None:
+            on_poll()
         try:
             return int(process.wait(timeout=0.2))
         except subprocess.TimeoutExpired:
@@ -543,6 +561,7 @@ def _run_vspipe_piped_encode(
     env: Optional[dict],
     *,
     encoder_env: dict[str, str] | None = None,
+    frame_progress: Callable[[int, int], None] | None = None,
 ) -> int:
     """
     Pipe VapourSynth Y4M into one encoder process.
@@ -568,10 +587,9 @@ def _run_vspipe_piped_encode(
             )
     else:
         popen_kw['start_new_session'] = True
-    stderr_v = None if inherit_err else subprocess.PIPE
     stderr_e = None if use_encoder_stderr_inherit else subprocess.PIPE
 
-    vspipe_cmd = [str(vspipe_exe), "--container", "y4m", str(vpy_path), "-"]
+    vspipe_cmd = [str(vspipe_exe), "--progress", "--container", "y4m", str(vpy_path), "-"]
     enc_cmd = [str(x) for x in encoder_cmd]
     cancel_event = _ENCODE_CANCEL_EVENT.get()
 
@@ -579,7 +597,7 @@ def _run_vspipe_piped_encode(
         vspipe_cmd,
         wait=False,
         stdout=subprocess.PIPE,
-        stderr=stderr_v,
+        stderr=subprocess.PIPE,
         env=env_use,
         **popen_kw,
     )
@@ -603,11 +621,16 @@ def _run_vspipe_piped_encode(
     if p_v.stdout is not None:
         p_v.stdout.close()
 
-    pump_threads: list[threading.Thread] = []
-    if stderr_v is not None:
-        t_v = threading.Thread(target=_pump_subprocess_stderr_raw, args=(p_v.stderr,), daemon=True)
-        t_v.start()
-        pump_threads.append(t_v)
+    # Deliver callbacks on the row worker. A slow GUI only needs the latest frame.
+    frames: deque[tuple[int, int]] = deque(maxlen=1)
+
+    def report_frames() -> None:
+        if frame_progress is not None and frames:
+            frame_progress(*frames.pop())
+
+    t_v = threading.Thread(target=_read_vspipe_stderr, args=(p_v.stderr, frames), daemon=True)
+    t_v.start()
+    pump_threads = [t_v]
     if stderr_e is not None:
         t_e = threading.Thread(target=_pump_subprocess_stderr_raw, args=(p_e.stderr,), daemon=True)
         t_e.start()
@@ -615,14 +638,15 @@ def _run_vspipe_piped_encode(
 
     process_group = (p_e, p_v)
     try:
-        rc_e = _wait_encode_process(p_e, cancel_event, process_group)
-        rc_v = _wait_encode_process(p_v, cancel_event, process_group)
+        rc_e = _wait_encode_process(p_e, cancel_event, process_group, report_frames)
+        rc_v = _wait_encode_process(p_v, cancel_event, process_group, report_frames)
     except Exception:
         terminate_process_trees(process_group, grace=2.0)
         raise
     finally:
         for thread in pump_threads:
             thread.join(timeout=1.0)
+    report_frames()
     if rc_e != 0:
         return rc_e
     return rc_v
@@ -635,6 +659,7 @@ def _run_vspipe_svt_win_tempfile_encode(
     env: Optional[dict],
     *,
     temp_dir: Optional[str] = None,
+    frame_progress: Callable[[int, int], None] | None = None,
 ) -> int:
     """
     Windows-only escape hatch: vspipe → full .y4m on disk → SvtAv1EncApp -i <file>.
@@ -692,7 +717,26 @@ def _run_vspipe_svt_win_tempfile_encode(
                 pass
             return vspipe_returncode
         enc_fs = [y4m_path if a.lower() == "stdin" else a for a in enc_cmd]
-        with tempfile.TemporaryFile() as stderr_file:
+        # Here VSPipe finishes before SVT starts. Read SVT's frame counter from
+        # its existing diagnostic log without moving the encoder's write offset.
+        total = int(env_use['BLURAYSUB_VPY_FRAMES'])
+        with (
+            tempfile.TemporaryDirectory(prefix='bluraysub_svt_log_') as log_dir,
+            open(Path(log_dir) / 'svt.log', 'wb') as stderr_file,
+            open(stderr_file.name, 'rb') as stats,
+        ):
+            previous = 0
+
+            def report_frames() -> None:
+                nonlocal previous
+                if frame_progress is None:
+                    return
+                # Default SVT progress uses backspaces, detailed mode prints n/N Frames.
+                counts = re.findall(rb'(\d+)(?:\x08|/\d+ Frames)', stats.read())
+                if counts and previous < (current := int(counts[-1])) <= total:
+                    frame_progress(current, total)
+                    previous = current
+
             p_e = run_command(
                 enc_fs,
                 wait=False,
@@ -705,19 +749,17 @@ def _run_vspipe_svt_win_tempfile_encode(
                     p_e,
                     cancel_event,
                     (p_e,),
+                    report_frames,
                 )
             except Exception:
                 terminate_process_trees((p_e,), grace=2.0)
                 raise
-            stderr_file.seek(0)
-            encoder_stderr = stderr_file.read()
-        if encoder_returncode != 0:
-            try:
-                tail = encoder_stderr.decode("utf-8", errors="replace")[-800:]
+            if encoder_returncode != 0:
+                size = stats.seek(0, os.SEEK_END)
+                stats.seek(max(0, size - 3200))
+                tail = stats.read().decode("utf-8", errors="replace")[-800:]
                 if tail.strip():
                     _emit_encode_log_line(f"[BluraySubtitle] SvtAv1EncApp stderr (tail):\n{tail}")
-            except Exception:
-                pass
         return encoder_returncode
     finally:
         try:
@@ -1434,7 +1476,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             frame_check_luma_psnr_threshold_db: float = 30.0,
             frame_check_chroma_psnr_threshold_db: float = 30.0,
             progress_name: str = '',
-            video_progress_name: str = '',
+            frame_progress: Callable[[int, int], None] | None = None,
             cancel_event: Optional[threading.Event] = None,
             hardware_device: GpuEncodeDevice | None = None,
             cpu_command: CpuEncodeCommand | None = None,
@@ -1470,7 +1512,6 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
         enc_exe = command.arguments[0] if command is not None else tool_path('FFMPEG_PATH')
         output_stem = os.path.splitext(os.path.basename(output_file))[0]
         progress_name = str(progress_name or output_stem).strip()
-        video_progress_name = str(video_progress_name or progress_name).strip()
         encoded_extension = command.output_extension if command is not None else {
             'h264': '.h264',
             'hevc': '.hevc',
@@ -2029,12 +2070,15 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                 except Exception:
                     pass
             else:
-                cmd_echo = f'"{vspipe_exe}" --container y4m "{vpy_path}" - | {format_encoder_command(enc_cmd)}'
+                cmd_echo = f'"{vspipe_exe}" --progress --container y4m "{vpy_path}" - | {format_encoder_command(enc_cmd)}'
             print(f'{translate_text("Encode command:")}{cmd_echo}')
             failure_stage = 'Video encoding'
-            self._progress(text=translate_text(
-                'Encoding video: {name}'
-            ).format(name=video_progress_name))
+            if frame_progress is not None:
+                frame_progress(0, expected_output_frames)
+            else:
+                self._progress(text=translate_text(
+                    'Encoding video: {name}'
+                ).format(name=progress_name))
             cancel_token = _ENCODE_CANCEL_EVENT.set(cancel_event)
             try:
                 if use_svt_win_temp_y4m:
@@ -2044,8 +2088,11 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                         enc_cmd,
                         vspipe_env,
                         temp_dir=os.path.dirname(encoded_path) or None,
+                        frame_progress=frame_progress,
                     )
                 else:
+                    if frame_progress is not None:
+                        encoder_process_options['frame_progress'] = frame_progress
                     enc_rc = _run_vspipe_piped_encode(
                         str(vspipe_exe),
                         vpy_path,
@@ -2070,6 +2117,8 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                         path=encoded_path
                     )
                 )
+            if frame_progress is not None:
+                frame_progress(expected_output_frames, expected_output_frames)
             actual_video = probe_actual_encode_source(encoded_path) if hardware_device or hdr_to_sdr else None
             if hardware_device:
                 verify_encoded_dimensions(encoded_path, actual_video.stream, expected_size)
@@ -2156,15 +2205,11 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             soft_subtitle = subtitle_path if subtitle_mode == 'soft' else ''
             failure_stage = 'Final Matroska mux'
 
-            def report_audio_progress(operation: str) -> None:
-                self._progress(text=translate_text(
-                    '{operation}: {name}'
-                ).format(
-                    operation=operation,
-                    name=progress_name,
-                ))
+            def report_track_progress(operation: str) -> None:
+                self._progress(text=self.t('{operation}: {name}').format(operation=operation, name=progress_name))
 
             if disc_media is not None:
+                report_track_progress(self.t('Muxing final Matroska output'))
                 mux_disc(
                     disc_media, output_file, Path(disc_media.work_folder),
                     encoded_video_file=encoded_path, video_timestamps_file=output_timestamps_path,
@@ -2188,7 +2233,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     subtitle_language=subtitle_language,
                     audio_encoding=audio_encoding,
                     preserve_failure_artifacts=True,
-                    progress_callback=report_audio_progress,
+                    progress_callback=report_track_progress,
                 )
             self._progress(text=translate_text(
                 'Verifying final video metadata: {name}'

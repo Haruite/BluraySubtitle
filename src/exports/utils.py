@@ -1,6 +1,7 @@
 """Utility/helper exports used across workflows."""
 import ctypes
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -8,8 +9,9 @@ import subprocess
 import sys
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from pathlib import Path
 from threading import RLock
 from typing import Callable, Optional
@@ -557,6 +559,62 @@ def run_command(
         raise
 
 
+def run_command_with_progress(
+        command: list[str], *, progress_pattern: str, progress: Callable[[int], None] | None,
+        cancel_event=None, log_template: str = '', progress_template: str = '',
+) -> subprocess.CompletedProcess:
+    """Mirror both tool streams to the session log and report percentages in thousandths."""
+    if progress is not None:
+        progress(0)
+    # run_command watches for cancellation even while the tool is silent. Keep
+    # callbacks on the calling worker and preserve its configured tool paths.
+    read_fd, write_fd = os.pipe()
+
+    def launch():
+        with os.fdopen(write_fd, 'wb') as output:
+            return run_command(
+                command, stdout=output, stderr=subprocess.STDOUT,
+                cancel_event=cancel_event, log_template=log_template,
+            )
+
+    messages = []
+    previous = -1
+    active_progress = ''
+    # Preserve native carriage returns (e.g. mkvmerge's FLAC pre-scan).
+    with ThreadPoolExecutor(max_workers=1) as executor, os.fdopen(
+            read_fd, encoding='utf-8-sig', errors='replace', newline='') as lines:
+        future = executor.submit(copy_context().run, launch)
+        try:
+            for line in lines:
+                text = line.rstrip('\r\n')
+                match = re.fullmatch(progress_pattern, text.strip())
+                if not match:
+                    messages.append(line)
+                    # tsMuxer interleaves track details and warnings with progress.
+                    # Print those above the live counter, clearing any leftover digits.
+                    if active_progress:
+                        text = '\r' + text.ljust(len(active_progress))
+                    end = '\r' if line.endswith('\r') else '\n' + active_progress
+                    print(text + end, end='', flush=True)
+                    continue
+                value = round(float(match[1]) * 10)
+                if not previous < value <= 1000:
+                    continue
+                if progress_template:
+                    text = progress_template.format(percent=match[1])
+                prefix = '\r' if active_progress else ''
+                active_progress = text if value < 1000 else ''
+                print(prefix + text, end='' if active_progress else '\n', flush=True)
+                previous = value
+                if progress is not None and value:
+                    progress(value)
+        finally:
+            if active_progress:
+                print(flush=True)
+        result = future.result()
+    return subprocess.CompletedProcess(command, result.returncode, ''.join(messages))
+
+
 def print_terminal_line(message: str, *, translate: bool = True) -> None:
     print(translate_text(message) if translate else message, file=_terminal_err_stream(), flush=True)
 
@@ -593,6 +651,7 @@ __all__ = [
     "mkv_codec_id_is_dts_family",
     "mkvmerge_cancellation_scope",
     "run_command",
+    "run_command_with_progress",
     "terminate_process_trees",
     "print_terminal_line",
     "print_exc_terminal",
