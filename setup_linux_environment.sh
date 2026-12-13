@@ -895,28 +895,50 @@ install_mkvtoolnix() {
   fi
 
   log "$(msg 'Installing mkvtoolnix / mkvtoolnix-gui' '安装 mkvtoolnix / mkvtoolnix-gui')"
-  local entry
-  local -a repositories=()
+  local repository=""
   case "$APT_BASE_CODENAME" in
-    noble|resolute|stonking) repositories+=("https://mkvtoolnix.download/ubuntu $APT_BASE_CODENAME") ;;
-    bookworm|trixie) repositories+=("https://mkvtoolnix.download/debian $APT_BASE_CODENAME") ;;
+    noble|resolute|stonking) repository="https://mkvtoolnix.download/ubuntu" ;;
+    bookworm|trixie) repository="https://mkvtoolnix.download/debian" ;;
   esac
-  if (( ${#repositories[@]} > 0 )); then
+  local -a repositories=()
+  if [[ -n "$repository" ]]; then
+    repositories+=("$repository")
     local keyring_path="/etc/apt/keyrings/gpg-pub-moritzbunkus.gpg"
-    local source_list_path="/etc/apt/sources.list.d/mkvtoolnix.download.list"
-    local source_file
+    local source_base="/etc/apt/sources.list.d/mkvtoolnix.download"
+    local source_file line legacy_list=""
+    # Only retire the legacy list when every active entry belongs to this installer.
+    if [[ -f "$source_base.list" ]]; then
+      legacy_list="$source_base.list"
+      while read -r line || [[ -n "$line" ]]; do
+        case "$line" in
+          ""|"#"*|"deb [arch=$APT_ARCH signed-by=$keyring_path] https://mkvtoolnix.download/"*" main") ;;
+          *) die "$(msg "Cannot automatically migrate custom entries in $legacy_list" "无法自动迁移 $legacy_list 中的自定义条目")" ;;
+        esac
+      done < "$legacy_list"
+    fi
     source_file="$(mktemp)"
     if ! tmux_run "$(msg 'Download the MKVToolNix repository signing key' '下载 MKVToolNix 软件源签名密钥')" \
       download_url https://mkvtoolnix.download/gpg-pub-moritzbunkus.gpg "$source_file" \
-      || ! bluray_sudo install -D -m 0644 "$source_file" "$keyring_path"; then
+      || ! bluray_sudo install -D -C -m 0644 "$source_file" "$keyring_path"; then
       rm -f -- "$source_file"
       die "$(msg 'Failed to install the MKVToolNix repository signing key' '安装 MKVToolNix 软件源签名密钥失败')"
     fi
-    for entry in "${repositories[@]}"; do
-      printf 'deb [arch=%s signed-by=%s] %s main\n' "$APT_ARCH" "$keyring_path" "$entry"
-    done > "$source_file"
-    if ! bluray_sudo install -D -m 0644 "$source_file" "$source_list_path"; then
+    cat > "$source_file" <<EOF
+Types: deb
+URIs: $repository/
+Suites: $APT_BASE_CODENAME
+Components: main
+Architectures: $APT_ARCH
+Signed-By: $keyring_path
+EOF
+    if [[ -n "$legacy_list" ]] && ! bluray_sudo mv -T --backup=numbered -- "$legacy_list" "$legacy_list.save"; then
       rm -f -- "$source_file"
+      die "$(msg 'Failed to back up the legacy MKVToolNix source list' '备份旧版 MKVToolNix 软件源失败')"
+    fi
+    if ! cmp -s -- "$source_file" "$source_base.sources" \
+      && ! bluray_sudo install -D -T --backup=numbered -m 0644 "$source_file" "$source_base.sources"; then
+      rm -f -- "$source_file"
+      if [[ -n "$legacy_list" ]]; then bluray_sudo mv -T -- "$legacy_list.save" "$legacy_list"; fi
       die "$(msg 'Failed to configure the MKVToolNix repository' '配置 MKVToolNix 软件源失败')"
     fi
     rm -f -- "$source_file"
@@ -932,15 +954,14 @@ install_mkvtoolnix() {
     return 0
   fi
 
-  local repository suite deb_version
-  # An empty entry checks the configured APT sources after the upstream repositories.
-  for entry in "${repositories[@]}" ""; do
-    read -r repository suite <<< "$entry"
-    deb_version="$(mkvtoolnix_apt_version "$repository" "$suite" "$version")" \
+  local deb_version
+  # An empty repository checks all configured APT sources after the upstream repository.
+  for repository in "${repositories[@]}" ""; do
+    deb_version="$(mkvtoolnix_apt_version "$repository" "$APT_BASE_CODENAME" "$version")" \
       || die "$(msg 'Failed to query the MKVToolNix repository' '查询 MKVToolNix 软件源失败')"
     [[ -n "$deb_version" ]] || continue
-    if [[ -n "$suite" ]]; then
-      log "$(msg "Installing MKVToolNix ${version} from its official APT repository (${suite})" "从 MKVToolNix 官方 APT 软件源安装 ${version}（${suite}）")"
+    if [[ -n "$repository" ]]; then
+      log "$(msg "Installing MKVToolNix ${version} from its official APT repository (${APT_BASE_CODENAME})" "从 MKVToolNix 官方 APT 软件源安装 ${version}（${APT_BASE_CODENAME}）")"
     else
       log "$(msg "Installing MKVToolNix ${version} from the configured APT sources" "从已配置的 APT 软件源安装 MKVToolNix ${version}")"
     fi
