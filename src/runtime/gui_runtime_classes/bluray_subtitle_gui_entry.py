@@ -23,6 +23,7 @@ from ..gui_runtime_split.theme_and_i18n import ThemeI18nMixin
 from ..gui_runtime_split.track_and_attachment_editing import TrackAttachmentEditingMixin
 from ..gui_runtime_split.vpy_edit_and_preview import VpyEditPreviewMixin
 from ..gui_runtime_split.gui_base import BluraySubtitleGuiBase
+from .custom_box import FolderDragPositions
 from .desktop_appearance import apply_title_bar_theme, desktop_appearance
 from .widget_animations import DialogFade, animate_window_open, set_window_opacity, window_is_fading_out, window_opacity
 from .window_caption import prepare_window_surface, refresh_window_caption
@@ -70,6 +71,7 @@ class BluraySubtitleGUI(
         self._appearance_refresh = QTimer(self)
         self._appearance_refresh.setSingleShot(True)
         self._appearance_refresh.timeout.connect(self._check_platform_appearance)
+        self._folder_drag = FolderDragPositions()
         QApplication.instance().installEventFilter(self)
         # Qt can polish the toolbar's popup lists while the main window is being constructed.
         for widget in QApplication.topLevelWidgets():
@@ -122,6 +124,8 @@ class BluraySubtitleGUI(
 
     def eventFilter(self, watched, event):
         event_type = event.type()
+        if event_type in (QEvent.Type.DragEnter, QEvent.Type.DragMove) and watched is self.windowHandle():
+            return self._folder_drag.filter_move(self, watched, event)
         if (event_type in (QEvent.Type.ApplicationPaletteChange, QEvent.Type.ApplicationFontChange, QEvent.Type.FontChange)
                 and (watched is self or watched is QApplication.instance())):
             self._appearance_refresh.start(0)
