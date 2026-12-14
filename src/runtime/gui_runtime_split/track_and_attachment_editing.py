@@ -1296,9 +1296,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 _mpls_logical_track_presentation(s, self.t)
                 if is_mpls_pid_rows else {}
             )
-            row_tooltip = str(mpls_presentation.get('tooltip') or '')
-            if not row_tooltip and s.get('_mpls_unsupported_reason'):
-                row_tooltip = self.t(s['_mpls_unsupported_reason'])
             select_btn = QToolButton(table)
             select_btn.setCheckable(True)
             is_selected = append_compatible and (
@@ -1307,31 +1304,36 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             select_btn.setChecked(is_selected)
             if codec_type == 'video' or not append_compatible:
                 select_btn.setEnabled(False)
-            if row_tooltip:
-                select_btn.setToolTip(row_tooltip)
+            # Standalone M2TS rows have no status column for the disabled selection reason.
+            if not is_mpls_pid_rows and s.get('_mpls_unsupported_reason'):
+                select_btn.setToolTip(self.t(s['_mpls_unsupported_reason']))
             table.setCellWidget(r, cols.index('select'), select_btn)
             for c, key in enumerate(cols):
                 if key == 'select':
                     continue
-                if key == 'audio_convert':
-                    if self._is_lossless_audio_stream_dict(s):
-                        cb = StyledComboBox(table)
-                        for opt in ('flac', 'aac', 'opus'):
-                            cb.addItem(opt)
-                        idx_text = str(s.get('index', ''))
-                        prev = str(la_in.get(idx_text, '') or '').strip().lower()
-                        cb.setCurrentText(prev if prev in ('flac', 'aac', 'opus') else 'flac')
-                        cb.setEnabled(append_compatible)
-                        if row_tooltip:
-                            cb.setToolTip(row_tooltip)
-                        table.setCellWidget(r, c, cb)
+                if key in ('audio_convert', 'convert'):
+                    if key == 'audio_convert':
+                        if not self._is_lossless_audio_stream_dict(s):
+                            table.setItem(r, c, QTableWidgetItem(''))
+                            continue
+                        options = ['flac', 'aac', 'opus']
+                        wanted = str(la_in.get(idx_text, '') or '').strip().lower()
                     else:
-                        table.setItem(r, c, QTableWidgetItem(''))
+                        options = self._conversion_options_for_stream(s)
+                        wanted = str((convert_map or {}).get(idx_text, '') or '').strip()
+                    cb = StyledComboBox(table)
+                    cb.currentTextChanged.connect(cb.setToolTip)
+                    cb.addItems(options)
+                    if wanted and wanted in options:
+                        cb.setCurrentText(wanted)
+                    cb.setEnabled(append_compatible)
+                    table.setCellWidget(r, c, cb)
                     continue
                 if key == 'extract':
                     if source_mkv and is_mkvinfo and s.get('track_id') is not None:
                         btn = QToolButton(table)
                         btn.setText(self.t('extract'))
+                        btn.setToolTip(btn.text())
                         try:
                             tid = int(s['track_id'])
                         except Exception:
@@ -1344,21 +1346,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                             table.setItem(r, c, QTableWidgetItem(''))
                     else:
                         table.setItem(r, c, QTableWidgetItem(''))
-                    continue
-                if key == 'convert':
-                    cb = StyledComboBox(table)
-                    options = self._conversion_options_for_stream(s)
-                    cb.addItems(options)
-                    idx_text = str(s.get('index', ''))
-                    wanted = str((convert_map or {}).get(idx_text, '') or '').strip()
-                    if wanted and wanted in options:
-                        cb.setCurrentText(wanted)
-                    else:
-                        cb.setCurrentIndex(0)
-                    cb.setEnabled(append_compatible)
-                    if row_tooltip:
-                        cb.setToolTip(row_tooltip)
-                    table.setCellWidget(r, c, cb)
                     continue
                 if key == 'track_number' and is_mkvinfo:
                     v = s.get('track_number', s.get('track_id', s.get('index', '')))
@@ -1404,8 +1391,8 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
                     item.setBackground(disabled_background)
                     item.setForeground(disabled_text)
-                if row_tooltip:
-                    item.setToolTip(row_tooltip)
+                if key == 'track_status':
+                    item.setToolTip(mpls_presentation['tooltip'])
                 table.setItem(r, c, item, editable=append_compatible and key == 'language')
         alternate_mpls_color = QColor('#28323d' if dark else '#edf6ff')
         for row in range(table.rowCount()):
