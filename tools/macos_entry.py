@@ -25,8 +25,12 @@ def main():
     os.environ["VAPOURSYNTH_EXTRA_PLUGIN_PATH"] = str(runtime / "plugins")
     if project == runtime / "app":
         sys._bluray_macos_app = runtime.parents[2]
-        config = Path.home() / "Library/Application Support/BluraySubtitle"
-        os.environ.setdefault("BLURAY_SUBTITLE_CONFIG_DIR", str(config))
+        default_config = Path.home() / "Library/Application Support/BluraySubtitle"
+        config_dir = os.environ.setdefault("BLURAY_SUBTITLE_CONFIG_DIR", str(default_config))
+        if config_dir and not os.path.isabs(config_dir):
+            os.environ["BLURAY_SUBTITLE_CONFIG_DIR"] = str(Path(config_dir).expanduser().resolve())
+        # Older updaters remove the inherited working directory as soon as the GUI is ready.
+        os.chdir("/")
     from src.main import main as start
 
     start(detached_gui="--detach" not in sys.argv[1:])

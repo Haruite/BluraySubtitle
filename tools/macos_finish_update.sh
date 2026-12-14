@@ -33,11 +33,14 @@ launch() {
     return 1
 }
 
+# The app inherits our working directory and keeps running after we remove "$work".
+cd / || exit 1
+
 if [[ ! -f "$work/failure.txt" ]]; then
     if exchange; then
         exchanged=true
         if launch ""; then
-            cd / && /bin/rm -rf -- "$work"
+            /bin/rm -rf -- "$work"
             exit 0
         fi
         printf '%s\n%s\n' "$failure" "$restart_failed" > "$work/failure.txt"
@@ -47,6 +50,6 @@ if [[ ! -f "$work/failure.txt" ]]; then
 fi
 if "$exchanged" && ! exchange; then exit 1; fi
 if launch "$(/bin/cat "$work/failure.txt")"; then
-    cd / && /bin/rm -rf -- "$work"
+    /bin/rm -rf -- "$work"
 fi
 exit 1
