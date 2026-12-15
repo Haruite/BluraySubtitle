@@ -1294,7 +1294,7 @@ Blu-ray DIY 压制及“编辑轨道”中的通用视频转换仍不在本阶�
 
 2026-11-09
 
-Windows setup 新增 `-Mode Build`，缓存编译产物，并用 Ninja 构建 x265 和 SVT-AV1。桌面模式复用符合要求的 Visual Studio Enterprise 2026。推送到 `main` 后，GitHub Actions 通过 SFTP 发布 Windows x64 包及构建记录，发布 Release 时附加与标签提交匹配的包。应用显示构建的提交哈希和时间，并分别检查 Release 版本与服务器包的提交。[构建性能](../wiki/Build-Performance.zh-Hans.md)
+Windows setup 新增 `-Mode Build`，缓存编译产物，并用 Ninja 构建 x265 和 SVT-AV1。桌面模式复用符合要求的 Visual Studio Enterprise 2026。推送到 `main` 后，GitHub Actions 通过 SFTP 发布 Windows x64 包及构建记录，发布 Release 时附加与标签提交匹配的包。应用显示构建的提交哈希和时间，并分别检查 Release 版本与服务器包的提交。
 
 ## Windows Qt 工具源码构建
 

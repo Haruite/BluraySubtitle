@@ -1297,7 +1297,7 @@ Date: 2026-10-28
 
 2026-11-09
 
-Windows setup adds `-Mode Build`, caches compiled artifacts, and builds x265 and SVT-AV1 with Ninja. Desktop setup reuses eligible Visual Studio Enterprise 2026 installations. GitHub Actions publishes the Windows x64 package and its build record over SFTP on pushes to `main`, then attaches the package matching the tag's commit when a Release is published. The app shows the build's commit hash and time and checks Release versions and server package commits separately. [Build Performance](../wiki/Build-Performance.md)
+Windows setup adds `-Mode Build`, caches compiled artifacts, and builds x265 and SVT-AV1 with Ninja. Desktop setup reuses eligible Visual Studio Enterprise 2026 installations. GitHub Actions publishes the Windows x64 package and its build record over SFTP on pushes to `main`, then attaches the package matching the tag's commit when a Release is published. The app shows the build's commit hash and time and checks Release versions and server package commits separately.
 
 ## Source-built Windows Qt Tools
 
