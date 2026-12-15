@@ -8,8 +8,8 @@ from typing import Optional
 from PyQt6.QtCore import QModelIndex, QSignalBlocker, Qt
 from PyQt6.QtWidgets import QComboBox, QTableWidgetItem, QTableWidget, QToolButton
 
-from src.core import REMUX_LABELS, DIY_REMUX_LABELS, ENCODE_LABELS, ENCODE_REMUX_LABELS, CURRENT_UI_LANGUAGE, ENCODE_SP_LABELS, \
-    DIY_SP_LABELS, MPLS_INFO_LABELS
+from src.core import REMUX_LABELS, ENCODE_LABELS, ENCODE_REMUX_LABELS, CURRENT_UI_LANGUAGE, ENCODE_SP_LABELS, \
+    MPLS_INFO_LABELS
 from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_ROLE
 from src.runtime.gui_runtime_classes.sp_table_items import (
     SP_CHAPTER_WINDOW_ROLE, SP_STANDALONE_TRACKS_ROLE, SpOutputNameItem, SpSelectionItem,
@@ -78,7 +78,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
     def _get_episode_output_names_from_table2(self) -> list[str]:
         function_id = self.get_selected_function_id()
         labels = self._table2_labels_for_current_mode()
-        if not labels or 'output_name' not in labels:
+        if not labels:
             return []
         column = labels.index('output_name')
         names = [
@@ -101,15 +101,10 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
 
     def _get_episode_subtitle_languages_from_table2(self) -> list[str]:
         langs: list[str] = []
-        function_id = self.get_selected_function_id()
-        if function_id == 3:
-            col = REMUX_LABELS.index('language')
-        elif function_id == 5:
-            col = DIY_REMUX_LABELS.index('language')
-        elif function_id == 4:
-            col = ENCODE_LABELS.index('language')
-        else:
+        labels = self._table2_labels_for_current_mode()
+        if not labels:
             return langs
+        col = labels.index('language')
         default_lang = 'eng' if getattr(self, '_language_code', CURRENT_UI_LANGUAGE) != 'zh' else 'chi'
         for i in range(self.table2.rowCount()):
             w = self.table2.cellWidget(i, col)
@@ -175,20 +170,12 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             return ''
         return BluraySubtitle.m2ts_file_detail_from_mpls_playlist(mp)
 
-    def _m2ts_file_detail_for_sp_table_row(self, row: int, labels: Optional[list[str]] = None) -> str:
+    def _m2ts_file_detail_for_sp_table_row(self, row: int) -> str:
         if row < 0 or not hasattr(self, 'table3') or not self.table3:
             return ''
-        labels = labels or (
-            DIY_SP_LABELS if self.get_selected_function_id() == 5 else ENCODE_SP_LABELS
-        )
-        if 'm2ts_file_detail' not in labels:
-            return ''
-        try:
-            bdmv_col = labels.index('bdmv_index')
-            mpls_col = labels.index('mpls_file')
-            m2ts_col = labels.index('m2ts_file')
-        except Exception:
-            return ''
+        bdmv_col = ENCODE_SP_LABELS.index('bdmv_index')
+        mpls_col = ENCODE_SP_LABELS.index('mpls_file')
+        m2ts_col = ENCODE_SP_LABELS.index('m2ts_file')
         bdmv_item = self.table3.item(row, bdmv_col)
         try:
             bdmv_index = int(bdmv_item.text().strip()) if bdmv_item and bdmv_item.text() else 0
@@ -205,8 +192,6 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             return REMUX_LABELS
         if fid == 4:
             return ENCODE_REMUX_LABELS if getattr(self, '_encode_input_mode', 'bdmv') == 'remux' else ENCODE_LABELS
-        if fid == 5:
-            return DIY_REMUX_LABELS
         return None
 
     def _track_id_sets_for_config_key(
@@ -483,7 +468,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         """Uncheck auto SP rows whose content is already muxed via a table2 episode row."""
         if not hasattr(self, 'table3') or not self.table3:
             return
-        if self.get_selected_function_id() not in (3, 4, 5):
+        if self.get_selected_function_id() not in (3, 4):
             return
         try:
             sel_col = ENCODE_SP_LABELS.index('select')
@@ -511,7 +496,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             det_item = self.table3.item(r, det_col)
             sp_detail = det_item.text().strip() if det_item and det_item.text() else ''
             if not sp_detail:
-                sp_detail = self._m2ts_file_detail_for_sp_table_row(r, ENCODE_SP_LABELS).strip()
+                sp_detail = self._m2ts_file_detail_for_sp_table_row(r).strip()
             entry = {'bdmv_index': bdmv_index, 'mpls_file': mpls_file, 'm2ts_file': m2ts_text, 'output_name': ''}
             sp_key = SpEntry.from_mapping(entry).track_key
             sp_mpls = ''
@@ -535,7 +520,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
     def _episode_output_names_by_detail(self) -> dict[tuple[int, str], str | None]:
         """Use the same disc and full-detail identity as the SP attachment planner."""
         labels = self._table2_labels_for_current_mode()
-        if not labels or 'm2ts_file_detail' not in labels or 'output_name' not in labels or self._is_movie_mode():
+        if not labels or 'm2ts_file_detail' not in labels or self._is_movie_mode():
             return {}
         detail_col = labels.index('m2ts_file_detail')
         disc_col = labels.index('bdmv_index')
@@ -564,7 +549,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         if Qt.ItemDataRole.EditRole not in roles or not getattr(self, 'table3', None):
             return
         labels = self._table2_labels_for_current_mode()
-        if not labels or 'output_name' not in labels:
+        if not labels:
             return
         output_col = labels.index('output_name')
         if not first.column() <= output_col <= last.column():
@@ -581,13 +566,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
     def _refresh_table3_m2ts_file_detail(self, only_bdmv_index: Optional[int] = None):
         if not hasattr(self, 'table3') or not self.table3:
             return
-        labels = DIY_SP_LABELS if self.get_selected_function_id() == 5 else ENCODE_SP_LABELS
-        if 'm2ts_file_detail' not in labels:
-            return
-        try:
-            bdmv_col = labels.index('bdmv_index')
-        except Exception:
-            return
+        bdmv_col = ENCODE_SP_LABELS.index('bdmv_index')
         for r in range(self.table3.rowCount()):
             if only_bdmv_index is not None:
                 try:
@@ -595,24 +574,16 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                         continue
                 except Exception:
                     continue
-            self._sync_sp_table_row_m2ts_column_from_detail(r, labels)
+            self._sync_sp_table_row_m2ts_column_from_detail(r)
 
-    def _sync_sp_table_row_m2ts_column_from_detail(self, row: int, labels: Optional[list[str]] = None) -> None:
+    def _sync_sp_table_row_m2ts_column_from_detail(self, row: int) -> None:
         """Fill ``m2ts_file_detail``; set ``m2ts_file`` from MPLS ``in_out_time`` order (clip stem → ``.m2ts``)."""
         if row < 0 or not hasattr(self, 'table3') or not self.table3:
             return
-        labels = labels or (
-            DIY_SP_LABELS if self.get_selected_function_id() == 5 else ENCODE_SP_LABELS
-        )
-        if 'm2ts_file' not in labels or 'm2ts_file_detail' not in labels:
-            return
-        try:
-            det_col = labels.index('m2ts_file_detail')
-            m2_col = labels.index('m2ts_file')
-            mpls_col = labels.index('mpls_file')
-            bdmv_col = labels.index('bdmv_index')
-        except Exception:
-            return
+        det_col = ENCODE_SP_LABELS.index('m2ts_file_detail')
+        m2_col = ENCODE_SP_LABELS.index('m2ts_file')
+        mpls_col = ENCODE_SP_LABELS.index('mpls_file')
+        bdmv_col = ENCODE_SP_LABELS.index('bdmv_index')
         try:
             bdmv_index = int(self.table3.item(row, bdmv_col).text().strip())
         except Exception:
@@ -626,7 +597,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         playlist_dir = self._get_playlist_dir_for_bdmv_index(bdmv_index)
         sp_mpls = os.path.normpath(os.path.join(playlist_dir, mpls_file)) if playlist_dir and mpls_file else ''
 
-        txt = self._m2ts_file_detail_for_sp_table_row(row, labels).strip()
+        txt = self._m2ts_file_detail_for_sp_table_row(row).strip()
         if not dit:
             dit = QTableWidgetItem('')
             self.table3.setItem(row, det_col, dit)
@@ -659,15 +630,9 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         if not hasattr(self, 'table3') or not self.table3:
             return
         function_id = self.get_selected_function_id()
-        if function_id not in (3, 4, 5) or (function_id == 4 and self._encode_input_mode == 'remux'):
+        if function_id not in (3, 4) or (function_id == 4 and self._encode_input_mode == 'remux'):
             return
-        labels = DIY_SP_LABELS if function_id == 5 else ENCODE_SP_LABELS
-        if 'output_name' not in labels:
-            try:
-                self._refresh_table3_m2ts_file_detail(only_bdmv_index)
-            except Exception:
-                pass
-            return
+        labels = ENCODE_SP_LABELS
         try:
             self._refresh_table3_m2ts_file_detail(only_bdmv_index)
         except Exception:
@@ -1085,7 +1050,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         if getattr(self, '_updating_sp_table', False):
             return
         function_id = self.get_selected_function_id()
-        if not item or function_id not in (3, 4, 5) or (function_id == 4 and self._encode_input_mode == 'remux'):
+        if not item or function_id not in (3, 4) or (function_id == 4 and self._encode_input_mode == 'remux'):
             return
         if item.column() == ENCODE_SP_LABELS.index('select'):
             with QSignalBlocker(self.table3):

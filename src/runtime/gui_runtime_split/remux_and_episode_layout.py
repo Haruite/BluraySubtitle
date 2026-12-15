@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import QTableWidget, QToolButton, QTableWidgetItem, QComboB
     QAbstractItemView
 
 from src.bdmv import Chapter
-from src.core import BDMV_LABELS, DIY_REMUX_LABELS, \
+from src.core import BDMV_LABELS, \
     ENCODE_REMUX_LABELS, ENCODE_REMUX_SP_LABELS, SUBTITLE_LABELS, ENCODE_LABELS, \
     REMUX_LABELS, CURRENT_UI_LANGUAGE, ENCODE_SP_LABELS, MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
 from src.domain import Subtitle
@@ -342,21 +342,16 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         table2 and that configuration are complete.
         """
         function_id = self.get_selected_function_id()
-        if function_id not in (3, 4, 5):
+        if function_id not in (3, 4):
             return
         selected_mpls = self.get_selected_mpls_no_ext()
-        if function_id == 4:
-            labels = ENCODE_LABELS
-        elif function_id == 5:
-            labels = DIY_REMUX_LABELS
-        else:
-            labels = REMUX_LABELS
+        labels = ENCODE_LABELS if function_id == 4 else REMUX_LABELS
         bdmv_col = labels.index('bdmv_index')
 
         m2ts_col = labels.index('m2ts_file')
         language_col = labels.index('language')
-        output_col = labels.index('output_name') if 'output_name' in labels else -1
-        play_col = labels.index('play') if 'play' in labels else -1
+        output_col = labels.index('output_name')
+        play_col = labels.index('play')
 
         prev_lang_by_mpls: dict[str, str] = {}
         prev_auto_lang_by_mpls: dict[str, str] = {}
@@ -373,11 +368,10 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 if isinstance(w, QComboBox):
                     prev_lang_by_mpls[mpls_key] = w.currentText().strip()
                     prev_auto_lang_by_mpls[mpls_key] = str(getattr(w, '_auto_lang', '') or '')
-                if output_col >= 0:
-                    it = self.table2.item(r, output_col)
-                    if it and it.text():
-                        auto = it.data(Qt.ItemDataRole.UserRole)
-                        prev_name_by_mpls[mpls_key] = (it.text().strip(), auto if isinstance(auto, str) else '')
+                it = self.table2.item(r, output_col)
+                if it and it.text():
+                    auto = it.data(Qt.ItemDataRole.UserRole)
+                    prev_name_by_mpls[mpls_key] = (it.text().strip(), auto if isinstance(auto, str) else '')
         except Exception:
             pass
 
@@ -449,19 +443,17 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 final_text = prev_name
             else:
                 final_text = auto_name
-            if output_col >= 0:
-                out_item = QTableWidgetItem(final_text)
-                out_item.setData(Qt.ItemDataRole.UserRole, auto_name)
-                self.table2.setItem(row_i, output_col, out_item, editable=True)
+            out_item = QTableWidgetItem(final_text)
+            out_item.setData(Qt.ItemDataRole.UserRole, auto_name)
+            self.table2.setItem(row_i, output_col, out_item, editable=True)
 
             if function_id == 4:
                 self.ensure_encode_row_widgets(row_i)
-            if play_col >= 0:
-                btn_play = QToolButton(self.table2)
-                btn_play.setText(self.t('play'))
-                btn_play.clicked.connect(partial(self.on_play_table2_disc_row, row_i, bdmv_col, m2ts_col))
-                self.table2.setItem(row_i, play_col, None)
-                self.table2.setCellWidget(row_i, play_col, btn_play)
+            btn_play = QToolButton(self.table2)
+            btn_play.setText(self.t('play'))
+            btn_play.clicked.connect(partial(self.on_play_table2_disc_row, row_i, bdmv_col, m2ts_col))
+            self.table2.setItem(row_i, play_col, None)
+            self.table2.setCellWidget(row_i, play_col, btn_play)
 
             configuration[row_i] = {
                 'folder': folder,
@@ -478,8 +470,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             self._last_configuration_34 = {int(k): dict(v) for k, v in configuration.items()}
         except Exception:
             self._last_configuration_34 = dict(configuration)
-        if function_id in (3, 4, 5):
-            self.refresh_sp_table(configuration)
+        self.refresh_sp_table(configuration)
         self._update_language_combo_enabled_state()
         self._finalize_movie_mode_table2_layout(labels)
 
@@ -495,7 +486,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
 
     def _resync_episode_tables_from_main_mpls_selection(self) -> None:
         """After main MPLS toggles, refresh only affected main-mpls configuration."""
-        if self.get_selected_function_id() not in (3, 4, 5) or self._is_movie_mode():
+        if self.get_selected_function_id() not in (3, 4) or self._is_movie_mode():
             return
         try:
             selected = self.get_selected_mpls_no_ext()
@@ -509,13 +500,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             prev_set = set(getattr(self, '_selected_main_mpls_prev', set()) or set())
             last_cfg = dict(getattr(self, '_last_configuration_34', {}) or {})
             sub_files: list[str] = []
-            selected_fid = self.get_selected_function_id()
-            if selected_fid == 4:
-                labels = ENCODE_LABELS
-            elif selected_fid == 5:
-                labels = DIY_REMUX_LABELS
-            else:
-                labels = REMUX_LABELS
+            labels = ENCODE_LABELS if self.get_selected_function_id() == 4 else REMUX_LABELS
             try:
                 sub_col = labels.index('sub_path')
                 for r in range(self.table2.rowCount()):
@@ -658,8 +643,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
 
     def _align_output_rows_to_selected_discs(self) -> None:
         """Keep edited output cells with their source before regenerating names."""
-        labels = ENCODE_LABELS if self.get_selected_function_id() == 4 else (
-            DIY_REMUX_LABELS if self.get_selected_function_id() == 5 else REMUX_LABELS)
+        labels = ENCODE_LABELS if self.get_selected_function_id() == 4 else REMUX_LABELS
         bdmv_col = labels.index('bdmv_index')
         selected = self.get_selected_mpls_no_ext()
         selected_order = {os.path.normpath(path): index for index, (_, path) in enumerate(selected)}
@@ -690,7 +674,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             self.altered = True
             self._retire_sp_table_scan()
             function_id = self.get_selected_function_id()
-            if function_id in (3, 4, 5):
+            if function_id in (3, 4):
                 self._align_output_rows_to_selected_discs()
                 self._refresh_track_selection_config_for_selected_main()
                 self._full_refresh_remux_encode_tables_for_mode()
@@ -912,7 +896,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             self._scroll_table_to_primary_column(self.table1)
             self.table1.sync_selection()
             self.altered = True
-            if has_discs and function_id in (3, 4, 5):
+            if has_discs and function_id in (3, 4):
                 yield
                 self._refresh_track_selection_config_for_selected_main()
                 yield
@@ -1027,7 +1011,6 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._selected_main_mpls_prev = set()
         self._available_track_selection_config = {}
         self._track_selection_config = {}
-        self._track_convert_config = {}
         self._track_lossless_audio_config = {}
         self._track_language_config = {}
         self._sp_index_by_bdmv = {}
@@ -1036,13 +1019,12 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self.altered = True
 
     def _build_disc_row(self, row: int, disc: DiscPlaylists, function_id: int) -> Generator[None, None, None]:
-        info_headers = list(MPLS_INFO_TRACKS_LABELS if function_id in (3, 4, 5) else MPLS_INFO_LABELS)
+        info_headers = list(MPLS_INFO_TRACKS_LABELS if function_id in (3, 4) else MPLS_INFO_LABELS)
         chapter_label = self.t('view chapters')
         timing_label = self.t('view timing')
         main_label = self.t('main')
         play_label = self.t('play')
         track_label = self.t('edit tracks')
-        show_tracks = function_id != 5 or self.diy_simple_radio.isChecked()
         source_path = disc.source_path
         table_widget = SelectionTableWidget()
         table_widget.setObjectName('playlistTable')
@@ -1089,13 +1071,10 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 btn3.setToolTip(self.t('ISO input does not support preview'))
             btn3.clicked.connect(partial(self.on_button_play, mpls_path, btn3))
             table_widget.setCellWidget(mpls_n, info_headers.index('play'), btn3)
-            if function_id in (3, 4, 5):
+            if function_id in (3, 4):
                 btn4 = QToolButton()
                 btn4.setText(track_label)
-                if show_tracks:
-                    btn4.clicked.connect(partial(self.on_edit_tracks_from_mpls, mpls_path))
-                else:
-                    btn4.setEnabled(False)
+                btn4.clicked.connect(partial(self.on_edit_tracks_from_mpls, mpls_path))
                 table_widget.setCellWidget(mpls_n, info_headers.index('tracks'), btn4)
             yield
         self._resize_table_columns_for_language(table_widget)

@@ -174,7 +174,7 @@ class DiscScanWorker(QThread):
             stream_files = tuple(dict.fromkeys(f'{clip}.m2ts' for clip, _, _ in chapter.in_out_time))
             detail = ''
             tracks = []
-            if self.function_id in (3, 4, 5):
+            if self.function_id in (3, 4):
                 detail = BluraySubtitle.m2ts_file_detail_from_mpls_playlist(
                     path, chapter=chapter, check_canceled=self.check_canceled,
                     stream_timings=stream_timings,

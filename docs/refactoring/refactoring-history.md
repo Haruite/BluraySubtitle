@@ -1591,3 +1591,11 @@ Automated checks cover ranges, changing PIDs, missing tracks, SP attachment and 
 Five real-disc regressions covered feature-length UHD titles, alternate playlists, episodes, attached audio and menus. Matching physical windows share a demux pass. Crop sampling seeks on the original disc clock. The changes correct displaced clocks on whole-clip extras and prevent duplicate DTS frame removal at joins. TrueHD uses `A_MLP` to avoid leftover AC-3 frames after resynchronization. Audio analysis and decoding share a pass. FLAC encoding is skipped if the decoded audio already exceeds the duration loss limit. Avatar: The Way of Water completed extraction in one pass after an earlier buffer overflow. The Zootopia 2 trial matched 718 video frames to 718 RPUs. Three series were checked with bitstream and decoded audio hashes. The Yuzuki trial covered all selectable extras, including a clip shorter than 360 frames.
 
 Follow-up checks covered renamed chapter extras, CLPI language tags on standalone M2TS files, and two STN slots exchanging PIDs across PlayItems that reuse a clip. The 480 video frames and both audio tracks in the temporary playlist each spanned 20.020 seconds. Decoded audio hashes matched both reference sequences. All three Opus intervals started within 0.5 ms of their intended times.
+
+## Function tabs and startup preferences
+
+2026-12-15 · Based on `790e4a2`
+
+Removed the unfinished Blu-ray DIY page, its track conversion and subtitle controls, and the corresponding translations and documentation. The main window and startup settings now share one page list. Tabs carry their function IDs so their positions can change without redirecting an action. Configurations that selected the retired page open Blu-ray Remux by default and retain the other preferences.
+
+Offscreen Qt checks covered both languages, startup and page switching, action dispatch and track editing. The Linux test suite passed with two macOS-only tests skipped.

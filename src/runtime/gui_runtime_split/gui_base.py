@@ -119,7 +119,6 @@ class BluraySubtitleGuiBase(QWidget):
         self._theme_mode = None
         self._available_track_selection_config = None
         self._track_selection_config = None
-        self._track_convert_config = None
         self._track_lossless_audio_config = None
         self._track_language_config = None
         self._updating_sp_table = None
@@ -135,10 +134,6 @@ class BluraySubtitleGuiBase(QWidget):
         self.encode_source_bdmv_radio = None
         self.encode_source_remux_radio = None
         self.encode_source_row = None
-        self.diy_mode_row = None
-        self.diy_mode_label = None
-        self.diy_simple_radio = None
-        self.diy_advanced_radio = None
         self.episode_length_container = None
         self.episode_mode_row = None
         self.exe_button = None
@@ -172,16 +167,6 @@ class BluraySubtitleGuiBase(QWidget):
         self.subtitle_folder_path = None
         self.subtitle_suffix_combo = None
         self.subtitle_suffix_label = None
-        self.simple_diy_sub_lang_combo = None
-        self.simple_diy_sub_lang_label = None
-        self.simple_diy_add_sub_row_btn = None
-        self.simple_diy_remove_sub_row_btn = None
-        self.simple_diy_extra_sub_rows = None
-        self.subtitle_label_row = None
-        self._simple_diy_subtitle_config = None
-        self.track_scope_row = None
-        self.track_scope_main_radio = None
-        self.track_scope_all_radio = None
         self.content_scroll = None
         self.table1_section = None
         self.table1_description = None
@@ -208,7 +193,6 @@ class BluraySubtitleGuiBase(QWidget):
         self.vpy_antialiasing_strength_spin = None
         self.encode_tool_combo = None
         self.encode_bit_depth_combo = None
-        self.diy_bd_encode_hint_label = None
         self.x265_params_edit = None
         self.x265_preset_combo = None
 
@@ -246,10 +230,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _all_track_ids_from_streams(self, streams: list[dict[str, object]]) -> tuple[list[str], list[str]]:
         raise NotImplementedError
 
-    @staticmethod
-    def _append_compat_arg_if_missing(base: str, option_name: str, option_value: str='') -> str:
-        raise NotImplementedError
-
     def _apply_configuration(self, configuration: dict[int, dict[str, int | str]], update_sp_table: bool=True) -> Generator[None, None, None]:
         raise NotImplementedError
 
@@ -257,9 +237,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _apply_encode_batch_vpy_template(self) -> None:
-        raise NotImplementedError
-
-    def _apply_encode_codec_slot_visibility(self) -> None:
         raise NotImplementedError
 
     def _apply_encode_device_column_visibility(self, table: QTableWidget) -> None:
@@ -272,9 +249,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _apply_episode_mode_to_table2(self):
-        raise NotImplementedError
-
-    def _apply_hidden_m2ts_file_detail_columns(self):
         raise NotImplementedError
 
     def _apply_language(self, language_code: str):
@@ -385,9 +359,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _confirm_ui_scale_restart(self, dialog: SettingsDialog) -> bool:
         raise NotImplementedError
 
-    def _conversion_options_for_stream(self, stream: dict[str, object]) -> list[str]:
-        raise NotImplementedError
-
     def _create_table_section(self, table: QTableWidget, title: str, description: str, initial_height: int) -> tuple[QGroupBox, QLabel]:
         raise NotImplementedError
 
@@ -422,9 +393,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _edit_chapters_for_mkv(self, mkv_path: str):
-        raise NotImplementedError
-
-    def _effective_encode_params(self) -> str:
         raise NotImplementedError
 
     def _encode_parameters_key(self, table: QTableWidget, row: int, choice: VideoEncodeChoice) -> tuple[str, ...] | None:
@@ -557,9 +525,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _is_mpls_currently_main(self, mpls_path: str) -> bool:
         raise NotImplementedError
 
-    def _iter_all_mpls_paths_in_root(self, source_root: str) -> list[str]:
-        raise NotImplementedError
-
     def _iter_table2_episode_m2ts_details(self, bdmv_index: int):
         raise NotImplementedError
 
@@ -575,7 +540,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _m2ts_detail_for_stream_on_disc_playlists(self, bdmv_index: int, m2ts_files: list[str]) -> str:
         raise NotImplementedError
 
-    def _m2ts_file_detail_for_sp_table_row(self, row: int, labels: Optional[list[str]]=None) -> str:
+    def _m2ts_file_detail_for_sp_table_row(self, row: int) -> str:
         raise NotImplementedError
 
     def _m2ts_file_detail_from_mpls_path(self, mpls_path: str) -> str:
@@ -855,9 +820,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _save_log_window_geometry(self) -> None:
         raise NotImplementedError
 
-    def _save_simple_diy_subtitle_config(self):
-        raise NotImplementedError
-
     def _scroll_table_to_primary_column(self, table: QTableWidget):
         raise NotImplementedError
 
@@ -875,6 +837,9 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _set_compact_table(self, table: QTableWidget, row_height: int=28, header_height: int | None=None):
+        raise NotImplementedError
+
+    def _set_m2ts_file_detail_columns_visible(self, visible: bool) -> None:
         raise NotImplementedError
 
     def _set_output_time(self, row: int, labels: list[str], chapter: Chapter, first: int, after: int) -> None:
@@ -913,13 +878,10 @@ class BluraySubtitleGuiBase(QWidget):
     def _show_log_dialog(self) -> None:
         raise NotImplementedError
 
-    def _show_m2ts_file_detail_columns(self) -> None:
-        raise NotImplementedError
-
     def _show_settings_dialog(self) -> None:
         raise NotImplementedError
 
-    def _show_tracks_dialog(self, title: str, streams: list[dict[str, object]], selected_indexes: Optional[set[str]]=None, pid_lang: Optional[dict[int, str]]=None, source_mkv: Optional[str]=None, convert_map: Optional[dict[str, str]]=None, language_map: Optional[dict[str, str]]=None, lossless_audio_map: Optional[dict[str, str]]=None) -> Optional[set[str]]:
+    def _show_tracks_dialog(self, title: str, streams: list[dict[str, object]], selected_indexes: Optional[set[str]]=None, pid_lang: Optional[dict[int, str]]=None, source_mkv: Optional[str]=None, language_map: Optional[dict[str, str]]=None, lossless_audio_map: Optional[dict[str, str]]=None) -> Optional[set[str]]:
         raise NotImplementedError
 
     def _sp_covered_by_table2_episode_row(self, bdmv_index: int, sp_detail: str, sp_track_key: str, *, sp_mpls_path: str='') -> bool:
@@ -971,10 +933,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _sync_end_chapter_min_constraints(self, labels: list[str]):
         raise NotImplementedError
 
-    def _sync_main_mpls_track_config_by_pid(self, source_mpls_path: str, source_streams: list[dict[str, object]], source_selected_indexes: set[str], source_convert_map: dict[str, str], source_language_map: dict[str, str], source_lossless_audio_map: Optional[dict[str, str]]=None):
-        raise NotImplementedError
-
-    def _sync_sp_table_row_m2ts_column_from_detail(self, row: int, labels: Optional[list[str]]=None) -> None:
+    def _sync_sp_table_row_m2ts_column_from_detail(self, row: int) -> None:
         raise NotImplementedError
 
     def _table1_bluray_folder_order(self) -> list[str]:

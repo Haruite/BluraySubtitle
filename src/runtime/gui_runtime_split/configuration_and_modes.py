@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import QComboBox, QTableWidgetItem, QToolButton, QTableWidg
 from src.bdmv.chapter import Chapter
 from src.core import ENCODE_REMUX_LABELS, ENCODE_REMUX_SP_LABELS, ENCODE_LABELS, ENCODE_SP_LABELS, REMUX_LABELS, \
     DEFAULT_APPROX_EPISODE_DURATION_SECONDS, CURRENT_UI_LANGUAGE, SUBTITLE_LABELS, BDMV_LABELS, MKV_LABELS, \
-    DIY_SP_LABELS, DIY_REMUX_LABELS, MPLS_INFO_LABELS
+    MPLS_INFO_LABELS
 from src.core.i18n import translate_text
 from src.domain import Subtitle
 from src.domain.subtitles import SUBTITLE_EXTENSIONS, list_subtitle_files
@@ -147,14 +147,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             try:
                 self._resize_table_columns_for_language(self.table2)
                 if self._is_movie_mode():
-                    fid = self.get_selected_function_id()
-                    if fid == 4:
-                        t2labels = list(ENCODE_LABELS)
-                    elif fid == 5:
-                        t2labels = list(DIY_REMUX_LABELS)
-                    else:
-                        t2labels = list(REMUX_LABELS)
-                    self._finalize_movie_mode_table2_layout(t2labels)
+                    self._finalize_movie_mode_table2_layout(ENCODE_LABELS)
                 else:
                     self._scroll_table_to_primary_column(self.table2)
                 self._resize_table_columns_for_language(self.table3)
@@ -177,7 +170,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             else:
                 self.on_subtitle_folder_path_change()
             return
-        if function_id not in (3, 4, 5) or (function_id == 4 and self._encode_input_mode == 'remux'):
+        if function_id not in (3, 4) or (function_id == 4 and self._encode_input_mode == 'remux'):
             return
         self._full_refresh_remux_encode_tables_for_mode()
 
@@ -209,13 +202,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 pass
 
     def _collect_config_inputs(self) -> dict[str, object]:
-        current_fid = self.get_selected_function_id()
-        if current_fid == 4:
-            labels = ENCODE_LABELS
-        elif current_fid == 5:
-            labels = DIY_REMUX_LABELS
-        else:
-            labels = REMUX_LABELS
+        labels = ENCODE_LABELS if self.get_selected_function_id() == 4 else REMUX_LABELS
         start_col = labels.index('start_at_chapter')
         end_col = labels.index('end_at_chapter')
         bdmv_col = labels.index('bdmv_index')
@@ -769,7 +756,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         back into a configuration used for the sole table3 refresh. Table3 owns
         the subsequent asynchronous SP scan.
         """
-        if self.get_selected_function_id() not in (3, 4, 5):
+        if self.get_selected_function_id() not in (3, 4):
             return
         if not self.bdmv_folder_path.text().strip() or self.table1.rowCount() == 0:
             return
@@ -817,7 +804,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             print_exc_terminal()
 
     def _rebuild_configuration_for_function_34(self):
-        if self.get_selected_function_id() not in (3, 4, 5):
+        if self.get_selected_function_id() not in (3, 4):
             return
         if not self.bdmv_folder_path.text().strip():
             return
@@ -866,7 +853,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 print(translate_text('Configuration is empty, skipping update'))
                 return
             function_id = self.get_selected_function_id()
-            if function_id in (3, 4, 5):
+            if function_id in (3, 4):
                 if bool(update_sp_table):
                     busy = self._begin_delayed_busy(self.t('Updating table rows...'))
                 self._last_configuration_34 = configuration
@@ -888,19 +875,14 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                     chapter_cache[key] = ch_obj
                     return ch_obj
 
-                if function_id == 4:
-                    labels = ENCODE_LABELS
-                elif function_id == 5:
-                    labels = DIY_REMUX_LABELS
-                else:
-                    labels = REMUX_LABELS
+                labels = ENCODE_LABELS if function_id == 4 else REMUX_LABELS
                 bdmv_col = labels.index('bdmv_index')
                 start_col = labels.index('start_at_chapter')
                 end_col = labels.index('end_at_chapter')
                 m2ts_col = labels.index('m2ts_file')
                 language_col = labels.index('language')
-                output_col = labels.index('output_name') if 'output_name' in labels else -1
-                play_col = labels.index('play') if 'play' in labels else -1
+                output_col = labels.index('output_name')
+                play_col = labels.index('play')
                 auto_output_name_map = self._build_episode_output_name_map(configuration)
                 if self._is_movie_mode():
                     by_bdmv: dict[int, list[int]] = {}
@@ -929,12 +911,11 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                             if isinstance(w, QComboBox):
                                 prev_lang_by_bdmv[bdmv_index] = w.currentText().strip()
                                 prev_auto_lang_by_bdmv[bdmv_index] = str(getattr(w, '_auto_lang', '') or '')
-                            if output_col >= 0:
-                                it = self.table2.item(r, output_col)
-                                if it and it.text():
-                                    auto = it.data(Qt.ItemDataRole.UserRole)
-                                    prev_name_by_bdmv[bdmv_index] = (it.text().strip(),
-                                                                     auto if isinstance(auto, str) else '')
+                            it = self.table2.item(r, output_col)
+                            if it and it.text():
+                                auto = it.data(Qt.ItemDataRole.UserRole)
+                                prev_name_by_bdmv[bdmv_index] = (it.text().strip(),
+                                                                 auto if isinstance(auto, str) else '')
                     except Exception:
                         pass
 
@@ -994,10 +975,9 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                             final_text = prev_name
                         else:
                             final_text = auto_name
-                        if output_col >= 0:
-                            new_item = QTableWidgetItem(final_text)
-                            new_item.setData(Qt.ItemDataRole.UserRole, auto_name)
-                            self.table2.setItem(row_i, output_col, new_item, editable=True)
+                        new_item = QTableWidgetItem(final_text)
+                        new_item.setData(Qt.ItemDataRole.UserRole, auto_name)
+                        self.table2.setItem(row_i, output_col, new_item, editable=True)
 
                         if sub_files_in_folder:
                             idx = first_sub_index
@@ -1005,12 +985,11 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                                 self.table2.setItem(row_i, 0, FilePathTableWidgetItem(sub_files_in_folder[idx]))
 
                         self.ensure_encode_row_widgets(row_i)
-                        if play_col >= 0:
-                            btn_play = QToolButton(self.table2)
-                            btn_play.setText(self.t('play'))
-                            btn_play.clicked.connect(partial(self.on_play_table2_disc_row, row_i, bdmv_col, m2ts_col))
-                            self.table2.setItem(row_i, play_col, None)
-                            self.table2.setCellWidget(row_i, play_col, btn_play)
+                        btn_play = QToolButton(self.table2)
+                        btn_play.setText(self.t('play'))
+                        btn_play.clicked.connect(partial(self.on_play_table2_disc_row, row_i, bdmv_col, m2ts_col))
+                        self.table2.setItem(row_i, play_col, None)
+                        self.table2.setCellWidget(row_i, play_col, btn_play)
                         yield
                 else:
                     self.table2.setRowCount(len(configuration))
@@ -1078,26 +1057,24 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         lang_combo._auto_lang = auto_lang
                         self.table2.setItem(sub_index, language_col, None)
                         self.table2.setCellWidget(sub_index, language_col, lang_combo)
-                        if output_col >= 0:
-                            auto_name = auto_output_name_map.get(sub_index, '')
-                            prev_item = self.table2.item(sub_index, output_col)
-                            prev_text = prev_item.text().strip() if prev_item and prev_item.text() else ''
-                            prev_auto = prev_item.data(Qt.ItemDataRole.UserRole) if prev_item else None
-                            if prev_text and isinstance(prev_auto, str) and prev_text != prev_auto:
-                                final_text = prev_text
-                            else:
-                                final_text = auto_name
-                            new_item = QTableWidgetItem(final_text)
-                            new_item.setData(Qt.ItemDataRole.UserRole, auto_name)
-                            self.table2.setItem(sub_index, output_col, new_item, editable=True)
+                        auto_name = auto_output_name_map.get(sub_index, '')
+                        prev_item = self.table2.item(sub_index, output_col)
+                        prev_text = prev_item.text().strip() if prev_item and prev_item.text() else ''
+                        prev_auto = prev_item.data(Qt.ItemDataRole.UserRole) if prev_item else None
+                        if prev_text and isinstance(prev_auto, str) and prev_text != prev_auto:
+                            final_text = prev_text
+                        else:
+                            final_text = auto_name
+                        new_item = QTableWidgetItem(final_text)
+                        new_item.setData(Qt.ItemDataRole.UserRole, auto_name)
+                        self.table2.setItem(sub_index, output_col, new_item, editable=True)
                         self.ensure_encode_row_widgets(sub_index)
-                        if play_col >= 0:
-                            btn_play = QToolButton(self.table2)
-                            btn_play.setText(self.t('play'))
-                            btn_play.clicked.connect(
-                                partial(self.on_play_table2_disc_row, sub_index, bdmv_col, m2ts_col))
-                            self.table2.setItem(sub_index, play_col, None)
-                            self.table2.setCellWidget(sub_index, play_col, btn_play)
+                        btn_play = QToolButton(self.table2)
+                        btn_play.setText(self.t('play'))
+                        btn_play.clicked.connect(
+                            partial(self.on_play_table2_disc_row, sub_index, bdmv_col, m2ts_col))
+                        self.table2.setItem(sub_index, play_col, None)
+                        self.table2.setCellWidget(sub_index, play_col, btn_play)
                         yield
                 if self.subtitle_folder_path.text().strip():
                     try:
@@ -1125,11 +1102,10 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                     # Continuation rows may have been regenerated from the edited bound. Compare the next user
                     # action with these visible rows, not with the pre-regeneration snapshot.
                     self._last_config_inputs = self._collect_config_inputs()
-                if function_id in (3, 4, 5):
-                    yield
-                    if update_sp_table:
-                        self._tick_delayed_busy(busy, self.t('Refreshing SP table...'))
-                        self.refresh_sp_table(configuration)
+                yield
+                if update_sp_table:
+                    self._tick_delayed_busy(busy, self.t('Refreshing SP table...'))
+                    self.refresh_sp_table(configuration)
             else:
                 if self._is_movie_mode():
                     return
@@ -1227,61 +1203,21 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         self._restore_output_folder_for_function(function_id)
 
         if hasattr(self, 'output_folder_row') and self.output_folder_row:
-            self.output_folder_row.setVisible(function_id in (3, 4, 5))
+            self.output_folder_row.setVisible(function_id in (3, 4))
         if hasattr(self, 'select_all_tracks_row') and self.select_all_tracks_row:
             visible = function_id in (3, 4)
             self.select_all_tracks_row.setVisible(visible)
         if hasattr(self, 'remux_flac_checkbox') and self.remux_flac_checkbox:
             self.remux_flac_checkbox.setVisible(function_id == 3)
-        if hasattr(self, 'subtitle_formats_hint_label') and self.subtitle_formats_hint_label:
-            self.subtitle_formats_hint_label.setVisible(function_id == 5)
-        if hasattr(self, 'subtitle_convert_checkbox') and self.subtitle_convert_checkbox:
-            self.subtitle_convert_checkbox.setVisible(function_id == 5)
-        if hasattr(self, 'subtitle_bluray_compat_checkbox') and self.subtitle_bluray_compat_checkbox:
-            simple_diy = bool(getattr(self, 'diy_simple_radio', None) and self.diy_simple_radio.isChecked())
-            self.subtitle_bluray_compat_checkbox.setVisible(function_id == 5 and simple_diy)
-        if hasattr(self, 'use_bluray_compat_params_checkbox') and self.use_bluray_compat_params_checkbox:
-            # x264/x265 Blu-ray compatibility params are only for DIY workflow.
-            self.use_bluray_compat_params_checkbox.setVisible(function_id == 5)
-        if hasattr(self, 'subtitle_hint_row') and self.subtitle_hint_row:
-            self.subtitle_hint_row.setVisible(function_id == 5)
-        if hasattr(self, 'track_scope_row') and self.track_scope_row:
-            simple_diy = bool(getattr(self, 'diy_simple_radio', None) and self.diy_simple_radio.isChecked())
-            self.track_scope_row.setVisible(function_id == 5 and simple_diy)
-        if hasattr(self, 'simple_diy_sub_lang_combo') and self.simple_diy_sub_lang_combo:
-            self.simple_diy_sub_lang_combo.setVisible(function_id == 5 and simple_diy)
-        if hasattr(self, 'simple_diy_sub_lang_label') and self.simple_diy_sub_lang_label:
-            self.simple_diy_sub_lang_label.setVisible(function_id == 5 and simple_diy)
-        if hasattr(self, 'simple_diy_add_sub_row_btn') and self.simple_diy_add_sub_row_btn:
-            if function_id == 5 and simple_diy:
-                row_count = 1 + len(getattr(self, '_simple_diy_sub_rows', []) or [])
-                self.simple_diy_add_sub_row_btn.setVisible(row_count == 1)
-            else:
-                self.simple_diy_add_sub_row_btn.setVisible(False)
-        if hasattr(self, 'simple_diy_remove_sub_row_btn') and self.simple_diy_remove_sub_row_btn:
-            if function_id == 5 and simple_diy:
-                row_count = 1 + len(getattr(self, '_simple_diy_sub_rows', []) or [])
-                self.simple_diy_remove_sub_row_btn.setVisible(row_count > 1)
-            else:
-                self.simple_diy_remove_sub_row_btn.setVisible(False)
-        if hasattr(self, 'simple_diy_extra_sub_rows') and self.simple_diy_extra_sub_rows:
-            self.simple_diy_extra_sub_rows.setVisible(function_id == 5 and simple_diy)
         if hasattr(self, 'episode_mode_row') and self.episode_mode_row:
-            self.episode_mode_row.setVisible(function_id in (1, 3, 4, 5))
-        if hasattr(self, 'diy_mode_row') and self.diy_mode_row:
-            self.diy_mode_row.setVisible(function_id == 5)
-        if hasattr(self, 'subtitle_path_box') and self.subtitle_path_box:
-            self.subtitle_path_box.setVisible(True)
+            self.episode_mode_row.setVisible(function_id in (1, 3, 4))
         if hasattr(self, 'encode_source_row') and self.encode_source_row:
             self.encode_source_row.setVisible(function_id == 4)
-        if hasattr(self, '_sub_pack_row') and self._sub_pack_row:
-            self._sub_pack_row.setVisible(function_id == 4)
         if hasattr(self, 'table3'):
             self.table3_section.setVisible(function_id in (3, 4))
             try:
-                labels = DIY_SP_LABELS if function_id == 5 else ENCODE_SP_LABELS
-                if function_id == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux':
-                    labels = ENCODE_REMUX_SP_LABELS
+                remux_sp = function_id == 4 and self._encode_input_mode == 'remux'
+                labels = ENCODE_REMUX_SP_LABELS if remux_sp else ENCODE_SP_LABELS
                 if self.table3.columnCount() != len(labels):
                     self.table3.setColumnCount(len(labels))
                     self._set_table_headers(self.table3, labels)
@@ -1293,14 +1229,14 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 if 'preview_script' in labels:
                     self.table3.setColumnHidden(labels.index('preview_script'), not is_encode)
                 try:
-                    self._apply_hidden_m2ts_file_detail_columns()
+                    self._set_m2ts_file_detail_columns_visible(False)
                 except Exception:
                     pass
                 self._scroll_table_to_primary_column(self.table3)
             except Exception:
                 pass
 
-        if function_id in (3, 4, 5):
+        if function_id in (3, 4):
             try:
                 try:
                     self._update_auto_trim_checkbox_for_episode_movie_mode()
@@ -1378,7 +1314,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 for c in range(self.table2.columnCount()):
                     self.table2.setColumnHidden(c, False)
                 try:
-                    self._apply_hidden_m2ts_file_detail_columns()
+                    self._set_m2ts_file_detail_columns_visible(False)
                 except Exception:
                     pass
                 self._set_table2_default_column_order()
@@ -1407,7 +1343,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                     self.table2.setColumnHidden(c, False)
                 self._set_table_headers(self.table2, ENCODE_LABELS)
                 try:
-                    self._apply_hidden_m2ts_file_detail_columns()
+                    self._set_m2ts_file_detail_columns_visible(False)
                 except Exception:
                     pass
                 self._set_table2_default_column_order()
@@ -1416,87 +1352,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                     self.table3.setRowCount(0)
                     self.table3.setColumnCount(len(ENCODE_SP_LABELS))
                     self._set_table_headers(self.table3, ENCODE_SP_LABELS)
-
-        if function_id == 5:
-            self.label2.setText(self.t("Select the subtitle folder (optional)"))
-            self.exe_button.setText(self.t("Start DIY (Not implemented yet)"))
-            self.encode_box.setVisible(False)
-            self.checkbox1.setVisible(False)
-            if hasattr(self, 'merge_options_row') and self.merge_options_row:
-                self.merge_options_row.setVisible(False)
-            if self.table2.columnCount() != len(DIY_REMUX_LABELS):
-                self.table2.setColumnCount(len(DIY_REMUX_LABELS))
-                self._set_table_headers(self.table2, DIY_REMUX_LABELS)
-            if hasattr(self, 'table3') and self.table3 and self.table3.columnCount() != len(DIY_SP_LABELS):
-                self.table3.setColumnCount(len(DIY_SP_LABELS))
-                self._set_table_headers(self.table3, DIY_SP_LABELS)
-            if not keep_state:
-                self.table1.clear()
-                self.table1.setRowCount(0)
-                self.table1.setColumnCount(len(BDMV_LABELS))
-                self._set_table_headers(self.table1, BDMV_LABELS)
-                self.table2.clear()
-                self.table2.setRowCount(0)
-                self.table2.setColumnCount(len(DIY_REMUX_LABELS))
-                self._set_table_headers(self.table2, DIY_REMUX_LABELS)
-                self._set_table2_default_column_order()
-                if hasattr(self, 'table3'):
-                    self.table3.clear()
-                    self.table3.setRowCount(0)
-                    self.table3.setColumnCount(len(DIY_SP_LABELS))
-                    self._set_table_headers(self.table3, DIY_SP_LABELS)
-            if hasattr(self, 'table3'):
-                self.table3_section.setVisible(False)
-            simple_diy = bool(getattr(self, 'diy_simple_radio', None) and self.diy_simple_radio.isChecked())
-            if hasattr(self, 'label2'):
-                self.label2.setText(self.t("Select subtitles folder"))
-            if hasattr(self, 'simple_diy_sub_lang_combo') and self.simple_diy_sub_lang_combo:
-                default_lang = 'chi' if getattr(self, '_language_code', CURRENT_UI_LANGUAGE) == 'zh' else 'eng'
-                if (self.simple_diy_sub_lang_combo.currentText() or '').strip() in ('', 'und'):
-                    self.simple_diy_sub_lang_combo.setCurrentText(default_lang)
-            if simple_diy and hasattr(self, 'table2') and self.table2:
-                try:
-                    if 'sub_path' in DIY_REMUX_LABELS:
-                        self.table2.setColumnHidden(DIY_REMUX_LABELS.index('sub_path'), True)
-                    if 'language' in DIY_REMUX_LABELS:
-                        self.table2.setColumnHidden(DIY_REMUX_LABELS.index('language'), True)
-                except Exception:
-                    pass
-            elif hasattr(self, 'table2') and self.table2:
-                try:
-                    if 'sub_path' in DIY_REMUX_LABELS:
-                        self.table2.setColumnHidden(DIY_REMUX_LABELS.index('sub_path'), False)
-                    if 'language' in DIY_REMUX_LABELS:
-                        self.table2.setColumnHidden(DIY_REMUX_LABELS.index('language'), False)
-                except Exception:
-                    pass
-            if simple_diy:
-                try:
-                    need_encode = False
-                    conv_cfg = getattr(self, '_track_convert_config', {}) or {}
-                    for mp in conv_cfg.values():
-                        vals = [str(v or '') for v in (mp or {}).values()]
-                        if any(v in ('h264(encoded)', 'h265(encoded)') for v in vals):
-                            need_encode = True
-                            break
-                    self.encode_box.setVisible(need_encode)
-                    if need_encode and hasattr(self, '_apply_encode_codec_slot_visibility'):
-                        self._apply_encode_codec_slot_visibility()
-                    if hasattr(self, '_sub_pack_row') and self._sub_pack_row:
-                        self._sub_pack_row.setVisible(False)
-                    if getattr(self, 'encode_tool_combo', None) is not None:
-                        use_x264 = any(
-                            str(v or '') == 'h264(encoded)'
-                            for mp in conv_cfg.values() for v in (mp or {}).values()
-                        )
-                        if use_x264:
-                            self.encode_tool_combo.setCurrentText('x264')
-                        else:
-                            self.encode_tool_combo.setCurrentText('x265')
-                        if hasattr(self, '_refresh_encode_tool_dependent_ui'):
-                            self._refresh_encode_tool_dependent_ui(True)
-                except Exception:
-                    pass
 
         if function_changed and not keep_inputs:
             bdmv_path, subtitle_path = self._input_folder_values.get(function_id, ('', ''))
@@ -1513,36 +1368,15 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 self.on_bdmv_folder_path_change()
             if function_id != 4 or self._encode_input_mode != 'remux':
                 self.subtitle_folder_path.textChanged.emit(self.subtitle_folder_path.text())
-        try:
-            self._reposition_subtitle_path_box()
-        except Exception:
-            pass
+        self._reposition_subtitle_path_box()
         self._refresh_table_descriptions()
-        # Encode / DIY+encode: update codec row vs DIY hint, then refill bit depth (Blu-ray Encode has full BPP list).
-        try:
-            if hasattr(self, '_apply_encode_codec_slot_visibility'):
-                self._apply_encode_codec_slot_visibility()
-            box = getattr(self, 'encode_box', None)
-            if box is not None and box.isVisible() and hasattr(self, '_refresh_encode_tool_dependent_ui'):
-                self._refresh_encode_tool_dependent_ui(False)
-        except Exception:
-            pass
+        if self.encode_box.isVisible():
+            self._refresh_encode_tool_dependent_ui(False)
 
     def get_selected_function_id(self) -> int:
-        try:
-            tabbar = getattr(self, 'function_tabbar', None)
-            if tabbar is not None:
-                idx = int(tabbar.currentIndex())
-                if idx >= 0:
-                    order = list(getattr(self, '_function_id_order', [1, 2, 3, 4]))
-                    if idx < len(order):
-                        return int(order[idx])
-        except Exception:
-            pass
-        try:
-            return int(getattr(self, '_selected_function_id', 3) or 3)
-        except Exception:
-            return 3
+        if self.function_tabbar is None or self.function_tabbar.currentIndex() < 0:
+            return self._selected_function_id or 3
+        return self.function_tabbar.tabData(self.function_tabbar.currentIndex())
 
     def get_selected_mpls_no_ext(self) -> list[tuple[str, str]]:
         selected = []

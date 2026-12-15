@@ -9,12 +9,10 @@ from .settings import ENCODE_LABELS
 from .settings import ENCODE_REMUX_LABELS
 from .settings import ENCODE_REMUX_SP_LABELS
 from .settings import ENCODE_SP_LABELS
-from .settings import DIY_SP_LABELS
 from .settings import MKV_LABELS
 from .settings import MPLS_INFO_LABELS
 from .settings import MPLS_INFO_TRACKS_LABELS
 from .settings import REMUX_LABELS
-from .settings import DIY_REMUX_LABELS
 from .settings import SUBTITLE_LABELS
 from .settings import get_mkvtoolnix_ui_language
 from .settings import mkvtoolnix_ui_language_arg
@@ -26,10 +24,8 @@ __all__ = [
     "MPLS_INFO_LABELS",
     "MPLS_INFO_TRACKS_LABELS",
     "REMUX_LABELS",
-    "DIY_REMUX_LABELS",
     "ENCODE_LABELS",
     "ENCODE_SP_LABELS",
-    "DIY_SP_LABELS",
     "ENCODE_REMUX_LABELS",
     "ENCODE_REMUX_SP_LABELS",
     "DEFAULT_APPROX_EPISODE_DURATION_SECONDS",

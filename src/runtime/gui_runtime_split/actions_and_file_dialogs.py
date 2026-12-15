@@ -2,7 +2,6 @@
 import copy
 import datetime
 import os
-import re
 import tempfile
 import threading
 import time
@@ -19,7 +18,7 @@ from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPlainTextEdit, QTextB
     QDoubleSpinBox, QGridLayout, QDialogButtonBox
 
 from src.bdmv import Chapter, chapter_play_item_file_ranges
-from src.core import MKV_LABELS, REMUX_LABELS, DIY_REMUX_LABELS, ENCODE_LABELS, SUBTITLE_LABELS, ENCODE_REMUX_LABELS, \
+from src.core import MKV_LABELS, REMUX_LABELS, ENCODE_LABELS, SUBTITLE_LABELS, ENCODE_REMUX_LABELS, \
     ENCODE_REMUX_SP_LABELS, CURRENT_UI_LANGUAGE, MPLS_INFO_LABELS, \
     MPLS_INFO_TRACKS_LABELS
 from src.core.i18n import translate_text
@@ -107,63 +106,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         self._apply_window_opacity(dlg)
         dlg.exec()
 
-    @staticmethod
-    def _append_compat_arg_if_missing(base: str, option_name: str, option_value: str = '') -> str:
-        text = str(base or '').strip()
-        pattern = rf'(^|\s){re.escape(option_name)}(\s|$)'
-        if re.search(pattern, text):
-            return text
-        addon = option_name if not option_value else f'{option_name} {option_value}'
-        return f'{text} {addon}'.strip()
-
-    def _effective_encode_params(self) -> str:
-        raw = self.x265_params_edit.toPlainText().strip() if hasattr(self, 'x265_params_edit') else ''
-        use_compat = bool(
-            getattr(self, 'use_bluray_compat_params_checkbox', None)
-            and self.use_bluray_compat_params_checkbox.isChecked()
-        )
-        if not use_compat:
-            return raw
-        # Blu-ray compatibility tweaks apply only on DIY (function 5), not on Blu-ray Encode (4).
-        try:
-            if self.get_selected_function_id() != 5:
-                return str(raw or '').strip()
-        except Exception:
-            return str(raw or '').strip()
-
-        enc_combo = getattr(self, 'encode_tool_combo', None)
-        tool = (
-            (enc_combo.currentText() or '').strip().lower()
-            if enc_combo is not None
-            else ''
-        )
-        if tool == 'svtav1':
-            return str(raw or '').strip()
-        params = str(raw or '').strip()
-        if tool == 'x264':
-            params = self._append_compat_arg_if_missing(params, '--profile', 'high')
-            params = self._append_compat_arg_if_missing(params, '--level', '4.1')
-            params = self._append_compat_arg_if_missing(params, '--keyint', '24')
-        else:
-            params = self._append_compat_arg_if_missing(params, '--profile', 'main10')
-            params = self._append_compat_arg_if_missing(params, '--level-idc', '4.1')
-            params = self._append_compat_arg_if_missing(params, '--vbv-maxrate', '30000')
-            params = self._append_compat_arg_if_missing(params, '--vbv-bufsize', '30000')
-        return params
-
     def _current_encode_tool_and_depth(self) -> tuple[str, str]:
-        try:
-            fid = int(self.get_selected_function_id())
-        except Exception:
-            fid = 0
-        # Blu-ray DIY (5): BD-compliant encode only — fixed by video track conversion (no encoder/BPP UI).
-        if fid == 5:
-            conv_cfg = getattr(self, '_track_convert_config', {}) or {}
-            use_x264 = any(
-                str(v or '') == 'h264(encoded)'
-                for mp in conv_cfg.values() for v in (mp or {}).values()
-            )
-            return ('x264', '8') if use_x264 else ('x265', '10')
         tool = 'x265'
         depth = '10'
         ec = getattr(self, 'encode_tool_combo', None)
@@ -187,28 +130,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         else:
             c = str(c).strip().lower()
         return c if c in ('flac', 'aac', 'opus') else 'flac'
-
-    def _apply_encode_codec_slot_visibility(self) -> None:
-        """Blu-ray Encode (4): full encoder + bit depth. DIY encode (5): hide both (fixed BD rules)."""
-        try:
-            fid = int(self.get_selected_function_id())
-        except Exception:
-            fid = 0
-        box = getattr(self, 'encode_box', None)
-        encode_visible = box is not None and not box.isHidden()
-        show_full_codec = fid == 4 and encode_visible
-        show_diy_hint = fid == 5 and encode_visible
-        self.encode_device_controls.set_diy_mode(fid == 5)
-        self.encode_command_row.setVisible(show_full_codec)
-        if show_full_codec:
-            self._refresh_cpu_encode_command()
-        self.encode_resolution_row.setVisible(show_full_codec)
-        self.encode_assistant_button.setVisible(show_full_codec and encode_mcp_supported())
-        self.hdr_to_sdr_checkbox.setVisible(show_full_codec)
-        hint = getattr(self, 'diy_bd_encode_hint_label', None)
-        self.encode_audio_row.setVisible(show_full_codec)
-        if hint is not None:
-            hint.setVisible(show_diy_hint)
 
     def _on_encode_lossless_audio_preset_changed(self) -> None:
         if getattr(self, '_encode_lossless_preset_updating', False):
@@ -293,18 +214,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
 
         function_id = self.get_selected_function_id()
         input_mode = getattr(self, '_encode_input_mode', 'bdmv')
-        if function_id == 1:
-            mode = 1
-            title = 'Reading Subtitles'
-        elif function_id == 2:
-            mode = 2
-            title = 'Reading MKV'
-        elif function_id in (3, 5):
-            mode = 3
-            title = 'Reading Subtitles'
-        else:
-            mode = 4
-            title = 'Reading Subtitles'
+        title = 'Reading MKV' if function_id == 2 else 'Reading Subtitles'
 
         self._subtitle_scan_seq = int(getattr(self, '_subtitle_scan_seq', 0) or 0) + 1
         seq = self._subtitle_scan_seq
@@ -335,7 +245,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         thread = QThread(self)
         worker = SubtitleFolderScanWorker(
             seq,
-            mode,
+            function_id,
             folder,
             self.bdmv_folder_path.text(),
             self.checkbox1.isChecked(),
@@ -403,11 +313,11 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 self._resize_table_columns_for_language(self.table2)
                 self._scroll_table_to_primary_column(self.table2)
                 return
-            if payload.get('mode') == 1 and self._is_movie_mode():
+            if function_id == 1 and self._is_movie_mode():
                 self._refresh_movie_subtitle_table2(payload.get('rows') or [])
                 self._update_main_row_play_button()
                 return
-            if payload.get('mode') in (3, 4, 5) and self._is_movie_mode():
+            if function_id in (3, 4) and self._is_movie_mode():
                 rows = payload.get('rows') or []
                 for i, (path, _dur) in enumerate(rows):
                     if i < self.table2.rowCount():
@@ -417,7 +327,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 self._refresh_movie_table2()
                 self._update_main_row_play_button()
                 return
-            if payload.get('mode') == 2:
+            if function_id == 2:
                 self.table2.clear()
                 self.table2.setColumnCount(len(MKV_LABELS))
                 self._set_table_headers(self.table2, MKV_LABELS)
@@ -432,47 +342,21 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 return
 
             rows = payload.get('rows') or []
-            if payload.get('mode') == 3:
+            if function_id in (3, 4):
                 if not rows:
-                    # In remux/encode flows subtitle folder is optional; keep current rows.
+                    # Optional subtitles must not clear the source-driven rows.
                     return
+                labels = ENCODE_LABELS if function_id == 4 else REMUX_LABELS
                 self.table2.clear()
-                self.table2.setColumnCount(len(REMUX_LABELS))
-                self._set_table_headers(self.table2, REMUX_LABELS)
+                self.table2.setColumnCount(len(labels))
+                self._set_table_headers(self.table2, labels)
                 self._set_table2_default_column_order()
                 self.table2.setRowCount(len(rows))
                 for i, (path, dur) in enumerate(rows):
                     self.table2.setItem(i, 0, FilePathTableWidgetItem(path))
                     self.table2.setItem(i, 1, QTableWidgetItem(dur))
-                self._resize_table_columns_for_language(self.table2)
-                self._scroll_table_to_primary_column(self.table2)
-            elif payload.get('mode') == 4:
-                if not rows:
-                    # In remux/encode flows subtitle folder is optional; keep current rows.
-                    return
-                self.table2.clear()
-                self.table2.setColumnCount(len(ENCODE_LABELS))
-                self._set_table_headers(self.table2, ENCODE_LABELS)
-                self._set_table2_default_column_order()
-                self.table2.setRowCount(len(rows))
-                for i, (path, dur) in enumerate(rows):
-                    self.table2.setItem(i, 0, FilePathTableWidgetItem(path))
-                    self.table2.setItem(i, 1, QTableWidgetItem(dur))
-                    self.ensure_encode_row_widgets(i)
-                self._resize_table_columns_for_language(self.table2)
-                self._scroll_table_to_primary_column(self.table2)
-            elif payload.get('mode') == 5:
-                if not rows:
-                    # In remux/encode flows subtitle folder is optional; keep current rows.
-                    return
-                self.table2.clear()
-                self.table2.setColumnCount(len(DIY_REMUX_LABELS))
-                self._set_table_headers(self.table2, DIY_REMUX_LABELS)
-                self._set_table2_default_column_order()
-                self.table2.setRowCount(len(rows))
-                for i, (path, dur) in enumerate(rows):
-                    self.table2.setItem(i, 0, FilePathTableWidgetItem(path))
-                    self.table2.setItem(i, 1, QTableWidgetItem(dur))
+                    if function_id == 4:
+                        self.ensure_encode_row_widgets(i)
                 self._resize_table_columns_for_language(self.table2)
                 self._scroll_table_to_primary_column(self.table2)
             else:
@@ -507,11 +391,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             configuration = payload.get('configuration') or {}
             if configuration:
                 self.on_configuration(configuration)
-            elif self.get_selected_function_id() in (3, 4, 5) and (not self._is_movie_mode()):
-                # Keep existing episode rows when subtitle scan returns empty results.
-                # In remux/encode modes, table2 is source-driven by main MPLS selection,
-                # not subtitle-folder scan results.
-                pass
 
         def on_canceled():
             cleanup()
@@ -890,7 +769,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             else:
                 subtitle_mode = 'external'
             encode_settings = EncodeSettings(
-                encoder_parameters=self._effective_encode_params(),
+                encoder_parameters=self.x265_params_edit.toPlainText().strip(),
                 subtitle_mode=subtitle_mode,
                 encoder=encoder,
                 bit_depth=bit_depth,
@@ -1557,8 +1436,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         )
 
     def _refresh_cpu_encode_command(self) -> None:
-        if self.get_selected_function_id() == 5:
-            return
         tool, depth = self._current_encode_tool_and_depth()
         chroma_format = self.encode_device_controls.cpu_box.chroma.currentData() or 'yuv420'
         try:
@@ -1646,6 +1523,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         layout.addWidget(self.encode_device_controls)
         self.encode_assistant = EncodeAssistant(self)
         self.encode_assistant_button = QPushButton(self.t('AI encode assistant'), self.encode_box)
+        self.encode_assistant_button.setVisible(encode_mcp_supported())
         self.encode_assistant_button.clicked.connect(lambda: self.encode_assistant.open())
         layout.addWidget(self.encode_assistant_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.encode_device_controls.selection_changed.connect(self._refresh_encode_device_columns)
@@ -1682,21 +1560,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         cpu_box.options.layout().addWidget(self.encode_command_row)
 
         tools_row = QWidget(self.encode_box)
-        tools_layout = QGridLayout()
+        tools_layout = QHBoxLayout(tools_row)
         tools_layout.setContentsMargins(0, 0, 0, 0)
-        tools_layout.setHorizontalSpacing(12)
-        tools_layout.setVerticalSpacing(8)
-        tools_row.setLayout(tools_layout)
-
-        self.diy_bd_encode_hint_label = QLabel(
-            self.t(
-                'BD encode follows Blu-ray rules when re-encoding tracks (x264 8-bit or x265 10-bit); encoder and bit depth are fixed here.'
-            ),
-            tools_row,
-        )
-        self.diy_bd_encode_hint_label.setVisible(False)
-        self.diy_bd_encode_hint_label.setWordWrap(True)
-        tools_layout.addWidget(self.diy_bd_encode_hint_label, 3, 0, 1, 6)
+        tools_layout.setSpacing(12)
 
         audio_row = QWidget(self.encode_box)
         audio_layout = QHBoxLayout(audio_row)
@@ -1715,17 +1581,14 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         self.encode_lossless_audio_combo.currentIndexChanged.connect(self._on_encode_lossless_audio_preset_changed)
         audio_layout.addWidget(self.encode_lossless_audio_combo)
         audio_layout.addStretch()
-        self.encode_audio_row = audio_row
-        tools_layout.setColumnStretch(0, 1)
-        tools_layout.setColumnStretch(3, 1)
         primary_options = QVBoxLayout()
         secondary_options = QVBoxLayout()
         for options in (primary_options, secondary_options):
             options.setAlignment(Qt.AlignmentFlag.AlignTop)
             # Cocoa's shorter checkbox labels leave six fewer points around the indicator.
             options.setSpacing(14 if QApplication.platformName() == 'cocoa' else 8)
-        tools_layout.addLayout(primary_options, 4, 0, 1, 3)
-        tools_layout.addLayout(secondary_options, 4, 3, 1, 3)
+        tools_layout.addLayout(primary_options, 1)
+        tools_layout.addLayout(secondary_options, 1)
         self.use_getnative_checkbox = QCheckBox(
             self.t('Use getnative for native resolution'),
             tools_row,
@@ -1759,12 +1622,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             'this significantly increases processing time.'
         ))
         secondary_options.addWidget(self.frame_check_checkbox)
-        self.use_bluray_compat_params_checkbox = QCheckBox(
-            self.t('Use Blu-ray compatible params'),
-            tools_row,
-        )
-        self.use_bluray_compat_params_checkbox.setChecked(False)
-        primary_options.addWidget(self.use_bluray_compat_params_checkbox)
         layout.addWidget(tools_row)
         self.encode_resolution_row = OutputResolutionControls(
             self.t, self.encode_box, source_for_custom=self._encode_resolution_source_path,
@@ -1873,7 +1730,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
 
         self.encode_bit_depth_combo.currentIndexChanged.connect(self._refresh_cpu_encode_command)
         cpu_box.chroma.currentIndexChanged.connect(self._refresh_cpu_encode_command)
-        self._apply_encode_codec_slot_visibility()
         self._refresh_encode_tool_dependent_ui(True)
 
         sub_pack_row = QWidget(self.encode_box)
@@ -1968,8 +1824,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self.remux_episodes()
         if function_id == 4:
             self.encode_bluray()
-        if function_id == 5:
-            AnimatedMessageBox.information(self, " ", self.t("Blu-ray DIY is not implemented yet"))
 
     def on_button_click(self, mpls_path: str, bdmv_index: int = 0):
         is_main = self._is_mpls_currently_main(mpls_path)
@@ -2197,23 +2051,16 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 if play_btn:
                     play_btn.setProperty('action', 'preview' if (checked and subtitle) else 'play')
                     play_btn.setText(self.t('preview') if (checked and subtitle) else self.t('play'))
-                if (self.get_selected_function_id() in (3, 4, 5)
+                if (self.get_selected_function_id() in (3, 4)
                         and info.columnCount() > MPLS_INFO_TRACKS_LABELS.index('tracks')):
                     btn_tracks = QToolButton()
                     btn_tracks.setText(self.t('edit tracks'))
-                    can_edit_tracks = True
-                    if self.get_selected_function_id() == 5:
-                        is_simple_diy = bool(getattr(self, 'diy_simple_radio', None) and self.diy_simple_radio.isChecked())
-                        can_edit_tracks = is_simple_diy
-                    if can_edit_tracks:
-                        btn_tracks.clicked.connect(partial(self.on_edit_tracks_from_mpls, row_mpls))
-                    else:
-                        btn_tracks.setEnabled(False)
+                    btn_tracks.clicked.connect(partial(self.on_edit_tracks_from_mpls, row_mpls))
                     info.setCellWidget(mpls_index, MPLS_INFO_TRACKS_LABELS.index('tracks'), btn_tracks)
                 break
-        if self.get_selected_function_id() in (3, 4, 5):
+        if self.get_selected_function_id() in (3, 4):
             self._refresh_track_selection_config_for_selected_main()
-        if self.get_selected_function_id() in (3, 4, 5) and self._is_movie_mode():
+        if self.get_selected_function_id() in (3, 4) and self._is_movie_mode():
             self._refresh_movie_table2()
         else:
             self._resync_episode_tables_from_main_mpls_selection()
@@ -2307,7 +2154,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self.bdmv_folder_path.text(), sub_files, self.checkbox1.isChecked(), None,
             approx_episode_duration_seconds=self._get_approx_episode_duration_seconds(),
         )
-        if self.get_selected_function_id() in (3, 4, 5) and not self._is_movie_mode() and self.table2.rowCount():
+        if self.get_selected_function_id() in (3, 4) and not self._is_movie_mode() and self.table2.rowCount():
             configuration = self._generate_configuration_from_ui_inputs()
         else:
             service.bluray_folders = self._table1_bluray_folder_order()
@@ -2322,10 +2169,10 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         if self.get_selected_function_id() == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux':
             return
         try:
-            if self.get_selected_function_id() in (3, 4, 5) and self._is_movie_mode():
+            if self.get_selected_function_id() in (3, 4) and self._is_movie_mode():
                 self._refresh_movie_table2()
                 return
-            if self.get_selected_function_id() in (3, 4, 5):
+            if self.get_selected_function_id() in (3, 4):
                 sub_files = [self.table2.item(sub_index, 0).text() for sub_index in range(self.table2.rowCount())
                              if self.table2.item(sub_index, 0)]
             else:
@@ -2350,11 +2197,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         self._pending_subtitle_folder = folder
         self._cancel_subtitle_folder_scan()
         self._update_language_combo_enabled_state()
-        if self.get_selected_function_id() == 5 and bool(
-                getattr(self, 'diy_simple_radio', None) and self.diy_simple_radio.isChecked()):
-            # Simple DIY subtitle settings are independent from episode configuration.
-            self._save_simple_diy_subtitle_config()
-            return
         if folder:
             self._subtitle_scan_debounce.start()
 
@@ -2382,7 +2224,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             if cpu_choice is None:
                 tool, depth = self._current_encode_tool_and_depth()
                 cpu_choice = VideoEncodeChoice(
-                    tool.lower(), depth, self._effective_encode_params(),
+                    tool.lower(), depth, self.x265_params_edit.toPlainText().strip(),
                     chroma_format=controls.cpu_box.chroma.currentData() or 'yuv420',
                 )
             choices['cpu'] = cpu_choice

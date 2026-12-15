@@ -9,7 +9,6 @@ if __name__ == "__main__" and __package__ is None:
     )
     raise SystemExit(1)
 
-import os
 import sys
 import time
 from collections import deque
@@ -25,7 +24,7 @@ from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget, QHBoxLayout, QLa
 
 from src.core import APP_TITLE, BDMV_LABELS, SUBTITLE_LABELS, ENCODE_SP_LABELS
 from src.core.app_config import (
-    FUNCTION_PAGE_IDS, app_config_path, application_support_directory, default_app_config, load_app_config,
+    FUNCTION_PAGES, app_config_path, application_support_directory, default_app_config, load_app_config,
 )
 from src.runtime.vpy_templates import BUILTIN_VPY_TEMPLATE, VpyTemplateLibrary
 from src.core.i18n import translate_text
@@ -42,7 +41,6 @@ from src.runtime.gui_runtime_classes.disc_table_widget import DiscTableWidget
 from src.runtime.gui_runtime_classes.documentation_dialog import DocumentationDialog
 from src.runtime.gui_runtime_classes.encode_devices import EncodeDeviceControls, GPU_PROBE_THREAD_TYPES
 from src.runtime.gui_runtime_classes.execution_button import ExecutionButton
-from src.runtime.gui_runtime_classes.file_dialog import choose_path
 from src.runtime.gui_runtime_classes.opacity_slider import OpacitySlider
 from src.runtime.gui_runtime_classes.startup_update_notice import StartupUpdateNotice
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
@@ -118,9 +116,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._output_folder_values = {
             3: self._app_config.paths.remux_output,
             4: self._app_config.paths.encode_output,
-            5: '',
         }
-        self._auto_output_folders = {3: '', 4: '', 5: ''}
+        self._auto_output_folders = {3: '', 4: ''}
         self._encode_device_by_source: dict[tuple[str, ...], str] = {}
         self._encode_resolution_by_source: dict[tuple[str, ...], OutputResolution] = {}
         self._encode_parameters_by_source: dict[tuple[str, ...], str] = {}
@@ -293,49 +290,20 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             self._log_error_timer.timeout.connect(self._check_log_file_error)
             self._log_error_timer.start(500)
 
-        self.subtitle_folder_path = QLineEdit()
-        self.subtitle_folder_path.setMinimumWidth(200)
-
         self.function_tabbar = QTabBar(self)
         self.function_tabbar.setObjectName('functionTabbar')
         self.function_tabbar.setAccessibleName(self.t('Function'))
         self.function_tabbar.setExpanding(True)
         self.function_tabbar.setMovable(False)
         self.function_tabbar.setDocumentMode(True)
-        self.function_tabbar.addTab(self.t("Blu-ray Remux"))
-        self.function_tabbar.addTab(self.t("Blu-ray Encode"))
-        self.function_tabbar.addTab(self.t("Blu-ray DIY"))
-        self.function_tabbar.addTab(self.t("Merge Subtitles"))
-        self.function_tabbar.addTab(self.t("Add Chapters To MKV"))
-        self._function_id_order = [3, 4, 5, 1, 2]
-        startup_function_id = FUNCTION_PAGE_IDS[self._app_config.startup.function_page]
-        self.function_tabbar.setCurrentIndex(self._function_id_order.index(startup_function_id))
-        self._selected_function_id = startup_function_id
+        for key, function_id, title in FUNCTION_PAGES:
+            index = self.function_tabbar.addTab(self.t(title))
+            self.function_tabbar.setTabData(index, function_id)
+            if key == self._app_config.startup.function_page:
+                self.function_tabbar.setCurrentIndex(index)
+        self._selected_function_id = self.get_selected_function_id()
         self.function_tabbar.currentChanged.connect(lambda _=None: self.on_select_function())
         self.layout.addWidget(self.function_tabbar)
-
-        self.diy_mode_row = QWidget(self)
-        self.diy_mode_row.setProperty("noMargin", True)
-        diy_mode_layout = QHBoxLayout()
-        diy_mode_layout.setContentsMargins(8, 0, 8, 0)
-        diy_mode_layout.setSpacing(6)
-        self.diy_mode_row.setLayout(diy_mode_layout)
-        self.diy_mode_label = QLabel("Select:", self.diy_mode_row)
-        self.diy_simple_radio = QRadioButton("Simple DIY", self.diy_mode_row)
-        self.diy_advanced_radio = QRadioButton("Advanced DIY", self.diy_mode_row)
-        self.diy_simple_radio.setChecked(True)
-        diy_mode_layout.addWidget(self.diy_mode_label)
-        diy_mode_layout.addWidget(self.diy_simple_radio)
-        diy_mode_layout.addWidget(self.diy_advanced_radio)
-        diy_mode_layout.addStretch(1)
-        diy_mode_group = QButtonGroup(self.diy_mode_row)
-        diy_mode_group.addButton(self.diy_simple_radio)
-        diy_mode_group.addButton(self.diy_advanced_radio)
-        self._diy_mode_group = diy_mode_group
-        self.diy_simple_radio.toggled.connect(lambda _=None: self.on_select_function(force=True, keep_inputs=True, keep_state=True))
-        self.diy_advanced_radio.toggled.connect(lambda _=None: self.on_select_function(force=True, keep_inputs=True, keep_state=True))
-        self.diy_mode_row.setVisible(self.get_selected_function_id() == 5)
-        self.layout.addWidget(self.diy_mode_row)
 
         mode_row = QWidget(self)
         mode_row.setProperty("noMargin", True)
@@ -394,7 +362,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         update_episode_length_enabled_state()
 
         self.episode_mode_row = mode_row
-        self.episode_mode_row.setVisible(self.get_selected_function_id() in (1, 3, 4, 5))
+        self.episode_mode_row.setVisible(self.get_selected_function_id() in (1, 3, 4))
         self.approx_episode_minutes_combo.activated.connect(
             lambda _=None: self._rebuild_configuration_for_function_34())
         self.approx_episode_minutes_combo.lineEdit().editingFinished.connect(
@@ -573,31 +541,16 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._label2_outer_layout.setSpacing(0)
         label2_container.setLayout(self._label2_outer_layout)
 
-        self.subtitle_hint_row = QWidget(label2_container)
-        subtitle_hint_outer = QHBoxLayout(self.subtitle_hint_row)
-        subtitle_hint_outer.setContentsMargins(8, 2, 8, 0)
-        subtitle_hint_outer.setSpacing(4)
-        self.subtitle_formats_hint_label = QLabel(self.t('Supports ass/ssa/srt/sup formats'), self.subtitle_hint_row)
-        subtitle_hint_outer.addWidget(self.subtitle_formats_hint_label)
-        self.subtitle_convert_checkbox = QCheckBox(self.t('Convert srt -> ass -> sup'), self.subtitle_hint_row)
-        self.subtitle_convert_checkbox.setChecked(False)
-        subtitle_hint_outer.addWidget(self.subtitle_convert_checkbox)
-        self.subtitle_bluray_compat_checkbox = QCheckBox(self.t('Blu-ray compatible'), self.subtitle_hint_row)
-        self.subtitle_bluray_compat_checkbox.setChecked(False)
-        self.subtitle_bluray_compat_checkbox.toggled.connect(lambda _=None: self._save_simple_diy_subtitle_config())
-        subtitle_hint_outer.addWidget(self.subtitle_bluray_compat_checkbox)
-        subtitle_hint_outer.addStretch(1)
-
-        self.subtitle_label_row = QWidget(label2_container)
-        subtitle_label_outer = QHBoxLayout(self.subtitle_label_row)
+        subtitle_label_row = QWidget(label2_container)
+        subtitle_label_outer = QHBoxLayout(subtitle_label_row)
         subtitle_label_outer.setContentsMargins(8, 2, 8, 0)
         subtitle_label_outer.setSpacing(4)
         self.label2 = QLabel('Select the subtitle folder', self)
         subtitle_label_outer.addWidget(self.label2)
         subtitle_label_outer.addStretch(1)
 
-        self.subtitle_path_row = QWidget(label2_container)
-        subtitle_path_outer = QHBoxLayout(self.subtitle_path_row)
+        subtitle_path_row = QWidget(label2_container)
+        subtitle_path_outer = QHBoxLayout(subtitle_path_row)
         subtitle_path_outer.setContentsMargins(8, 2, 8, 2)
         subtitle_path_outer.setSpacing(4)
 
@@ -617,152 +570,10 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         h_layout.addWidget(self.subtitle_folder_path)
         h_layout.addWidget(button2)
         h_layout.addWidget(button2_open)
-        self.subtitle_path_box = subtitle_path_box
         subtitle_path_outer.addWidget(subtitle_path_box, 1)
-        self.simple_diy_sub_lang_label = QLabel(self.t('Language'), self.subtitle_path_row)
-        self.simple_diy_sub_lang_label.setVisible(False)
-        subtitle_path_outer.addWidget(self.simple_diy_sub_lang_label)
-        self.simple_diy_sub_lang_combo = StyledComboBox(self.subtitle_path_row)
-        self.simple_diy_sub_lang_combo.addItems(['und', 'chi', 'eng', 'jpn'])
-        self.simple_diy_sub_lang_combo.setEditable(True)
-        self.simple_diy_sub_lang_combo.setCurrentText('eng')
-        self.simple_diy_sub_lang_combo.setVisible(False)
-        self.simple_diy_sub_lang_combo.currentIndexChanged.connect(
-            lambda _=None: self._save_simple_diy_subtitle_config()
-        )
-        subtitle_path_outer.addWidget(self.simple_diy_sub_lang_combo)
-        self.simple_diy_remove_sub_row_btn = QPushButton('-', self.subtitle_path_row)
-        self.simple_diy_remove_sub_row_btn.setFixedWidth(28)
-        self.simple_diy_remove_sub_row_btn.setVisible(False)
-        subtitle_path_outer.addWidget(self.simple_diy_remove_sub_row_btn)
-        self.simple_diy_add_sub_row_btn = QPushButton('+', self.subtitle_path_row)
-        self.simple_diy_add_sub_row_btn.setFixedWidth(28)
-        self.simple_diy_add_sub_row_btn.setVisible(False)
-        subtitle_path_outer.addWidget(self.simple_diy_add_sub_row_btn)
-        self.subtitle_formats_hint_label.setVisible(False)
-        self.subtitle_convert_checkbox.setVisible(False)
-        self.subtitle_hint_row.setVisible(False)
 
-        self.simple_diy_extra_sub_rows = QWidget(label2_container)
-        self.simple_diy_extra_sub_rows_layout = QVBoxLayout(self.simple_diy_extra_sub_rows)
-        self.simple_diy_extra_sub_rows_layout.setContentsMargins(8, 0, 8, 0)
-        self.simple_diy_extra_sub_rows_layout.setSpacing(4)
-        self.simple_diy_extra_sub_rows.setVisible(False)
-        self._simple_diy_sub_rows: list[dict[str, object]] = []
-
-        def _default_diy_sub_lang() -> str:
-            return 'chi' if getattr(self, '_language_code', 'en') == 'zh' else 'eng'
-
-        def _refresh_simple_diy_sub_row_buttons():
-            rows = [None] + list(self._simple_diy_sub_rows)
-            last_idx = len(rows) - 1
-            for i, row_info in enumerate(rows):
-                if i == 0:
-                    add_btn = self.simple_diy_add_sub_row_btn
-                    del_btn = self.simple_diy_remove_sub_row_btn
-                else:
-                    add_btn = row_info.get('add_btn')
-                    del_btn = row_info.get('del_btn')
-                if add_btn:
-                    add_btn.setVisible(i == last_idx)
-                if del_btn:
-                    del_btn.setVisible(i == last_idx and len(rows) > 1)
-
-        def _add_simple_diy_sub_row():
-            row = QWidget(self.simple_diy_extra_sub_rows)
-            row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.setSpacing(4)
-            box = CustomBox('Subtitle', row)
-            box.setProperty('subtitlePathBox', True)
-            h = QHBoxLayout()
-            h.setContentsMargins(3, 3, 3, 3)
-            h.setSpacing(4)
-            box.setLayout(h)
-            edit = QLineEdit()
-            edit.setMinimumWidth(200)
-            btn_sel = QPushButton('Select')
-            btn_open = QPushButton('Open')
-            def _pick_folder(target_edit: QLineEdit):
-                picked = choose_path(self, self.t('Select folder'), target_edit.text().strip())
-                if picked:
-                    target_edit.setText(os.path.normpath(picked))
-            btn_sel.clicked.connect(lambda _=None, e=edit: _pick_folder(e))
-            btn_open.clicked.connect(lambda _=None, e=edit: self.open_folder_path(e.text()))
-            h.addWidget(edit)
-            h.addWidget(btn_sel)
-            h.addWidget(btn_open)
-            lang_label = QLabel(self.t('Language'), row)
-            lang = StyledComboBox(row)
-            lang.addItems(['und', 'chi', 'eng', 'jpn'])
-            lang.setEditable(True)
-            lang.setCurrentText(_default_diy_sub_lang())
-            lang.currentIndexChanged.connect(lambda _=None: self._save_simple_diy_subtitle_config())
-            btn_del = QPushButton('-', row)
-            btn_del.setFixedWidth(28)
-            btn_add = QPushButton('+', row)
-            btn_add.setFixedWidth(28)
-            btn_add.clicked.connect(_add_simple_diy_sub_row)
-            def _remove_this_row():
-                try:
-                    self.simple_diy_extra_sub_rows_layout.removeWidget(row)
-                except Exception:
-                    pass
-                row.setParent(None)
-                row.deleteLater()
-                self._simple_diy_sub_rows = [x for x in self._simple_diy_sub_rows if x.get('row') is not row]
-                _refresh_simple_diy_sub_row_buttons()
-                self._save_simple_diy_subtitle_config()
-            btn_del.clicked.connect(_remove_this_row)
-            row_layout.addWidget(box, 1)
-            row_layout.addWidget(lang_label)
-            row_layout.addWidget(lang)
-            row_layout.addWidget(btn_del)
-            row_layout.addWidget(btn_add)
-            self.simple_diy_extra_sub_rows_layout.addWidget(row)
-            self._simple_diy_sub_rows.append({
-                'row': row,
-                'edit': edit,
-                'lang': lang,
-                'lang_label': lang_label,
-                'add_btn': btn_add,
-                'del_btn': btn_del,
-            })
-            edit.textChanged.connect(lambda _=None: self._save_simple_diy_subtitle_config())
-            _refresh_simple_diy_sub_row_buttons()
-            self._save_simple_diy_subtitle_config()
-
-        self.simple_diy_add_sub_row_btn.clicked.connect(_add_simple_diy_sub_row)
-        self.simple_diy_remove_sub_row_btn.clicked.connect(
-            lambda _=None: (
-                self._simple_diy_sub_rows and
-                self._simple_diy_sub_rows[-1].get('del_btn') and
-                self._simple_diy_sub_rows[-1]['del_btn'].click()
-            )
-        )
-        self.subtitle_folder_path.textChanged.connect(lambda _=None: self._save_simple_diy_subtitle_config())
-        self.simple_diy_sub_lang_combo.setCurrentText(_default_diy_sub_lang())
-        _refresh_simple_diy_sub_row_buttons()
-
-        self.track_scope_row = QWidget(label2_container)
-        track_scope_outer = QHBoxLayout(self.track_scope_row)
-        track_scope_outer.setContentsMargins(8, 0, 8, 2)
-        track_scope_outer.setSpacing(4)
-        self.track_scope_label = QLabel(self.t('Track edit scope:'), self.track_scope_row)
-        self.track_scope_main_radio = QRadioButton(self.t('Main mpls'), self.track_scope_row)
-        self.track_scope_all_radio = QRadioButton(self.t('All'), self.track_scope_row)
-        self.track_scope_all_radio.setChecked(True)
-        self.track_scope_main_radio.toggled.connect(
-            lambda _=None: self.on_bdmv_folder_path_change() if self.get_selected_function_id() == 5 else None
-        )
-        self.track_scope_all_radio.toggled.connect(
-            lambda _=None: self.on_bdmv_folder_path_change() if self.get_selected_function_id() == 5 else None
-        )
-        track_scope_outer.addWidget(self.track_scope_label)
-        track_scope_outer.addWidget(self.track_scope_main_radio)
-        track_scope_outer.addWidget(self.track_scope_all_radio)
-        track_scope_outer.addStretch(1)
-        self.track_scope_row.setVisible(False)
+        self._label2_outer_layout.addWidget(subtitle_label_row)
+        self._label2_outer_layout.addWidget(subtitle_path_row)
 
         self.table2 = CustomTableWidget(self, self.on_subtitle_drop)
         self.table2.setObjectName('table2')
@@ -900,7 +711,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         output_path_layout.addWidget(button_output)
         output_path_layout.addWidget(button_output_open)
         self.output_folder_row = output_path_row
-        self.output_folder_row.setVisible(self.get_selected_function_id() in (3, 4, 5))
+        self.output_folder_row.setVisible(self.get_selected_function_id() in (3, 4))
         self.layout.addWidget(self.output_folder_row)
         self.exe_button = ExecutionButton("Generate Subtitles")
         self.exe_button.setObjectName('primaryAction')
@@ -914,10 +725,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.setLayout(outer_layout)
         self._available_track_selection_config: dict[str, dict[str, list[str]]] = {}
         self._track_selection_config: dict[str, dict[str, list[str]]] = {}
-        self._track_convert_config: dict[str, dict[str, str]] = {}
         self._track_lossless_audio_config: dict[str, dict[str, str]] = {}
         self._track_language_config: dict[str, dict[str, str]] = {}
-        self._reposition_subtitle_path_box()
         self._apply_saved_ui_preferences()
         # Qt uses the widget palette when creating the native window frame.
         self.ensurePolished()
@@ -997,118 +806,12 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             warning.show()
 
     def _reposition_subtitle_path_box(self):
-        outer = getattr(self, '_label2_outer_layout', None)
-        hint_row = getattr(self, 'subtitle_hint_row', None)
-        label_row = getattr(self, 'subtitle_label_row', None)
-        row = getattr(self, 'subtitle_path_row', None)
-        extra_rows = getattr(self, 'simple_diy_extra_sub_rows', None)
-        scope_row = getattr(self, 'track_scope_row', None)
-        host = getattr(self, '_subtitle_tables_host', None)
-        if outer is None or row is None or host is None:
-            return
-        if hint_row is not None and outer.indexOf(hint_row) >= 0:
-            outer.removeWidget(hint_row)
-        if label_row is not None and outer.indexOf(label_row) >= 0:
-            outer.removeWidget(label_row)
-        if outer.indexOf(row) >= 0:
-            outer.removeWidget(row)
-        if extra_rows is not None and outer.indexOf(extra_rows) >= 0:
-            outer.removeWidget(extra_rows)
-        if scope_row is not None and outer.indexOf(scope_row) >= 0:
-            outer.removeWidget(scope_row)
-        idx_host = outer.indexOf(host)
-        if idx_host < 0:
-            if hint_row is not None:
-                outer.insertWidget(0, hint_row)
-            insert_base = 1 if hint_row is not None else 0
-            if label_row is not None:
-                outer.insertWidget(insert_base, label_row)
-                insert_base += 1
-            outer.insertWidget(insert_base, row)
-            if extra_rows is not None:
-                outer.insertWidget(insert_base + 1, extra_rows)
-            if scope_row is not None:
-                outer.insertWidget(insert_base + (2 if extra_rows is not None else 1), scope_row)
-            return
-        if self.get_selected_function_id() in (3, 4, 5):
-            if hint_row is not None:
-                outer.insertWidget(idx_host + 1, hint_row)
-                if label_row is not None:
-                    outer.insertWidget(idx_host + 2, label_row)
-                outer.insertWidget(idx_host + (3 if label_row is not None else 2), row)
-                if extra_rows is not None:
-                    outer.insertWidget(idx_host + (4 if label_row is not None else 3), extra_rows)
-                if scope_row is not None:
-                    offset = (5 if (label_row is not None and extra_rows is not None)
-                              else 4 if (label_row is not None or extra_rows is not None) else 3)
-                    outer.insertWidget(idx_host + offset, scope_row)
-            else:
-                if label_row is not None:
-                    outer.insertWidget(idx_host + 1, label_row)
-                outer.insertWidget(idx_host + (2 if label_row is not None else 1), row)
-                if extra_rows is not None:
-                    outer.insertWidget(idx_host + (3 if label_row is not None else 2), extra_rows)
-                if scope_row is not None:
-                    offset = (4 if (label_row is not None and extra_rows is not None)
-                              else 3 if (label_row is not None or extra_rows is not None) else 2)
-                    outer.insertWidget(idx_host + offset, scope_row)
+        outer = self._label2_outer_layout
+        outer.removeWidget(self._subtitle_tables_host)
+        if self.get_selected_function_id() in (3, 4):
+            outer.insertWidget(0, self._subtitle_tables_host)
         else:
-            if hint_row is not None:
-                outer.insertWidget(idx_host, hint_row)
-                if label_row is not None:
-                    outer.insertWidget(idx_host + 1, label_row)
-                outer.insertWidget(idx_host + (2 if label_row is not None else 1), row)
-                if extra_rows is not None:
-                    outer.insertWidget(idx_host + (3 if label_row is not None else 2), extra_rows)
-                if scope_row is not None:
-                    offset = (4 if (label_row is not None and extra_rows is not None)
-                              else 3 if (label_row is not None or extra_rows is not None) else 2)
-                    outer.insertWidget(idx_host + offset, scope_row)
-            else:
-                if label_row is not None:
-                    outer.insertWidget(idx_host, label_row)
-                outer.insertWidget(idx_host + (1 if label_row is not None else 0), row)
-                if extra_rows is not None:
-                    outer.insertWidget(idx_host + (2 if label_row is not None else 1), extra_rows)
-                if scope_row is not None:
-                    offset = (3 if (label_row is not None and extra_rows is not None)
-                              else 2 if (label_row is not None or extra_rows is not None) else 1)
-                    outer.insertWidget(idx_host + offset, scope_row)
-
-    def _save_simple_diy_subtitle_config(self):
-        try:
-            if self.get_selected_function_id() != 5:
-                return
-            if not (getattr(self, 'diy_simple_radio', None) and self.diy_simple_radio.isChecked()):
-                return
-            rows = []
-            main_path = (self.subtitle_folder_path.text() or '').strip()
-            main_lang = (self.simple_diy_sub_lang_combo.currentText() or 'und').strip() if getattr(
-                self, 'simple_diy_sub_lang_combo', None) else 'und'
-            bluray_compat = bool(
-                getattr(self, 'subtitle_bluray_compat_checkbox', None)
-                and self.subtitle_bluray_compat_checkbox.isChecked()
-            )
-            if main_path or main_lang:
-                rows.append({
-                    'path': main_path,
-                    'language': main_lang or 'und',
-                    'bluray_compatible': bluray_compat,
-                })
-            for row_info in getattr(self, '_simple_diy_sub_rows', []):
-                edit = row_info.get('edit')
-                combo = row_info.get('lang')
-                p = (edit.text() or '').strip() if edit else ''
-                l = (combo.currentText() or 'und').strip() if combo else 'und'
-                if p or l:
-                    rows.append({
-                        'path': p,
-                        'language': l or 'und',
-                        'bluray_compatible': bluray_compat,
-                    })
-            self._simple_diy_subtitle_config = rows
-        except Exception:
-            pass
+            outer.addWidget(self._subtitle_tables_host)
 
     def open_project_documentation(self, page: Path | None = None) -> None:
         if self._documentation_dialog is None:

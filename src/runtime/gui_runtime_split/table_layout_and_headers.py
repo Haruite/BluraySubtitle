@@ -3,8 +3,8 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QFontMetrics, QPainter, QPalette, QPen
 from PyQt6.QtWidgets import QTableWidget, QComboBox, QDialog, QHeaderView, QGroupBox, QLabel, QVBoxLayout, QSizePolicy, QAbstractItemView, QWidget
 
-from src.core import BDMV_LABELS, SUBTITLE_LABELS, MKV_LABELS, REMUX_LABELS, ENCODE_REMUX_LABELS, ENCODE_LABELS, \
-    ENCODE_REMUX_SP_LABELS, ENCODE_SP_LABELS, DIY_SP_LABELS, DIY_REMUX_LABELS, CURRENT_UI_LANGUAGE, \
+from src.core import BDMV_LABELS, SUBTITLE_LABELS, MKV_LABELS, \
+    ENCODE_REMUX_SP_LABELS, ENCODE_SP_LABELS, CURRENT_UI_LANGUAGE, \
     MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
 from .gui_base import BluraySubtitleGuiBase
 
@@ -51,81 +51,18 @@ class _TableHeightHandle(QWidget):
 
 
 class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
-    def _show_m2ts_file_detail_columns(self) -> None:
-        """Show m2ts_file_detail on table2/table3 (movie mode: compare SP vs main row)."""
-        try:
-            fid = self.get_selected_function_id() if hasattr(self, 'get_selected_function_id') else 0
-            if hasattr(self, 'table2') and self.table2:
-                enc_remux = fid == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux'
-                if fid == 3:
-                    t2labels = list(REMUX_LABELS)
-                elif enc_remux:
-                    t2labels = list(ENCODE_REMUX_LABELS)
-                elif fid == 4:
-                    t2labels = list(ENCODE_LABELS)
-                elif fid == 5:
-                    t2labels = list(DIY_REMUX_LABELS)
-                else:
-                    t2labels = []
-                if t2labels and 'm2ts_file_detail' in t2labels:
-                    c = t2labels.index('m2ts_file_detail')
-                    if c < self.table2.columnCount():
-                        self.table2.setColumnHidden(c, False)
-                        hdr = self.table2.horizontalHeader()
-                        hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
-                        self.table2.setColumnWidth(c, max(280, int(self.table2.columnWidth(c) or 0)))
-            if hasattr(self, 'table3') and self.table3:
-                remux_sp = fid == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux'
-                if fid == 5:
-                    t3labels = list(DIY_SP_LABELS)
-                elif remux_sp:
-                    t3labels = list(ENCODE_REMUX_SP_LABELS)
-                else:
-                    t3labels = list(ENCODE_SP_LABELS)
-                if t3labels and 'm2ts_file_detail' in t3labels:
-                    c = t3labels.index('m2ts_file_detail')
-                    if c < self.table3.columnCount():
-                        self.table3.setColumnHidden(c, False)
-                        hdr = self.table3.horizontalHeader()
-                        hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
-                        self.table3.setColumnWidth(c, max(280, int(self.table3.columnWidth(c) or 0)))
-        except Exception:
-            pass
-
-    def _apply_hidden_m2ts_file_detail_columns(self):
-        """Hide m2ts_file_detail on table2/table3 (internal timeline detail; not shown in UI)."""
-        try:
-            fid = self.get_selected_function_id() if hasattr(self, 'get_selected_function_id') else 0
-            if hasattr(self, 'table2') and self.table2:
-                enc_remux = fid == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux'
-                if fid == 3:
-                    t2labels = list(REMUX_LABELS)
-                elif enc_remux:
-                    t2labels = list(ENCODE_REMUX_LABELS)
-                elif fid == 4:
-                    t2labels = list(ENCODE_LABELS)
-                elif fid == 5:
-                    t2labels = list(DIY_REMUX_LABELS)
-                else:
-                    t2labels = []
-                if t2labels and 'm2ts_file_detail' in t2labels:
-                    c = t2labels.index('m2ts_file_detail')
-                    if c < self.table2.columnCount():
-                        self.table2.setColumnHidden(c, True)
-            if hasattr(self, 'table3') and self.table3:
-                remux_sp = fid == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux'
-                if fid == 5:
-                    t3labels = list(DIY_SP_LABELS)
-                elif remux_sp:
-                    t3labels = list(ENCODE_REMUX_SP_LABELS)
-                else:
-                    t3labels = list(ENCODE_SP_LABELS)
-                if t3labels and 'm2ts_file_detail' in t3labels:
-                    c = t3labels.index('m2ts_file_detail')
-                    if c < self.table3.columnCount():
-                        self.table3.setColumnHidden(c, True)
-        except Exception:
-            pass
+    def _set_m2ts_file_detail_columns_visible(self, visible: bool) -> None:
+        for table in (self.table2, self.table3):
+            if table is None:
+                continue
+            keys = table.property('columnKeys') or ()
+            if 'm2ts_file_detail' not in keys:
+                continue
+            column = keys.index('m2ts_file_detail')
+            table.setColumnHidden(column, not visible)
+            if visible:
+                table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
+                table.setColumnWidth(column, max(280, table.columnWidth(column)))
 
     def _apply_encode_device_column_visibility(self, table: QTableWidget) -> None:
         keys = table.property('columnKeys') or ()
@@ -160,7 +97,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
             # For table2 (remux/encode views), show the language column as sub_language.
             if table is getattr(self, 'table2', None) and 'language' in display_keys:
                 function_id = self.get_selected_function_id() if hasattr(self, 'get_selected_function_id') else 0
-                if function_id in (3, 4, 5):
+                if function_id in (3, 4):
                     display_keys = ['sub_language' if k == 'language' else k for k in display_keys]
             table.setHorizontalHeaderLabels(self._localized_headers_for_keys(display_keys))
         except Exception:
@@ -180,14 +117,8 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                     self._set_table_headers(self.table2, SUBTITLE_LABELS)
                 elif function_id == 2:
                     self._set_table_headers(self.table2, MKV_LABELS)
-                elif function_id == 3:
-                    self._set_table_headers(self.table2, REMUX_LABELS)
-                elif function_id == 4:
-                    labels = ENCODE_REMUX_LABELS if getattr(self, '_encode_input_mode',
-                                                            'bdmv') == 'remux' else ENCODE_LABELS
-                    self._set_table_headers(self.table2, labels)
-                elif function_id == 5:
-                    self._set_table_headers(self.table2, DIY_REMUX_LABELS)
+                else:
+                    self._set_table_headers(self.table2, self._table2_labels_for_current_mode())
                 self._resize_table_columns_for_language(self.table2)
                 self._scroll_table_to_primary_column(self.table2)
         except Exception:
@@ -195,15 +126,8 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
 
         try:
             if hasattr(self, 'table3') and self.table3:
-                function_id = self.get_selected_function_id() if hasattr(self, 'get_selected_function_id') else 0
-                if function_id == 5:
-                    labels = DIY_SP_LABELS
-                else:
-                    # Same rule as _resize_table_columns_for_language / refresh_sp_table: remux SP schema is only for
-                    # encode (fid 4) + remux input — not for episode remux (fid 3). Wrong labels here shift headers
-                    # vs logical columns (13 ENCODE_SP_* vs 9 ENCODE_REMUX_SP_*), so output_name appears under tracks.
-                    remux_sp = function_id == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux'
-                    labels = ENCODE_REMUX_SP_LABELS if remux_sp else ENCODE_SP_LABELS
+                remux_sp = self.get_selected_function_id() == 4 and self._encode_input_mode == 'remux'
+                labels = ENCODE_REMUX_SP_LABELS if remux_sp else ENCODE_SP_LABELS
                 self._set_table_headers(self.table3, labels)
                 self._resize_table_columns_for_language(self.table3)
                 self._scroll_table_to_primary_column(self.table3)
@@ -300,7 +224,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                     if isinstance((child := table.cellWidget(row, column)), QTableWidget)
                 ), default=620)
             table.setColumnWidth(column, width)
-        self._apply_hidden_m2ts_file_detail_columns()
+        self._set_m2ts_file_detail_columns_visible(False)
 
     def _set_compact_table(self, table: QTableWidget, row_height: int = 28, header_height: int | None = None):
         # Cell widgets include theme padding that font metrics alone do not capture.
@@ -383,9 +307,6 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         elif function_id == 2:
             title = self.t('MKV files')
             description = self.t('These files receive the selected chapters. Review the source paths and durations.')
-        elif function_id == 5:
-            title = self.t('Main playlists')
-            description = self.t('Review chapter ranges and track settings for the selected main playlists.')
         elif function_id == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux':
             title = self.t('Main outputs')
             description = self.t('One row per main output. Adjust output names, tracks and the VPy script.')
@@ -442,17 +363,10 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         self._set_table_column_visual_order(self.table2, order)
 
     def _refresh_language_column_defaults(self):
-        function_id = self.get_selected_function_id()
-        if function_id not in (3, 4, 5) or not hasattr(self, 'table2') or not self.table2:
+        labels = self._table2_labels_for_current_mode()
+        if not labels or self.table2 is None:
             return
-        if function_id == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux':
-            labels = ENCODE_REMUX_LABELS
-        else:
-            labels = ENCODE_LABELS if function_id == 4 else REMUX_LABELS
-        try:
-            lang_col = labels.index('language')
-        except Exception:
-            return
+        lang_col = labels.index('language')
         auto_lang = 'eng' if getattr(self, '_language_code', CURRENT_UI_LANGUAGE) != 'zh' else 'chi'
         for r in range(self.table2.rowCount()):
             w = self.table2.cellWidget(r, lang_col)
@@ -466,18 +380,11 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         self._update_language_combo_enabled_state()
 
     def _update_language_combo_enabled_state(self):
-        function_id = self.get_selected_function_id()
-        if function_id not in (3, 4, 5) or not hasattr(self, 'table2') or not self.table2:
+        labels = self._table2_labels_for_current_mode()
+        if not labels or self.table2 is None:
             return
-        if function_id == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux':
-            labels = ENCODE_REMUX_LABELS
-        else:
-            labels = ENCODE_LABELS if function_id == 4 else REMUX_LABELS
-        try:
-            sub_col = labels.index('sub_path')
-            lang_col = labels.index('language')
-        except Exception:
-            return
+        sub_col = labels.index('sub_path')
+        lang_col = labels.index('language')
         auto_lang = 'eng' if getattr(self, '_language_code', CURRENT_UI_LANGUAGE) != 'zh' else 'chi'
         for r in range(self.table2.rowCount()):
             sub_item = self.table2.item(r, sub_col)

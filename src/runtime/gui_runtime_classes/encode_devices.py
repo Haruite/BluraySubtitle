@@ -175,8 +175,8 @@ class _DeviceBox(QGroupBox):
             selectors.addWidget(field)
             return field, combo
 
-        self.codec_field, self.codec = add_selector(codec_label)
-        self.bit_depth_field, self.bit_depth = add_selector('Output bit depth')
+        _, self.codec = add_selector(codec_label)
+        _, self.bit_depth = add_selector('Output bit depth')
         _, self.preset = add_selector('Preset parameters')
         self.preset.setMaximumWidth(240)
         self.chroma_field, self.chroma = add_selector('Chroma sampling')
@@ -256,7 +256,6 @@ class EncodeDeviceControls(QWidget):
         self._chroma_timer.timeout.connect(self._start_chroma_probes)
         self._cpu_enabled = True
         self._gpu_enabled = False
-        self._diy = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
@@ -414,7 +413,7 @@ class EncodeDeviceControls(QWidget):
 
     @property
     def gpu_enabled(self) -> bool:
-        return self._gpu_enabled and not self._diy
+        return self._gpu_enabled
 
     def set_gpu_enabled(self, enabled: bool) -> None:
         self._set_gpu_enabled(enabled)
@@ -545,7 +544,7 @@ class EncodeDeviceControls(QWidget):
         self.cpu_checkbox.setEnabled(any_gpu)
         with QSignalBlocker(self.cpu_checkbox):
             self.cpu_checkbox.setChecked(self._cpu_enabled or not any_gpu)
-        self.cpu_box.options.setVisible(self.cpu_checkbox.isChecked() or self.cpu_checkbox.isHidden())
+        self.cpu_box.options.setVisible(self.cpu_checkbox.isChecked())
         self.selection_changed.emit()
         self._schedule_chroma_probes()
 
@@ -597,11 +596,3 @@ class EncodeDeviceControls(QWidget):
 
     def cpu_preference(self) -> bool:
         return self._cpu_enabled
-
-    def set_diy_mode(self, diy: bool) -> None:
-        self._diy = diy
-        self.cpu_checkbox.setHidden(diy)
-        self.cpu_box.codec_field.setHidden(diy)
-        self.cpu_box.bit_depth_field.setHidden(diy)
-        self.cpu_box.chroma_field.setHidden(diy)
-        self._update_selection()

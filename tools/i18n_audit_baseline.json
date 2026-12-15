@@ -395,7 +395,7 @@
     {
       "path": "src/runtime/gui_runtime_split/lifecycle_and_bootstrap.py",
       "text": "Open",
-      "count": 5
+      "count": 4
     },
     {
       "path": "src/runtime/gui_runtime_split/lifecycle_and_bootstrap.py",
@@ -405,7 +405,7 @@
     {
       "path": "src/runtime/gui_runtime_split/lifecycle_and_bootstrap.py",
       "text": "Select",
-      "count": 5
+      "count": 4
     },
     {
       "path": "src/runtime/gui_runtime_split/lifecycle_and_bootstrap.py",
@@ -420,11 +420,6 @@
     {
       "path": "src/runtime/gui_runtime_split/lifecycle_and_bootstrap.py",
       "text": "Select the subtitle folder",
-      "count": 1
-    },
-    {
-      "path": "src/runtime/gui_runtime_split/lifecycle_and_bootstrap.py",
-      "text": "Select:",
       "count": 1
     },
     {

@@ -203,31 +203,6 @@ def _mpls_logical_track_presentation(stream: dict[str, object], translate) -> di
 
 
 class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
-    def _iter_all_mpls_paths_in_root(self, source_root: str) -> list[str]:
-        out: list[str] = []
-        if not hasattr(self, 'table1') or not self.table1:
-            return out
-        root_norm = os.path.normpath(str(source_root or ''))
-        for r in range(self.table1.rowCount()):
-            root_item = self.table1.item(r, 0)
-            root = root_item.text().strip() if root_item and root_item.text() else ''
-            if not root:
-                continue
-            if os.path.normpath(root) != root_norm:
-                continue
-            info = self.table1.cellWidget(r, 2)
-            if not isinstance(info, QTableWidget):
-                continue
-            for i in range(info.rowCount()):
-                mpls_item = info.item(i, 0)
-                mpls_file = mpls_item.text().strip() if mpls_item and mpls_item.text() else ''
-                if not mpls_file:
-                    continue
-                out.append(os.path.normpath(os.path.join(root, 'BDMV', 'PLAYLIST', mpls_file)))
-        return out
-
-
-
     def _bdmv_root_from_mpls_path(self, mpls_path: str) -> str:
         try:
             p = os.path.normpath(str(mpls_path or ''))
@@ -235,173 +210,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             return os.path.normpath(os.path.dirname(os.path.dirname(os.path.dirname(p))))
         except Exception:
             return ''
-
-    def _sync_main_mpls_track_config_by_pid(
-            self,
-            source_mpls_path: str,
-            source_streams: list[dict[str, object]],
-            source_selected_indexes: set[str],
-            source_convert_map: dict[str, str],
-            source_language_map: dict[str, str],
-            source_lossless_audio_map: Optional[dict[str, str]] = None,
-    ):
-        source_path = os.path.normpath(source_mpls_path)
-        source_root = self._bdmv_root_from_mpls_path(source_path)
-        selected_pids: set[int] = set()
-        selectable_pids: set[int] = set()
-        convert_by_pid: dict[int, str] = {}
-        language_by_pid: dict[int, str] = {}
-        lossless_by_pid: dict[int, str] = {}
-        slm = source_lossless_audio_map if isinstance(source_lossless_audio_map, dict) else {}
-        for s in source_streams:
-            if s.get('_mpls_append_compatible') is False:
-                continue
-            idx = str(s.get('index', ''))
-            pid = self._parse_stream_pid(s.get('pid'))
-            if pid is None:
-                continue
-            ctype = str(s.get('codec_type') or '').strip().lower()
-            if ctype == 'audio' or ctype in ('subtitle', 'subtitles'):
-                selectable_pids.add(pid)
-            if idx in source_selected_indexes and (ctype == 'audio' or ctype in ('subtitle', 'subtitles')):
-                selected_pids.add(pid)
-            cv = str(source_convert_map.get(idx, '') or '').strip()
-            if cv:
-                convert_by_pid[pid] = cv
-            lg = str(source_language_map.get(idx, '') or '').strip()
-            if lg:
-                language_by_pid[pid] = lg
-            la = str(slm.get(idx, '') or '').strip().lower()
-            if la in ('flac', 'aac', 'opus'):
-                lossless_by_pid[pid] = la
-
-        cfg_sel = getattr(self, '_track_selection_config', {})
-        cfg_conv = getattr(self, '_track_convert_config', {})
-        cfg_lang = getattr(self, '_track_language_config', {})
-        cfg_la = getattr(self, '_track_lossless_audio_config', {})
-        if not isinstance(cfg_la, dict):
-            cfg_la = {}
-
-        for target_mpls_path in self._iter_all_mpls_paths_in_root(source_root):
-            target_path = os.path.normpath(target_mpls_path)
-            if self._bdmv_root_from_mpls_path(target_path) != source_root:
-                # Only sync within the same disc volume.
-                continue
-            target_key = media_track_key('main', target_path)
-            if target_path == source_path:
-                # Source MPLS has already been saved from the dialog result.
-                continue
-            target_streams = self._main_mpls_track_rows(target_path)
-            if not target_streams:
-                continue
-
-            existing_sel = cfg_sel.get(target_key) or {}
-
-            existing_convert = dict(cfg_conv.get(target_key) or {})
-            existing_language = dict(cfg_lang.get(target_key) or {})
-            existing_lossless = dict(cfg_la.get(target_key) or {})
-
-            audio: list[str] = list(existing_sel.get('audio') or [])
-            subtitle: list[str] = list(existing_sel.get('subtitle') or [])
-            video: list[str] = [
-                str(stream['index'])
-                for stream in target_streams
-                if str(stream.get('codec_type') or '') == 'video'
-                and stream.get('_mpls_append_compatible') is not False
-            ]
-            t_convert: dict[str, str] = dict(existing_convert)
-            t_language: dict[str, str] = dict(existing_language)
-            t_lossless: dict[str, str] = dict(existing_lossless)
-            audio_set = set(audio)
-            subtitle_set = set(subtitle)
-            for st in target_streams:
-                if st.get('_mpls_append_compatible') is False:
-                    continue
-                idx = str(st.get('index', ''))
-                pid = self._parse_stream_pid(st.get('pid'))
-                ctype = str(st.get('codec_type') or '').strip().lower()
-                if pid is not None and pid in selectable_pids:
-                    if pid in selected_pids:
-                        if ctype == 'audio' and idx not in audio_set:
-                            audio.append(idx)
-                            audio_set.add(idx)
-                        elif ctype in ('subtitle', 'subtitles') and idx not in subtitle_set:
-                            subtitle.append(idx)
-                            subtitle_set.add(idx)
-                    else:
-                        if idx in audio_set:
-                            audio = [x for x in audio if x != idx]
-                            audio_set.discard(idx)
-                        if idx in subtitle_set:
-                            subtitle = [x for x in subtitle if x != idx]
-                            subtitle_set.discard(idx)
-                if (pid is not None) and (pid in convert_by_pid):
-                    t_convert[idx] = convert_by_pid[pid]
-                if (pid is not None) and (pid in language_by_pid):
-                    t_language[idx] = language_by_pid[pid]
-                if (pid is not None) and (pid in lossless_by_pid):
-                    t_lossless[idx] = lossless_by_pid[pid]
-
-            cfg_sel[target_key] = {
-                'video': video,
-                'audio': audio,
-                'subtitle': subtitle,
-            }
-            cfg_conv[target_key] = t_convert
-            cfg_lang[target_key] = t_language
-            cfg_la[target_key] = t_lossless
-            manual_main_keys = getattr(self, '_manual_main_track_selection_keys', None)
-            if not isinstance(manual_main_keys, set):
-                manual_main_keys = set()
-                self._manual_main_track_selection_keys = manual_main_keys
-            manual_main_keys.add(target_key)
-
-        self._track_selection_config = cfg_sel
-        self._track_convert_config = cfg_conv
-        self._track_language_config = cfg_lang
-        self._track_lossless_audio_config = cfg_la
-
-
-    def _conversion_options_for_stream(self, stream: dict[str, object]) -> list[str]:
-        codec_type = str(stream.get('codec_type') or '').strip().lower()
-        codec_id = str(stream.get('codec_id') or '').strip().upper()
-        codec_name = str(stream.get('codec_name') or '').strip().lower()
-        try:
-            bit_depth = int(str(stream.get('bit_depth') or '').strip())
-        except Exception:
-            bit_depth = 0
-
-        options: list[str] = [self.t('No conversion')]
-        if codec_type == 'video':
-            if codec_id == 'V_MPEG4/ISO/AVC' or codec_name == 'h264':
-                options.append('h264(encoded)')
-            elif codec_id == 'V_MPEG4/ISO/HEVC' or codec_name == 'hevc' or codec_name == 'h265':
-                options.append('h265(encoded)')
-            return options
-
-        if codec_type != 'audio':
-            return options
-
-        is_pcm = (
-            codec_id in ('A_PCM/INT/LIT', 'A_PCM/INT/BIG')
-            or codec_name in ('lpcm', 'pcm_bluray')
-            or codec_name.startswith('pcm')
-        )
-        is_lossless = is_lossless_audio_codec(
-            codec_id,
-            codec_name,
-            stream.get('profile'),
-        )
-        if is_lossless:
-            options.append('ac3(640 kbps)')
-        if is_pcm and bit_depth > 16:
-            options.append('pcm(16bit)')
-            return options
-        if is_lossless and (not is_pcm):
-            options.append('pcm(16bit)')
-            if bit_depth >= 24:
-                options.append('lpcm(24bit)')
-        return options
 
     @staticmethod
     def _is_lossless_audio_stream_dict(s: dict[str, object]) -> bool:
@@ -1228,7 +1036,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             selected_indexes: Optional[set[str]] = None,
             pid_lang: Optional[dict[int, str]] = None,
             source_mkv: Optional[str] = None,
-            convert_map: Optional[dict[str, str]] = None,
             language_map: Optional[dict[str, str]] = None,
             lossless_audio_map: Optional[dict[str, str]] = None,
     ) -> Optional[set[str]]:
@@ -1246,13 +1053,10 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             not is_mpls_pid_rows
             and (bool(source_mkv) or any(('codec_id' in (s or {})) or ('track_id' in (s or {})) for s in (streams or [])))
         )
-        show_legacy_convert = (self.get_selected_function_id() == 5)
-        show_audio_convert_col = self.get_selected_function_id() in (4, 5)
+        show_audio_convert_col = self.get_selected_function_id() == 4
         la_in = lossless_audio_map if isinstance(lossless_audio_map, dict) else {}
         if is_mkvinfo:
             cols = ['track_number', 'select', 'track_uid', 'track_type', 'language', 'codec_id']
-            if show_legacy_convert:
-                cols.append('convert')
             if show_audio_convert_col:
                 cols.append('audio_convert')
             cols.append('extract')
@@ -1261,8 +1065,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 'select', 'logical_track', 'pid', 'language', 'codec_type',
                 'codec_name', 'track_status',
             ]
-            if show_legacy_convert:
-                cols.append('convert')
             if show_audio_convert_col:
                 cols.append('audio_convert')
         else:
@@ -1270,8 +1072,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 'index', 'select', 'pid', 'program_number', 'pmt_pid', 'is_pcr_pid',
                 'stream_type', 'language', 'codec_type', 'codec_name'
             ]
-            if show_legacy_convert:
-                cols.append('convert')
             if show_audio_convert_col:
                 cols.append('audio_convert')
             cols.append('language_from_pmt_descriptor')
@@ -1311,16 +1111,12 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             for c, key in enumerate(cols):
                 if key == 'select':
                     continue
-                if key in ('audio_convert', 'convert'):
-                    if key == 'audio_convert':
-                        if not self._is_lossless_audio_stream_dict(s):
-                            table.setItem(r, c, QTableWidgetItem(''))
-                            continue
-                        options = ['flac', 'aac', 'opus']
-                        wanted = str(la_in.get(idx_text, '') or '').strip().lower()
-                    else:
-                        options = self._conversion_options_for_stream(s)
-                        wanted = str((convert_map or {}).get(idx_text, '') or '').strip()
+                if key == 'audio_convert':
+                    if not self._is_lossless_audio_stream_dict(s):
+                        table.setItem(r, c, QTableWidgetItem(''))
+                        continue
+                    options = ['flac', 'aac', 'opus']
+                    wanted = str(la_in.get(idx_text, '') or '').strip().lower()
                     cb = StyledComboBox(table)
                     cb.currentTextChanged.connect(cb.setToolTip)
                     cb.addItems(options)
@@ -1429,20 +1225,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         status_label.setVisible(False)
 
         def apply_and_accept():
-            conversion_map: dict[str, str] = {}
             language_selected_map: dict[str, str] = {}
-            if 'convert' in cols:
-                convert_col = cols.index('convert')
-                for r, st in enumerate(streams):
-                    if st.get('_mpls_append_compatible') is False:
-                        continue
-                    idx = str(st.get('index', ''))
-                    cb = table.cellWidget(r, convert_col)
-                    if isinstance(cb, QComboBox):
-                        v = (cb.currentText() or '').strip()
-                        if v and v != self.t('No conversion'):
-                            conversion_map[idx] = v
-            self._last_track_convert_map = conversion_map
             lossless_audio_map_out: dict[str, str] = {}
             if 'audio_convert' in cols:
                 lac = cols.index('audio_convert')
@@ -1586,7 +1369,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         return selected_after
 
     def _refresh_track_selection_config_for_selected_main(self):
-        if self.get_selected_function_id() not in (3, 4, 5):
+        if self.get_selected_function_id() not in (3, 4):
             return
         for mpls_path in self._get_selected_main_mpls_paths():
             try:
@@ -1814,16 +1597,13 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 streams_raw = BluraySubtitle._read_media_streams(src)
                 streams = self._streams_for_track_selection_dialog(streams_raw)
             cfg = getattr(self, '_track_selection_config', {})
-            conv_cfg_all = getattr(self, '_track_convert_config', {})
             selected = set((cfg.get(key, {}).get('audio') or []) + (cfg.get(key, {}).get('subtitle') or []))
-            convert_map = dict((conv_cfg_all.get(key) or {}))
             la_map = dict((getattr(self, '_track_lossless_audio_config', {}).get(key) or {}))
             selected_after = self._show_tracks_dialog(
                 f"{self.t('edit tracks')}: {os.path.abspath(src)}",
                 streams,
                 selected,
                 source_mkv=src,
-                convert_map=convert_map,
                 language_map=dict((getattr(self, '_track_language_config', {}).get(key) or {})),
                 lossless_audio_map=la_map,
             )
@@ -1841,9 +1621,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 elif ctype in ('subtitle', 'subtitles'):
                     subtitle.append(idx)
             cfg[key] = {'audio': audio, 'subtitle': subtitle}
-            conv_cfg = getattr(self, '_track_convert_config', {})
-            conv_cfg[key] = dict(getattr(self, '_last_track_convert_map', {}) or {})
-            self._track_convert_config = conv_cfg
             la_cfg = getattr(self, '_track_lossless_audio_config', {}) or {}
             if not isinstance(la_cfg, dict):
                 la_cfg = {}
@@ -1852,8 +1629,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             lang_cfg = getattr(self, '_track_language_config', {})
             lang_cfg[key] = dict(getattr(self, '_last_track_language_map', {}) or {})
             self._track_language_config = lang_cfg
-            if self.get_selected_function_id() == 5:
-                self.on_select_function(force=True, keep_inputs=True, keep_state=True)
         except Exception:
             self._show_error_dialog(traceback.format_exc())
 
@@ -1877,14 +1652,12 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             self._cache_available_track_ids(key, streams)
             cfg = getattr(self, '_track_selection_config', {}).get(key, {})
             selected = set((cfg.get('audio') or []) + (cfg.get('subtitle') or []))
-            convert_map = dict((getattr(self, '_track_convert_config', {}).get(key) or {}))
             la_map = dict((getattr(self, '_track_lossless_audio_config', {}).get(key) or {}))
             selected_after = self._show_tracks_dialog(
                 f"{self.t('edit tracks')}: {os.path.abspath(mpls_path)}",
                 streams,
                 selected,
                 pid_lang,
-                convert_map=convert_map,
                 language_map=dict((getattr(self, '_track_language_config', {}).get(key) or {})),
                 lossless_audio_map=la_map,
             )
@@ -1915,9 +1688,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 manual_main_keys = set()
                 self._manual_main_track_selection_keys = manual_main_keys
             manual_main_keys.add(key)
-            conv_cfg = getattr(self, '_track_convert_config', {})
-            conv_cfg[key] = dict(getattr(self, '_last_track_convert_map', {}) or {})
-            self._track_convert_config = conv_cfg
             la_cfg = getattr(self, '_track_lossless_audio_config', {}) or {}
             if not isinstance(la_cfg, dict):
                 la_cfg = {}
@@ -1926,23 +1696,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             lang_cfg = getattr(self, '_track_language_config', {})
             lang_cfg[key] = dict(getattr(self, '_last_track_language_map', {}) or {})
             self._track_language_config = lang_cfg
-            if (
-                    self.get_selected_function_id() == 5
-                    and getattr(self, 'diy_simple_radio', None)
-                    and self.diy_simple_radio.isChecked()
-                    and getattr(self, 'track_scope_all_radio', None)
-                    and self.track_scope_all_radio.isChecked()
-            ):
-                self._sync_main_mpls_track_config_by_pid(
-                    mpls_path,
-                    streams,
-                    set(selected_after),
-                    dict(getattr(self, '_last_track_convert_map', {}) or {}),
-                    dict(getattr(self, '_last_track_language_map', {}) or {}),
-                    dict(getattr(self, '_last_track_lossless_audio_map', {}) or {}),
-                )
-            if self.get_selected_function_id() == 5:
-                self.on_select_function(force=True, keep_inputs=True, keep_state=True)
         except Exception:
             self._show_error_dialog(traceback.format_exc())
 
@@ -2033,14 +1786,12 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 }
             cur = cfg.get(key, {})
             selected = set((cur.get('audio') or []) + (cur.get('subtitle') or []))
-            convert_map = dict((getattr(self, '_track_convert_config', {}).get(key) or {}))
             la_map = dict((getattr(self, '_track_lossless_audio_config', {}).get(key) or {}))
             selected_after = self._show_tracks_dialog(
                 f"{self.t('edit tracks')}: {os.path.abspath(mpls_path if mpls_file else m2ts_path)}",
                 streams,
                 selected,
                 pid_lang,
-                convert_map=convert_map,
                 language_map=dict((getattr(self, '_track_language_config', {}).get(key) or {})),
                 lossless_audio_map=la_map,
             )
@@ -2065,9 +1816,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 'audio': audio,
                 'subtitle': subtitle,
             }
-            conv_cfg = getattr(self, '_track_convert_config', {})
-            conv_cfg[key] = dict(getattr(self, '_last_track_convert_map', {}) or {})
-            self._track_convert_config = conv_cfg
             la_cfg = getattr(self, '_track_lossless_audio_config', {}) or {}
             if not isinstance(la_cfg, dict):
                 la_cfg = {}
@@ -2092,7 +1840,5 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                         self.table3.setCurrentItem(keep_item)
             except Exception:
                 pass
-            if self.get_selected_function_id() == 5:
-                self.on_select_function(force=True, keep_inputs=True, keep_state=True)
         except Exception:
             self._show_error_dialog(traceback.format_exc())

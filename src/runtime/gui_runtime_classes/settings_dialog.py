@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src.core.app_config import (
+    FUNCTION_PAGES,
     MAX_BACKGROUND_BLUR,
     MAX_LOG_LINE_LIMIT,
     UI_SCALE_PERCENTAGES,
@@ -228,14 +229,8 @@ class SettingsDialog(AnimatedDialog):
         form = QFormLayout(tab)
 
         self.function_page_combo = StyledComboBox(tab)
-        for text, value in (
-            ("Blu-ray Remux", "bluray_remux"),
-            ("Blu-ray Encode", "bluray_encode"),
-            ("Blu-ray DIY", "bluray_diy"),
-            ("Merge Subtitles", "merge_subtitles"),
-            ("Add Chapters To MKV", "add_chapters"),
-        ):
-            self.function_page_combo.addItem(self.t(text), value)
+        for key, _, title in FUNCTION_PAGES:
+            self.function_page_combo.addItem(self.t(title), key)
         form.addRow(self.t("Startup function page"), self.function_page_combo)
 
         self.episode_mode_combo = StyledComboBox(tab)

@@ -34,7 +34,7 @@ _DARK_FOCUS = '#5b7fff'
 _COLORFUL_GRADIENT = 'qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #fff7d9,stop:0.55 #fffefa,stop:1 #f4f9ff)'
 _COLORFUL_TAB_SURFACE = '#fffdf3'
 _LOG_THEME_ACCENTS = {'light': '#356dcc', 'dark': _DARK_ACCENT, 'colorful': _COLORFUL_ACCENT}
-_COLORFUL_FUNCTION_COLORS = {1: '#0ea5e9', 2: '#14b8a6', 3: '#f59e0b', 4: '#ef4444', 5: '#8b5cf6'}
+_COLORFUL_FUNCTION_COLORS = {1: '#0ea5e9', 2: '#14b8a6', 3: '#f59e0b', 4: '#ef4444'}
 _COLORFUL_TABLE_COLORS = (
     (('table1', 'playlistTable', 'chapterTable', 'timingTable', 'subtitleEditorTable'),
      '#f1f7ff', '#e6f0ff', '#e4edfc', '#cdddf1', '#60a5fa', '#2563eb'),
@@ -1036,7 +1036,6 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
             'pid': 'PID',
             'track_status': 'Status',
             'select': 'Select',
-            'convert': 'convert',
             'extract': 'extract',
             'edit_chapters': 'edit chapters',
             'edit_attachments': 'Edit Attachment',

@@ -11,13 +11,12 @@ Development: [mandatory code modification standards](docs/development/code-stand
 
 [Choose a download](docs/wiki/Packages-and-System-Requirements.md#choose-a-download)
 
-BluraySubtitle is a cross-platform GUI tool for Blu-ray workflows. It brings the following five areas of functionality together in one application:
+BluraySubtitle is a cross-platform GUI for four Blu-ray workflows.
 
 1. **Blu-ray Remux**
 2. **Blu-ray Encode**
-3. **Blu-ray DIY** (not yet implemented)
-4. **Merge Subtitles**
-5. **Add Chapters To MKV**
+3. **Merge Subtitles**
+4. **Add Chapters To MKV**
 
 ---
 

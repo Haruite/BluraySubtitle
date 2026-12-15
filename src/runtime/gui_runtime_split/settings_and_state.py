@@ -102,7 +102,7 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
         )
 
     def _remember_output_folder_for_function(self, function_id: int) -> None:
-        if function_id not in (3, 4, 5):
+        if function_id not in (3, 4):
             return
         edit = getattr(self, "output_folder_path", None)
         values = getattr(self, "_output_folder_values", None)
@@ -110,7 +110,7 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
             values[function_id] = edit.text().strip()
 
     def _restore_output_folder_for_function(self, function_id: int) -> None:
-        if function_id not in (3, 4, 5):
+        if function_id not in (3, 4):
             return
         edit = getattr(self, "output_folder_path", None)
         values = getattr(self, "_output_folder_values", None)

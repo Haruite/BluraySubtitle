@@ -11,13 +11,12 @@
 
 [选择下载文件](docs/wiki/Packages-and-System-Requirements.zh-Hans.md#选择下载文件)
 
-BluraySubtitle 是一个跨平台的蓝光流程 GUI 工具。它将以下五类功能整合在一个应用中：
+BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下四项功能。
 
 1. **原盘 Remux**
 2. **原盘压制**
-3. **原盘 DIY（待开发）**
-4. **生成合并字幕**
-5. **给 MKV 添加章节**
+3. **生成合并字幕**
+4. **给 MKV 添加章节**
 
 ---
 

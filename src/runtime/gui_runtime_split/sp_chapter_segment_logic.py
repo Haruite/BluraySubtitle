@@ -586,7 +586,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             return
         try:
             self._set_table_headers(self.table2, labels)
-            self._show_m2ts_file_detail_columns()
+            self._set_m2ts_file_detail_columns_visible(True)
         except Exception:
             pass
         try:
@@ -776,7 +776,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 col = SUBTITLE_LABELS.index('path')
             elif function_id == 2:
                 col = MKV_LABELS.index('path')
-            elif function_id in (3, 4, 5):
+            elif function_id in (3, 4):
                 labels = ENCODE_LABELS if function_id == 4 else REMUX_LABELS
                 col = labels.index('sub_path')
             else:
@@ -985,7 +985,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             self.table3.removeRow(r)
 
     def _run_chapter_combo_update(self):
-        if self.get_selected_function_id() not in (3, 4, 5):
+        if self.get_selected_function_id() not in (3, 4):
             return
         try:
             forced = getattr(self, '_chapter_combo_force_mode', None)
@@ -1035,7 +1035,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         self._chapter_checkbox_states[mpls_path] = states
 
     def _sync_chapter_checkbox_sp_for_mpls(self, mpls_path: str, bdmv_index: int):
-        if self.get_selected_function_id() not in (3, 4, 5):
+        if self.get_selected_function_id() not in (3, 4):
             return
         path = mpls_path if str(mpls_path).lower().endswith('.mpls') else f'{mpls_path}.mpls'
         if not os.path.exists(path):
@@ -1047,7 +1047,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             self._add_sp_entries_for_unchecked_segments(path, segments, bdmv_index, c2m)
 
     def _sync_chapter_checkbox_sp_rows_all_volumes(self, configuration: dict[int, dict[str, int | str]]):
-        if self.get_selected_function_id() not in (3, 4, 5) or not configuration:
+        if self.get_selected_function_id() not in (3, 4) or not configuration:
             return
         selected_mpls = self.get_selected_mpls_no_ext()
         if not selected_mpls:
@@ -1126,7 +1126,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         return segments, chapter_to_m2ts
 
     def on_chapter_combo(self, subtitle_index: int):
-        if self.get_selected_function_id() in (3, 4, 5):
+        if self.get_selected_function_id() in (3, 4):
             if str(getattr(self, '_chapter_change_reason', '') or '') != 'end':
                 self._chapter_change_reason = 'start'
             labels = ENCODE_LABELS if self.get_selected_function_id() == 4 else REMUX_LABELS
@@ -1242,15 +1242,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         on that lifecycle instead of refreshing this table again.
         """
         function_id = self.get_selected_function_id()
-        if function_id == 5:
-            # DIY mode keeps remux-like table1/table2 only; no SP/table3 workflow.
-            self._retire_sp_table_scan()
-            self._sp_scan_completed = True
-            self._sp_scan_error = ''
-            if hasattr(self, 'table3'):
-                self.table3.setRowCount(0)
-            return
-        if function_id not in (3, 4, 5):
+        if function_id not in (3, 4):
             if hasattr(self, 'table3'):
                 self.table3.setRowCount(0)
             return
@@ -1741,7 +1733,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 yield from self._build_sp_output_names()
                 if self._is_movie_mode():
                     try:
-                        self._show_m2ts_file_detail_columns()
+                        self._set_m2ts_file_detail_columns_visible(True)
                     except Exception:
                         pass
                 self._resize_table_columns_for_language(self.table3)
