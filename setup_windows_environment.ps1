@@ -110,7 +110,14 @@ $script:BuildCacheRoot = ""
 $script:NativeToolCacheRoot = Join-Path $commonApplicationData "BluraySubtitle\build-cache\artifacts"
 $script:LegacyBuildRecipeHashes = @()
 # Increment the affected component when changing inline build flags or patches.
-$script:WindowsComponentRevisions = @{ tsmuxer = 3 }
+$script:WindowsComponentRevisions = @{ tsmuxer = 4 }
+$script:TsMuxerLinkOptions = @()
+if ($CompatibilityWorkDirectory) {
+    # Static MinGW winpthreads uses the Windows 8 clock even with a Windows 7 SDK target.
+    # tsMuxer replaces the base linker flags in static builds. Release flags are appended afterwards.
+    $script:TsMuxerLinkOptions += ('-DCMAKE_EXE_LINKER_FLAGS_RELEASE=-Wl,--wrap=__imp_GetSystemTimePreciseAsFileTime,' +
+        '--defsym=__wrap___imp_GetSystemTimePreciseAsFileTime=__imp_GetSystemTimeAsFileTime')
+}
 $script:X265Arm64BuildProfile = "arm64-assembly"
 $script:BuildToolchains = @{
     msvc = @("git", "visual-studio-build-tools", "cmake", "ninja", "nasm")
@@ -1507,6 +1514,7 @@ function Get-ComponentBuildCache {
     }
 
     $revision = Get-WindowsComponentRevision $Name
+    $archiveRoot = $script:BuildCacheRoot
     $options = @()
     $sourceInputs = @()
     $legacyExtra = @()
@@ -1525,7 +1533,13 @@ function Get-ComponentBuildCache {
             }
         }
         "flac" { $files = @($script:ToolPaths.Flac, $script:ToolPaths.FlacLibrary) }
-        "tsmuxer" { $files = @($script:ToolPaths.TsMuxer, $script:ToolPaths.TsMuxerNotices) }
+        "tsmuxer" {
+            $files = @($script:ToolPaths.TsMuxer, $script:ToolPaths.TsMuxerNotices, "$($script:ToolPaths.TsMuxer).build.txt")
+            $options += $script:TsMuxerLinkOptions
+            if ($CompatibilityWorkDirectory) {
+                $archiveRoot = Join-Path $CompatibilityWorkDirectory "cache"
+            }
+        }
         "dovi-tool" { $files = @($script:ToolPaths.DoviTool) }
         "hdr10plus-tool" { $files = @($script:ToolPaths.Hdr10PlusTool) }
         "x264" {
@@ -1592,7 +1606,7 @@ function Get-ComponentBuildCache {
     }
     return [pscustomobject]@{
         Name = $Name
-        Archive = Join-Path $script:BuildCacheRoot "$Name.zip"
+        Archive = Join-Path $archiveRoot "$Name.zip"
         Key = Get-BuildFingerprint (@("windows-component-v2", $script:Architecture, $Name, $revision, $Version) + $options + $sourceInputs)
         LegacyKeys = $legacyKeys
         Files = $files
@@ -3490,11 +3504,25 @@ function Get-TsMuxerRelease {
     return $script:ReleaseCache[$key]
 }
 
+function Get-TsMuxerBuildRecord {
+    # Both x64 variants install to the same configured path and report the same Git SHA.
+    return Get-BuildFingerprint (@(
+        (Get-WindowsComponentRevision "tsmuxer"), (Get-FileHash -LiteralPath $script:ToolPaths.TsMuxer).Hash
+    ) + $script:TsMuxerLinkOptions)
+}
+
 function Get-InstalledTsMuxerVersion {
     param([string]$Path = $script:ToolPaths.TsMuxer)
 
     if (-not (Test-SetupBinary $Path)) {
         return ""
+    }
+    if ($Mode -eq "Build" -and $Path -eq $script:ToolPaths.TsMuxer) {
+        $record = "$Path.build.txt"
+        if (-not (Test-Path -LiteralPath $record -PathType Leaf) -or
+            [IO.File]::ReadAllText($record) -ne (Get-TsMuxerBuildRecord)) {
+            return ""
+        }
     }
     $output = Invoke-SetupCommand -FilePath $Path -Arguments @("--help")
     if ($output.Contains("--playlist-ranges=") -and $output.Contains("--demux-result=") -and $output.Contains("--check-pmt")) {
@@ -3516,13 +3544,13 @@ function Install-TsMuxer {
     $scriptFile = Write-SetupTempScript -Name "build-tsmuxer.sh" -Content (@(
         'set -eu',
         'export GIT_CEILING_DIRECTORIES="$(cygpath -m "$(dirname "$1")")"',
-        'cmake -S "$1" -B "$2" -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.10 -DCMAKE_BUILD_TYPE=Release -DTSMUXER_GUI=OFF -DTSMUXER_STATIC_BUILD=ON -DWITHOUT_PKGCONFIG=OFF "-DCMAKE_CXX_FLAGS=-L$3" "-DTSMUXER_GIT_REV=$5"',
+        'cmake -S "$1" -B "$2" -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.10 -DCMAKE_BUILD_TYPE=Release -DTSMUXER_GUI=OFF -DTSMUXER_STATIC_BUILD=ON -DWITHOUT_PKGCONFIG=OFF "-DCMAKE_CXX_FLAGS=-L$3" "-DTSMUXER_GIT_REV=$5" "${@:6}"',
         'cmake --build "$2" --target tsmuxer --parallel "$4"'
     ) -join "`n")
     $libraryDirectory = Join-Path $script:ToolPaths.Msys2Root "$script:MsysPrefix\lib"
     Invoke-SetupBuildCommand -DisplayName (Get-SetupText "tsMuxeR source build" "tsMuxeR 源码构建") -FilePath $script:ToolPaths.Msys2Bash `
-        -Arguments @((ConvertTo-Msys2Path $scriptFile), (ConvertTo-Msys2Path $source), (ConvertTo-Msys2Path $build),
-            ($libraryDirectory.Replace('\', '/')), [string]$script:BuildJobs, $Version)
+        -Arguments (@((ConvertTo-Msys2Path $scriptFile), (ConvertTo-Msys2Path $source), (ConvertTo-Msys2Path $build),
+            ($libraryDirectory.Replace('\', '/')), [string]$script:BuildJobs, $Version) + $script:TsMuxerLinkOptions)
     $executable = Join-Path $build "tsMuxer\tsmuxer.exe"
     if ((Get-InstalledTsMuxerVersion $executable) -ne $Version) {
         throw (Get-SetupText "Expected Haruite/tsMuxer $Version." "需要 Haruite/tsMuxer $Version。")
@@ -3531,6 +3559,9 @@ function Install-TsMuxer {
         [IO.File]::ReadAllText((Join-Path $source $name))
     }
     Install-ConfiguredFile -Source $executable -Destination $script:ToolPaths.TsMuxer
+    if ($Mode -eq "Build") {
+        [IO.File]::WriteAllText("$($script:ToolPaths.TsMuxer).build.txt", (Get-TsMuxerBuildRecord), $script:Utf8Encoding)
+    }
     [IO.File]::WriteAllText($script:ToolPaths.TsMuxerNotices, ($notices -join "`n"), $script:Utf8Encoding)
 }
 
