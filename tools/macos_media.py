@@ -275,6 +275,15 @@ def build_autotools(name, ctx, src, work, stage):
     autotools(ctx, src, work, stage, *options)
 
 
+def autoconf_flags(ctx):
+    # Supplying architecture flags disables Autoconf's default optimization.
+    return tuple(f"{name}={ctx.env[name]} -O2" for name in ("CFLAGS", "CXXFLAGS"))
+
+
+def build_aac(name, ctx, src, work, stage):
+    autotools(ctx, src, work, stage, *autoconf_flags(ctx))
+
+
 def build_bluray(name, ctx, src, work, stage):
     if (src / "meson.build").exists():
         build = work / "build"
@@ -294,7 +303,8 @@ def build_bluray(name, ctx, src, work, stage):
         ctx.run("meson", "compile", "-C", build, "-j", ctx.jobs)
         stage_install(ctx, src, work, stage, ["meson", "install", "-C", build])
     else:
-        autotools(ctx, src, work, stage, *(["--disable-bdjava-jar"] if name == "libbluray" else []))
+        opts = ["--disable-bdjava-jar"] if name == "libbluray" else []
+        autotools(ctx, src, work, stage, *opts, *autoconf_flags(ctx))
 
 
 def build_ffmpeg(name, ctx, src, work, stage):
@@ -431,8 +441,8 @@ MEDIA_RECIPES = {
     "x265": (build_x265, (), ("nasm",)),
     "svt-av1": (build_cmake_media, (), ("nasm",)),
     "tsmuxer": (build_tsmuxer, (), ("pkg-config", "freetype", "zlib")),
-    "fdk-aac": (build_autotools, (), _AUTOTOOLS),
-    "fdkaac": (build_autotools, ("fdk-aac",), _AUTOTOOLS + ("pkg-config", "libiconv")),
+    "fdk-aac": (build_aac, (), _AUTOTOOLS),
+    "fdkaac": (build_aac, ("fdk-aac",), _AUTOTOOLS + ("pkg-config", "libiconv")),
     "flac": (build_cmake_media, (), ("pkg-config", "libiconv", "libogg")),
     "7zip": (install_7zip, (), ()),
     "dovi": (build_hdr_cli, (), ()),

@@ -463,7 +463,7 @@ def install_shared_plugins(work: Path, python: Path, args) -> None:
         "--libass", libass, "--libass-version", libass.with_name("libass-version.txt").read_text().strip(),
         "--msys2-root", args.msys2_root, "--seven-zip", args.seven_zip, "--git", args.git,
         "--jobs", str(args.jobs), "--language", args.language, "--build-with-vulkan",
-        "--build-cache", args.shared_cache,
+        "--build-cache", args.shared_cache or work / "cache",
     ]
     if args.defer_msys2:
         command.append("--defer-msys2")
@@ -549,7 +549,7 @@ def main() -> int:
     parser.add_argument("--seven-zip", type=Path, default=Path(os.environ["ProgramFiles"]) / "7-Zip/7z.exe")
     parser.add_argument("--msys2-root", type=Path, default=Path("C:/msys64"))
     parser.add_argument("--git", default="git")
-    parser.add_argument("--shared-cache", type=Path, default=Path(os.environ["ProgramData"]) / "BluraySubtitle/build-cache/artifacts")
+    parser.add_argument("--shared-cache", type=Path, help="override the Windows 7 plugin cache directory")
     parser.add_argument("--language", choices=("en", "zh"), default="en")
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 1, 8))
     parser.add_argument("--dist-dir", type=Path, default=PROJECT / "dist")

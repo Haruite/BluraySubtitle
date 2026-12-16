@@ -111,6 +111,13 @@ $script:NativeToolCacheRoot = Join-Path $commonApplicationData "BluraySubtitle\b
 $script:LegacyBuildRecipeHashes = @()
 # Increment the affected component when changing inline build flags or patches.
 $script:WindowsComponentRevisions = @{ tsmuxer = 4 }
+# Newer winpthreads and shaderc import Windows 8 time and synchronization APIs.
+# Use matching static and dynamic pthreads only in the private Win7 toolchain.
+$script:Win7MingwPackages = [ordered]@{
+    "libwinpthread-14.0.0.r598.ge3d18511f-1" = "c35d6be83d141c8cfbb61f1637dd4b53aac8f5562d766aa26d0741c40bad4e4d"
+    "winpthreads-14.0.0.r598.ge3d18511f-1" = "282485a1e453e972b86639cedcf43686e0000dfe5eff0421e47a4405ecdd85ce"
+    "shaderc-2026.4-1" = "a4ad271f76acd2307ed67738770b30d6486bd3c7acff63ba83dd13e56ce9ab82"
+}
 $script:TsMuxerLinkOptions = @()
 if ($CompatibilityWorkDirectory) {
     # Static MinGW winpthreads uses the Windows 8 clock even with a Windows 7 SDK target.
@@ -1507,7 +1514,7 @@ function Get-WindowsComponentRevision {
 }
 
 function Get-ComponentBuildCache {
-    param([string]$Name, [string]$Version)
+    param([string]$Name, [string]$Version, [string]$BuildToolchain)
 
     if (-not $script:BuildCacheRoot) {
         return $null
@@ -1536,9 +1543,6 @@ function Get-ComponentBuildCache {
         "tsmuxer" {
             $files = @($script:ToolPaths.TsMuxer, $script:ToolPaths.TsMuxerNotices, "$($script:ToolPaths.TsMuxer).build.txt")
             $options += $script:TsMuxerLinkOptions
-            if ($CompatibilityWorkDirectory) {
-                $archiveRoot = Join-Path $CompatibilityWorkDirectory "cache"
-            }
         }
         "dovi-tool" { $files = @($script:ToolPaths.DoviTool) }
         "hdr10plus-tool" { $files = @($script:ToolPaths.Hdr10PlusTool) }
@@ -1588,6 +1592,11 @@ function Get-ComponentBuildCache {
         default { return $null }
     }
 
+    if ($CompatibilityWorkDirectory -and $BuildToolchain -eq "msys2") {
+        $archiveRoot = Join-Path $CompatibilityWorkDirectory "cache"
+        $sourceInputs += @($script:Win7MingwPackages.Values)
+        $acceptLegacy = $false
+    }
     $legacyKeys = @()
     if ($acceptLegacy) {
         foreach ($oldRecipe in $script:LegacyBuildRecipeHashes) {
@@ -1724,7 +1733,7 @@ function Invoke-SetupComponent {
         "Checking the target version/status for $displayName." `
         "正在查询 $displayName 的目标版本/状态。"
     $availableVersion = [string](& $Component.GetAvailableVersion)
-    $cache = Get-ComponentBuildCache $Component.Name $availableVersion
+    $cache = Get-ComponentBuildCache $Component.Name $availableVersion $Component.BuildToolchain
     if ($null -ne $cache -and -not $availableVersion) {
         throw (Get-SetupText `
             "Unable to determine the upstream version for $displayName." `
@@ -1735,7 +1744,8 @@ function Invoke-SetupComponent {
         "$displayName 目标版本/状态：$availableVersion"
 
     $restored = ""
-    if (-not $Component.ReuseInstalled) {
+    # A standard MinGW binary can report the same version but require Windows 8.
+    if (-not $Component.ReuseInstalled -and -not ($CompatibilityWorkDirectory -and $Component.BuildToolchain -eq "msys2")) {
         $installedVersion = [string](& $Component.GetInstalledVersion)
     }
     if ($null -ne $cache -and -not $installedVersion) {
@@ -2959,12 +2969,13 @@ function Install-Msys2 {
             }
         }
 
-        Invoke-SetupInstaller -FilePath $installer -Arguments @("-y", "-oC:\") -AcceptedExitCodes @(0)
+        $installParent = Split-Path -Parent $script:ToolPaths.Msys2Root
+        Invoke-SetupInstaller -FilePath $installer -Arguments @("-y", "-o$installParent") -AcceptedExitCodes @(0)
         if (-not (Test-Path -LiteralPath $script:ToolPaths.Msys2Bash -PathType Leaf) -or
             -not (Test-Path -LiteralPath $pacman -PathType Leaf)) {
             throw (Get-SetupText `
-                "MSYS2 extraction did not create a valid C:\msys64." `
-                "MSYS2 解压后未创建有效的 C:\msys64。")
+                "MSYS2 extraction did not create a valid $($script:ToolPaths.Msys2Root)." `
+                "MSYS2 解压后未创建有效的 $($script:ToolPaths.Msys2Root)。")
         }
     }
 
@@ -3081,6 +3092,9 @@ function Install-Msys2Packages {
     Write-SetupInfo `
         "Installing or upgrading required MSYS2 build packages." `
         "正在安装或升级所需的 MSYS2 编译依赖包。"
+    if ($CompatibilityWorkDirectory -and $script:ToolPaths.Msys2Root -ne (Join-Path $script:TempRoot "msys64")) {
+        throw (Get-SetupText "Win7 requires a private MSYS2 directory." "Win7 需要独立的 MSYS2 目录。")
+    }
     $toolchain = @(
         if ($script:IsArm64) {
             "clang", "llvm-tools", "lld", "compiler-rt", "gcc-compat"
@@ -3091,6 +3105,16 @@ function Install-Msys2Packages {
     )
     $packages = @($toolchain + $script:MingwPackages | ForEach-Object { "$script:MingwPackagePrefix$_" })
     Invoke-Msys2Pacman -Arguments (@("--noconfirm", "--needed", "-S") + $script:Msys2Packages + $packages) | Out-Null
+    if ($CompatibilityWorkDirectory) {
+        $archives = foreach ($entry in $script:Win7MingwPackages.GetEnumerator()) {
+            $name = "$script:MingwPackagePrefix$($entry.Key)-any.pkg.tar.zst"
+            $archive = Join-Path $script:TempRoot $name
+            Invoke-SetupDownload -Uri ([Uri]"https://repo.msys2.org/mingw/ucrt64/$name") `
+                -Destination $archive -Sha256 $entry.Value | Out-Null
+            ConvertTo-Msys2Path $archive
+        }
+        Invoke-Msys2Pacman -Arguments (@("--noconfirm", "--needed", "-U") + $archives) | Out-Null
+    }
 }
 
 function Test-Msys2Packages {
@@ -5177,7 +5201,7 @@ function Invoke-WindowsCompatibilityPackageBuild {
 
     $arguments = @(
         "-u", (Join-Path $script:SetupDirectory "tools/build_windows_compat_package.py"),
-        "--component", $Component, "--shared-cache", $script:NativeToolCacheRoot,
+        "--component", $Component,
         "--work-dir", $CompatibilityWorkDirectory, "--seven-zip", $script:ToolPaths.SevenZip,
         "--msys2-root", $script:ToolPaths.Msys2Root, "--jobs", [string]$script:BuildJobs, "--git", $script:ToolPaths.Git,
         "--language", $script:SelectedLanguage
@@ -5235,6 +5259,8 @@ function Invoke-WindowsSetup {
     if ($CompatibilityWorkDirectory) {
         $CompatibilityWorkDirectory = [IO.Path]::GetFullPath($CompatibilityWorkDirectory)
         $script:ManifestPath = Join-Path $CompatibilityWorkDirectory "environment-manifest.json"
+        $script:ToolPaths.Msys2Root = Join-Path $script:TempRoot "msys64"
+        $script:ToolPaths.Msys2Bash = Join-Path $script:ToolPaths.Msys2Root "usr\bin\bash.exe"
     }
     Initialize-SetupManifest
     # Windows tool recipe hashes used by v3 snapshots with CRLF or LF checkout settings.

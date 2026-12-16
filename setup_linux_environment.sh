@@ -3097,7 +3097,9 @@ install_vs_sangnom() (
   local build_dir="$1" plugins_dir="$2" sse2neon_version="$3" tag="${vs_plugin_tags[sangnom]}"
   local plugin="$plugins_dir/libsangnommod.so"
   cd "$build_dir" || exit 1
-  if { [[ "$APT_ARCH" == arm64 ]] && ! installed_artifact_matches "$plugin" sse2neon "$sse2neon_version"; } ||
+  local cxxflags="-O2"
+  local profile="$cxxflags${sse2neon_version:+ sse2neon-$sse2neon_version}"
+  if ! installed_artifact_matches "$plugin" build "$profile" ||
       vs_plugin_needs_upgrade "libsangnommod.so" "$tag"; then
     require_native_build "SangNomMod"
     log "$(msg "Building VapourSynth-SangNomMod ($tag)" "编译 VapourSynth-SangNomMod ($tag)")"
@@ -3107,18 +3109,17 @@ install_vs_sangnom() (
     if [[ "$APT_ARCH" == arm64 ]]; then
       download_source_archive sse2neon "https://codeload.github.com/DLTcollab/sse2neon/tar.gz/refs/tags/v$sse2neon_version" "$build_dir/sse2neon" || exit 1
       sed -i "$SANGNOM_SSE2NEON_PATCH" src/sangnom.cpp || exit 1
-      sangnom_args+=(--target=arch=armv8-a "--extra-cxxflags=-I$build_dir/sse2neon")
+      sangnom_args+=(--target=arch=armv8-a)
+      cxxflags+=" -I$build_dir/sse2neon"
     fi
-    tmux_run "SangNomMod configure" ./configure "${sangnom_args[@]}" || exit 1
+    tmux_run "SangNomMod configure" ./configure "${sangnom_args[@]}" "--extra-cxxflags=$cxxflags" || exit 1
     tmux_run "SangNomMod make" make -j"$(nproc)" || exit 1
     local out
     out="$(find "$PWD" -maxdepth 3 -name "libsangnommod.so" -type f | head -n 1)"
     [[ -n "${out:-}" ]] || exit 1
     install -m 0755 "$out" "$plugin" || exit 1
     vs_plugin_version record "libsangnommod.so" "$tag" || exit 1
-    if [[ "$APT_ARCH" == arm64 ]]; then
-      artifact_stamp "$plugin" "$sse2neon_version" > "$plugin.sse2neon.sha256" || exit 1
-    fi
+    artifact_stamp "$plugin" "$profile" > "$plugin.build.sha256" || exit 1
   else
     log "$(msg 'libsangnommod.so version is current, skipping' 'libsangnommod.so 版本已满足要求，跳过')"
   fi
@@ -3348,12 +3349,11 @@ build_vs_plugins() {
     "$plugins_dir/libremovegrain.so" -- "$build_dir" "$plugins_dir"
   local sse2neon_version=""
   local sangnom_inputs="$vapoursynth_cache_abi ${vs_plugin_tags[sangnom]}"
-  local -a sangnom_outputs=("$plugins_dir/libsangnommod.so")
+  local -a sangnom_outputs=("$plugins_dir/libsangnommod.so" "$plugins_dir/libsangnommod.so.build.sha256")
   if [[ "$APT_ARCH" == arm64 ]]; then
     sse2neon_version="$(latest_stable_tag https://github.com/DLTcollab/sse2neon.git '^v[0-9]+([.][0-9]+)+$' 'v*')" || return $?
     sse2neon_version="${sse2neon_version#v}"
     sangnom_inputs+=" $sse2neon_version $SANGNOM_SSE2NEON_PATCH"
-    sangnom_outputs+=("$plugins_dir/libsangnommod.so.sse2neon.sha256")
   fi
   cached_linux_build sangnom install_vs_sangnom files "$sangnom_inputs" \
     "${sangnom_outputs[@]}" -- "$build_dir" "$plugins_dir" "$sse2neon_version"
@@ -4046,8 +4046,7 @@ if ! "$package_build"; then
   "$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/build_ass_extension.py"
 fi
 linux_cache_abi="" qt_cache_abi="" vapoursynth_cache_abi=""
-declare -A linux_recipe_revisions=([vsedit]=2 [mkvtoolnix]=2 [tsmuxer]=3 [mpv-ffmpeg]=2 [x265]=2 [flac]=2 [vapoursynth-sdk]=2 [lsmash-works]=2 [eedi3m]=2 [mvtools]=2 [bm3d]=2 [ispc]=2 [vs-nlm-ispc]=3)
-if [[ "$APT_ARCH" == arm64 ]]; then linux_recipe_revisions[sangnom]=2; fi
+declare -A linux_recipe_revisions=([vsedit]=2 [mkvtoolnix]=2 [tsmuxer]=3 [mpv-ffmpeg]=2 [x265]=2 [flac]=2 [vapoursynth-sdk]=2 [lsmash-works]=2 [eedi3m]=2 [mvtools]=2 [bm3d]=2 [ispc]=2 [vs-nlm-ispc]=3 [sangnom]=3)
 declare -A vs_plugin_tags=() vs_plugin_sources=() vs_plugin_digests=()
 if "$package_build"; then
   cache_workspace="$(bluray_mktemp_dir)"

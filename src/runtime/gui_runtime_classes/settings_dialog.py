@@ -722,6 +722,15 @@ class SettingsDialog(AnimatedDialog):
         audio_form.addRow(self.allow_partial_missing_non_video_tracks_checkbox)
         layout.addWidget(audio_group)
 
+        mux_group = QGroupBox(self.t("Matroska muxing"), tab)
+        mux_layout = QVBoxLayout(mux_group)
+        self.compress_pgs_checkbox = QCheckBox(self.t("Compress PGS subtitles with zlib"), mux_group)
+        self.compress_pgs_checkbox.setToolTip(
+            self.t("Remux and Encode can mux PGS subtitles faster without compression. Compression reduces file size.")
+        )
+        mux_layout.addWidget(self.compress_pgs_checkbox)
+        layout.addWidget(mux_group)
+
         device_group = QGroupBox(self.t("Video encoding devices"), tab)
         layout.addWidget(device_group)
         self.encode_device_controls = EncodeDeviceControls(self.t, device_group, manage_presets=True)
@@ -1201,6 +1210,7 @@ class SettingsDialog(AnimatedDialog):
             config.remux.allow_partial_missing_non_video_tracks
         )
         self.save_audio_gaps_checkbox.setChecked(config.remux.save_audio_gaps)
+        self.compress_pgs_checkbox.setChecked(config.remux.compress_pgs)
         self.keep_sp_checkbox.setChecked(config.remux.keep_sp_by_default)
         self.default_encoder_combo.blockSignals(True)
         try:
@@ -1324,6 +1334,7 @@ class SettingsDialog(AnimatedDialog):
                     self.allow_partial_missing_non_video_tracks_checkbox.isChecked()
                 ),
                 save_audio_gaps=self.save_audio_gaps_checkbox.isChecked(),
+                compress_pgs=self.compress_pgs_checkbox.isChecked(),
                 keep_sp_by_default=self.keep_sp_checkbox.isChecked(),
             ),
             encode=EncodePreferences(

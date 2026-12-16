@@ -20,9 +20,9 @@ from tools.windows_build_cache import files_under
 from tools.windows_tool_paths import MKV_PROGRAMS
 
 
-MKV_RECIPE = "mingw-ucrt-static-qtcore-1"
+MKV_RECIPE = "mingw-ucrt-static-qtcore-2"
 MKV_DYNAMIC_RECIPE = "mingw-ucrt-qtcore-no-icu-1"
-MKV_WIN7_RECIPE = "mingw-ucrt-qtcore-win7-no-dvdread-1"
+MKV_WIN7_RECIPE = "mingw-ucrt-qtcore-win7-no-dvdread-3"
 VSEDIT_RECIPE = "msvc-pyqt6-1"
 VSEDIT_ARM64_RECIPE = "msvc-arm64-pyqt6-1"
 VSEDIT_WIN7_RECIPE = "msvc-qt6-win7-1"
@@ -254,7 +254,10 @@ def build_record(directory: Path, tool: str, *, installed: bool = False, allow_l
             recipe = VSEDIT_ARM64_RECIPE
         if installed and record.get("installation_schema") != INSTALLATION_SCHEMA:
             return None
-        legacy = tool == "mkvtoolnix" and record["recipe"] == MKV_DYNAMIC_RECIPE
+        legacy = tool == "mkvtoolnix" and record["recipe"] in (
+            MKV_DYNAMIC_RECIPE, "mingw-ucrt-static-qtcore-1",
+            "mingw-ucrt-qtcore-win7-no-dvdread-1", "mingw-ucrt-qtcore-win7-no-dvdread-2",
+        )
         if record["recipe"] != recipe and not (allow_legacy and legacy):
             return None
         if not all(isinstance(record[key], str) and record[key] for key in ("version", "fingerprint")):
@@ -268,7 +271,7 @@ def build_record(directory: Path, tool: str, *, installed: bool = False, allow_l
         required = set(entries.values())
         if tool == "mkvtoolnix":
             required.add("libmtxcommon.dll")
-            if legacy:
+            if record["recipe"] == MKV_DYNAMIC_RECIPE:
                 required.add("Qt6Core.dll")
             elif any(Path(name).name.casefold() == "qt6core.dll" for name in files):
                 return None

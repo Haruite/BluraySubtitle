@@ -221,6 +221,11 @@ def write_audio_gap_sidecar(
     write_text_atomic(Path(sidecar), json.dumps(payload, ensure_ascii=False, indent=2) + '\n')
 
 
+def pgs_compression_args(compress: bool, track_id: int = 0) -> list[str]:
+    """mkvmerge scopes compression to a track ID in the following input file."""
+    return ['--compression', f"{track_id}:{'zlib' if compress else 'none'}"]
+
+
 def _identify_tracks(media_path: str) -> list[dict[str, object]]:
     mkvmerge = tool_path("MKV_MERGE_PATH")
     if not mkvmerge:
@@ -1357,6 +1362,7 @@ def mux_with_audio_conversion(
         video_timestamps_file: str = '',
         subtitle_file: str = '',
         subtitle_language: str = '',
+        compress_pgs: bool = False,
         audio_encoding: AudioEncodingSettings = AudioEncodingSettings(),
         preserve_failure_artifacts: bool = False,
         progress_callback: Optional[Callable[[str], None]] = None,
@@ -1569,6 +1575,9 @@ def mux_with_audio_conversion(
             ['-s', ','.join(str(track_id) for track_id in selected_subtitles)]
             if selected_subtitles else ['-S']
         )
+        for track_id in selected_subtitles:
+            if (track_by_id[track_id].get('properties') or {}).get('codec_id') == 'S_HDMV/PGS':
+                input_arguments.extend(pgs_compression_args(compress_pgs, track_id))
         for track_id, language in language_by_track.items():
             if track_id in track_by_id:
                 input_arguments.extend(['--language', f'{track_id}:{language}'])
@@ -1662,6 +1671,8 @@ def mux_with_audio_conversion(
             if not os.path.isfile(external_subtitle_path):
                 raise FileNotFoundError(external_subtitle_path)
             external_subtitle_input = next_input_index
+            if external_subtitle_path.lower().endswith('.sup'):
+                input_arguments.extend(pgs_compression_args(compress_pgs))
             input_arguments.extend(['--language', f'0:{subtitle_language or "und"}', external_subtitle_path])
 
         track_order: list[str] = []
@@ -1784,6 +1795,7 @@ __all__ = [
     'is_lossless_audio_codec',
     'mux_with_audio_conversion',
     'load_audio_gap_sidecar',
+    'pgs_compression_args',
     'probe_audio_stream',
     'probe_audio_streams',
     'validate_audio_cleanup_tools',

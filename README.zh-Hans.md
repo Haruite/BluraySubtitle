@@ -40,6 +40,7 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下四项功�
 - 原盘提取会自动尝试[修复受损音频](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#音频修复与编排空档)。完成报告按轨道列出修复、找回原音、补静音和未补齐的数量。原盘编排的空档保持原样。
 - **自动裁剪多余内容**按 M2TS 分界点裁剪每集开头和结尾，每端最多 30 秒。请核对[裁剪规则](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#分集自动裁剪)，可在[调整时间](docs/wiki/Interface-Guide.zh-Hans.md#调整时间)中预览并修改切点。
 - 所选外挂字幕内封为正片 MKV 的软字幕轨道。
+- Remux 和压制默认关闭 PGS 字幕的 zlib 压缩以加快混流。要减小文件体积，可在**设置 → 高级 → Matroska 混流**中勾选**使用 zlib 压缩 PGS 字幕**。批量 Remux 也使用此设置。
 - **混流 Dolby Vision**将 MEL 转换为 profile 8.1，FEL 或无法识别的增强层保留 profile 7；关闭时排除增强层。详见 [Dolby Vision 分层处理](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#本项目中的-profile-81)。
 
 ### 音频控制

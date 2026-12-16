@@ -44,7 +44,10 @@ from tools.windows_native_tools import (
 from tools.windows_tool_paths import normalize_vsedit_path
 
 BUILD_PROFILE = "static-runtime-shared-fftw-1"
-# The smaller library retains the ABI of the cached FFTW build.
+FFTW_PLUGINS = ("dfttest", "mvtools")
+FFTW_DLL = "libfftw3f-3.dll"
+# Keep the ARM64 Autotools archive independent of the x64 CMake recipe.
+FFTW_X64_PROFILE = "fftw-x64-o2"
 FFTW_CACHE_RECIPE = "8e3206eeecb37b7fe3ef3fc7d5723d0f937a6f8d8f51a04e94e87b79d9c192bd"
 MSYS2_REQUIRED_EXIT_CODE = 75
 
@@ -98,7 +101,7 @@ COMPONENTS = (
     upstream_component("fmtconv", "fmtconv.dll", "autotools"),
     upstream_component("bestsource", "bestsource.dll", asset=r"win64-clang-vs-only\.zip$"),
     upstream_component("lsmas", "libvslsmashsource.dll", "lsmash", fallback_ref="ae51313"),
-    upstream_component("sangnom", "vs_sangnommod.dll", "configure", r"[.]zip$"),
+    upstream_component("sangnom", "vs_sangnommod.dll", "configure"),
     upstream_component("placebo", "libvs_placebo.dll"),
     upstream_component("nlm_ispc", "vsnlm_ispc.dll", "cmake", r"windows-x64.*[.]7z$"),
     upstream_component("zsmooth", "zsmooth.dll", "zig", r"zsmooth(?:[.]avx2[.]dll|-x86_64-windows)[.]zip$"),
@@ -193,9 +196,11 @@ class Installer:
         if args.compatibility_plugins:
             if self.arm64 or not self.r79:
                 raise ValueError("The Windows 7 shared plugins require an x64 VapourSynth R79 runtime")
-            # The upstream BestSource DLL imports GetSystemTimePreciseAsFileTime.
+            # BestSource imports a Windows 8 clock. Avoid the MSVC runtime dependency
+            # of AddGrain and DFTTest, and build both FFTW clients against our DLL.
+            from_source = ("bestsource", "addgrain", *FFTW_PLUGINS)
             self.components = tuple(
-                replace(component, asset="") if component.key == "bestsource" else component
+                replace(component, asset="") if component.key in from_source else component
                 for component in self.components if component.key in WIN7_SHARED_PLUGINS
             )
         self.use_vulkan = (
@@ -203,7 +208,9 @@ class Installer:
             or (not self.arm64 and not args.windows_on_arm and not self.r79)
             or vulkan_device_available()
         )
-        self.package_checked = set()
+        # The private Win7 toolchain already has the compatible shaderc package.
+        # Asking pacman to install it by name would upgrade it again.
+        self.package_checked = {"shaderc"} if args.compatibility_plugins else set()
         self.used_packages = set()
         self.source_dependencies = []
         self.source_licenses = []
@@ -231,7 +238,7 @@ class Installer:
         if component.recipe not in ("lsmash", "assrender", "znedi3", "zig"):
             inputs.append(self.sdk_hashes)
             recipe.append(self.prepare_sdk)
-        if component.key in ("dfttest", "mvtools"):
+        if component.key in FFTW_PLUGINS:
             inputs.append(FFTW_CACHE_RECIPE)
         if component.key == "assrender":
             inputs += [self.args.libass_version, file_hash(self.args.libass)]
@@ -310,8 +317,9 @@ class Installer:
                         source = self.args.libass
                         if file_hash(source) != digest:
                             return False
-                    elif target.is_file() and self.state["dependencies"].get(name) == file_hash(target):
-                        # DLL names share one runtime directory. Probe with the copy already in use.
+                    elif (target.is_file() and self.state["dependencies"].get(name) == file_hash(target)
+                          and (self.state["dependencies"][name] == digest
+                               or (not self.args.compatibility_plugins and name.casefold() != FFTW_DLL))):
                         source = target
                     else:
                         library, library_key = self.dependency_cache(name, digest)
@@ -542,14 +550,24 @@ class Installer:
             encoding="utf-8", newline="\n",
         )
 
+    @property
+    def fftw_profile(self):
+        if self.arm64:
+            return "arm64"
+        return FFTW_X64_PROFILE + ("-win7" if self.args.compatibility_plugins else "")
+
+    @property
+    def fftw_prefix(self):
+        return self.work / "fftw" / ("prefix" if self.arm64 else self.fftw_profile)
+
     def prepare_fftw(self):
         # DFTTest's Windows ABI expects the thread-safe planner in the same DLL.
-        prefix = self.work / "fftw/prefix"
+        prefix = self.fftw_prefix
         cache = self.args.build_cache / "fftw.zip" if self.args.build_cache else None
-        key = fingerprint(FFTW_CACHE_RECIPE, "arm64") if self.arm64 else FFTW_CACHE_RECIPE
+        key = fingerprint(FFTW_CACHE_RECIPE, self.fftw_profile)
 
         def valid_prefix(directory):
-            return has_pe_machine(directory / "bin/libfftw3f-3.dll") and all(
+            return has_pe_machine(directory / "bin" / FFTW_DLL) and all(
                 (directory / name).is_file() for name in (
                     "lib/libfftw3f.dll.a", "include/fftw3.h", "share/licenses/fftw/COPYING",
                 )
@@ -596,11 +614,11 @@ class Installer:
             # An earlier Autotools cache must not shadow CMake's generated header.
             (source / "config.h").unlink(missing_ok=True)
             self.run_msys([
-                "cmake -S . -B cmake-build -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=MinSizeRel "
+                "cmake -S . -B cmake-build -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release "
                 + "-DCMAKE_INSTALL_PREFIX=" + shlex.quote(self.posix(prefix))
                 + " -DENABLE_FLOAT=ON -DENABLE_THREADS=ON -DWITH_COMBINED_THREADS=ON "
                 + "-DENABLE_SSE2=ON -DENABLE_AVX=ON -DENABLE_AVX2=ON -DDISABLE_FORTRAN=ON -DBUILD_TESTS=OFF "
-                + "'-DCMAKE_C_FLAGS_MINSIZEREL=-Os -DNDEBUG -ffunction-sections -fdata-sections' "
+                + "'-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG -ffunction-sections -fdata-sections' "
                 + "'-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--gc-sections -s'",
                 "cmake --build cmake-build --parallel " + str(self.args.jobs),
                 "cmake --install cmake-build",
@@ -618,7 +636,7 @@ class Installer:
         thread_library = "libwinpthread-1.dll"
         target = binaries / thread_library
         if has_pe_machine(target) or thread_library not in {
-            name.casefold() for name in imported_dlls(binaries / "libfftw3f-3.dll")
+            name.casefold() for name in imported_dlls(binaries / FFTW_DLL)
         }:
             return False
         source = self.msys / "bin" / thread_library
@@ -677,7 +695,12 @@ class Installer:
                     candidates.append(self.args.libass)
                 if installed:
                     candidates.append(self.runtime / name)
-                candidates += [self.work / "fftw/prefix/bin" / name, self.msys / "bin" / name]
+                # Release archives may carry a different build beside the plugin.
+                if not installed and self.args.compatibility_plugins and key in ("libwinpthread-1.dll", "libshaderc_shared.dll"):
+                    candidates = []
+                candidates += [self.fftw_prefix / "bin" / name, self.msys / "bin" / name]
+                if not installed and key == FFTW_DLL:
+                    candidates = [self.fftw_prefix / "bin" / name]
                 dependency = next((path for path in candidates if path.is_file() and path != binary and has_pe_machine(path)), None)
                 if dependency is None:
                     continue
@@ -764,8 +787,8 @@ class Installer:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, target)
                 collected[target.relative_to(self.runtime).as_posix()] = sha256(target)
-        if component.key in ("dfttest", "mvtools"):
-            fftw_licenses = self.work / "fftw/prefix/share/licenses"
+        if component.key in FFTW_PLUGINS:
+            fftw_licenses = self.fftw_prefix / "share/licenses"
             for path in fftw_licenses.glob("*/*"):
                 if path.is_file():
                     target = destination / "dependencies" / path.relative_to(fftw_licenses)
@@ -858,7 +881,7 @@ class Installer:
             nvcodec_license.write_text("\n\n".join(notices) + "\n", encoding="utf-8")
             self.source_licenses.append(("nv-codec-headers", nvcodec_license))
 
-        work = self.work / "lsmas" / component.ref
+        work = self.work / "lsmas" / component.ref / "ffmpeg-o2"
         ffmpeg_build = work / "ffmpeg-build"
         ffmpeg_prefix = work / "ffmpeg-prefix"
         msys = self.msys
@@ -890,7 +913,7 @@ class Installer:
             "--target-os=mingw32", "--disable-autodetect", "--enable-w32threads",
             "--enable-static", "--disable-shared", "--disable-programs", "--disable-doc", "--disable-debug",
             "--disable-avdevice", "--disable-avfilter", "--disable-encoders", "--disable-muxers",
-            "--enable-gpl", "--enable-version3", "--enable-small", "--enable-network", "--enable-schannel",
+            "--enable-gpl", "--enable-version3", "--optflags=-O2", "--enable-network", "--enable-schannel",
             "--enable-zlib", "--enable-libxml2", "--enable-libvpx", "--enable-libdav1d",
             "--enable-dxva2", "--enable-d3d11va", "--enable-d3d12va", "--pkg-config-flags=--static",
             "--extra-cflags=-ffunction-sections -DLIBXML_STATIC", f"--prefix={ffmpeg_prefix.as_posix()}",
@@ -1200,8 +1223,10 @@ class Installer:
                 "-Iinclude", "-o", component.filename, *[path.as_posix() for path in sorted(sources.glob("*.cpp"))],
             ]) + " $CXXFLAGS"], source)
         else:
+            # Upstream prepends -Os. Bilateral runs faster with it than with -O2.
+            flags = ("-O2 " if component.key == "sangnom" else "") + "-I" + include.parent.as_posix()
             self.run_msys(commands + ["./configure --gcc --target-os=mingw --target=sse2 --extra-cxxflags="
-                           + shlex.quote("-I" + include.parent.as_posix())
+                           + shlex.quote(flags)
                            + " --extra-ldflags='-static -static-libgcc -static-libstdc++ -Wl,--gc-sections -s'", "make -j" + jobs], source)
 
     def build_legacy_core(self, component, source, commands):
@@ -1310,15 +1335,23 @@ class Installer:
         plugin_files = (target, *(folder / name for name in component.data_files))
         data = [self.record_path(path) for path in plugin_files[1:]]
         build_profile = BUILD_PROFILE + ("-arm64" if self.arm64 else "")
+        # Release plugins also depend on our separately built FFTW DLL.
+        uses_x64_fftw = not self.arm64 and component.key in FFTW_PLUGINS
+        if uses_x64_fftw:
+            build_profile += "-" + self.fftw_profile
+        elif self.args.compatibility_plugins:
+            build_profile += "-win7"
         arm64_nlm = self.arm64 and component.key == "nlm_ispc"
         if component.key == "nlm_ispc":
             build_profile += "-ispc-" + self.ispc_version
-        if self.arm64 and component.key == "sangnom":
-            build_profile += "-sse2neon-" + self.sse2neon_version
+        if component.key == "sangnom":
+            build_profile += "-sse2neon-" + self.sse2neon_version if self.arm64 else "-o2"
         if component.key == "bestsource" and self.bestsource_ffmpeg_ref:
             build_profile += "-" + self.bestsource_ffmpeg_ref
-        if component.key == "lsmas" and not self.use_vulkan:
-            build_profile += "-without-vulkan"
+        if component.key == "lsmas":
+            build_profile += "-ffmpeg-o2"
+            if not self.use_vulkan:
+                build_profile += "-without-vulkan"
         if self.arm64 and component.key == "placebo":
             build_profile += "-static-placebo"
         cache_archive, cache_key, legacy_keys = None, None, ()
@@ -1338,9 +1371,9 @@ class Installer:
         fallback = bool(known_files and previous["method"] == "source" and previous["ref"] == component.fallback_ref)
         expected = "commit:" + component.fallback_ref if fallback and same_target else target_ref
         installed, probe = None, None
-        # ARM64 builds these DLLs from source. Their plugin version does not identify the compiler or headers.
-        tracked_arm_build = self.arm64 and component.key in ("nlm_ispc", "sangnom")
-        if present and (not tracked_arm_build or (
+        # The plugin version alone cannot identify the compiler, headers or target OS.
+        tracked_build = self.args.compatibility_plugins or (self.arm64 and component.key in ("nlm_ispc", "sangnom"))
+        if present and (not tracked_build or (
             known_files and previous.get("build_profile") == build_profile
             and (not arm64_nlm or previous.get("ispc_cpu") == ARM64_NLM_CPU)
         )):
@@ -1355,7 +1388,12 @@ class Installer:
                     installed = "commit:" + component.fallback_ref if fallback else normalize_version(previous["ref"])
                     record_version(target, installed, probe["native_version"])
                 installed = installed or probe["native_version"]
-        rebuild = bool(same_target and previous["method"] == "source" and (
+        track_release = self.args.compatibility_plugins or uses_x64_fftw
+        managed_build = same_target and (
+            previous["method"] == "source"
+            or (previous["method"] == "release" and (track_release or component.key == "sangnom"))
+        )
+        rebuild = bool(managed_build and (
             previous.get("build_profile") != build_profile
             or (cache_key and previous.get("cache_recipe", cache_key) not in (cache_key, *legacy_keys))
         ))
@@ -1391,13 +1429,13 @@ class Installer:
                      name=component.key, installed=installed, target=expected)
             return True
         if rebuild:
-            self.log("Rebuilding VapourSynth plugin with updated link options: {name}", name=component.key)
+            self.log("Updating VapourSynth plugin with new build settings: {name}", name=component.key)
         else:
             self.log("VapourSynth plugin needs installation or update: {name} {installed} -> {target}",
                      name=component.key, installed=installed or "?", target=expected)
         release = self.release(component.repository, target_ref, missing_ok=True) if component.asset and not self.arm64 else None
         self.log("Installing VapourSynth component: {name} {version}", name=component.key, version=target_ref)
-        if component.key == "dfttest":
+        if component.key in FFTW_PLUGINS:
             self.prepare_fftw()
         package, artifact, binary = None, None, None
         if release and not self.arm64:
@@ -1416,8 +1454,6 @@ class Installer:
                 if component.key == "zsmooth":
                     names.add("zsmooth.avx2.dll")
                 candidates = [path for path in package.rglob("*.dll") if path.name.lower() in names and has_pe_machine(path)]
-                if component.key == "sangnom":
-                    candidates.sort(key=lambda path: ("clang" not in path.parts, "x64" not in path.parts))
                 for index, candidate in enumerate(candidates):
                     candidate_stage = self.work / component.key / f"candidate-{index}"
                     candidate_stage.mkdir(parents=True, exist_ok=True)
@@ -1467,10 +1503,10 @@ class Installer:
             "artifact_url": artifact["url"] if method == "release" else "",
             "plugin": self.record_path(target), "registered_version": probe["version"],
             "installed_version": probe["native_version"] or normalize_version(target_ref),
-            "build_profile": build_profile if method == "source" else "",
+            "build_profile": build_profile if method == "source" or track_release else "",
             "files": files, "data": data, "dependencies": dependency_names,
             "source_dependencies": self.source_dependencies + ([{"name": "FFTW", "version": "3.3.11", "source_url": "https://fftw.org/fftw-3.3.11.tar.gz"}]
-                                   if component.key in ("dfttest", "mvtools") else []),
+                                   if component.key in FFTW_PLUGINS else []),
         }
         if arm64_nlm:
             self.state["components"][component.key]["ispc_cpu"] = ARM64_NLM_CPU

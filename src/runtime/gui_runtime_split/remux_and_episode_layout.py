@@ -1166,6 +1166,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                     self._app_config.remux.convert_immersive_audio_to_flac
                 ),
                 save_audio_gaps=self._app_config.remux.save_audio_gaps,
+                compress_pgs=self._app_config.remux.compress_pgs,
                 allow_partial_missing_non_video_tracks=(
                     bool(getattr(
                         getattr(self._app_config, 'remux', None),

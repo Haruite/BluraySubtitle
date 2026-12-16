@@ -1464,9 +1464,10 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             track_language_overrides: tuple[tuple[str, str], ...],
             subtitle_path: str = '',
             subtitle_language: str = '',
+            compress_pgs: bool = False,
             audio_encoding: AudioEncodingSettings = AudioEncodingSettings(),
-                disc_media: Optional[DiscMedia] = None,
-                auto_crop_black_borders: bool = False,
+            disc_media: Optional[DiscMedia] = None,
+            auto_crop_black_borders: bool = False,
             vpy_denoise_strength: float = 0.6,
             vpy_dehalo_strength: float = 0.0,
             vpy_dering_strength: float = 0.0,
@@ -2217,7 +2218,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     encoded_video_file=encoded_path, video_timestamps_file=output_timestamps_path,
                     encoded_video_hdr=expected_final_video_metadata if hardware_device else None,
                     encoded_video_bt709=encoded_video_bt709, subtitle_file=soft_subtitle,
-                    subtitle_language=subtitle_language, cancel_event=cancel_event,
+                    subtitle_language=subtitle_language, compress_pgs=compress_pgs, cancel_event=cancel_event,
                 )
             else:
                 mux_with_audio_conversion(
@@ -2233,6 +2234,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     video_timestamps_file=output_timestamps_path,
                     subtitle_file=soft_subtitle,
                     subtitle_language=subtitle_language,
+                    compress_pgs=compress_pgs,
                     audio_encoding=audio_encoding,
                     preserve_failure_artifacts=True,
                     progress_callback=report_track_progress,

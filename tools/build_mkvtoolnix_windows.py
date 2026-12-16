@@ -26,6 +26,7 @@ from tools.windows_tool_paths import MKV_PROGRAMS
 
 MSYS2_REQUIRED = 75
 QT_FEATURES_OFF = ("gui", "widgets", "dbus", "sql", "xml", "testlib", "concurrent", "icu")
+CLI_OPTIMIZATION = "-O2"
 SECTION_FLAGS = "-ffunction-sections -fdata-sections"
 WIN7_FLAGS = "-D_WIN32_WINNT=0x0601 -DWINVER=0x0601"
 
@@ -50,7 +51,8 @@ def build_qtcore(work: Path, prefix: Path, compiler: Path, cache: Path, env: dic
     compiler_version = subprocess.check_output(
         [cxx_compiler, "--version" if arm64 else "-dumpfullversion"], env=env, text=True,
     ).strip()
-    recipe = "mingw-ucrt-qtcore-win7-1" if compat_source else MKV_RECIPE
+    # The QtCore archive is independent of the CLI optimization flags.
+    recipe = "mingw-ucrt-qtcore-win7-2" if compat_source else "mingw-ucrt-static-qtcore-1"
     qt_key = fingerprint(recipe, version, compiler_version, file_hash(qmake.parent / "Qt6Core.dll"))
     archive = cache / "mkvtoolnix-qtcore.zip"
     payload = work / "qtcore"
@@ -167,6 +169,7 @@ def build_cli(source: Path, msys: Path, prefix: Path, jobs: int, cxx_flags: str,
              if arm64 else "CC=gcc CXX=g++ AR=ar RANLIB=ranlib WINDRES=windres STRIP=strip")
     build_icons(source)
     patch_rake(source)
+    cli_flags = f"{CLI_OPTIMIZATION} -DNDEBUG "
     script = source.parent / "build-mkvtoolnix.sh"
     script.write_text("\n".join((
         "set -eu",
@@ -179,7 +182,7 @@ def build_cli(source: Path, msys: Path, prefix: Path, jobs: int, cxx_flags: str,
         "export " + tools,
         f'export CPPFLAGS="-I$win_deps/include -I{qt_include.as_posix()} -I{(qt_include / "QtCore").as_posix()}"',
         'export LDFLAGS="-L$win_deps/lib"',
-        f"export CFLAGS={quote('-Os -DNDEBUG ' + SECTION_FLAGS)} CXXFLAGS={quote('-Os -DNDEBUG ' + cxx_flags)}",
+        f"export CFLAGS={quote(cli_flags + SECTION_FLAGS)} CXXFLAGS={quote(cli_flags + cxx_flags)}",
         "export INKSCAPE=/usr/bin/true MAGICK=/usr/bin/true",
         f"/usr/bin/dash ./configure --build={host} --host={host} "
         "--disable-gui --disable-debug --disable-optimization --enable-precompiled-headers "
@@ -286,7 +289,7 @@ def build_from_source(args, work: Path, payload: Path, key: str, prefix: Path) -
     cxx_flags = SECTION_FLAGS
     if windows_machine() != PE_ARM64:
         probe = subprocess.run(
-            [compiler / "g++.exe", "-Os", "-fno-declone-ctor-dtor", "-x", "c++", "-c", "-o", work / "gcc-option.o", "-"],
+            [compiler / "g++.exe", CLI_OPTIMIZATION, "-fno-declone-ctor-dtor", "-x", "c++", "-c", "-o", work / "gcc-option.o", "-"],
             input="int main() {}\n", capture_output=True, text=True, env=env,
         )
         if probe.returncode == 0:

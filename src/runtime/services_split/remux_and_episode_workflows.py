@@ -676,7 +676,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 progress(index, mux_start, _mux_label(self.t, name, progress_name))
                 mux_disc(
                     media, name, work, subtitle_file=subtitle, subtitle_language=language,
-                    save_gaps=request.save_audio_gaps, cancel_event=cancel_event,
+                    compress_pgs=request.compress_pgs, save_gaps=request.save_audio_gaps, cancel_event=cancel_event,
                     mux_progress=lambda value: progress(index, mux_start + (1 - mux_start) * value / 1000),
                 )
                 progress(index, 1)
@@ -1058,6 +1058,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 track_language_overrides=row.track_language_overrides,
                 subtitle_path=row.subtitle_path,
                 subtitle_language=row.subtitle_language,
+                compress_pgs=request.compress_pgs,
                 audio_encoding=request.settings.audio_encoding,
                 disc_media=disc_media,
                 auto_crop_black_borders=request.settings.auto_crop_black_borders,
@@ -1272,7 +1273,8 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                                 raise ValueError(translate_text('No video track found: {path}').format(path=row.output_path))
                         else:
                             self._progress(text=_mux_label(self.t, row.output_path, progress_name))
-                            mux_disc(disc_media, row.output_path, work, cancel_event=cancel_event)
+                            mux_disc(disc_media, row.output_path, work, compress_pgs=request.compress_pgs,
+                                     cancel_event=cancel_event)
                 if video:
                     # VPy preparation rewrites source paths and output format. Keep each row's
                     # script in the original directory for relative imports.
@@ -1303,6 +1305,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                         selected_subtitle_tracks=row.subtitle_tracks,
                         audio_codec_choices=row.audio_codec_choices,
                         track_language_overrides=row.track_language_overrides,
+                        compress_pgs=request.compress_pgs,
                         audio_encoding=request.settings.audio_encoding,
                         preserve_failure_artifacts=True,
                         progress_callback=lambda operation: self._progress(text=self.t('{operation}: {name}').format(

@@ -20,7 +20,7 @@ from zipfile import ZipFile
 from tools.lsmash_ffmpeg_compat import adapt_sources
 from tools.vs_placebo_compat import guard_placebo_context
 from tools.macos_build_support import Build, copy, copy_licenses, digest, download, fingerprint, output, recipe_digest
-from tools.macos_media import TSMUXER_SOURCE, build_tsmuxer, github
+from tools.macos_media import TSMUXER_SOURCE, autoconf_flags, build_tsmuxer, github
 from tools.macos_python_runtime import pypi
 from tools.mpv.install import UOSC_DIR, UOSC_FONTS
 from tools.mpv.vapoursynth.rife_assets import RIFE_LIBRARY, RIFE_MODEL_DIR
@@ -251,7 +251,7 @@ def build_uosc(ctx, source, stage, tag):
 def build_fdkaac(ctx, source, stage):
     if not (source / "configure").is_file():
         ctx.run("autoreconf", "-fiv", cwd=source)
-    ctx.run("sh", "configure", f"--prefix={ctx.prefix}", cwd=source)
+    ctx.run("sh", "configure", f"--prefix={ctx.prefix}", *autoconf_flags(ctx), cwd=source)
     ctx.run("gmake", "-j" + ctx.jobs, cwd=source)
     copy(source / "fdkaac", stage / "bin/fdkaac")
 

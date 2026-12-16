@@ -102,6 +102,7 @@ class EncodeRequest:
     track_selection_config: dict[str, dict[str, list[str]]] | None = None
     track_language_config: dict[str, dict[str, str]] | None = None
     main_alternate_mpls: dict[str, tuple[str, ...]] | None = None
+    compress_pgs: bool = False
 
 
 def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -> EncodeRequest:

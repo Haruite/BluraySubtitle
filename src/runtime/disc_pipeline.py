@@ -14,7 +14,9 @@ from src.core.i18n import translate_text
 from src.core.media_language import normalize_track_language
 from src.core.tool_paths import require_tool_path
 from src.exports.utils import append_ogm_chapter_lines, run_command, run_command_with_progress
-from src.runtime.audio_conversion import _identify_tracks, audio_gap_sidecar_path, write_audio_gap_sidecar
+from src.runtime.audio_conversion import (
+    _identify_tracks, audio_gap_sidecar_path, pgs_compression_args, write_audio_gap_sidecar,
+)
 from src.runtime.disc_audio import prepare_audio
 from src.runtime.disc_demux import DiscDemuxer, DiscMedia, Piece, Source, Track
 from src.runtime.dolby_vision import inspect_dolby_vision, mux_dolby_vision_layers
@@ -310,7 +312,7 @@ def _join_textst(parts: tuple[Piece, ...], path: Path, cancel_event) -> Piece:
 
 def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_file='',
              video_timestamps_file='', encoded_video_hdr=None, encoded_video_bt709=False,
-             subtitle_file='', subtitle_language='', save_gaps=False, cancel_event=None,
+             subtitle_file='', subtitle_language='', compress_pgs=False, save_gaps=False, cancel_event=None,
              mux_progress: Callable[[int], None] | None = None):
     """One final mux. Input-local IDs are independent of transport PIDs and STN slot numbers."""
     output = Path(output_file)
@@ -322,7 +324,8 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
     else:
         tracks = list(media.tracks)
         if subtitle_file:
-            tracks.append(Track('subtitles', 'external', subtitle_language or 'und',
+            codec = 'pgs' if Path(subtitle_file).suffix.lower() == '.sup' else 'external'
+            tracks.append(Track('subtitles', codec, subtitle_language or 'und',
                                 (Piece(subtitle_file, 0, media.duration),)))
         if not tracks:
             raise ValueError(translate_text('No tracks are selected for output: {path}').format(path=output))
@@ -369,6 +372,8 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
                 else:
                     delay = round((piece.timeline_start + media.shift) / 90)
                 inputs += ['--no-chapters', '--language', f'0:{track.language}']
+                if track.codec == 'pgs':
+                    inputs.extend(pgs_compression_args(compress_pgs))
                 if encoded:
                     if video_timestamps_file:
                         inputs += ['--timestamps', f'0:{video_timestamps_file}']

@@ -136,6 +136,7 @@ def main() -> None:
             compact_compatibility_cache(compatibility)
             remove_cache_paths((tools / "standard", pip))
             prune_plugin_dependencies((tools,))
+            prune_plugin_dependencies((compatibility / "cache",))
             pip = compatibility / "downloads/pip"
             report = (tools, compatibility / "cache", compatibility / "downloads")
         remove_cache_paths((pip / "http", pip / "selfcheck"))

@@ -1078,6 +1078,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 mux_dolby_vision=bool(
                     dolby_vision_checkbox is None or dolby_vision_checkbox.isChecked()
                 ),
+                compress_pgs=self._app_config.remux.compress_pgs,
                 allow_partial_missing_non_video_tracks=(
                     bool(getattr(
                         getattr(self._app_config, 'remux', None),

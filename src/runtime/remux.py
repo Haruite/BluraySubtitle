@@ -65,6 +65,7 @@ class RemuxRequest:
     track_language_config: dict[str, dict[str, str]] | None = None
     main_alternate_mpls: dict[str, tuple[str, ...]] | None = None
     save_audio_gaps: bool = False
+    compress_pgs: bool = False
 
 
 def validate_remux_tools(request: RemuxRequest) -> None:
