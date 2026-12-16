@@ -102,7 +102,7 @@ def _common_versions(
         "TSMUXER_VERSION": _command_version(
             settings["TS_MUXER_PATH"],
             ("--help",),
-            rf"^tsMuxeR version\s+({VERSION}).*github\.com/teaching-droid/tsMuxer",
+            r"^tsMuxeR version\s+\S+ \(git-([a-f0-9]{40})\)",
         ),
         "DOVI_TOOL_VERSION": _command_version(
             settings["DOVI_TOOL_PATH"],
@@ -247,12 +247,6 @@ def generate_linux_third_party_notices(
 def render_notices(template_outputs: Mapping[Path, Path], versions: Mapping[str, str], *, windows_variant: str = "") -> None:
     for template_path, output_path in template_outputs.items():
         template = template_path.read_text(encoding="utf-8-sig")
-        # Older templates embed the repository URL and an unprefixed tag.
-        template = re.sub(
-            r"https://github\.com/[^/\s]+/tsMuxer/(tree|archive/refs/tags)/(?=\{\{TSMUXER_VERSION\}\})",
-            r"https://github.com/teaching-droid/tsMuxer/\1/v",
-            template,
-        )
         if windows_variant:
             template = re.sub(r"<!-- windows:(standard|compat) -->\n(.*?)<!-- /windows -->\n",
                               lambda match: match[2] if match[1] == windows_variant else "", template, flags=re.S)

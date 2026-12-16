@@ -5,14 +5,12 @@ from dataclasses import replace
 import json
 from pathlib import Path
 
-import soundfile
-
 from src.bdmv.chapter import PTS_HZ
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.exports.utils import run_command
 from src.runtime.audio_conversion import (
-    AudioEncodingSettings, _ExtractedAudioRun, _analyze_audio_track, _audio_loss_exceeds_limit,
+    AudioEncodingSettings, _ExtractedAudioRun, _analyze_audio_track,
     _convert_audio_runs, _selected_audio_after_cleanup,
     is_immersive_audio_codec, is_lossless_audio_codec,
 )
@@ -39,8 +37,7 @@ def _decode(ffmpeg, interval: list[Piece], path: Path, cancel_event, *,
         if len(interval) == 1:
             inputs = ['-i', first.path]
         else:
-            # Append contiguous pieces by sample count. Only a missing PlayItem starts
-            # a new interval. Never compensate for samples lost inside a damaged clip.
+            # Authored gaps separate PCM runs. Adjacent pieces append by sample count.
             manifest = path.with_suffix('.ffconcat')
             with manifest.open('x', encoding='utf-8', newline='\n') as stream:
                 for piece in interval:
@@ -61,7 +58,10 @@ def _decode(ffmpeg, interval: list[Piece], path: Path, cancel_event, *,
                 raise RuntimeError(translate_text('Audio decoding failed for {path}.').format(path=first.path))
         if wave and (not path.is_file() or path.stat().st_size <= 128):
             raise RuntimeError(translate_text('Audio decoding failed for {path}.').format(path=first.path))
-    return _ExtractedAudioRun(first.start / PTS_HZ, (interval[-1].end - first.start) / PTS_HZ, wave, analysis)
+    # Compare the decode to delivered samples. The demux report accounts for
+    # damage and authored gaps before this stage.
+    duration = sum(p.samples / p.sample_rate if p.sample_rate else (p.end - p.start) / PTS_HZ for p in interval)
+    return _ExtractedAudioRun(first.timeline_start / PTS_HZ, duration, wave, analysis)
 
 
 def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings, *,
@@ -73,6 +73,7 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings,
     ffmpeg = require_tool_path('FFMPEG_PATH')
     ffprobe = require_tool_path('FFPROBE_PATH')
     originals, decoded, conversions = [], {}, {}
+    warnings = list(media.warnings)
     if progress:
         progress(text=translate_text('Decoding selected audio tracks to Wave64'))
     for i, track in audio.items():
@@ -80,20 +81,23 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings,
         properties = {'language': track.language}
         originals.append({'id': i, 'codec': track.codec, 'properties': properties})
         try:
-            probe = run_command([ffprobe, '-v', 'error', '-select_streams', 'a:0',
-                                 '-show_entries', 'stream=profile,channels,codec_name,bits_per_sample', '-of', 'json', source],
-                                capture_output=True, cancel_event=cancel_event)
-            if probe.returncode:
-                raise RuntimeError(translate_text('Audio decoding failed for {path}.').format(path=source))
-            stream, = json.loads(probe.stdout)['streams']
-            properties['audio_channels'] = stream.get('channels', 2)
-            profile = str(stream.get('profile') or '') + ' ' + track.info
             codec = track.target or ('flac' if lossless else '')
-            convert = codec and is_lossless_audio_codec('', track.codec, profile) and (
-                immersive or not is_immersive_audio_codec(track.codec, profile)
+            convert = codec and is_lossless_audio_codec('', track.codec, track.profile) and (
+                immersive or not is_immersive_audio_codec(track.codec, track.profile)
             )
+            if not immersive and not track.profile and track.codec in ('truehd', 'dts_hd_ma'):
+                convert = False
             if not clean and not convert:
                 continue
+            channels = track.channels
+            if not channels:
+                probe = run_command([ffprobe, '-v', 'error', '-select_streams', 'a:0', '-show_entries',
+                                     'stream=channels', '-of', 'json', source], capture_output=True,
+                                    cancel_event=cancel_event)
+                if probe.returncode:
+                    raise RuntimeError(translate_text('Audio decoding failed for {path}.').format(path=source))
+                channels = json.loads(probe.stdout)['streams'][0]['channels']
+            properties['audio_channels'] = channels
             intervals = _intervals(track)
             decoded[i] = tuple(
                 _decode(ffmpeg, group, work / f'pcm-{i}-{n}.w64', cancel_event,
@@ -101,21 +105,13 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings,
                 for n, group in enumerate(intervals)
             )
             if convert:
-                # Reused tsMuxer Wave64 files may contain native 16-bit PCM.
-                depth = 24
-                if all(len(group) == 1 and group[0].path.lower().endswith('.w64') for group in intervals):
-                    depth = int(stream.get('bits_per_sample') or 24)
-                elif codec == 'flac':
-                    # FLAC preserves the PCM sample count. A short decoded run
-                    # cannot recover during encoding, so check its header first.
-                    loss = max(round(r.timeline_duration_seconds - soundfile.info(r.wave64_path).duration, 6)
-                               for r in decoded[i])
-                    if _audio_loss_exceeds_limit(loss, settings.duration_loss_fallback_threshold_seconds, i, source):
-                        continue
-                conversions[i] = codec, properties['audio_channels'], depth
-        except (OSError, ValueError, KeyError, RuntimeError) as error:
-            print(translate_text('Audio extraction failed for track {track}; keeping the original: {path} ({error})')
-                  .format(track=i, path=source, error=error))
+                depth = track.bits if track.bits and all(len(group) == 1 for group in intervals) else 24
+                conversions[i] = codec, channels, depth
+        except (OSError, ValueError, KeyError, IndexError, RuntimeError) as error:
+            warnings.append(translate_text(
+                'Audio extraction failed for track {track}; keeping the original: {path} ({error})'
+            ).format(track=i, path=source, error=error))
+            print(warnings[-1])
 
     kept = tuple(audio)
     if clean:
@@ -136,17 +132,18 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings,
             try:
                 result = _convert_audio_runs(
                     ffmpeg, ffprobe, require_tool_path('MKV_MERGE_PATH') if len(runs) > 1 else '',
-                    i, runs, target, channels, depth, settings, str(work), source,
+                    i, runs, target, channels, depth, settings, str(work), source, warning=warnings.append,
                 )
                 if result:
                     path, codec, _ = result
                     first = track.pieces[0]
                     track = replace(track, codec=codec, pieces=(
-                        Piece(path, first.start, track.pieces[-1].end, first.delay_ms),
+                        Piece(path, first.start, track.pieces[-1].end, first.delay),
                     ), audio_runs=tuple((r.timeline_start_seconds, r.timeline_duration_seconds) for r in runs))
             except (OSError, RuntimeError, ValueError) as error:
-                print(translate_text(
+                warnings.append(translate_text(
                     'Audio conversion failed for track {track}; keeping the original: {path} ({error})'
                 ).format(track=i, path=source, error=error))
+                print(warnings[-1])
         processed.append(track)
-    return replace(media, tracks=tuple(processed))
+    return replace(media, tracks=tuple(processed), warnings=tuple(warnings))

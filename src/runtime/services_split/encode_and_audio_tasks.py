@@ -25,6 +25,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Optional
 
+from ...bdmv.chapter import PTS_HZ
 from ...core.tool_paths import bundle_directory, is_bundled_tool, tool_path
 from ...core.video_format import OutputResolution, yuv_format_matches
 from .service_base import BluraySubtitleServiceBase
@@ -1990,7 +1991,8 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                 # Elementary streams have no Matroska timecodes. Use the exact VPy
                 # frame rate, including fractional rates, without cumulative rounding.
                 rate = (Fraction(*vpy_timeline[1:]) if vpy_timeline else Fraction(disc_media.fps))
-                origin = disc_media.shift_ms * 1_000_000
+                first = next(t.pieces[0] for t in disc_media.tracks if t.kind == 'video')
+                origin = round((first.timeline_start + disc_media.shift) * 1_000_000_000 / PTS_HZ)
                 output_timeline = VideoTimeline(tuple(
                     origin + round(frame * 1_000_000_000 * rate.denominator / rate.numerator)
                     for frame in range(expected_output_frames + 1)
@@ -2234,6 +2236,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     audio_encoding=audio_encoding,
                     preserve_failure_artifacts=True,
                     progress_callback=report_track_progress,
+                    warning_callback=self.encode_warnings.append,
                 )
             self._progress(text=translate_text(
                 'Verifying final video metadata: {name}'

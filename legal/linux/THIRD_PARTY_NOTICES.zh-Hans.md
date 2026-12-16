@@ -85,9 +85,9 @@
 ## tsMuxeR
 
 - **文件：** `linux/libexec/tsMuxeR`
-- **版本：** v{{TSMUXER_VERSION}}
+- **版本：** {{TSMUXER_VERSION}}
 - **许可证：** Apache-2.0
-- **源码：** https://github.com/justdan96/tsMuxer/tree/{{TSMUXER_VERSION}}
+- **源码：** https://github.com/Haruite/tsMuxer/tree/{{TSMUXER_VERSION}}
 
 ---
 

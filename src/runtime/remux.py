@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import os
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from src.bdmv.chapter import PlaylistTimeline
 from src.core.i18n import translate_text
@@ -14,6 +16,25 @@ from src.runtime.sp import SpEntry
 
 def remux_output_directory(output_folder: str, source_root: str) -> str:
     return os.path.join(os.path.normpath(output_folder), os.path.basename(os.path.normpath(source_root)))
+
+
+def movie_output_names(
+        disc_rows: list[tuple[int, str, str]], title: Callable[[str], str],
+) -> list[tuple[str, str]]:
+    """Use the same volume and alternate-cut numbering in the GUI and batch jobs."""
+    counts = Counter(index for index, _, _ in disc_rows)
+    sequence = Counter()
+    names = []
+    for index, _, playlist in disc_rows:
+        disc_name = title(playlist)
+        stem = disc_name
+        if len(counts) > 1:
+            stem += f'_BD_Vol_{index:03d}'
+        if counts[index] > 1:
+            sequence[index] += 1
+            stem += f'_{sequence[index]}'
+        names.append((disc_name, f'{stem}.mkv'))
+    return names
 
 
 @dataclass(frozen=True)
@@ -94,4 +115,4 @@ class RemuxMainJob:
     track_language_overrides: tuple[tuple[str, str], ...] = ()
 
 
-__all__ = ['RemuxMainJob', 'RemuxRequest', 'main_windows', 'remux_output_directory']
+__all__ = ['RemuxMainJob', 'RemuxRequest', 'main_windows', 'movie_output_names', 'remux_output_directory']

@@ -11,7 +11,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
-from tools.verify_application_assets import verify_application_assets
+from tools.verify_application_assets import verify_application_assets, verify_tsmuxer
 from tools.windows_native_tools import (
     PE_ARM64, VSEDIT_PROGRAMS, VSEDIT_QT_LIBRARIES, clean_tool_environment, has_pe_machine,
     WIN7_QT_VERSION, WIN7_QT_SDK_VERSION, runtime_dependencies, verify_mkv_runtime, windows_machine,
@@ -159,6 +159,7 @@ def verify(bundle: Path, work: Path) -> None:
     with wave.open(os.fspath(audio), "wb") as output:
         output.setparams((1, 2, 48000, 0, "NONE", ""))
         output.writeframes(b"\0" * 9600)
+    verify_tsmuxer(run(internal / "tsMuxeR.exe", "--help"))
     tracks = json.loads(run(internal / "tsMuxeR.exe", "--json", audio))["tracks"]
     if [track["codec"] for track in tracks] != ["A_LPCM"]:
         raise RuntimeError("tsMuxeR did not identify the PCM sample")

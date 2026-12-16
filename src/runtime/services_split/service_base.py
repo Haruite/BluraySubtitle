@@ -233,9 +233,6 @@ class BluraySubtitleServiceBase:
     def get_default_main_mpls(self, bluray_folder: str, checked: bool, movie_mode: bool=False, *, chapters: dict[str, Chapter] | None=None, check_canceled: Callable[[], None] | None=None) -> list[str]:
         raise NotImplementedError
 
-    def get_main_mpls(self, bluray_folder: str, checked: bool) -> Optional[str]:
-        raise NotImplementedError
-
     @staticmethod
     def m2ts_file_basenames_from_mpls_playlist(mpls_path: str) -> list[str]:
         raise NotImplementedError

@@ -243,7 +243,7 @@ class Build:
             return items[0]
         return directory
 
-    def cmake(self, source, build, *args, target=None):
+    def cmake(self, source, build, *args, target=None, **environment):
         self.run(
             "cmake",
             "-S",
@@ -257,6 +257,7 @@ class Build:
             f"-DCMAKE_OSX_ARCHITECTURES={self.arch}",
             f"-DCMAKE_INSTALL_PREFIX={self.prefix}",
             *args,
+            **environment,
         )
         self.run(
             "cmake", "--build", build, "--parallel", self.jobs, *(["--target", target] if target else [])

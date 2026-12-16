@@ -152,10 +152,6 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
             # Propagate exception so caller can decide fallback behavior.
             raise Exception(f'Multiprocessing parse failed: {str(e)}')
 
-    def get_main_mpls(self, bluray_folder: str, checked: bool) -> Optional[str]:
-        selected = self.get_default_main_mpls(bluray_folder, checked)
-        return selected[0] if selected else None
-
     def get_default_main_mpls(
             self, bluray_folder: str, checked: bool, movie_mode: bool = False, *,
             chapters: dict[str, Chapter] | None = None, check_canceled: Callable[[], None] | None = None,

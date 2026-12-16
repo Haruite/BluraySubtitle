@@ -11,7 +11,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
-from tools.verify_application_assets import verify_application_assets
+from tools.verify_application_assets import verify_application_assets, verify_tsmuxer
 
 
 def verify_runtime(runtime: Path, work: Path):
@@ -72,6 +72,7 @@ def verify_runtime(runtime: Path, work: Path):
     meta = work / "sample.meta"
     meta.write_text(f'MUXOPT --vbr\nV_MPEG4/ISO/AVC, "{avc}", fps=24\n', encoding="utf-8")
     transport = work / "sample.m2ts"
+    verify_tsmuxer(run("tsMuxeR", "--help"))
     run("tsMuxeR", meta, transport)
     video = json.loads(run("tsMuxeR", "--json", transport))["tracks"][0]
     assert video["id"] == 0x1011 and video["codec"] == "V_MPEG4/ISO/AVC"

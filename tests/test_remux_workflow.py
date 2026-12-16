@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -10,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from src.runtime.disc_demux import Clip, DemuxError, DiscDemuxer, Piece, Source
+from src.runtime.disc_demux import DemuxError, DiscDemuxer, Source
 from src.runtime.remux import RemuxRequest
 from src.runtime.services import BluraySubtitle  # Import the composed service before its split mixins.
 from src.runtime.services_split import remux_and_episode_workflows as remux_service_module
@@ -208,70 +209,110 @@ class DemuxTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.service = Mock(allow_partial_missing_non_video_tracks=False)
-        self.service._m2ts_track_streams.return_value = [
-            {'pid': pid, 'stream_type_id': code} for pid, code in ((4113, 27), (4352, 129), (4353, 129))
-        ]
-        self.enterContext(patch('src.runtime.disc_demux.require_tool_path', return_value='tsMuxer'))
+        self.enterContext(patch('src.runtime.disc_demux.require_tool_path', return_value='tsmuxer'))
         self.reader = DiscDemuxer(self.service, None)
-        self.clips = [
-            Clip(i, self.root / f'{i:05d}.m2ts', i * 90000, (i + 1) * 90000, 0, 0, 90000)
-            for i in range(4)
-        ]
-        for clip in self.clips:
-            clip.path.touch()
-            self.reader.reports[clip.path] = {'tracks': [
-                {'id': 4113, 'codec': 'V_MPEG4/ISO/AVC'}, {'id': 4352, 'codec': 'A_AC3'},
-                {'id': 4353, 'codec': 'A_AC3'},
-            ]}
-        self.enterContext(patch('src.runtime.disc_demux._source_clips', return_value=self.clips))
-        self.video = {'type': 'video', 'codec_name': 'h264', 'pid': 4113}
-        self.audio = {'type': 'audio', 'codec_name': 'ac3', 'pid': 4352}
+        self.video = {'type': 'video', 'codec_name': 'h264', 'pid': 4113,
+                      '_mpls_bucket': 'PrimaryVideoStreamEntries', '_mpls_slot_index': 0}
+        self.audio = {'type': 'audio', 'codec_name': 'ac3', 'pid': 4352,
+                      '_mpls_bucket': 'PrimaryAudioStreamEntries', '_mpls_slot_index': 1,
+                      '_mpls_occurrences': ({'pid': 4352}, {'pid': 4352}, None, {'pid': 4353})}
         self.source = Source('movie.mpls', (self.video, self.audio), 0, 360000)
-        self.calls = []
+        self.attempts = []
+        self.fail = set()
+        self.command = self.enterContext(patch('src.runtime.disc_demux.run_command_with_progress',
+                                               side_effect=self.demux))
 
-    def extract(self, source, clips, selections, work, fps, *, single=False):
-        pids = tuple(s.pid for s in selections)
-        self.calls.append((pids, tuple(c.index for c in clips), single))
-        return {pid: Piece(str(work / str(pid)), clips[0].start, clips[-1].end) for pid in pids}
+    def demux(self, command, **kwargs):
+        _, meta, target = command
+        options, *tracks = Path(meta).read_text(encoding='utf-8').splitlines()
+        intervals = next(x.split('=')[1] for x in options.split() if x.startswith('--playlist-ranges='))
+        selectors = [next(f[4:] for f in line.split(', ') if f.startswith('stn=')) for line in tracks]
+        self.attempts.append((intervals, selectors))
+        ranges = []
+        failed = False
+        for interval in intervals.split(','):
+            start, end = map(int, interval.split(':'))
+            origin = start - 9000 if 'video:1' in selectors else start
+            entries = []
+            for selector in selectors:
+                video = selector == 'video:1'
+                parts = []
+                spans = [(start, end)] if video or end - start < 360000 else [
+                    (start, start + 180000), (start + 270000, end)]
+                for a, b in spans:
+                    path = Path(target) / f'{len(ranges)}-{len(entries)}-{len(parts)}'
+                    if (selector, a, b) in self.fail:
+                        failed = True
+                        parts.append(dict(status='failed', error='missing', failedPid=4352,
+                                          failedPlayItem=b // 90000 - 1, occurrences=[
+                            dict(start=i, end=i + 90000, playItem=i // 90000, pid=4352, source=f'{i}.m2ts')
+                            for i in range(a, b, 90000)
+                        ]))
+                        continue
+                    occ = {'pid': 4113, 'start': a, 'end': b, 'in': a + 45000, 'clipStart': 45000,
+                           'source': '00001.m2ts', 'frameRateIndex': 1}
+                    path.write_bytes(b'data')
+                    parts.append(dict(path=str(path), occurrences=[occ], start=a, end=b, status='success', bytes=4,
+                                      codec='V_MPEG4/ISO/AVC' if video else 'A_AC3',
+                                      fileOffset=0 if video else a - origin + 180,
+                                      samples=0 if video else (b - a) * 48000 // 90000,
+                                      sampleRate=0 if video else 48000,
+                                      recoveredUnits=0, repairedUnits=0, paddedUnits=int(not video), unfilledUnits=0))
+                entries.append(dict(selector=selector, status='success' if video else 'partial',
+                                    parts=parts, gaps=[] if video else [{'start': 180000, 'end': 270000}]))
+            ranges.append(dict(start=start, end=end, outputStart=origin, tracks=entries))
+        (Path(target) / 'result.json').write_text(json.dumps(
+            dict(format=1, source=self.source.path, timeBase=90000, ranges=ranges)), encoding='utf-8')
+        return SimpleNamespace(returncode=2 if failed else 0, stdout='', stderr='')
 
-    def test_whole_playlist_then_only_failed_audio_retries_by_clip(self):
-        def fail_audio(source, clips, selections, *args, **kwargs):
-            outputs = self.extract(source, clips, selections, *args, **kwargs)
-            if not kwargs.get('single'):
-                outputs.pop(4352, None)
-            elif clips[0].index == 2:
-                raise DemuxError('damaged PES')
-            return outputs
+    def test_ranges_keep_slot_identity_and_align_gaps_to_video_preroll(self):
+        second = replace(self.source, start=360000, end=720000)
+        results = self.reader.extract_ranges((self.source, second), self.root / 'batch')
+        self.assertEqual(self.attempts, [('0:360000,360000:720000', ['video:1', 'audio:2'])])
+        for media in results:
+            self.assertEqual(media.shift, 9000)
+            clip, pid = media.video_clips[0]
+            self.assertEqual((clip.start, clip.end, pid), (0, 360000, 4113))
+            self.assertEqual([(p.timeline_start, p.end) for p in media.tracks[1].pieces],
+                             [(180, 180000), (270180, 360000)])
+            self.assertEqual(len(media.warnings), 1)
+        self.assertNotEqual(results[0].video, results[1].video)
 
-        with patch.object(self.reader, '_extract', side_effect=fail_audio):
-            with self.assertRaisesRegex(RuntimeError, '4352'):
-                self.reader.extract(self.source, self.root / 'strict')
-            self.calls.clear()
-            self.service.allow_partial_missing_non_video_tracks = True
-            media = self.reader.extract(self.source, self.root / 'partial')
-        self.assertEqual(self.calls[0], ((4113, 4352), (0, 1, 2, 3), False))
-        self.assertTrue(all(pids == (4352,) for pids, _, _ in self.calls[1:]))
-        self.assertEqual(len(media.warnings), 1)
-        self.assertIn('00002.m2ts', media.warnings[0])
-        self.assertEqual([p.start for p in media.tracks[1].pieces], [0, 90000, 270000])
+    def test_standalone_shortfall_excludes_initial_delay_and_unreliable_pcr_duration(self):
+        source = Source('extra.m2ts', ({'type': 'audio', 'codec_name': 'ac3', 'pid': 4352},))
 
-    def test_pid_change_and_authored_gap_keep_video_whole(self):
-        self.audio['_mpls_occurrences'] = ({'pid': 4352}, {'pid': 4352}, None, {'pid': 4353})
-        with patch.object(self.reader, '_extract', side_effect=self.extract):
-            media = self.reader.extract(self.source, self.root / 'job')
-        self.assertEqual(self.calls, [
-            ((4113,), (0, 1, 2, 3), False), ((4352,), (0, 1), False), ((4353,), (3,), False),
-        ])
-        self.assertEqual([(p.start, p.end) for p in media.tracks[1].pieces], [(0, 180000), (270000, 360000)])
+        def extract(command, **kwargs):
+            folder = Path(command[-1])
+            path = folder / 'track.ac3'
+            path.write_bytes(b'data')
+            part = dict(path=str(path), start=0, end=360000, status='success', bytes=4, codec='A_AC3',
+                        fileOffset=45000, samples=samples, sampleRate=48000, channels=2,
+                        recoveredUnits=0, repairedUnits=0, paddedUnits=0, unfilledUnits=0)
+            row = dict(start=0, end=360000, outputStart=0, tracks=[dict(selector='4352', parts=[part])])
+            report = dict(format=1, source=source.path, timeBase=90000, duration=360000,
+                          durationEstimated=estimated, ranges=[row])
+            (folder / 'result.json').write_text(json.dumps(report), encoding='utf-8')
+            return SimpleNamespace(returncode=0)
 
-    def test_unrecognized_pid_is_isolated_and_complete_loss_is_fatal(self):
-        self.reader.reports[self.clips[1].path]['tracks'].pop(1)
+        self.command.side_effect = extract
+        for samples, estimated, warnings in ((168000, False, 0), (120000, False, 1), (120000, True, 0)):
+            with self.subTest(samples=samples, estimated=estimated):
+                media, = self.reader.extract_ranges((source,), self.root / f'{samples}-{estimated}')
+                self.assertEqual(media.tracks[0].pieces[0].timeline_start, 45000)
+                self.assertEqual(len(media.warnings), warnings)
+
+    def test_failed_track_only_retries_affected_occurrences(self):
+        self.fail = {('audio:2', 0, 180000), ('audio:2', 90000, 180000)}
+        with self.assertRaisesRegex(DemuxError, 'missing'):
+            self.reader.extract_ranges((self.source,), self.root / 'strict')
         self.service.allow_partial_missing_non_video_tracks = True
-        with patch.object(self.reader, '_extract', side_effect=self.extract):
-            self.reader.extract(self.source, self.root / 'job')
-        self.assertIn(((4352,), (1,), True), self.calls)
-        self.assertIn(((4352,), (2, 3), False), self.calls)
-        for slot in (self.video, self.audio):
-            with self.subTest(kind=slot['type']), patch.object(self.reader, '_extract', return_value={}):
-                with self.assertRaisesRegex(RuntimeError, str(slot['pid'])):
-                    self.reader.extract(replace(self.source, slots=(slot,)), self.root / slot['type'])
+        media, = self.reader.extract_ranges((self.source,), self.root / 'partial')
+        self.assertEqual(self.attempts[-1], ('0:90000,90000:180000', ['audio:2']))
+        self.assertEqual([(p.start, p.end) for p in media.tracks[1].pieces], [(0, 90000), (270000, 360000)])
+        self.assertTrue(any('90000.m2ts' in w for w in media.warnings))
+        self.fail.update({('audio:2', 0, 90000), ('audio:2', 270000, 360000)})
+        with self.assertRaisesRegex(DemuxError, '4352'):
+            self.reader.extract_ranges((self.source,), self.root / 'missing')
+        self.fail = {('video:1', 0, 360000)}
+        with self.assertRaisesRegex(DemuxError, 'missing'):
+            self.reader.extract_ranges((self.source,), self.root / 'video')

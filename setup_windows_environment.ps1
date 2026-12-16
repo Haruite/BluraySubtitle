@@ -110,7 +110,7 @@ $script:BuildCacheRoot = ""
 $script:NativeToolCacheRoot = Join-Path $commonApplicationData "BluraySubtitle\build-cache\artifacts"
 $script:LegacyBuildRecipeHashes = @()
 # Increment the affected component when changing inline build flags or patches.
-$script:WindowsComponentRevisions = @{ tsmuxer = 2 }
+$script:WindowsComponentRevisions = @{ tsmuxer = 3 }
 $script:X265Arm64BuildProfile = "arm64-assembly"
 $script:BuildToolchains = @{
     msvc = @("git", "visual-studio-build-tools", "cmake", "ninja", "nasm")
@@ -1371,6 +1371,10 @@ function Compare-SetupVersion {
         [Parameter(Mandatory = $true)][string]$Right
     )
 
+    # A different commit must rebuild even if the previous SHA sorts later.
+    if ($Right -cmatch '^[0-9a-f]{40}$') {
+        return $(if ($Left -ceq $Right) { 0 } else { -1 })
+    }
     $leftVersion = ConvertTo-ComparableVersion $Left
     $rightVersion = ConvertTo-ComparableVersion $Right
     return $leftVersion.CompareTo($rightVersion)
@@ -3461,13 +3465,29 @@ function Test-MkvToolNix {
 }
 
 function Get-TsMuxerRelease {
-    $repository = "teaching-droid/tsMuxer"
-    if ($script:IsArm64) {
-        return Get-GitHubLatestTaggedSource -Repository $repository `
-            -TagPattern '^v(?<version>[0-9]+(?:\.[0-9]+){1,3})$' -ArchiveBaseName "tsMuxer"
+    $repository = "Haruite/tsMuxer"
+    $key = "github:$repository/master"
+    if (-not $script:ReleaseCache.Contains($key)) {
+        if (Test-Path -LiteralPath $script:ToolPaths.Git -PathType Leaf) {
+            $ref = Invoke-SetupCommand -FilePath $script:ToolPaths.Git -Arguments @(
+                "ls-remote", "--exit-code", "https://github.com/$repository.git", "refs/heads/master"
+            )
+            $sha = [regex]::Match($ref, '(?m)^([0-9a-f]{40})\s+refs/heads/master$').Groups[1].Value
+        }
+        else {
+            $commit = Get-SetupJsonFromUri -Uri ([Uri]"https://api.github.com/repos/$repository/commits/master") -CacheName "tsmuxer-master.json"
+            $sha = [string]$commit.sha
+        }
+        if ($sha -cnotmatch '^[0-9a-f]{40}$') {
+            throw (Get-SetupText "Cannot resolve $repository master." "无法确定 $repository master 的最新提交。")
+        }
+        $script:ReleaseCache[$key] = [pscustomobject]@{
+            Version = $sha
+            Name = "tsMuxer-$sha.zip"
+            Uri = "https://codeload.github.com/$repository/zip/$sha"
+        }
     }
-    return Get-GitHubLatestReleaseAsset -Repository $repository `
-        -AssetPattern '^tsMuxeR-[0-9]+(?:\.[0-9]+){1,3}-windows-x64-standalone\.zip$'
+    return $script:ReleaseCache[$key]
 }
 
 function Get-InstalledTsMuxerVersion {
@@ -3477,8 +3497,10 @@ function Get-InstalledTsMuxerVersion {
         return ""
     }
     $output = Invoke-SetupCommand -FilePath $Path -Arguments @("--help")
-    $match = [regex]::Match($output, '^tsMuxeR version\s+([0-9]+(?:\.[0-9]+){1,3}).*github\.com/teaching-droid/tsMuxer')
-    return $(if ($match.Success) { $match.Groups[1].Value } else { "" })
+    if ($output.Contains("--playlist-ranges=") -and $output.Contains("--demux-result=") -and $output.Contains("--check-pmt")) {
+        return [regex]::Match($output, '^tsMuxeR version\s+\S+ \(git-([a-f0-9]{40})\)').Groups[1].Value
+    }
+    return ""
 }
 
 function Install-TsMuxer {
@@ -3487,35 +3509,23 @@ function Install-TsMuxer {
     $release = Get-TsMuxerRelease
     $archive = Join-Path $script:TempRoot $release.Name
     $extracted = Join-Path $script:TempRoot "tsmuxer-extracted"
-    if ($script:IsArm64) {
-        Invoke-SetupDownload -Uri $release.Uri -Destination $archive | Out-Null
-    }
-    else {
-        Invoke-SetupDownload -Uri $release.Uri -FallbackUri $release.DirectUri -Destination $archive -Sha256 $release.Sha256 | Out-Null
-    }
+    Invoke-SetupDownload -Uri $release.Uri -Destination $archive | Out-Null
     Expand-SetupZip -Archive $archive -Destination $extracted
-    if ($script:IsArm64) {
-        $build = Join-Path $script:TempRoot "tsmuxer-build"
-        $source = Join-Path $extracted "tsMuxer-$($release.Version)"
-        Set-SourceTextReplacement (Join-Path $source "CMakeLists.txt") `
-            "set(TSMUXER_RELEASE FALSE)" "set(TSMUXER_RELEASE TRUE)" "tsMuxeR release version"
-        $scriptFile = Write-SetupTempScript -Name "build-tsmuxer.sh" -Content (@(
-            'set -eu',
-            'cmake -S "$1" -B "$2" -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.10 -DCMAKE_BUILD_TYPE=Release -DTSMUXER_GUI=OFF -DTSMUXER_STATIC_BUILD=ON -DWITHOUT_PKGCONFIG=OFF "-DCMAKE_CXX_FLAGS=-L$3"',
-            'cmake --build "$2" --target tsmuxer --parallel "$4"'
-        ) -join "`n")
-        $libraryDirectory = Join-Path $script:ToolPaths.Msys2Root "$script:MsysPrefix\lib"
-        Invoke-SetupBuildCommand -DisplayName (Get-SetupText "tsMuxeR ARM64 source build" "tsMuxeR ARM64 源码构建") -FilePath $script:ToolPaths.Msys2Bash `
-            -Arguments @((ConvertTo-Msys2Path $scriptFile), (ConvertTo-Msys2Path $source), (ConvertTo-Msys2Path $build),
-                ($libraryDirectory.Replace('\', '/')), [string]$script:BuildJobs)
-        $executable = Join-Path $build "tsMuxer\tsmuxer.exe"
-    }
-    else {
-        $source = $extracted
-        $executable = Join-Path $source "tsMuxeR.exe"
-    }
+    $build = Join-Path $script:TempRoot "tsmuxer-build"
+    $source = Join-Path $extracted "tsMuxer-$Version"
+    $scriptFile = Write-SetupTempScript -Name "build-tsmuxer.sh" -Content (@(
+        'set -eu',
+        'export GIT_CEILING_DIRECTORIES="$(cygpath -m "$(dirname "$1")")"',
+        'cmake -S "$1" -B "$2" -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.10 -DCMAKE_BUILD_TYPE=Release -DTSMUXER_GUI=OFF -DTSMUXER_STATIC_BUILD=ON -DWITHOUT_PKGCONFIG=OFF "-DCMAKE_CXX_FLAGS=-L$3" "-DTSMUXER_GIT_REV=$5"',
+        'cmake --build "$2" --target tsmuxer --parallel "$4"'
+    ) -join "`n")
+    $libraryDirectory = Join-Path $script:ToolPaths.Msys2Root "$script:MsysPrefix\lib"
+    Invoke-SetupBuildCommand -DisplayName (Get-SetupText "tsMuxeR source build" "tsMuxeR 源码构建") -FilePath $script:ToolPaths.Msys2Bash `
+        -Arguments @((ConvertTo-Msys2Path $scriptFile), (ConvertTo-Msys2Path $source), (ConvertTo-Msys2Path $build),
+            ($libraryDirectory.Replace('\', '/')), [string]$script:BuildJobs, $Version)
+    $executable = Join-Path $build "tsMuxer\tsmuxer.exe"
     if ((Get-InstalledTsMuxerVersion $executable) -ne $Version) {
-        throw (Get-SetupText "Expected teaching-droid/tsMuxer $Version." "需要 teaching-droid/tsMuxer $Version。")
+        throw (Get-SetupText "Expected Haruite/tsMuxer $Version." "需要 Haruite/tsMuxer $Version。")
     }
     $notices = foreach ($name in @("NOTICE", "LICENSE", "licenses\zlib.txt")) {
         [IO.File]::ReadAllText((Join-Path $source $name))
@@ -4916,7 +4926,7 @@ function Register-StageThreeComponents {
         -GetAvailableVersion { (Get-TsMuxerRelease).Version } `
         -Install { param($Version) Install-TsMuxer $Version } `
         -Verify { Test-TsMuxer } `
-        -BuildToolchain $flacToolchain
+        -BuildToolchain "msys2"
 
     Register-SetupComponent `
         -Name "dovi-tool" `

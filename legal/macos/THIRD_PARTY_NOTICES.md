@@ -85,9 +85,9 @@ BluraySubtitle is copyright © 2024 Haruite and distributed under the [MIT Licen
 ## tsMuxeR
 
 - **Files:** `bin/tsMuxeR`
-- **Version:** v{{TSMUXER_VERSION}}
+- **Version:** {{TSMUXER_VERSION}}
 - **License:** Apache-2.0
-- **Source:** https://github.com/justdan96/tsMuxer/tree/{{TSMUXER_VERSION}}
+- **Source:** https://github.com/Haruite/tsMuxer/tree/{{TSMUXER_VERSION}}
 
 ---
 

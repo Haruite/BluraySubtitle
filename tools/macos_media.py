@@ -15,7 +15,7 @@ from tools.mkvtoolnix_source import latest_mkvtoolnix_version
 from tools.vapoursynth_plugin_releases import SOURCES, latest_tag
 
 
-TSMUXER_SOURCE = ("teaching-droid/tsMuxer", r"(v\d+(?:\.\d+)+)")
+TSMUXER_SOURCE = ("Haruite/tsMuxer", None)
 GPU_CAPABILITIES_SOURCE = Path(__file__).with_name("gpu_encode_capabilities.cpp")
 
 
@@ -32,6 +32,12 @@ def tags(repo, pattern):
 
 
 def github(repo, pattern=r"([vV]?\d+(?:\.\d+)+)"):
+    if pattern is None:
+        ref = output("git", "ls-remote", "--exit-code", f"https://github.com/{repo}.git", "refs/heads/master")
+        commit = ref.split()[0]
+        if not re.fullmatch("[0-9a-f]{40}", commit):
+            raise ValueError(f"Invalid master revision for {repo}")
+        return commit, f"https://codeload.github.com/{repo}/tar.gz/{commit}"
     tag, commit = tags(f"https://github.com/{repo}.git", pattern)
     return tag, f"https://codeload.github.com/{repo}/tar.gz/{commit}"
 
@@ -335,19 +341,23 @@ def build_cmake_media(name, ctx, src, work, stage):
     stage_install(ctx, src, work, stage, ["cmake", "--install", build])
 
 
-def build_tsmuxer(name, ctx, src, work, stage):
-    cmake = src / "CMakeLists.txt"
-    cmake.write_text(cmake.read_text().replace("set(TSMUXER_RELEASE FALSE)", "set(TSMUXER_RELEASE TRUE)"))
+def build_tsmuxer(name, ctx, src, work, stage, commit):
     copy(src / "NOTICE", stage / "legal" / name / "NOTICE")
     ctx.cmake(
         src,
         work / "build",
+        f"-DTSMUXER_GIT_REV={commit}",
         "-DTSMUXER_GUI=OFF",
         "-DTSMUXER_STATIC_BUILD=OFF",
         "-DWITHOUT_PKGCONFIG=OFF",
         target="tsmuxer",
+        GIT_CEILING_DIRECTORIES=str(src.parent),
     )
-    copy(next(p for p in (work / "build").rglob("tsmuxer") if p.is_file()), stage / "bin/tsMuxeR")
+    binary = work / "build/tsMuxer/tsmuxer"
+    help_text = output(binary, "--help")
+    if not all(flag in help_text for flag in (f"(git-{commit})", "--playlist-ranges=", "--demux-result=", "--check-pmt")):
+        raise RuntimeError(f"Expected Haruite/tsMuxer at {commit}")
+    copy(binary, stage / "bin/tsMuxeR")
 
 
 def build_mkvtoolnix(name, ctx, src, work, stage):
@@ -449,7 +459,10 @@ def build_media(ctx, versions, vapoursynth_sdk):
             else:
                 src = ctx.source(release[1], work / "source")
                 copy_licenses(src, stage / "legal" / name)
-                builder(name, ctx, src, work, stage)
+                if builder is build_tsmuxer:
+                    builder(name, ctx, src, work, stage, release[0])
+                else:
+                    builder(name, ctx, src, work, stage)
 
         # These builds use NASM only for their x86 assembly.
         if ctx.arch == "arm64" and "nasm" in packages:

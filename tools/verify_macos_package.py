@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
 from tools.macos_build_support import digest, message, run
 from tools.macos_macho import inspect_macho
-from tools.verify_application_assets import verify_application_assets
+from tools.verify_application_assets import verify_application_assets, verify_tsmuxer
 
 from tools.vapoursynth_plugin_releases import R79_PLUGIN_NAMESPACES
 
@@ -136,6 +136,7 @@ def verify_runtime(runtime):
             "main.hevc",
         )
         execute("x264", "--demuxer", "y4m", "--preset", "ultrafast", "-o", "main.264", "frames.y4m")
+        verify_tsmuxer(execute("tsMuxeR", "--help"))
         if json.loads(execute("tsMuxeR", "--json", "main.264"))["tracks"][0]["codec"] != "V_MPEG4/ISO/AVC":
             raise RuntimeError("tsMuxeR did not identify the AVC sample")
         execute("SvtAv1EncApp", "-i", "frames.y4m", "-b", "main.ivf", "--input-depth", "10", "--preset", "12")

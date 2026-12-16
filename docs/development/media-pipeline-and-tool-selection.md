@@ -12,37 +12,36 @@ Blu-ray Remux and Encode share a cross-platform pipeline. Each output uses the t
 
 At load time, the [MPLS parser](../../src/bdmv/mpls.py) reads PlayItems, chapter marks and STN entries across the playlist. A logical track belongs to a playlist, an STN category and a slot. Its PID can vary by PlayItem. The editor shows changes and missing occurrences and disables unsupported types and incompatible entries. See the [STN model](../wiki/Blu-ray-Disc-Structure.md#stn-table).
 
-At execution time the [M2TS parser](../../src/bdmv/m2ts.py) checks the PAT/PMT in the selected window. tsMuxer `--json` lists recognizable tracks in each relevant file. The request reuses these reports and skips the extra full read from `--scan`. Recognition alone cannot establish that every frame decodes successfully.
+The [M2TS parser](../../src/bdmv/m2ts.py) lists tracks for standalone M2TS files. At extraction time tsMuxer uses `--check-pmt` to check selected PIDs and stream types against the PAT/PMT. Each request reuses the results for a given file.
 
-### 2. Why demux with tsMuxer first
+### 2. Extracting playlist ranges with tsMuxer
 
-Audio frequently needs cleanup, conversion or duration checks. Remuxing the entire title with MKVToolNix before extracting audio adds a large intermediate write, read and mux. tsMuxer can extract most Blu-ray stream types. The audio processor can use the extracted files directly, as can the video encoder. MKVToolNix handles final muxing, chapter and attachment inclusion, and track verification.
+The setup scripts resolve the latest commit on [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) `master` and build the CLI from that revision. Package checks verify the embedded Git revision and the playlist interface. For a source installation, point `TS_MUXER_PATH` at a build of this fork.
 
-[teaching-droid/tsMuxer](https://github.com/teaching-droid/tsMuxer) fixes PlayItem window handling and TrueHD extraction. The original implementation could include the entire M2TS repeatedly when several PlayItems referenced different parts of it. The fork applies the authored windows with `--playlist-clips=played` and can separate TrueHD from its interleaved AC-3 compatibility stream. See the upstream [metaDemuxer.cpp](https://github.com/teaching-droid/tsMuxer/blob/v4.0.0/tsMuxer/metaDemuxer.cpp) and [main.cpp](https://github.com/teaching-droid/tsMuxer/blob/v4.0.0/tsMuxer/main.cpp).
+The [demuxer](../../src/runtime/disc_demux.py) passes the original MPLS to tsMuxer. Each `--playlist-ranges` interval includes its start and excludes its end, in 90 kHz ticks from the start of the playlist. For example, `0:5400000,5400000:10800000` requests two one-minute outputs. Consecutive Remux rows with the same primary playlist, selectors and codecs share a request. tsMuxer can merge overlapping reads during a clip visit. A repeated visit to that clip can still require another read.
 
-The [demuxer](../../src/runtime/disc_demux.py) extracts stable PIDs for a whole title in one MPLS pass. For episodes and cuts it intersects the selected window with the PlayItems and writes a temporary playlist containing only those intersections. It retains the original clip clocks for IN/OUT and trims any outer keyframe expansion relative to the shorter playlist. Disc files remain untouched. Stream copying relies on usable random access points. Non-IDR boundaries can lose frames.
+For a logical selection such as `stn=audio:1`, tsMuxer follows the first primary audio slot across PlayItems. It resolves each PID, applies the clip windows and handles joins. Standalone M2TS files use `track=` to select physical PIDs over the entire clip and share the MPLS report format. Without CLPI, the first presentation timestamp and PCR span provide an estimate. This estimate is excluded from tail padding and extraction loss calculations.
 
-If a PlayItem and CLPI use disjoint time windows, the temporary playlist adopts the CLPI clock only when both durations match and the first stream PTS confirms the CLPI start. For joins of whole clips with DTS, tsMuxer already handles overlaps by PTS. The temporary playlist changes connection condition 5 to 6 to prevent a second frame removal based on cumulative duration.
+The application checks the source, time base, requested ranges and track selectors in the `--demux-result` JSON report. It verifies the reported files, codecs and byte counts. A video cut may start at an earlier random access point. For each file, `outputStart + fileOffset − requestedStart` gives its position relative to the requested cut. A common shift keeps the earliest track at or above zero and moves chapters with the tracks. Subtitle cues retain their local times.
 
 ### 3. Track-aligned remux fallback
 
 | Observation | Action |
 | --- | --- |
-| An STN slot changes PID | Keep one logical track and extract adjacent occurrences with the same PID and codec together |
-| An audio or subtitle occurrence is absent from the STN | Preserve the authored gap |
-| PAT/PMT declares a PID that tsMuxer cannot identify | Try that clip with the declared codec and PID |
-| A batch fails or lacks an output | Retry only missing tracks. If the whole batch fails without identifying a PID, separate video first and split remaining groups only as needed before retrying individual M2TS files |
-| A declared non-video occurrence is missing or still fails | Fail by default. **Allow partially missing non-video tracks** permits gaps for these occurrences |
-| A whole selected track is absent, video is incomplete or transport formats conflict | Stop the output |
+| A slot changes PID | Follow the same logical track across the change |
+| An audio or subtitle slot is absent in part of the playlist | Preserve the authored gap |
+| A declared audio or subtitle part fails | Stop by default. With **Allow partially missing non-video tracks**, retry just that track as separate PlayItem ranges, keeping successful files |
+| An individual retry still fails | Report the clip and PID and leave a gap if the output has other usable parts of that track |
+| A whole selected track is absent, video is incomplete, transport formats conflict or the report is invalid | Stop the output |
 
-Continuous fragments append by actual stream length. Only initial delays and known gaps affect audio placement. Subtitle timestamps preserve the blank time between the last cue and the next clip. Internal damage does not trigger per-clip audio realignment. Payload-only incompatibilities can still fail at mux time.
+A declared gap can yield a partial track even when extraction succeeds. A nonzero exit code requires an identifiable failed part for selective retry. For separate audio files, the mux uses the previous file’s sample count and rate to position the next part.
 
 ### 4. Track processing and output
 
-The [output plan](../../src/runtime/disc_pipeline.py) resolves all providers for each file. Episode-linked SP contributes only selected additional audio and subtitles. The plan deduplicates tracks by M2TS path and PID. If multiple playlists use the same clip sequence and time ranges, a single demux pass includes both main and attached tracks. Each single-track input has its own track ID. The final mux applies language choices, rebased chapters and cover art. Track layout is verified before publication.
+The [output plan](../../src/runtime/disc_pipeline.py) deduplicates selected main and episode-linked SP tracks. An attached track with a stable PID across identical clip windows can share the main scan. Tracks that depend on a different playlist’s changing PIDs, missing slots or TextST subpaths use that playlist. MKVToolNix muxes the elementary streams, processed audio, chapters and attachments. Each input has its own track ID. The application verifies the final track layout before publishing the file.
 
-- TrueHD selection yields one lossless stream. Even if preflight lists an interleaved pair as `A_AC3`, the `A_MLP` reader extracts TrueHD so that resynchronization after damage does not leave AC-3 frames in the elementary stream. A separately selected AC-3 PID remains independent.
-- PGS keeps forced flags within the selected track. TextST uses `keep-text` and `keep-textst` to create an MKS whose native `S_HDMV/TEXTST` format is checked before use.
+- `A_MLP` extracts the lossless TrueHD stream from an interleaved TrueHD/AC-3 PID. A separately selected AC-3 PID remains independent.
+- PGS keeps forced flags within the selected track. For TextST, tsMuxer follows the SubPath and writes native `S_HDMV/TEXTST` in MKS files. The application verifies the codec and joins the cues on the playlist clock. When subclips have different styles, the completion report warns that the merged track uses the first style.
 - Remux processes extracted audio directly. The default Encode VPy opens elementary video with BestSource and containers with LWLibavSource. Automatic cropping samples the selected video PID within the original disc time range. Dual-layer Dolby Vision encoding uses BL for pictures and extracts RPU from EL for injection into compatible HEVC after encoding. See the [Encode pipeline](../wiki/Video-Encoding-and-VapourSynth.md#the-bluraysubtitle-encode-pipeline).
 
 **Save .audio-gaps.json during Remux** records known gaps against final track UIDs. A continuous result has an empty track list. Remux-source Encode checks the media size and UIDs before reusing a record. If it is missing or invalid, FFmpeg detects timestamp gaps while decoding.
@@ -67,23 +66,13 @@ All audio tracks received an approximately one-second negative delay, while the 
 
 This is a confirmed compatibility case for this source and eac3to version, not a claim that every eac3to operation has a one-second error.
 
-## TrueHD and Atmos handling
+## Audio repair and authored gaps
 
-### Current limitation: damaged TrueHD is not repaired
+The application passes the configured FFmpeg path to tsMuxer when available. [Audio repair](https://github.com/Haruite/tsMuxer/blob/master/docs/USAGE.md#repairing-blu-ray-audio-during-extraction) runs automatically inside each continuous part. tsMuxer can repair damaged headers or frame boundaries and recover matching original audio from another clip on the disc. For supported TrueHD, DTS, DTS-HD, AC-3 and E-AC-3 layouts it can use compatible silence verified by FFmpeg. Truncated LPCM can retain complete sample groups and fill the remainder with zeros.
 
-Transport loss or decoder resynchronization may skip frames. A raw `.thd` contains only delivered frames and cannot represent the missing time. Preflight does not decode every frame. Both `--json` recognition and a successful demux can coexist with decoding errors or shorter audio.
+The completion report gives counts of repaired, recovered, silence-padded and unfilled units for each affected output and track. Units depend on the codec. Silence helps retain timing but cannot restore dialogue. Gaps longer than ten seconds or without compatible padding can remain unfilled and affect sync. A successful exit code alone cannot establish complete recovery.
 
-In an earlier test, tsMuxeR 2.7.0 reported completion for the 50.053-second Avatar clip `00096.m2ts`. Its two TrueHD PIDs decoded to 6.587 and 10.047 seconds with decoder errors. These observations apply to that version and sample only. They do not predict duration loss with 4.0.
-
-Duration checks can prevent a shortened conversion from replacing an extracted track. They cannot restore samples already lost during extraction or realign audio after damage within a clip. **Allow partially missing non-video tracks** applies to whole occurrences that cannot be extracted.
-
-### Why DGDemux is not integrated
-
-DGDemux has produced substantially better results on the tested damaged TrueHD tracks. Its file-gap processing can fill damaged or missing regions so that the demuxed TrueHD duration stays close to the video duration.
-
-However, the license distributed with DGDemux states that end users may invoke the executables directly, while use by or incorporation into third-party software requires explicit written permission from Donald A. Graft. It also prohibits redistribution. BluraySubtitle therefore cannot call, bundle, or integrate DGDemux without that permission.
-
-Even if permission were obtained, adding DGDemux would introduce another full-disc demux stage, lengthen remux processing, add platform-specific packaging and command handling, and create a second track-order mapping path. The maintenance cost is not currently justified.
+For example, if the playlist omits an audio slot from seconds 4 to 12, the next part still starts at second 12. Extraction and conversion leave that interval empty. The partial-track option controls retries for failed occurrences independently of repair.
 
 ## Audio processing
 
@@ -93,9 +82,9 @@ Final Matroska outputs remove tracks below `-60 dB` decoded maximum volume and e
 
 ### Audio conversion policy
 
-FFmpeg decodes TrueHD and DTS. Because FLAC cannot represent DTS:X or TrueHD Atmos object metadata, Remux converts those streams only when its separate Advanced option is enabled. The shared conversion transaction applies to FLAC, AAC, and Opus targets: a decode, analysis, encode, timeline-rebuild, or duration-validation failure in any continuous interval keeps the complete original track.
+FFmpeg decodes TrueHD and DTS. Because FLAC cannot preserve DTS:X or TrueHD Atmos object metadata, Remux converts those streams only when its separate Advanced option is enabled. A failure in decoding, analysis, encoding, timeline reconstruction or validation in any interval keeps the entire original track.
 
-Conversion processes only the intervals that contain audio and restores leading and intermediate gaps with Matroska timestamps without generating silence. The largest loss across individual intervals determines whether to keep the original track. For compressed disc audio, the application checks the decoded Wave64 header and skips FLAC encoding if the loss already exceeds the threshold. See [FLAC duration loss](../wiki/Media-Formats-and-Dolby-Vision.md#how-flac-duration-loss-is-calculated) for the calculation and disc examples.
+Conversion processes only intervals containing audio and restores leading and intermediate gaps with Matroska timestamps. Extraction and decoding losses are reported separately. FLAC validation checks sample rate, channels and samples per channel against the PCM input in each interval. AAC and Opus use the greatest shortening of any one interval relative to PCM. See [extraction losses and conversion checks](../wiki/Media-Formats-and-Dolby-Vision.md#extraction-losses-and-conversion-checks).
 
 ## Audio encoder selection
 
@@ -109,14 +98,16 @@ Disc input reuses the LPCM Wave64 files from tsMuxer. Other disc audio needed fo
 
 Analysis and encoding reuse the decoded files. FLAC output follows the greatest detected 16-, 24-, or 32-bit effective depth across the complete logical track rather than the intermediate container width. The standalone multithreaded encoder handles matching-width continuous input; FFmpeg removes zero padding and provides 16/24-bit fallback. True 32-bit output requires the standalone encoder because FFmpeg's FLAC encoder is limited to 24 bits, so a sparse true-32-bit track remains unchanged rather than being down-packed.
 
-AAC and Opus tracks with gaps are encoded one interval at a time. One append command rebuilds the Matroska timeline. AAC intervals are first wrapped in MKA to apply the MP4 edit list. Opus intervals append directly from Ogg, with pre-skip included in the spacing calculation. Cumulative offsets are rounded to milliseconds. Sparse FLAC uses one FFmpeg encoder stream with retained timestamp discontinuities because MKVToolNix cannot safely append independently encoded FLAC streams. The rebuilt result is decoded over all authored windows in one pass and the duration rule above is applied per interval. Standalone audio formats cannot represent a playlist gap without inserted samples, so a sparse standalone audio job fails instead of hiding the gap or adding silence.
+AAC and Opus tracks with gaps are encoded one interval at a time. One append command rebuilds the Matroska timeline. AAC intervals are first wrapped in MKA to apply the MP4 edit list. Opus intervals append directly from Ogg, with pre-skip included in the spacing calculation. Cumulative offsets are rounded to milliseconds.
+
+FLAC uses one encoder stream. The input sample counts determine a block size that aligns with every gap. If no common block size works, the original track is kept. A single ffprobe pass over the rebuilt track supplies frame times and sample counts for each interval. A standalone audio file cannot carry playlist gaps with timestamps, so a sparse standalone job fails explicitly.
 
 ## Tool responsibility summary
 
 | Component | Responsibility |
 | --- | --- |
 | MPLS, CLPI and M2TS parsers | Track identity, clip windows, clocks and transport types |
-| teaching-droid/tsMuxer | JSON preflight, whole-title or interval extraction and native TextST |
+| Haruite/tsMuxer | Transport type checks, STN and PID selection, ranges, audio repair, native TextST and extraction reports |
 | FFmpeg and ffprobe | Audio probing, decoding, analysis, conversion and duration checks |
 | FLAC, fdkaac and Opus | Encoding the selected audio targets |
 | BestSource and LWLibavSource | Elementary and container input for the default VPy |

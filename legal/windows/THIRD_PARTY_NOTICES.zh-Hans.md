@@ -99,9 +99,9 @@ Windows 打包脚本按所选的随附组件更新版本字段。
 ## tsMuxeR
 
 - **文件：** `tsMuxeR.exe`
-- **版本：** v{{TSMUXER_VERSION}}
+- **版本：** {{TSMUXER_VERSION}}
 - **许可证：** Apache-2.0
-- **源码：** https://github.com/justdan96/tsMuxer/archive/refs/tags/{{TSMUXER_VERSION}}.zip
+- **源码：** https://github.com/Haruite/tsMuxer/archive/{{TSMUXER_VERSION}}.zip
 
 ---
 

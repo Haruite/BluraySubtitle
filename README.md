@@ -37,6 +37,7 @@ BluraySubtitle is a cross-platform GUI for four Blu-ray workflows.
 Choose video, audio, and subtitles in **Edit tracks**. The program builds the mux command from the selected tracks and output ranges.
 
 - **Allow partially missing non-video tracks** is off by default. When enabled, audio or subtitle clips that still fail after individual retries leave gaps. Missing video or a whole selected track still fails. See [missing-track handling](docs/development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback).
+- Disc extraction automatically attempts to [repair damaged audio](docs/development/media-pipeline-and-tool-selection.md#audio-repair-and-authored-gaps). The completion report lists repaired, recovered, silence-padded and unfilled units per affected track. Authored gaps stay in place.
 - **Automatically trim extra content** trims up to 30 seconds from each end of an episode at M2TS boundaries. Review the [trimming rules](docs/wiki/Blu-ray-Disc-Structure.md#automatic-episode-trimming) and use [Adjust time](docs/wiki/Interface-Guide.md#adjust-time) to preview or change the cuts.
 - Selected external subtitles are soft-muxed into the main MKV.
 - **Mux Dolby Vision** converts MEL to profile 8.1 and retains profile 7 for FEL or unrecognized enhancement layers; disabling it excludes the enhancement layer. See [Dolby Vision layer handling](docs/wiki/Media-Formats-and-Dolby-Vision.md#profile-81-in-this-project).
@@ -48,7 +49,7 @@ Choose video, audio, and subtitles in **Edit tracks**. The program builds the mu
 - Remux and Encode remove silent and exact duplicate audio tracks, reporting each removal; standalone single-track audio is excluded.
 - Converted tracks with gaps require a Matroska container.
 - **Save .audio-gaps.json during Remux** in **Settings → Advanced → Audio encoding** is off by default. If you plan to encode the Remux output later, enable the option and keep the `.audio-gaps.json` file beside the output so Encode can reuse the audio gap information.
-- A failed conversion or duration loss above the configurable threshold (default 1 second) keeps the original track.
+- Extraction and decoding losses are reported separately. FLAC must preserve the input PCM sample count in every interval. The configurable duration-loss threshold applies to AAC and Opus only (default 1 second). Conversion or validation failure keeps the entire original track.
 
 See [audio formats and conversion targets](docs/wiki/Media-Formats-and-Dolby-Vision.md#lossless-audio-conversion-decisions) for format choices, and [media processing](docs/development/media-pipeline-and-tool-selection.md#audio-processing) for cleanup and validation rules.
 
@@ -103,7 +104,7 @@ Merging subtitles with a BDMV folder requires only the GUI's Python packages abo
 | Remux, muxing encoded output, and adding MKV chapters | MKVToolNix (`mkvmerge`, `mkvinfo`, `mkvextract`, `mkvpropedit`) |
 | Media inspection, decoding, and audio conversion | `ffmpeg`, `ffprobe` |
 | FLAC or AAC audio conversion | `flac` 1.5.0 or later for FLAC, `fdkaac` for AAC |
-| Blu-ray Remux and Encode | `tsMuxeR` from [teaching-droid/tsMuxer](https://github.com/teaching-droid/tsMuxer) |
+| Blu-ray Remux and Encode | `tsMuxeR` from [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) |
 | Dynamic HDR metadata | `dovi_tool` for Dolby Vision, `hdr10plus_tool` for HDR10+ |
 | ASS subtitle rendering | `libass` for ASSRender |
 
@@ -203,7 +204,10 @@ Blu-ray input rejects existing outputs. Remux input skips completed main/SP, ext
 
 ## Repository helper scripts
 
-- [`src/scripts/batch_remux_movie.py`](src/scripts/batch_remux_movie.py): edit its paths or pass them on the command line to batch-remux every BDMV under one movie folder.
+- [Batch movie Remux](src/scripts/batch_remux_movie.py) accepts a movie library, a disc root or a `BDMV` directory. It selects main playlists and tracks using movie-mode defaults and reads tool paths, audio settings and Remux preferences from `config.json`, including the default SP selection.
+  - From the repository root, run `python src/scripts/batch_remux_movie.py "E:\Movies"`. The output root defaults to `paths.remux_output`, falling back to the script’s `output_folder` if unset. Relative configuration paths start at the configuration directory.
+  - To override the output root, run `python src/scripts/batch_remux_movie.py "E:\Movies" "D:\Remux"`. Command-line paths take precedence and resolve from the starting working directory. Batch output preserves the library hierarchy.
+  - Existing files are protected. The script continues after a disc fails and reports success and failure counts. It returns a nonzero exit code if it finds no discs or any disc fails.
 - Pass a video path to [`src/scripts/getnative_file.py`](src/scripts/getnative_file.py) to print its getnative result and elapsed time in seconds.
 
 ---
@@ -303,7 +307,7 @@ Blu-ray authoring can combine footage at different native resolutions, which mak
 
 ## Credits
 
-- [tsMuxer](https://github.com/teaching-droid/tsMuxer)
+- [tsMuxer](https://github.com/Haruite/tsMuxer)
 - [BluRay](https://github.com/lw/BluRay)
 - [shinya](https://github.com/shimamura-hougetsu/shinya)
 - [ass2bdnxml](https://github.com/Masaiki/ass2bdnxml)

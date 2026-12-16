@@ -662,7 +662,7 @@ class SettingsDialog(AnimatedDialog):
         self.audio_duration_loss_threshold_spin.setSingleStep(0.1)
         self.audio_duration_loss_threshold_spin.setSuffix(self.t(" seconds"))
         audio_form.addRow(
-            self.t("Audio duration-loss fallback threshold"),
+            self.t("AAC / Opus duration-loss fallback threshold"),
             self.audio_duration_loss_threshold_spin,
         )
         bitrate_hint = QLabel(
@@ -715,7 +715,7 @@ class SettingsDialog(AnimatedDialog):
         )
         self.allow_partial_missing_non_video_tracks_checkbox.setToolTip(
             self.t(
-                "Retry failed audio or subtitle tracks one M2TS at a time. Leave gaps where "
+                "Retry failed audio or subtitle parts by PlayItem. Leave gaps where "
                 "extraction still fails. A completely missing track or any missing video stops the task."
             )
         )

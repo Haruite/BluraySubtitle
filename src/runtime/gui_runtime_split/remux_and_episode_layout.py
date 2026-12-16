@@ -26,7 +26,7 @@ from src.runtime.gui_runtime_classes.file_path_table_widget_item import FilePath
 from src.runtime.gui_runtime_classes.remux_worker import RemuxWorker
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
 from src.runtime.sp import SpEntry
-from src.runtime.remux import RemuxRequest, validate_remux_tools
+from src.runtime.remux import RemuxRequest, movie_output_names, validate_remux_tools
 from src.runtime.services import BluraySubtitle
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedMessageBox
 from .gui_base import BluraySubtitleGuiBase
@@ -376,14 +376,11 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             pass
 
         disc_rows: list[tuple[int, str, str]] = []
-        playlist_counts_by_disc: dict[int, int] = {}
         for folder, mpls_no_ext in selected_mpls:
             bdmv_index = self._bdmv_index_for_table1_folder_norm(folder)
             disc_rows.append((bdmv_index, folder, mpls_no_ext))
-            playlist_counts_by_disc[bdmv_index] = playlist_counts_by_disc.get(bdmv_index, 0) + 1
         disc_rows.sort(key=lambda x: x[0])
-        single_volume = len(playlist_counts_by_disc) == 1
-        playlist_sequence_by_disc: dict[int, int] = {}
+        output_names = movie_output_names(disc_rows, self._resolve_output_name_from_mpls)
 
         sub_files_in_folder: list[str] = []
         if self.subtitle_folder_path.text().strip():
@@ -406,14 +403,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             path = mpls_full if os.path.isfile(mpls_full) else mpls_path
             playlist = self._loaded_playlist(path)
             chapter = playlist.chapter if playlist else Chapter(path)
-            disc_name = self._resolve_output_name_from_mpls(mpls_no_ext)
-            bdmv_vol = f'{bdmv_index:03d}'
-            name_stem = disc_name if single_volume else f'{disc_name}_BD_Vol_{bdmv_vol}'
-            if playlist_counts_by_disc[bdmv_index] > 1:
-                sequence = playlist_sequence_by_disc.get(bdmv_index, 0) + 1
-                playlist_sequence_by_disc[bdmv_index] = sequence
-                name_stem += f'_{sequence}'
-            auto_name = f'{name_stem}.mkv'
+            disc_name, auto_name = output_names[row_i]
 
             if sub_files_in_folder and row_i < len(sub_files_in_folder):
                 self.table2.setItem(row_i, 0, FilePathTableWidgetItem(sub_files_in_folder[row_i]))

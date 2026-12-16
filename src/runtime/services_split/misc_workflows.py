@@ -6,6 +6,7 @@ from typing import Optional
 from src.bdmv import Chapter
 from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS
 from src.exports.utils import get_time_str
+from src.runtime.remux import movie_output_names
 from src.runtime.sp import m2ts_file_detail_segments_contained_in, filter_m2ts_file_detail_by_basenames
 from .media_info_and_track_mapping import MediaInfoTrackMappingMixin
 from .service_base import BluraySubtitleServiceBase
@@ -13,10 +14,6 @@ from .. import TaskCancelled
 
 _SP_ORPHAN_M2TS_SKIP_DURATION_BYTES = 512 * 1024
 _MOVIE_SP_MAIN_DURATION_EPS = 0.001
-_MOVIE_OUTPUT_CHAR_MAP = {
-    '?': '？', '*': '★', '<': '《', '>': '》', ':': '：', '"': "'",
-    '/': '／', '\\': '／', '|': '￨',
-}
 
 
 def _movie_sp_duration_matches_main(sp_duration_sec: float, main_duration_sec: float) -> bool:
@@ -29,31 +26,6 @@ def _movie_sp_duration_matches_main(sp_duration_sec: float, main_duration_sec: f
     if main_d < 0:
         return False
     return abs(sp_d - main_d) < _MOVIE_SP_MAIN_DURATION_EPS
-
-
-def _movie_main_duration_by_bdmv_from_configuration(
-        configuration: Optional[dict[int, dict[str, int | str]]],
-        bdmv_path: str = '',
-) -> dict[int, float]:
-    """``Chapter.get_total_time()`` per ``bdmv_index`` for movie-mode main MPLS rows."""
-    out: dict[int, float] = {}
-    for _conf in (configuration or {}).values():
-        try:
-            bdmv_index = int(_conf.get('bdmv_index') or 0)
-        except Exception:
-            continue
-        if bdmv_index <= 0 or bdmv_index in out:
-            continue
-        folder = str(_conf.get('folder') or bdmv_path or '').strip()
-        sm = str(_conf.get('selected_mpls') or '').strip()
-        mpls_full = _playlist_mpls_path(folder, sm)
-        if not mpls_full or not os.path.isfile(mpls_full):
-            continue
-        try:
-            out[bdmv_index] = float(Chapter(mpls_full).get_total_time())
-        except Exception:
-            continue
-    return out
 
 
 def _movie_main_duration_by_bdmv_from_mpls_paths(
@@ -77,26 +49,6 @@ def _movie_main_duration_by_bdmv_from_mpls_paths(
                 pass
             break
     return out
-
-
-def _playlist_mpls_path(bdmv_root: str, selected_mpls: str) -> str:
-    """Resolve configuration ``selected_mpls`` (stem or ``BDMV/PLAYLIST/stem``) to an absolute ``.mpls`` path."""
-    raw = str(selected_mpls or '').strip()
-    root = os.path.normpath(str(bdmv_root or '')).rstrip(os.sep)
-    if not raw or not root:
-        return ''
-    if os.path.isfile(raw):
-        return os.path.normpath(raw)
-    norm = raw.replace('\\', '/')
-    if norm.lower().endswith('.mpls'):
-        if norm.lower().startswith('bdmv/playlist/'):
-            return os.path.normpath(os.path.join(root, *norm.split('/')))
-        return os.path.normpath(os.path.join(root, 'BDMV', 'PLAYLIST', os.path.basename(norm)))
-    if norm.lower().startswith('bdmv/playlist/'):
-        return os.path.normpath(os.path.join(root, *norm.split('/')) + '.mpls')
-    stem = os.path.splitext(os.path.basename(norm))[0]
-    return os.path.normpath(os.path.join(root, 'BDMV', 'PLAYLIST', f'{stem}.mpls'))
-
 
 
 class MiscWorkflowsMixin(BluraySubtitleServiceBase):
@@ -236,44 +188,26 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
     def build_movie_mode_configuration(
         self, selected_mpls: list[tuple[str, str]],
     ) -> tuple[dict[int, dict[str, int | str]], list[str]]:
-        """One table2 row per disc (movie mode), matching GUI ``_refresh_movie_table2``."""
-        folder_to_bdmv: dict[str, int] = {}
-        for i, f in enumerate(getattr(self, 'bluray_folders', []) or []):
-            try:
-                folder_to_bdmv[os.path.normpath(str(f))] = int(i + 1)
-            except Exception:
-                pass
-        disc_rows: list[tuple[int, str, str]] = []
-        for folder, mpls_no_ext in selected_mpls:
-            folder_n = os.path.normpath(str(folder))
-            if folder_n not in folder_to_bdmv:
-                folder_to_bdmv[folder_n] = len(folder_to_bdmv) + 1
-            disc_rows.append((folder_to_bdmv[folder_n], folder_n, str(mpls_no_ext or '').strip()))
-        disc_rows.sort(key=lambda x: x[0])
-        single_volume = len(disc_rows) == 1
+        """Create one movie row for each selected cut, including titles without chapter marks."""
+        indexes = {os.path.normpath(path): i for i, path in enumerate(self.bluray_folders, 1)}
+        disc_rows = []
+        for folder, playlist in selected_mpls:
+            folder = os.path.normpath(folder)
+            disc_rows.append((indexes.setdefault(folder, len(indexes) + 1), folder, playlist))
+        disc_rows.sort(key=lambda row: row[0])
+        names = movie_output_names(disc_rows, self._resolve_disc_output_name)
         configuration: dict[int, dict[str, int | str]] = {}
-        episode_output_names: list[str] = []
-        for row_i, (bdmv_index, folder, mpls_no_ext) in enumerate(disc_rows):
-            disc_name = self._resolve_disc_output_name(mpls_no_ext)
-            bdmv_vol = f'{bdmv_index:03d}'
-            auto_name = f'{disc_name}.mkv' if single_volume else f'{disc_name}_BD_Vol_{bdmv_vol}.mkv'
-            output_name = ''.join(_MOVIE_OUTPUT_CHAR_MAP.get(character, character) for character in auto_name.strip())
-            mpls_path = os.path.normpath(os.path.join(folder, 'BDMV', 'PLAYLIST', f'{mpls_no_ext}.mpls'))
-            chapter = Chapter(mpls_path if os.path.isfile(mpls_path) else f'{mpls_no_ext}.mpls')
-            rows = sum(map(len, chapter.mark_info.values()))
+        for row_i, (bdmv_index, folder, playlist) in enumerate(disc_rows):
             configuration[row_i] = {
                 'folder': folder,
-                'selected_mpls': mpls_no_ext,
+                'selected_mpls': playlist,
                 'bdmv_index': bdmv_index,
                 'chapter_index': 1,
-                'start_at_chapter': 1,
-                'end_at_chapter': rows + 1,
                 'offset': '0',
-                'disc_output_name': disc_name,
-                'output_name': output_name,
+                'disc_output_name': names[row_i][0],
+                'output_name': names[row_i][1],
             }
-            episode_output_names.append(output_name)
-        return configuration, episode_output_names
+        return configuration, [name for _, name in names]
 
     def _assign_movie_sp_output_names(self, entries: list[dict[str, object]]) -> None:
         selected_by_bdmv: dict[int, list[dict[str, object]]] = {}
@@ -318,48 +252,23 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
         self, configuration: dict[int, dict[str, int | str]],
     ) -> list[dict[str, int | str]]:
         """Default table3 SP rows for movie remux (same rules as GUI refresh_sp_table)."""
-        main_mpls_basenames: dict[int, str] = {}
-        main_duration_by_bdmv = _movie_main_duration_by_bdmv_from_configuration(
-            configuration, str(self.bdmv_path or ''))
-        table2_detail_by_bdmv: dict[int, list[str]] = {}
-        for _conf in (configuration or {}).values():
-            try:
-                bdmv_index = int(_conf.get('bdmv_index') or 0)
-            except Exception:
-                continue
-            if bdmv_index <= 0:
-                continue
-            sm = str(_conf.get('selected_mpls') or '').strip()
-            folder = str(_conf.get('folder') or self.bdmv_path or '').strip()
-            mpls_full = _playlist_mpls_path(folder or str(self.bdmv_path or ''), sm)
-            if sm and mpls_full and os.path.isfile(mpls_full):
-                main_mpls_basenames[bdmv_index] = os.path.basename(mpls_full)
-                try:
-                    det = MediaInfoTrackMappingMixin.m2ts_file_detail_from_mpls_playlist(mpls_full).strip()
-                    if det:
-                        table2_detail_by_bdmv.setdefault(bdmv_index, []).append(det)
-                except Exception:
-                    pass
-
-        playlist_dir = os.path.normpath(os.path.join(str(self.bdmv_path or ''), 'BDMV', 'PLAYLIST'))
-        if not os.path.isdir(playlist_dir):
-            return []
+        playlist_dir = os.path.join(self.bdmv_path, 'BDMV', 'PLAYLIST')
         selected_main_by_bdmv: dict[int, list[str]] = {}
-        for bdmv_index, base in main_mpls_basenames.items():
-            mpls_full = os.path.normpath(os.path.join(playlist_dir, base))
-            if os.path.isfile(mpls_full):
-                selected_main_by_bdmv[bdmv_index] = [mpls_full]
-
+        table2_detail_by_bdmv: dict[int, list[str]] = {}
+        for row in configuration.values():
+            index = int(row['bdmv_index'])
+            path = self._resolve_mpls_path_from_conf(row, self.bdmv_path)
+            selected_main_by_bdmv.setdefault(index, []).append(path)
+            detail = self.m2ts_file_detail_from_mpls_playlist(path).strip()
+            if detail:
+                table2_detail_by_bdmv.setdefault(index, []).append(detail)
+        main_duration_by_bdmv = _movie_main_duration_by_bdmv_from_mpls_paths(selected_main_by_bdmv)
         entries: list[dict[str, object]] = []
         selected_main_basename_set = {
             os.path.basename(p) for paths in selected_main_by_bdmv.values() for p in paths
         }
         all_mpls_m2ts: set[str] = set()
-        try:
-            playlist_files = sorted(os.listdir(playlist_dir))
-        except Exception:
-            playlist_files = []
-        for mpls_file in playlist_files:
+        for mpls_file in sorted(os.listdir(playlist_dir)):
             if not str(mpls_file).lower().endswith('.mpls'):
                 continue
             mpls_file_path = os.path.join(playlist_dir, mpls_file)
@@ -406,11 +315,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
 
         stream_folder = os.path.normpath(os.path.join(str(self.bdmv_path or ''), 'BDMV', 'STREAM'))
         if os.path.isdir(stream_folder):
-            try:
-                stream_files = sorted(os.listdir(stream_folder))
-            except Exception:
-                stream_files = []
-            for sf in stream_files:
+            for sf in sorted(os.listdir(stream_folder)):
                 if not sf.endswith('.m2ts') or sf in all_mpls_m2ts:
                     continue
                 m2ts_path = os.path.join(stream_folder, sf)

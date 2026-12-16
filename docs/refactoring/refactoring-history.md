@@ -1599,3 +1599,15 @@ Follow-up checks covered renamed chapter extras, CLPI language tags on standalon
 Removed the unfinished Blu-ray DIY page, its track conversion and subtitle controls, and the corresponding translations and documentation. The main window and startup settings now share one page list. Tabs carry their function IDs so their positions can change without redirecting an action. Configurations that selected the retired page open Blu-ray Remux by default and retain the other preferences.
 
 Offscreen Qt checks covered both languages, startup and page switching, action dispatch and track editing. The Linux test suite passed with two macOS-only tests skipped.
+
+## tsMuxer integration, playlist extraction and audio validation
+
+2026-12-16 · Based on `4ede77a`
+
+Windows, Linux, macOS and FreeBSD setup scripts build the CLI from the latest commit on the `Haruite/tsMuxer` master branch. Build caches and third-party notices record the source revision. Package checks verify the revision and required CLI options.
+
+Disc Remux and Encode pass STN slots and ranges from the original playlist to tsMuxer. Compatible Remux rows share one extraction. Playlists and standalone M2TS files use the same JSON report for output paths, timing, audio properties, failed parts and repair counts. tsMuxer checks transport types and supplies timing for crop sampling and subtitles. This removed temporary playlists, directory links, connection condition edits, repeated cuts and PID-based retry groups.
+
+Audio repair preserves authored gaps. The application reports extraction and decoding losses separately. FLAC validation compares the sample count of each interval with its PCM input. The duration-loss threshold applies only to AAC and Opus. One frame scan validates tracks with gaps after reconstruction without writing additional Wave64 files.
+
+Windows and Linux builds of `d8142380` produced byte-identical elementary streams for two test ranges. One extraction of two ranges from an *Avatar: The Way of Water* UHD playlist produced two MKVs. All seven audio tracks in each file passed strict FFmpeg decoding. The four FLAC tracks matched the decoded DTS-HD MA inputs byte for byte. Continuous and sparse MKV samples retained their PCM hashes, and the extracted FLAC files passed `flac -t`. A one-sample difference in either direction triggered fallback. Other checks covered PID changes, an eight-second gap, selective retries, video pre-roll and native TextST timing.

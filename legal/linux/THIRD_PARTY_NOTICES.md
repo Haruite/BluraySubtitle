@@ -85,9 +85,9 @@ Versioned fields are refreshed from the selected bundled artifacts when `tools/b
 ## tsMuxeR
 
 - **Files:** `linux/libexec/tsMuxeR`
-- **Version:** v{{TSMUXER_VERSION}}
+- **Version:** {{TSMUXER_VERSION}}
 - **License:** Apache-2.0
-- **Source:** https://github.com/justdan96/tsMuxer/tree/{{TSMUXER_VERSION}}
+- **Source:** https://github.com/Haruite/tsMuxer/tree/{{TSMUXER_VERSION}}
 
 ---
 

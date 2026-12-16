@@ -138,7 +138,7 @@ GUI 是执行契约。工作流会在启动 Worker 前，把当前可见选择�
 
 自动主播放列表选择只是便利功能，不是最终权威。对于分支、混淆、合集和多标题等异常原盘，仍需人工选择。
 
-默认估算由 `src/runtime/services_split/lifecycle_and_configuration.py` 中的 `get_main_mpls()` 实现，评分规则见[主播放列表估算](Blu-ray-Disc-Structure.zh-Hans.md#自动估算主播放列表的方式)；`checked=True` 时将 M2TS 体积因子替换为 `1`。
+默认估算由 `src/runtime/services_split/lifecycle_and_configuration.py` 中的 `get_default_main_mpls()` 实现，评分规则见[主播放列表估算](Blu-ray-Disc-Structure.zh-Hans.md#自动估算主播放列表的方式)；`checked=True` 时将 M2TS 体积因子替换为 `1`。
 
 ## 时间模型
 
@@ -226,11 +226,11 @@ MKVToolNix 的 `properties.number` 不是传输 PID。SP 追加／恢复需要�
 
 逻辑轨道身份及编排可见性遵循 [STN 模型](Blu-ray-Disc-Structure.zh-Hans.md#stn-表)。GUI 兼容检查涵盖编码、视频格式／帧率／动态范围、音频格式／采样率及 TextST 字符编码；已捕获的来源 MPLS／STN 槽位须与逐 PlayItem PID 和工具内部 ID 分开。
 
-[轨道提取](../development/media-pipeline-and-tool-selection.zh-Hans.md#3-轨道对齐的-remux-回退)按 STN 槽位解析每段 PID。最终封装使用各单轨输入的轨道 ID。
+[轨道提取](../development/media-pipeline-and-tool-selection.zh-Hans.md#3-轨道对齐的-remux-回退)时，tsMuxer 按 STN 槽位解析每个 PlayItem 的 PID。最终封装使用各单轨输入的轨道 ID。
 
 ## 主 Remux 管线
 
-`main_windows()` 将章节选择和手动调整换算为播放列表时间区间。`disc_pipeline.py` 组织每个输出所需的来源和相对章节，`disc_demux.py` 对整片或缩短后的临时 MPLS 执行预检和提取。
+`main_windows()` 将章节选择和手动调整换算为播放列表时间区间。`disc_pipeline.py` 组织每个输出所需的来源和相对章节，`disc_demux.py` 将原始 MPLS 和一个或多个区间，或整段 M2TS，交给 tsMuxer 核对传输类型并提取，再按 JSON 报告定位产物并还原时间线。
 
 ## SP 管线
 
@@ -258,7 +258,7 @@ MKVToolNix 的 `properties.number` 不是传输 PID。SP 追加／恢复需要�
 
 ## 错误与验证规则
 
-遵守[预检查与失败处理要求](../development/code-standards.zh-Hans.md#5-预检查与失败处理)。执行后验证计划文件、所选轨道布局、章节／语言和请求的 HDR 结果。退出成功不能单独证明流和时长完整，[损坏 TrueHD](../development/media-pipeline-and-tool-selection.zh-Hans.md#当前限制不修复损坏的-truehd)就是已记录的例子。
+遵守[预检查与失败处理要求](../development/code-standards.zh-Hans.md#5-预检查与失败处理)。执行后验证计划文件、所选轨道布局、章节／语言和请求的 HDR 结果。即使提取成功，也要检查[音频修复报告](../development/media-pipeline-and-tool-selection.zh-Hans.md#音频修复与编排空档)中补静音和未补齐的数量。
 
 ## 相关测试
 
@@ -269,7 +269,7 @@ MKVToolNix 的 `properties.number` 不是传输 PID。SP 追加／恢复需要�
 | `tests/test_remux_workflow.py` | 主 Remux 契约和回退 |
 | `tests/test_encode_workflow.py` | Encode 输出冲突、恢复执行、取消与失败产物保留 |
 | `tests/test_video_crop.py` | 裁剪区域合并与安全修改 VPy |
-| `tests/test_audio_dolby_vision_workflow.py` | 音轨空档、时长损失回退、去重与 Dolby Vision 裁剪 |
+| `tests/test_audio_dolby_vision_workflow.py` | 音轨空档、FLAC 样本数校验、AAC 和 Opus 时长回退、去重与 Dolby Vision 裁剪 |
 | `tests/test_add_chapters_workflow.py` | 主播放列表顺序和章节到 MKV 的映射 |
 | `tests/test_ass2sup.py` | ASS → SUP 生成 |
 | `tests/test_configuration_state.py` | 配置快照隔离与扫描任务竞态 |

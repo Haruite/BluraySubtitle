@@ -138,7 +138,7 @@ Populate track selection and output planning
 
 Automatic main-playlist selection is a convenience, not an authority. Manual selection remains necessary for branching, obfuscated, compilation, and unusual multi-title discs.
 
-`get_main_mpls()` in `src/runtime/services_split/lifecycle_and_configuration.py` implements the [main-playlist estimate](Blu-ray-Disc-Structure.md#how-the-automatic-main-playlist-estimate-works). With `checked=True`, the M2TS-size factor is replaced by `1`.
+`get_default_main_mpls()` in `src/runtime/services_split/lifecycle_and_configuration.py` implements the [main-playlist estimate](Blu-ray-Disc-Structure.md#how-the-automatic-main-playlist-estimate-works). With `checked=True`, the M2TS-size factor is replaced by `1`.
 
 ## Timing model
 
@@ -224,11 +224,11 @@ At minimum, the workflow deals with:
 
 Logical-track identity and authored visibility follow the [STN model](Blu-ray-Disc-Structure.md#stn-table). GUI compatibility checks cover codec, video format/frame rate/dynamic range, audio format/sample rate, and TextST character code. Keep the captured source MPLS/STN slot separate from per-PlayItem PIDs and tool-local IDs.
 
-[Track extraction](../development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback) resolves the PID per STN occurrence. Final muxing uses the track ID of each single-track input.
+During [track extraction](../development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback), tsMuxer resolves the PID of each STN slot per PlayItem. Final muxing uses the track ID of each single-track input.
 
 ## Main remux pipeline
 
-`main_windows()` resolves chapter choices and manual edits on the playlist timeline. `disc_pipeline.py` collects source tracks and rebased chapters per output. `disc_demux.py` handles preflight and extraction from full or shortened playlists.
+`main_windows()` resolves chapter choices and manual edits on the playlist timeline. `disc_pipeline.py` collects source tracks and rebased chapters per output. `disc_demux.py` passes the original MPLS with one or more ranges or an entire M2TS to tsMuxer for transport checks and extraction, then uses its JSON report to locate files and restore timing.
 
 ## SP pipeline
 
@@ -256,7 +256,7 @@ Subtitle maximum end times inform episode-duration estimates, and selected SRT/A
 
 ## Error and verification rules
 
-Apply the [preflight and failure requirements](../development/code-standards.md#5-preflight-and-failure-handling). After execution, verify the planned files, selected track layout, chapters/languages, and requested HDR result. A successful exit code alone does not establish complete streams or duration; [damaged TrueHD](../development/media-pipeline-and-tool-selection.md#current-limitation-damaged-truehd-is-not-repaired) is a documented example.
+Apply the [preflight and failure requirements](../development/code-standards.md#5-preflight-and-failure-handling). After execution, verify the planned files, selected track layout, chapters/languages, and requested HDR result. Even after a successful extraction, check the [audio repair report](../development/media-pipeline-and-tool-selection.md#audio-repair-and-authored-gaps) for padding and unfilled losses.
 
 ## Tests to consult
 
@@ -267,7 +267,7 @@ Apply the [preflight and failure requirements](../development/code-standards.md#
 | `tests/test_remux_workflow.py` | Main remux contracts and fallbacks |
 | `tests/test_encode_workflow.py` | Encode collisions, resumability, cancellation, retained failure artifacts |
 | `tests/test_video_crop.py` | Crop aggregation and safe VPy edits |
-| `tests/test_audio_dolby_vision_workflow.py` | Audio gaps, duration-loss fallback, deduplication, Dolby Vision crop edits |
+| `tests/test_audio_dolby_vision_workflow.py` | Audio gaps, FLAC sample counts, AAC and Opus duration fallback, deduplication, Dolby Vision crop edits |
 | `tests/test_add_chapters_workflow.py` | Main playlist order and chapter-to-MKV mapping |
 | `tests/test_ass2sup.py` | ASS-to-SUP generation |
 | `tests/test_configuration_state.py` | Isolated configuration snapshots and scan races |

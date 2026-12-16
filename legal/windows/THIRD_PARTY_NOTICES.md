@@ -99,9 +99,9 @@ These are **two separate upstreams**: the `fdkaac` program links against or ship
 ## tsMuxeR
 
 - **Files:** `tsMuxeR.exe`
-- **Version:** v{{TSMUXER_VERSION}}
+- **Version:** {{TSMUXER_VERSION}}
 - **License:** Apache-2.0
-- **Source:** https://github.com/justdan96/tsMuxer/archive/refs/tags/{{TSMUXER_VERSION}}.zip
+- **Source:** https://github.com/Haruite/tsMuxer/archive/{{TSMUXER_VERSION}}.zip
 
 ---
 

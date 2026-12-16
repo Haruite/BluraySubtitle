@@ -85,9 +85,9 @@ BluraySubtitle 版权所有 © 2024 Haruite，以 [MIT 许可证](BluraySubtitle
 ## tsMuxeR
 
 - **文件：** `bin/tsMuxeR`
-- **版本：** v{{TSMUXER_VERSION}}
+- **版本：** {{TSMUXER_VERSION}}
 - **许可证：** Apache-2.0
-- **源码：** https://github.com/justdan96/tsMuxer/tree/{{TSMUXER_VERSION}}
+- **源码：** https://github.com/Haruite/tsMuxer/tree/{{TSMUXER_VERSION}}
 
 ---
 

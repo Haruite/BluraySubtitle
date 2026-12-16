@@ -37,6 +37,7 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下四项功�
 在**编辑轨道**中选择视频、音频和字幕。程序根据选轨和输出区间自动生成混流命令。
 
 - **允许非视频轨道部分缺失**默认关闭。开启后，逐段重试仍无法提取的音频或字幕片段留为空档。视频缺段或整条已选轨道缺失仍会失败。详见[缺轨处理](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#3-轨道对齐的-remux-回退)。
+- 原盘提取会自动尝试[修复受损音频](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#音频修复与编排空档)。完成报告按轨道列出修复、找回原音、补静音和未补齐的数量。原盘编排的空档保持原样。
 - **自动裁剪多余内容**按 M2TS 分界点裁剪每集开头和结尾，每端最多 30 秒。请核对[裁剪规则](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#分集自动裁剪)，可在[调整时间](docs/wiki/Interface-Guide.zh-Hans.md#调整时间)中预览并修改切点。
 - 所选外挂字幕内封为正片 MKV 的软字幕轨道。
 - **混流 Dolby Vision**将 MEL 转换为 profile 8.1，FEL 或无法识别的增强层保留 profile 7；关闭时排除增强层。详见 [Dolby Vision 分层处理](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#本项目中的-profile-81)。
@@ -48,7 +49,7 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下四项功�
 - Remux 和压制会移除静音及完全重复的音轨，并报告移除结果；独立单轨音频除外。
 - 带空档的音轨转换后须保存在 Matroska 容器中。
 - **设置 → 高级 → 音频编码**中的 **Remux 时保存 .audio-gaps.json** 默认关闭。如果 Remux 成品要用于后续压制，建议开启，并将 `.audio-gaps.json` 保留在成品旁，供压制时复用音轨间隙检测结果。
-- 转换失败或时长缩短超过阈值（默认 1 秒）时保留原轨，阈值可在设置中调整。
+- 提取和解码时发现的音频损失会单独报告。转换为 FLAC 时，每段的样本数必须与输入 PCM 完全一致。设置中的时长损失回退阈值只适用于 AAC 和 Opus，默认 1 秒。转换或校验失败时保留整条原音轨。
 
 格式选择见[音频格式与转换目标](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#无损音频转换决策)，清理和验证规则见[媒体处理流程](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#音频处理)。
 
@@ -103,7 +104,7 @@ python -m pip install PyQt6 numpy soundfile pycountry
 | Remux、压制封装和添加 MKV 章节 | MKVToolNix（`mkvmerge`、`mkvinfo`、`mkvextract`、`mkvpropedit`） |
 | 媒体检测、解码和音频转换 | `ffmpeg`、`ffprobe` |
 | FLAC 或 AAC 音轨转换 | FLAC 用 `flac` 1.5.0 及以上版本，AAC 用 `fdkaac` |
-| 原盘 Remux 和压制 | [teaching-droid/tsMuxer](https://github.com/teaching-droid/tsMuxer) 的 `tsMuxeR` |
+| 原盘 Remux 和压制 | [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) 的 `tsMuxeR` |
 | 动态 HDR 元数据 | Dolby Vision 用 `dovi_tool`，HDR10+ 用 `hdr10plus_tool` |
 | ASS 字幕渲染 | `libass` 供 ASSRender 使用 |
 
@@ -203,7 +204,10 @@ python src/main.py
 
 ## 仓库辅助脚本
 
-- [`src/scripts/batch_remux_movie.py`](src/scripts/batch_remux_movie.py)：修改脚本内路径或通过命令行传入路径，可批量 Remux 一个电影目录下的全部 BDMV。
+- [批量 Remux 电影原盘](src/scripts/batch_remux_movie.py)可处理电影库、单张原盘根目录或 `BDMV` 目录。脚本按电影模式默认选择主播放列表和轨道，并读取 `config.json` 中的工具路径、音频和 Remux 设置，包括是否默认保留 SP。
+  - 在仓库根目录运行 `python src/scripts/batch_remux_movie.py "E:\Movies"`。输出目录优先使用 `paths.remux_output`，未设置时使用脚本中的 `output_folder`。配置中的相对路径以配置文件所在目录为准。
+  - 如需覆盖输出目录，运行 `python src/scripts/batch_remux_movie.py "E:\Movies" "D:\Remux"`。命令行路径优先，相对路径以启动时的工作目录为准。批处理保留电影库的目录层级。
+  - 已有输出不会被覆盖。单张盘失败后继续处理其余原盘，结束时汇总成功和失败数量。未找到原盘或有任务失败时返回非零退出码。
 - [`src/scripts/batch_getnative_file.py`](src/scripts/getnative_file.py)：运行时传入视频路径，可输出单个视频的 getnative 结果与耗时秒数。
 
 ---
@@ -302,7 +306,7 @@ res = res.std.Trim(first=0, length=720)
 
 ## 鸣谢（Credits）
 
-- [tsMuxer](https://github.com/teaching-droid/tsMuxer)
+- [tsMuxer](https://github.com/Haruite/tsMuxer)
 - [BluRay](https://github.com/lw/BluRay)
 - [shinya](https://github.com/shimamura-hougetsu/shinya)
 - [ass2bdnxml](https://github.com/Masaiki/ass2bdnxml)

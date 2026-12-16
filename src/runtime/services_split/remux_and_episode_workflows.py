@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 from contextvars import copy_context
 from dataclasses import replace
+from itertools import groupby
 from pathlib import Path
 from typing import Optional
 
@@ -32,7 +33,9 @@ from src.runtime.audio_conversion import (
 from src.runtime.sp import SpEntry, SpJob, media_track_key
 from src.runtime.remux import validate_remux_tools, RemuxMainJob, RemuxRequest, main_windows, remux_output_directory
 from src.runtime.disc_demux import DiscDemuxer, DiscMedia
-from src.runtime.disc_pipeline import MATROSKA_SUFFIXES, DiscJob, plan_outputs, prepare_disc, mux_disc
+from src.runtime.disc_pipeline import (
+    MATROSKA_SUFFIXES, DiscJob, mux_disc, plan_outputs, prepare_disc, selected_sources,
+)
 from src.runtime.encode import EncodeRequest, EncodeRow
 from src.runtime.encode_results import (
     EncodeBatchResult,
@@ -635,15 +638,20 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
         progress = _batch_progress(self._progress, main_count, [True] * (len(plans) - main_count))
         # Within each output, reserve the middle quarter for track preparation.
         extraction_share, mux_start = 0.50, 0.75
-        for index, (name, plan) in enumerate(plans.items()):
-            if cancel_event and cancel_event.is_set():
-                raise TaskCancelled()
-            output = Path(name)
-            output.parent.mkdir(parents=True, exist_ok=True)
+
+        def labels(index, plan):
             is_sp = index >= main_count
             current = index + 1 - (main_count if is_sp else 0)
             total = len(plans) - main_count if is_sp else main_count
-            preparing, extracting, progress_name = _output_labels(self.t, is_sp, current, total, output.name)
+            return _output_labels(self.t, is_sp, current, total, Path(plan.output).name)
+
+        def process(index, plan, primary):
+            if cancel_event and cancel_event.is_set():
+                raise TaskCancelled()
+            name = plan.output
+            output = Path(name)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            preparing, extracting, progress_name = labels(index, plan)
             progress(index, 0, preparing)
             work = Path(tempfile.mkdtemp(prefix='.disc-', dir=output.parent))
             try:
@@ -654,9 +662,9 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                         raise FileExistsError(output)
                     target.rename(output)
                     progress(index, 1)
-                    continue
+                    return
                 media = prepare_disc(
-                    plan, reader, work, request.audio_encoding, keep_dv=request.mux_dolby_vision,
+                    plan, reader, work, request.audio_encoding, primary=primary,
                     clean=request.clean_audio_tracks, lossless=request.convert_lossless_audio_to_flac,
                     immersive=request.convert_immersive_audio_to_flac, progress_name=progress_name,
                     extraction_progress=lambda value: progress(
@@ -674,6 +682,49 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 progress(index, 1)
             finally:
                 _remove_disc_work(work)
+
+        # Consecutive episodes can share a scan even when their attached SP
+        # tracks, chapter lists, language overrides or conversion choices differ.
+        def batch_key(item):
+            index, job = item
+            return job.sources[0].selection() if job.sources and job.sources[0].end else index
+
+        rows = ((i, replace(job, sources=selected_sources(job, request.mux_dolby_vision)))
+                for i, job in enumerate(plans.values()))
+        for _, group in groupby(rows, key=batch_key):
+            batch = list(group)
+            index, plan = batch[0]
+            if plan.image:
+                process(index, plan, None)
+                continue
+            if cancel_event and cancel_event.is_set():
+                raise TaskCancelled()
+            parent = Path(plan.output).parent
+            parent.mkdir(parents=True, exist_ok=True)
+            shared = Path(tempfile.mkdtemp(prefix='.disc-ranges-', dir=parent))
+            try:
+                def report_scan(value):
+                    for number, job in batch:
+                        progress(number, extraction_share * value / (1000 * len(job.sources)))
+
+                sources = tuple(job.sources[0] for _, job in batch)
+                if len(batch) > 1:
+                    progress(index, 0, self.t('Extracting {count} playlist ranges from {path}').format(
+                        count=len(batch), path=sources[0].path))
+                else:
+                    progress(index, 0, labels(index, plan)[1])
+                results = reader.extract_ranges(sources, shared / 'ranges', report_scan)
+                for (number, job), primary in zip(batch, results, strict=True):
+                    process(number, job, primary)
+                    for track in primary.tracks:
+                        for piece in track.pieces:
+                            # A busy file gets another cleanup attempt with the batch directory.
+                            try:
+                                Path(piece.path).unlink(missing_ok=True)
+                            except OSError:
+                                pass
+            finally:
+                _remove_disc_work(shared)
         self.completion()
         self._progress(1000, 'Done')
 

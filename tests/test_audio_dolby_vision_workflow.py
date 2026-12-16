@@ -18,7 +18,8 @@ from src.runtime.audio_conversion import (
     _extract_selected_audio_tracks,
     _mux_converted_audio_runs,
     _selected_audio_after_cleanup,
-    converted_audio_runs_are_acceptable,
+    AudioEncodingSettings,
+    _convert_audio_runs,
     audio_gap_sidecar_path,
     load_audio_gap_sidecar,
     mux_with_audio_conversion,
@@ -77,7 +78,7 @@ def _write_extracted_tracks(command: list[str], payload=b'audio') -> None:
             continue
         track_id = int(track_match.group(1))
         Path(extracted_path).write_bytes(
-            payload(track_id) if callable(payload) else payload
+            bytes(128) + (payload(track_id) if callable(payload) else payload)
         )
 
 
@@ -111,7 +112,7 @@ class AudioConversionTests(unittest.TestCase):
         self.bit_depth_probe = bit_depth_patcher.start()
         self.addCleanup(bit_depth_patcher.stop)
 
-    def test_mkv_dts_keeps_larger_flac_but_falls_back_on_duration_loss(self) -> None:
+    def test_mkv_flac_falls_back_on_one_missing_sample(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             source = root / 'source.mkv'
@@ -161,15 +162,9 @@ class AudioConversionTests(unittest.TestCase):
                             ('DTS-HD MA', 60.0),
                         ],
                     ),
-                    patch(
-                        'src.runtime.audio_conversion.probe_audio_stream',
-                        side_effect=[
-                            ('', 60.0),
-                            ('', 60.0),
-                            ('', 60.0),
-                            ('', 58.9),
-                        ],
-                    ),
+                    patch('src.runtime.audio_conversion.soundfile.info', side_effect=lambda path: SimpleNamespace(
+                        frames=2880000 - int('track-2-run-000.flac' in path), samplerate=48000, channels=2,
+                        duration=60.0)),
             ):
                 mux_with_audio_conversion(
                     str(source),
@@ -239,24 +234,22 @@ class AudioConversionTests(unittest.TestCase):
         )
         self.assertEqual(kept, [1, 3, 5, 6])
 
-    def test_disc_audio_falls_back_to_the_whole_track_on_duration_loss(self) -> None:
-        from src.runtime.audio_conversion import AudioEncodingSettings
+    def test_disc_flac_compares_pcm_even_when_extraction_is_short(self) -> None:
         from src.runtime.disc_audio import prepare_audio
         from src.runtime.disc_demux import DiscMedia, Piece, Track
 
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            track = Track('audio', 'pcm_bluray', 'eng', (Piece('in.w64', 0, 5400000),))
-            media = DiscMedia((track,), 5400000)
-            probe = SimpleNamespace(returncode=0, stdout='{"streams":[{"channels":2}]}')
-            with (
-                patch('src.runtime.disc_audio.require_tool_path', side_effect=lambda name: name),
-                patch('src.runtime.disc_audio.run_command', return_value=probe),
-                patch('src.runtime.audio_conversion._encode_wave64_to_codec', return_value=True),
-                patch('src.runtime.audio_conversion.probe_audio_stream', return_value=('', 58.5)),
-            ):
-                result = prepare_audio(media, root, AudioEncodingSettings(), clean=False, lossless=True)
-            self.assertEqual(result.tracks, (track,))
+        track = Track('audio', 'pcm_bluray', 'eng', (Piece('in.w64', 0, 5400000),), channels=2, bits=24)
+        media = DiscMedia((track,), 5400000)
+        pcm = SimpleNamespace(frames=2808000, samplerate=48000, channels=2, duration=58.5)
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch('src.runtime.disc_audio.require_tool_path', side_effect=lambda name: name),
+            patch('src.runtime.audio_conversion._encode_wave64_to_codec', return_value=True),
+            patch('src.runtime.audio_conversion.soundfile.info', return_value=pcm),
+        ):
+            result = prepare_audio(media, Path(folder), AudioEncodingSettings(), clean=False, lossless=True)
+        self.assertEqual(result.tracks[0].codec, 'flac')
+        self.assertEqual(len(result.warnings), 1)
 
     def test_lossless_conversion_failure_keeps_the_original_track(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -382,49 +375,26 @@ class AudioAnalysisTests(unittest.TestCase):
             sidecar.unlink()
             self.assertIsNone(load_audio_gap_sidecar(str(source), tracks))
 
-    def test_duration_fallback_uses_largest_run_loss_instead_of_sum(self) -> None:
-        extracted_runs = (
-            _ExtractedAudioRun(0.0, 10.0, 'run-0.w64'),
-            _ExtractedAudioRun(12.0, 10.0, 'run-1.w64'),
-        )
-        with patch(
-                'src.runtime.audio_conversion.probe_audio_stream',
-                side_effect=[
-                    ('', 9.4),
-                    ('', 9.4),
-                ],
+    def test_sparse_validation_is_per_interval(self) -> None:
+        runs = (_ExtractedAudioRun(0, 10, 'a.w64'), _ExtractedAudioRun(12, 10, 'b.w64'))
+        pcm = SimpleNamespace(frames=480000, samplerate=48000, channels=2, duration=10.0)
+        with (
+            patch('src.runtime.audio_conversion.soundfile.info', return_value=pcm),
+            patch('src.runtime.audio_conversion.get_effective_bit_depth', return_value=24),
+            patch('src.runtime.audio_conversion._encode_sparse_flac_timeline', return_value=('out.mka', 0)),
+            patch('src.runtime.audio_conversion._encode_audio_intervals', return_value=('a.opus', 'b.opus')),
+            patch('src.runtime.audio_conversion._mux_converted_audio_runs', return_value=('out.mka', 0)),
+            patch('src.runtime.audio_conversion._sparse_counts') as counts,
         ):
-            accepted = converted_audio_runs_are_acceptable(
-                'ffprobe',
-                extracted_runs,
-                ('run-0.opus', 'run-1.opus'),
-                1,
-                'source.mkv',
-                1.0,
-            )
+            def convert(codec, samples):
+                counts.return_value = [(n, 48000, 2) for n in samples]
+                return _convert_audio_runs('ffmpeg', 'ffprobe', 'mux', 1, runs, codec, 2, 24,
+                                           AudioEncodingSettings(), '.', 'source.mkv')
 
-        self.assertTrue(accepted)
-
-    def test_duration_fallback_includes_loss_during_source_decode(self) -> None:
-        extracted_runs = (
-            _ExtractedAudioRun(0.0, None, 'run-0.w64'),
-        )
-        with patch(
-                'src.runtime.audio_conversion.probe_audio_stream',
-                return_value=('', 7.5),
-        ) as probe:
-            accepted = converted_audio_runs_are_acceptable(
-                'ffprobe',
-                extracted_runs,
-                ('run-0.flac',),
-                1,
-                'source.mkv',
-                1.0,
-                10.0,
-            )
-
-        self.assertFalse(accepted)
-        probe.assert_called_once_with('ffprobe', 'run-0.flac')
+            self.assertIsNone(convert('flac', (479999, 480001)))
+            self.assertIsNotNone(convert('flac', (480000, 480000)))
+            self.assertIsNotNone(convert('opus', (451200, 451200)))
+            self.assertIsNone(convert('opus', (431999, 480000)))
 
     def test_sparse_converted_runs_restore_leading_and_middle_gaps(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -524,9 +494,8 @@ class AudioAnalysisTests(unittest.TestCase):
                     return SimpleNamespace(returncode=0)
                 return SimpleNamespace(returncode=1)
 
-            with patch(
-                    'src.runtime.audio_conversion.run_command',
-                    side_effect=extract_tracks,
+            with (
+                patch('src.runtime.audio_conversion.run_command', side_effect=extract_tracks),
             ):
                 extracted_audio = _extract_selected_audio_tracks(
                     'ffmpeg',
@@ -548,13 +517,14 @@ class DolbyVisionTests(unittest.TestCase):
         slots = ({'_mpls_bucket': 'PrimaryVideoStreamEntries'}, {'_mpls_bucket': 'DVStreamEntries'})
         job = DiscJob((Source('movie.mpls', slots),), 'movie.mkv')
 
-        def extract(source, _work):
-            return DiscMedia(tuple(
+        def extract_ranges(sources, _work, _progress):
+            source, = sources
+            return [DiscMedia(tuple(
                 Track('video', 'hevc', 'und', (Piece(name, 0, 90000),), enhancement=i == 1)
                 for i, name in enumerate(('bl.hevc', 'el.hevc')[:len(source.slots)])
-            ), 90000)
+            ), 90000)]
 
-        reader = SimpleNamespace(extract=extract, service=SimpleNamespace(_progress=None), cancel=None)
+        reader = SimpleNamespace(extract_ranges=extract_ranges, service=SimpleNamespace(_progress=None), cancel=None)
         with (
             patch('src.runtime.disc_pipeline.inspect_dolby_vision', return_value=(7, 'MEL')),
             patch('src.runtime.disc_pipeline.mux_dolby_vision_layers') as merge,

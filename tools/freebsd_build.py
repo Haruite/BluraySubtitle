@@ -118,10 +118,10 @@ class FreeBSDBuild(Build):
             staged.replace(archive)
             checksum.replace(receipt)
 
-    def cmake(self, source, build, *args, target=None):
+    def cmake(self, source, build, *args, target=None, **environment):
         self.run("cmake", "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
                  "-DCMAKE_C_COMPILER_LAUNCHER=ccache", "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache",
-                 f"-DCMAKE_INSTALL_PREFIX={self.prefix}", *args)
+                 f"-DCMAKE_INSTALL_PREFIX={self.prefix}", *args, **environment)
         self.run("cmake", "--build", build, "--parallel", self.jobs, *(["--target", target] if target else []))
 
     def meson(self, source, build, *options, **environment):
@@ -187,14 +187,14 @@ def build_vsedit(ctx, source, stage):
     copy(executable, stage / "bin/vsedit")
 
 
-def build_freebsd_tsmuxer(ctx, source, work, stage):
+def build_freebsd_tsmuxer(ctx, source, work, stage, commit):
     renderer = source / "tsMuxer/osdep/textSubtitlesRenderFT.cpp"
     text = renderer.read_text()
     marker = "#elif defined(__NetBSD__)"
     if "defined(__FreeBSD__)" not in text:
         text = text.replace(marker, '#elif defined(__FreeBSD__)\nconst static char FONT_ROOT[] = "/usr/local/share/fonts/";\n' + marker)
         renderer.write_text(text)
-    build_tsmuxer("tsmuxer", ctx, source, work, stage)
+    build_tsmuxer("tsmuxer", ctx, source, work, stage, commit)
 
 
 def build_mpv(ctx, source, work, stage, placebo):
@@ -298,7 +298,7 @@ def build_source_tools(ctx):
             if name == "mpv":
                 builder(ctx, source, work, stage, placebo)
             elif name == "tsmuxer":
-                builder(ctx, source, work, stage)
+                builder(ctx, source, work, stage, tag)
             elif name == "uosc":
                 builder(ctx, source, stage, tag)
             else:
@@ -314,8 +314,9 @@ def build_source_tools(ctx):
                     "uosc": ("go",)}[name]
         dependencies = ("vapoursynth",) if name in {"mpv", "vsedit"} else ()
         inputs = [tag, url, *placebo] if name == "mpv" else [tag, url]
+        helpers = (build_tsmuxer,) if name == "tsmuxer" else ()
         ctx.component(name, inputs, install, dependencies=dependencies,
-                      recipe=recipe_digest(install, builder, FreeBSDBuild.cmake, FreeBSDBuild.meson, copy_licenses),
+                      recipe=recipe_digest(install, builder, FreeBSDBuild.cmake, FreeBSDBuild.meson, copy_licenses, *helpers),
                       packages=packages)
         versions[name] = [tag, url]
     build_filters(ctx, releases)

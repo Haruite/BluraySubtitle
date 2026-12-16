@@ -17,7 +17,7 @@ from tools.build_ass_extension import VERIFY_ASS_EXTENSION
 from tools.linux_runtime_libs import kernel_requirement
 from tools.mpv.install import LAZY_MENU, SHADER_PATH, SHADERS
 from tools.mpv.vapoursynth.rife_assets import RIFE_FILES
-from tools.verify_application_assets import verify_application_assets
+from tools.verify_application_assets import verify_application_assets, verify_tsmuxer
 
 
 def verify_xz_compatibility(archive: Path) -> None:
@@ -247,6 +247,7 @@ def verify(bundle: Path, work: Path) -> None:
     count, _ = run("ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
                    "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", avc)
     assert count.strip() == "4", count
+    verify_tsmuxer(run("tsMuxeR", "--help")[0])
     assert json.loads(run("tsMuxeR", "--json", avc)[0])["tracks"][0]["codec"] == "V_MPEG4/ISO/AVC"
     # Plugin registration succeeds even if no Vulkan device can render the first frame.
     template = (support / "resource/vpy/default.vpy").read_text(encoding="utf-8")

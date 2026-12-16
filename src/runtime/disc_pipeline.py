@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
 from typing import Callable
 
@@ -32,46 +33,68 @@ class DiscJob:
     image: SpJob | None = None
 
 
-def _sources(path, slots, start, end, choices, languages, *, include_video, used, first_order=0):
+def _sources(path, slots, start, end, choices, languages, *, include_video, first_order=0):
     providers = {}
     for order, slot in enumerate(slots, start=first_order):
         if slot['type'] == 'video' and not include_video:
             continue
         provider = str(slot.get('_mpls_source_path') or path)
-        providers.setdefault(provider, []).append((order, slot))
+        key, pid = str(slot.get('_mpls_selection_key') or slot['index']), str(slot['pid'])
+        providers.setdefault(provider, []).append(dict(
+            slot, order=order, target=choices.get(key, choices.get(pid, '')),
+            language=languages.get(key) or languages.get(pid) or slot.get('language') or 'und',
+        ))
+    return [Source(provider, tuple(rows), start, end) for provider, rows in providers.items()]
 
-    sources = []
-    for provider, rows in providers.items():
-        playlist = provider.lower().endswith('.mpls')
+
+def _shared_inputs(sources, timeline_for) -> tuple[Source, ...]:
+    """Deduplicate providers by physical relations and combine identical clip windows."""
+    if len(sources) < 2:
+        return tuple(sources)
+    used, groups, combined = set(), {}, []
+    for source in sources:
+        path = Path(os.path.abspath(source.path))
+        playlist = path.suffix.lower() == '.mpls'
+        window, key = [], None
         if playlist:
-            folder = Path(provider).parent.parent / 'STREAM'
-            window = [(i, item.stem) for i, item in enumerate(Chapter(provider).timeline.items)
-                      if item.start < end and item.end > start]
-        selected, relations = [], set()
-        for order, slot in rows:
-            key = str(slot.get('_mpls_selection_key') or slot['index'])
-            pid = str(slot['pid'])
+            window = [(i, item) for i, item in enumerate(timeline_for(source.path).items)
+                      if item.start < source.end and item.end > source.start]
+            if window and all('_mpls_occurrences' in slot for slot in source.slots):
+                key = (path.parent.parent, tuple(
+                    (item.stem, item.source_in + max(0, source.start - item.start),
+                     item.source_in + min(item.end, source.end) - item.start) for _, item in window
+                ))
+        selected, shared, relations = [], [], set()
+        for slot in source.slots:
+            occurrences = slot.get('_mpls_occurrences')
+            direct = playlist and occurrences is not None and slot.get('codec_name') != 'textst'
             if playlist:
-                occurrences = slot.get('_mpls_occurrences')
-                if occurrences is not None and slot.get('codec_name') != 'textst':
-                    pairs = ((stem, occurrences[i]['pid']) for i, stem in window if occurrences[i])
-                else:
-                    pairs = slot.get('_mpls_m2ts_pid_pairs', ())
-                signature = {(os.path.normcase(os.path.abspath(folder / (Path(name).stem + '.m2ts'))), int(value))
-                             for name, value in pairs}
+                pairs = ([(item.stem, occurrences[i]['pid']) for i, item in window if occurrences[i]]
+                         if direct else slot.get('_mpls_m2ts_pid_pairs', ()))
+                signature = {(path.parent.parent / 'STREAM' / (Path(name).stem + '.m2ts'), int(pid))
+                             for name, pid in pairs}
             else:
-                signature = {(os.path.normcase(os.path.abspath(provider)), int(pid))}
+                signature = {(path, int(slot['pid']))}
             if used.intersection(signature):
                 continue
             relations.update(signature)
-            selected.append(dict(slot, order=order, target=choices.get(key, choices.get(pid, '')),
-                                 language=languages.get(key) or languages.get(pid) or slot.get('language') or 'und'))
-        # STN slots of one provider can exchange PIDs on repeated clips. Only
-        # exclude physical streams already taken from a different provider.
+            # An STN slot belongs to its playlist. Only an uninterrupted physical
+            # PID can be requested on another provider's identical clip windows.
+            if key in groups and direct and len(pairs) == len(window) and len({pid for _, pid in pairs}) == 1:
+                shared.append(dict(slot, pid=pairs[0][1], _physical_pid=True))
+            else:
+                selected.append(slot)
+        # Two slots within one provider may exchange PIDs on a repeated clip.
         used.update(relations)
+        if shared:
+            group = groups[key]
+            original = combined[group]
+            combined[group] = replace(original, slots=original.slots + tuple(shared))
         if selected:
-            sources.append(Source(provider, tuple(selected), start, end))
-    return sources
+            if key is not None:
+                groups.setdefault(key, len(combined))
+            combined.append(replace(source, slots=tuple(selected)))
+    return tuple(combined)
 
 
 def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=()) -> dict[str, DiscJob]:
@@ -83,15 +106,19 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=()) -> dict[str, D
         if job.episode_main_mpls_path:
             linked.setdefault(os.path.normcase(os.path.abspath(job.output_path)), []).append(job)
 
+    @cache
+    def timeline_for(path):
+        return Chapter(path).timeline
+
     def choices(row):
         return dict(zip(map(str, row.audio_tracks), row.audio_codec_choices, strict=True)) if row else {}
 
-    def sp_sources(job, used, first_order=0):
+    def sp_sources(job, first_order=0):
         row = sp_rows[job.entry_index - 1] if sp_rows else None
         ext = Path(job.output_path).suffix.lower()
         start, end = 0, 0
         if job.entry.mpls_file:
-            timeline = Chapter(job.source_path).timeline
+            timeline = timeline_for(job.source_path)
             end = timeline.duration
             if job.entry.chapter_window is not None:
                 start, end = job.entry.chapter_window
@@ -101,20 +128,19 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=()) -> dict[str, D
             elif job.maximum_clips:
                 end = timeline.items[job.maximum_clips - 1].end
         return _sources(job.source_path, job.slots, start, end, choices(row), dict(job.track_language_overrides),
-                        include_video=ext == '.mkv' and not job.episode_main_mpls_path, used=used,
+                        include_video=ext == '.mkv' and not job.episode_main_mpls_path,
                         first_order=first_order)
 
     for job in main_jobs:
-        timeline = Chapter(job.mpls_path).timeline
+        timeline = timeline_for(job.mpls_path)
         for key, name, (start, end) in zip(job.configuration_keys, job.final_outputs, job.windows, strict=True):
-            used = set()
             row = main_by_key.get(key)
             sources = _sources(job.mpls_path, job.slots, start, end, choices(row),
-                               dict(job.track_language_overrides), include_video=True, used=used)
+                               dict(job.track_language_overrides), include_video=True)
             # One logical track can have zero, one, or several physical PID relations.
             next_order = len(job.slots)
             for sp in linked.get(os.path.normcase(os.path.abspath(name)), ()):
-                sources.extend(sp_sources(sp, used, next_order))
+                sources.extend(sp_sources(sp, next_order))
                 next_order += len(sp.slots)
             output = row.output_path if row else name
             jobs[output] = DiscJob(tuple(sources), output, tuple(timeline.chapter_offsets(start, end)), job.cover_path)
@@ -127,10 +153,10 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=()) -> dict[str, D
         if Path(job.output_path).suffix.lower() in ('', '.png'):
             jobs[output] = DiscJob((), output, image=job)
             continue
-        sources = sp_sources(job, set())
+        sources = sp_sources(job)
         chapters = ()
         if job.entry.mpls_file and sources:
-            timeline = Chapter(job.source_path).timeline
+            timeline = timeline_for(job.source_path)
             chapters = tuple(timeline.chapter_offsets(sources[0].start, sources[0].end))
             if chapters == (0,):
                 chapters = ()
@@ -138,53 +164,21 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=()) -> dict[str, D
     for job in jobs.values():
         if not job.image and not job.sources:
             raise ValueError(translate_text('No tracks are selected for output: {path}').format(path=job.output))
-    return jobs
+    return {name: replace(job, sources=_shared_inputs(job.sources, timeline_for)) for name, job in jobs.items()}
 
 
-def _shared_inputs(sources: tuple[Source, ...]) -> tuple[Source, ...]:
-    """Read identical physical windows once, retaining each provider's STN selections."""
-    if len(sources) < 2:
-        return sources
-    groups = {}
-    combined = []
-    for source in sources:
-        path = Path(source.path)
-        if path.suffix.lower() != '.mpls':
-            combined.append(source)
-            continue
-        items = Chapter(source.path).timeline.items
-        # A one-episode SP may point to item 0 while the same clip is item 3
-        # of the main playlist. Match actual clip clocks, including partial cuts.
-        indexes = [i for i, item in enumerate(items) if item.start < source.end and item.end > source.start]
-        window = tuple(
-            (item.stem, item.source_in + max(0, source.start - item.start),
-             item.source_in + min(item.end, source.end) - item.start)
-            for item in (items[i] for i in indexes)
-        )
-        key = (path.parent.parent.absolute(), window)
-        if key not in groups:
-            groups[key] = len(combined), indexes, len(items)
-            combined.append(source)
-            continue
-        group, original_indexes, count = groups[key]
-        original = combined[group]
-        shared, separate = [], []
-        for slot in source.slots:
-            # External TextST uses its own SubPath and sync PlayItem clock.
-            if slot['codec_name'] == 'textst':
-                separate.append(slot)
-                continue
-            occurrences = [None] * count
-            for dst, src in zip(original_indexes, indexes, strict=True):
-                occurrences[dst] = slot['_mpls_occurrences'][src]
-            shared.append(dict(slot, _mpls_occurrences=tuple(occurrences)))
-        combined[group] = replace(original, slots=original.slots + tuple(shared))
-        if separate:
-            combined.append(replace(source, slots=tuple(separate)))
-    return tuple(combined)
+def selected_sources(job: DiscJob, keep_dv: bool) -> tuple[Source, ...]:
+    if keep_dv:
+        return job.sources
+    sources = tuple(replace(source, slots=slots) for source in job.sources
+                    if (slots := tuple(s for s in source.slots if s.get('_mpls_bucket') != 'DVStreamEntries')))
+    if not sources and not job.image:
+        raise ValueError(translate_text('No tracks are selected for output: {path}').format(path=job.output))
+    return sources
 
 
 def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
+                 primary: DiscMedia | None = None,
                  encode=False, keep_dv=True, clean=True, lossless=False, immersive=False,
                  progress_name: str = '', extraction_progress: Callable[[int], None] | None = None) -> DiscMedia:
     def report_track_progress(text: str) -> None:
@@ -196,14 +190,15 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
     warnings = []
     duration, fps = 0, ''
     video_clips = ()
-    sources = []
-    for source in _shared_inputs(job.sources):
-        slots = tuple(s for s in source.slots if keep_dv or s.get('_mpls_bucket') != 'DVStreamEntries')
-        if slots:
-            sources.append(replace(source, slots=slots))
+    sources = selected_sources(job, keep_dv)
     for index, source in enumerate(sources):
-        provider = reader.for_part(index, len(sources), extraction_progress) if extraction_progress else reader
-        media = provider.extract(source, work / f'source-{index}')
+        if index == 0 and primary is not None:
+            media = primary
+        else:
+            def report(value: int, step=index) -> None:
+                extraction_progress((step * 1000 + value) // len(sources))
+
+            media, = reader.extract_ranges((source,), work / f'source-{index}', report if extraction_progress else None)
         tracks.extend(media.tracks)
         warnings.extend(media.warnings)
         duration = duration or media.duration
@@ -226,10 +221,11 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
     if standalone and len(tracks) == 1 and tracks[0].kind == 'audio':
         codec = {'.m4a': 'aac', '.flac': 'flac', '.opus': 'opus'}.get(suffix, '')
         media = replace(media, tracks=(replace(tracks[0], target=codec),))
-    return prepare_audio(media, work, settings, clean=clean and not standalone,
-                         lossless=lossless and not standalone, immersive=immersive or standalone,
-                         cancel_event=reader.cancel,
-                         progress=report_track_progress if progress_name else reader.service._progress)
+    media = prepare_audio(media, work, settings, clean=clean and not standalone,
+                          lossless=lossless and not standalone, immersive=immersive or standalone,
+                          cancel_event=reader.cancel,
+                          progress=report_track_progress if progress_name else reader.service._progress)
+    return replace(media, warnings=tuple(f'{Path(job.output).name}: {w}' for w in media.warnings))
 
 
 def _standalone(media: DiscMedia, output: Path, cancel_event) -> None:
@@ -335,7 +331,7 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
             chapter = work / 'chapters.txt'
             lines = []
             for n, mark in enumerate(media.chapters, 1):
-                append_ogm_chapter_lines(lines, n, mark / PTS_HZ)
+                append_ogm_chapter_lines(lines, n, (mark + media.shift) / PTS_HZ)
             chapter.write_text('\n'.join(lines) + '\n', encoding='utf-8-sig')
             args.extend(['--chapters', str(chapter)])
         if media.cover:
@@ -347,8 +343,9 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
         for index, track in enumerate(tracks):
             parts = track.pieces
             if track.kind == 'audio':
-                runs = track.audio_runs or tuple((p.start / PTS_HZ, (p.end - p.start) / PTS_HZ) for p in parts)
-                offset = (parts[0].delay_ms + media.shift_ms) / 1000
+                runs = track.audio_runs or tuple((p.timeline_start / PTS_HZ, (p.end - p.start) / PTS_HZ)
+                                                 for p in parts)
+                offset = media.shift / PTS_HZ
                 audio_runs[index] = tuple((start + offset, length) for start, length in runs)
             if track.codec == 'pgs' and len(parts) > 1:
                 parts = (_join_pgs(track, work / f'sub-{index}.sup'),)
@@ -363,10 +360,14 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
                 if part_index:
                     inputs.append('+')
                     joins.append(f'{file_id}:0:{file_id-1}:0')
-                    # Continuous fragments append by duration, including damaged audio.
-                    delay = round((piece.start - parts[part_index - 1].end) / 90)
+                    previous = parts[part_index - 1]
+                    # mkvmerge appends after the last sample, which can fall either
+                    # side of the authored cut by part of a frame.
+                    end = (previous.timeline_start + previous.sample_duration
+                           if previous.sample_duration else previous.end)
+                    delay = round((piece.timeline_start - end) / 90)
                 else:
-                    delay = round(piece.start / 90) + piece.delay_ms + media.shift_ms
+                    delay = round((piece.timeline_start + media.shift) / 90)
                 inputs += ['--no-chapters', '--language', f'0:{track.language}']
                 if encoded:
                     if video_timestamps_file:
@@ -404,7 +405,7 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
             if any(str(props.get(k)) == '0' for k in ('tag_number_of_bytes', 'tag_number_of_frames')):
                 raise RuntimeError(translate_text('Final track verification failed: {path}').format(path=output))
         if save_gaps:
-            duration = media.duration / PTS_HZ + media.shift_ms / 1000
+            duration = (media.duration + media.shift) / PTS_HZ
             for runs in audio_runs.values():
                 start, length = runs[-1]
                 duration = max(duration, start + length)
