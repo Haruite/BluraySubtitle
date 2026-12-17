@@ -29,7 +29,8 @@ MKVTOOLNIX_TOOLS = {
 TOOL_DIRECTORY_NAMES = frozenset({"PLUGIN_PATH", "MKVTOOLNIX_PATH", "MPV_CONFIG_PATH"})
 TOOL_PATH_NAMES = (
     "SEVEN_ZIP_PATH", "FLAC_PATH", "FFMPEG_PATH", "FFPROBE_PATH",
-    *ENCODER_PATH_NAMES.values(), "FDK_AAC_PATH", "DOVI_TOOL_PATH", "HDR10PLUS_TOOL_PATH",
+    *ENCODER_PATH_NAMES.values(), "FDK_AAC_PATH", *(("QAAC_PATH",) if sys.platform == "win32" else ()),
+    "DOVI_TOOL_PATH", "HDR10PLUS_TOOL_PATH",
     "VSEDIT_PATH", "VSPIPE_PATH", "PLUGIN_PATH", "LIBASS_PATH", "TS_MUXER_PATH",
     "MKVTOOLNIX_PATH", "MPV_PATH", "MPV_CONFIG_PATH",
 )
@@ -52,6 +53,8 @@ _EXECUTABLE_CANDIDATES = {
     "VSPIPE_PATH": ("vspipe",),
     "TS_MUXER_PATH": ("tsMuxeR", "tsmuxer"),
 }
+if sys.platform == "win32":
+    _EXECUTABLE_CANDIDATES["QAAC_PATH"] = ("qaac64", "qaac")
 
 
 active_tool_paths: ContextVar[Mapping[str, str] | None] = ContextVar("active_tool_paths", default=None)
@@ -126,6 +129,9 @@ def default_tool_paths() -> dict[str, str]:
     if bundle is None or not (sys.platform == "win32" or sys.platform.startswith("linux")):
         return dict.fromkeys(TOOL_PATH_NAMES, "")
     paths = {name: getattr(settings, name) for name in TOOL_PATH_NAMES}
+    if sys.platform == "win32":
+        # The optional Apple runtime lives outside the release bundle.
+        paths["QAAC_PATH"] = ""
     paths.update(_bundled_encode_paths(bundle))
     return paths
 

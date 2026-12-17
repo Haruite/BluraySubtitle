@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 from PyQt6.QtCore import QByteArray, QThread, QTimer
 from PyQt6.QtWidgets import QApplication, QComboBox, QDialog, QWidget
@@ -20,16 +20,7 @@ from .gui_base import BluraySubtitleGuiBase
 
 class SettingsStateMixin(BluraySubtitleGuiBase):
     def _captured_audio_encoding_settings(self) -> AudioEncodingSettings:
-        audio = self._app_config.audio
-        return AudioEncodingSettings(
-            flac_compression_level=audio.flac_compression_level,
-            ffmpeg_flac_compression_level=audio.ffmpeg_flac_compression_level,
-            fdkaac_bitrate_kbps=audio.fdkaac_bitrate_kbps,
-            opus_bitrate_kbps=audio.opus_bitrate_kbps,
-            duration_loss_fallback_threshold_seconds=(
-                audio.duration_loss_fallback_threshold_seconds
-            ),
-        )
+        return AudioEncodingSettings(**asdict(self._app_config.audio))
 
     def _apply_saved_encode_devices(self) -> None:
         encode = self._app_config.encode

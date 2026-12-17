@@ -50,6 +50,8 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下四项功�
 - **Remux 时将 DTS:X 和 TrueHD Atmos 转换为 FLAC**默认关闭，因为 FLAC 无法保留对象元数据。
 - Remux 和压制会移除静音及完全重复的音轨，并报告移除结果；独立单轨音频除外。
 - 带空档的音轨转换后须保存在 Matroska 容器中。
+- 选择 AAC 输出时，可在**设置 → 高级 → 音频编码 → AAC 编码器**中更换编码器，默认使用 FDK-AAC。自动码率下，立体声为 160 kbps，5.1 声道为 384 kbps，7.1 声道为 512 kbps。手动码率对每条音轨分别生效。详见[编码器实测](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#aac-lc-编码实测)。
+- Windows 桌面安装脚本会准备 qaac 和 Apple 运行库，发布包使用外部安装的 qaac。需要时可在**外部工具**中指定 `QAAC_PATH`。原生 AAC 要求使用启用了 AAC 编码器的 FFmpeg 9.1 或更高版本。
 - **设置 → 高级 → 音频编码**中的 **Remux 时保存 .audio-gaps.json** 默认关闭。如果 Remux 成品要用于后续压制，建议开启，并将 `.audio-gaps.json` 保留在成品旁，供压制时复用音轨间隙检测结果。
 - 提取和解码时发现的音频损失会单独报告。转换为 FLAC 时，每段的样本数必须与输入 PCM 完全一致。设置中的时长损失回退阈值只适用于 AAC 和 Opus，默认 1 秒。转换或校验失败时保留整条原音轨。
 
@@ -105,7 +107,7 @@ python -m pip install PyQt6 numpy soundfile pycountry
 | --- | --- |
 | Remux、压制封装和添加 MKV 章节 | MKVToolNix（`mkvmerge`、`mkvinfo`、`mkvextract`、`mkvpropedit`） |
 | 媒体检测、解码和音频转换 | `ffmpeg`、`ffprobe` |
-| FLAC 或 AAC 音轨转换 | FLAC 用 `flac` 1.5.0 及以上版本，AAC 用 `fdkaac` |
+| FLAC 或 AAC 音轨转换 | FLAC 使用 `flac` 1.5.0 及以上版本。AAC 可选 `fdkaac`、Windows 上的 qaac 或 FFmpeg 9.1 及以上版本的原生编码器 |
 | 原盘 Remux 和压制 | [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) 的 `tsMuxeR` |
 | 动态 HDR 元数据 | Dolby Vision 用 `dovi_tool`，HDR10+ 用 `hdr10plus_tool` |
 | ASS 字幕渲染 | `libass` 供 ASSRender 使用 |

@@ -1627,3 +1627,11 @@ Windows Remux checks on the *Zootopia 2* UHD disc preserved Dolby Vision Profile
 Blu-ray Remux, batch movie Remux and disc Encode can save tsMuxer findings and FFmpeg diagnostics together. The check reuses the cleanup or conversion decode and checks copied audio separately. An early audio ending now retains its actual length. Internal gaps and damaged final frames still receive repair. The bilingual settings and media guide explain the scope of the check.
 
 Windows tests on the *Zootopia 2* UHD disc distinguished a short DTS ending from an internal gap and captured TrueHD decoder errors in both copy and conversion workflows. Disc Encode exported FLAC and DTS from separate playlists and saved the diagnostics in one task log. Automated checks covered failed extraction, decode reuse and batch logging. A full disc video Encode with logging remains untested.
+
+## AAC encoder selection and timing
+
+2026-12-17 · Based on `8ae7afb`
+
+Disc and Remux-source Encode share an AAC encoder setting and channel-based rate selection. Auto now uses a target bitrate in place of FDK-AAC VBR 5. Explicit rates from existing configurations carry over. Windows desktop setup prepares qaac and CoreAudioToolbox separately from release builds. The bilingual settings and [comparison](../development/media-pipeline-and-tool-selection.md#aac-lc-speed-and-quality) explain encoder availability and the measured differences.
+
+Windows checks covered desktop installation in an isolated folder, the FFmpeg 9.1 gate, M4A and Matroska output from *Zootopia 2*, and Matroska input with lossless audio. A four-interval test verified the AAC start positions after compensating for encoder priming. Full release builds and native Windows on Arm execution remain untested.

@@ -1891,6 +1891,7 @@ function Initialize-ConfiguredToolPaths {
         $pathSource = $settingsFile
     }
     else {
+        $pathSettings["Qaac"] = "QAAC_PATH"
         $reader = Join-Path $script:SetupDirectory "tools\setup_tool_paths.py"
         $initialized = Invoke-SetupCommand -FilePath $script:ToolPaths.Python `
             -Arguments @("-B", "-X", "utf8", $reader, "prepare", $settingsFile, $script:SelectedLanguage)
@@ -4167,6 +4168,77 @@ function Test-SvtAv1 {
     return [bool](Get-InstalledSvtAv1Version)
 }
 
+function Get-QaacRelease {
+    return Get-GitHubLatestReleaseAsset -Repository "nu774/qaac" -AssetPattern '^qaac_[0-9.]+\.zip$'
+}
+
+function Get-QaacVersion {
+    param([string]$Path = $script:ToolPaths.Qaac)
+
+    # qaac64 and the matching Apple runtime are x64, also on Windows on Arm.
+    if (-not (Test-SetupBinary $Path -Machine 0x8664)) { return "" }
+    try {
+        $output = Invoke-SetupCommand -FilePath $Path -Arguments @("--check")
+        if ($output -match 'qaac\s+([0-9.]+),\s+CoreAudioToolbox\s+[0-9.]+') { return $Matches[1] }
+    }
+    catch { return "" }
+    return ""
+}
+
+function Install-Qaac {
+    # The desktop installation uses a private QTfiles64 directory. No MSI is run.
+    $release = Get-QaacRelease
+    $work = Join-Path $script:TempRoot "qaac"
+    $zip = Join-Path $work "qaac.zip"
+    if (-not $release.Sha256) {
+        throw (Get-SetupText "Missing SHA-256 digest for qaac." "缺少 qaac 的 SHA-256 摘要。")
+    }
+    Invoke-SetupDownload -Uri $release.Uri -FallbackUri $release.DirectUri -Destination $zip `
+        -Sha256 $release.Sha256 -ExpectedSize $release.Size | Out-Null
+    Expand-SetupZip $zip (Join-Path $work "package")
+    $exe = Get-ChildItem -LiteralPath (Join-Path $work "package") -Recurse -File -Filter "qaac64.exe" |
+        Select-Object -First 1
+    if (-not $exe) { throw (Get-SetupText "qaac64.exe is missing from the release." "发布包中缺少 qaac64.exe。") }
+
+    $itunes = Join-Path $work "iTunes64Setup.exe"
+    Invoke-SetupDownload -Uri "https://www.apple.com/itunes/download/win64" -Destination $itunes | Out-Null
+    Assert-ValidAuthenticodeSignature $itunes
+    if ((Get-AuthenticodeSignature -FilePath $itunes).SignerCertificate.Subject -notmatch '(^|,\s*)CN=Apple Inc\.(,|$)') {
+        throw (Get-SetupText "Unexpected iTunes installer publisher." "iTunes 安装包的签名发布者不符。")
+    }
+    Invoke-SetupCommand $script:ToolPaths.SevenZip @("e", $itunes, "iTunes64.msi", "-o$work", "-y") | Out-Null
+    # The cabinet uses MSI File keys instead of the installed DLL names.
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $msi = Join-Path $work "iTunes64.msi"
+    $db = $installer.OpenDatabase($msi, 0)
+    $view = $db.OpenView('SELECT `File`, `FileName` FROM `File`')
+    $view.Execute()
+    $files = @{}
+    while ($record = $view.Fetch()) {
+        $name = $record.StringData(2).Split('|')[-1]
+        if ($name -match '^(CoreAudioToolbox|CoreFoundation|libdispatch|objc|ASL|libicuin|libicuuc|icudt\d+|msvc[pr]\w+|vcruntime\w+)\.dll$') {
+            $files[$record.StringData(1)] = $name
+        }
+    }
+    $view.Close()
+    if ($files.Values -notcontains "CoreAudioToolbox.dll") {
+        throw (Get-SetupText "iTunes does not contain CoreAudioToolbox." "iTunes 安装包中缺少 CoreAudioToolbox。")
+    }
+    $runtime = Join-Path $exe.DirectoryName "QTfiles64"
+    $destination = Split-Path -Parent $script:ToolPaths.Qaac
+    Invoke-SetupCommand $script:ToolPaths.SevenZip (@("e", $msi, "-o$work", "-y") + @($files.Keys)) | Out-Null
+    foreach ($key in $files.Keys) {
+        Install-ConfiguredFile (Join-Path $work $key) (Join-Path $runtime $files[$key])
+    }
+    if (-not (Get-QaacVersion $exe.FullName)) {
+        throw (Get-SetupText "qaac could not load the extracted Apple runtime." "qaac 无法加载提取的 Apple 运行库。")
+    }
+    foreach ($name in $files.Values) {
+        Install-ConfiguredFile (Join-Path $runtime $name) (Join-Path $destination "QTfiles64\$name")
+    }
+    Install-ConfiguredFile $exe.FullName $script:ToolPaths.Qaac
+}
+
 function Get-FdkAacLibraryRelease {
     return Get-GitHubLatestTaggedSource `
         -Repository "mstorsjo/fdk-aac" `
@@ -5051,6 +5123,17 @@ function Register-StageFourComponents {
         -Install { param($Version) Install-FdkAac $Version } `
         -Verify { Test-FdkAac } `
         -BuildToolchain "msys2"
+
+    if ($Mode -eq "Desktop") {
+        Register-SetupComponent `
+            -Name "qaac" `
+            -EnglishName "qaac and Apple CoreAudioToolbox" `
+            -ChineseName "qaac 和 Apple CoreAudioToolbox" `
+            -GetInstalledVersion { Get-QaacVersion } `
+            -GetAvailableVersion { (Get-QaacRelease).Version } `
+            -Install { Install-Qaac } `
+            -Verify { [bool](Get-QaacVersion) }
+    }
 
     Register-SetupComponent `
         -Name "libass" `

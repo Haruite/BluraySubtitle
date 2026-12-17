@@ -8,15 +8,17 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Callable, Optional
 
 import soundfile
 
 from src.core import mkvtoolnix_ui_language_arg
+from src.core.app_config import AudioPreferences
 from src.core.atomic_text import write_text_atomic
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path, tool_path
@@ -32,22 +34,22 @@ from src.runtime.encode_source import SourceColorMetadata, matroska_static_hdr_a
 
 
 @dataclass(frozen=True)
-class AudioEncodingSettings:
+class AudioEncodingSettings(AudioPreferences):
     """Audio encoder values captured from application settings at task launch."""
 
-    flac_compression_level: int = 8
-    ffmpeg_flac_compression_level: int = 8
-    fdkaac_bitrate_kbps: int = 0
-    opus_bitrate_kbps: int = 0
-    duration_loss_fallback_threshold_seconds: float = 1.0
+    standalone_m4a: bool = False
+
+    def aac_bitrate(self, channels: int) -> int:
+        """Auto uses a total bitrate per track, including the LFE channel."""
+        return self.aac_bitrate_kbps or channels * (80 if channels <= 2 else 64)
 
     def __post_init__(self) -> None:
         if not 0 <= self.flac_compression_level <= 8:
             raise ValueError("FLAC compression level must be from 0 to 8")
         if not 0 <= self.ffmpeg_flac_compression_level <= 12:
             raise ValueError("FFmpeg FLAC compression level must be from 0 to 12")
-        if not 0 <= self.fdkaac_bitrate_kbps <= 1024:
-            raise ValueError("FDK-AAC bitrate must be from 0 to 1024 kbps")
+        if not 0 <= self.aac_bitrate_kbps <= 1024:
+            raise ValueError(translate_text("AAC bitrate must be from 0 to 1024 kbps"))
         if not 0 <= self.opus_bitrate_kbps <= 1024:
             raise ValueError("Opus bitrate must be from 0 to 1024 kbps")
         if (
@@ -389,45 +391,71 @@ def probe_audio_stream(
     return profile, duration
 
 
-def encode_fdkaac_from_ffmpeg(
+@lru_cache(maxsize=16)
+def _probe_aac_encoder(encoder: str, path: str, size: int, modified: int) -> None:
+    """Cache successful probes for the exact binary shared by rows and intervals."""
+    native = encoder == 'ffmpeg'
+    try:
+        result = run_command(
+            [path, '-h', 'encoder=aac'] if native else [path, '--check'],
+            capture_output=True, text=True, encoding='utf-8', errors='replace',
+            timeout=5, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        output = (result.stdout or '') + '\n' + (result.stderr or '')
+        if not result.returncode:
+            if native:
+                match = re.search(r'(?m)^ffmpeg version n?(\d+)\.(\d+)(?=[.\s+\-]|$)', output)
+                if match and tuple(map(int, match.groups())) >= (9, 1) and re.search(r'(?m)^Encoder aac \[', output):
+                    return
+            elif re.search(r'CoreAudioToolbox\s+\d+', output):
+                return
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if native:
+        raise ValueError(translate_text(
+            'Native AAC requires FFmpeg 9.1 or later with the aac encoder enabled. Check {path}.'
+        ).format(path=path))
+    raise ValueError(translate_text(
+        'qaac could not load Apple CoreAudioToolbox. Check {path} or run Windows desktop setup.'
+    ).format(path=path))
+
+
+def require_aac_encoder(encoder: str, *, refresh: bool = False) -> str:
+    if encoder == 'fdkaac':
+        return require_tool_path('FDK_AAC_PATH')
+    if encoder == 'qaac':
+        if sys.platform != 'win32':
+            raise ValueError(translate_text('qaac is available only on Windows.'))
+        path = require_tool_path('QAAC_PATH')
+    elif encoder == 'ffmpeg':
+        path = require_tool_path('FFMPEG_PATH')
+    else:
+        raise ValueError(translate_text('Unknown AAC encoder: {encoder}').format(encoder=encoder))
+    info = os.stat(path)
+    if refresh:
+        _probe_aac_encoder.cache_clear()
+    _probe_aac_encoder(encoder, path, info.st_size, info.st_mtime_ns)
+    return path
+
+
+def _encode_external_aac(
         ffmpeg: str,
-        fdkaac: str,
-        input_media: str,
-        stream_selector: str,
+        encoder: str,
+        wave64_path: str,
         output_path: str,
-        rate_control: list[str],
+        options: list[str],
 ) -> bool:
-    """Decode PCM through a pipe and encode it with fdkaac without a WAV file."""
-    decode_command = [
-        ffmpeg,
-        '-y',
-        '-i',
-        input_media,
-        '-map',
-        stream_selector,
-        '-c:a',
-        'pcm_s24le',
-        '-f',
-        'wav',
-        '-',
-    ]
-    encode_command = [
-        fdkaac,
-        *rate_control,
-        '-I',
-        '-o',
-        output_path,
-        '-',
-    ]
+    """Stream Wave64 as 24-bit WAV, including inputs larger than the RIFF size limit."""
     decoder = run_command(
-        decode_command,
+        [ffmpeg, '-nostdin', '-v', 'error', '-i', wave64_path, '-map', '0:a:0',
+         '-c:a', 'pcm_s24le', '-f', 'wav', '-'],
         wait=False,
         stdout=subprocess.PIPE,
         log_template='Audio command: {command}',
     )
     try:
-        encoder = run_command(
-            encode_command,
+        process = run_command(
+            [encoder, *options, '-o', output_path, '-'],
             wait=False,
             stdin=decoder.stdout,
             log_template='Audio command: {command}',
@@ -438,7 +466,7 @@ def encode_fdkaac_from_ffmpeg(
         raise
     if decoder.stdout is not None:
         decoder.stdout.close()
-    encoder_return_code = encoder.wait()
+    encoder_return_code = process.wait()
     decoder_return_code = decoder.wait()
     return bool(
         decoder_return_code == 0
@@ -837,51 +865,41 @@ def _encode_wave64_to_codec(
             effective_bit_depth,
             audio_encoding,
         )
-    if target_codec == 'opus':
-        command = [
-            ffmpeg,
-            '-y',
-            '-i',
-            wave64_path,
-            '-map',
-            '0:a:0',
-            '-c:a',
-            'libopus',
-        ]
+    if target_codec == 'aac':
+        encoder = audio_encoding.aac_encoder
+        executable = require_aac_encoder(encoder)
+        bitrate = audio_encoding.aac_bitrate(channel_count)
+        # Standalone M4A players apply the encoder's priming metadata. With
+        # mkvmerge 104 an unadjusted qaac input loses 960 leading samples and
+        # FFmpeg's negative-PTS AAC packet adds 1024 samples to every interval.
+        if encoder == 'qaac':
+            options = ['--ignorelength', '-c', str(bitrate), '-q', '2']
+            if not audio_encoding.standalone_m4a:
+                options.append('--no-delay')
+            return _encode_external_aac(ffmpeg, executable, wave64_path, output_path, options)
+        if encoder == 'fdkaac':
+            return _encode_external_aac(
+                ffmpeg, executable, wave64_path, output_path, ['-I', '-b', str(bitrate * 1000)],
+            )
+        options = ['-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', f'{bitrate}k']
+        if not audio_encoding.standalone_m4a:
+            # Use only the packet drop expression. Keep every payload byte intact.
+            options.extend(['-bsf:a', r'noise=amount=0:drop=lt(pts\,0)'])
+    else:
+        options = ['-c:a', 'libopus']
         if channel_count > 2:
-            command.extend(['-mapping_family', '1'])
+            options.extend(['-mapping_family', '1'])
         bitrate = (
             f'{audio_encoding.opus_bitrate_kbps}k'
             if audio_encoding.opus_bitrate_kbps
             else ('128k' if channel_count <= 2 else '256k')
         )
-        command.extend(['-b:a', bitrate, output_path])
-        try:
-            return run_command(
-                command,
-                log_template='Audio command: {command}',
-            ).returncode == 0 and (
-                os.path.isfile(output_path) and os.path.getsize(output_path) > 0
-            )
-        except OSError:
-            return False
-
-    fdkaac = tool_path("FDK_AAC_PATH")
-    if not fdkaac:
-        return False
-    rate_control = (
-        ['-b', str(audio_encoding.fdkaac_bitrate_kbps * 1000)]
-        if audio_encoding.fdkaac_bitrate_kbps
-        else ['-m', '5']
+        options.extend(['-b:a', bitrate])
+    result = run_command(
+        [ffmpeg, '-nostdin', '-n', '-i', wave64_path, '-map', '0:a:0', *options, output_path],
+        log_template='Audio command: {command}',
     )
-    return encode_fdkaac_from_ffmpeg(
-        ffmpeg,
-        fdkaac,
-        wave64_path,
-        '0:a:0',
-        output_path,
-        rate_control,
-    )
+    return result.returncode == 0 and os.path.isfile(output_path) and os.path.getsize(output_path) > 0
 
 
 def _encode_audio_intervals(
@@ -909,7 +927,7 @@ def _encode_audio_intervals(
                 extracted_run.wave64_path,
                 converted_path,
                 target_codec,
-                channel_count,
+                extracted_run.pcm.channels if target_codec == 'aac' else channel_count,
                 wave64_bit_depth,
                 effective_bit_depth,
                 audio_encoding,
@@ -1308,6 +1326,7 @@ def validate_audio_conversion_tools(
         source_file: str,
         selected_audio_tracks: tuple[str, ...],
         audio_codec_choices: tuple[str, ...],
+        aac_encoder: str,
 ) -> None:
     """Check tools required by automatic cleanup and requested conversions."""
     if selected_audio_tracks == ():
@@ -1332,7 +1351,7 @@ def validate_audio_conversion_tools(
                 )
             )
     validate_audio_cleanup_tools()
-    requires_fdkaac = False
+    requires_aac = False
     requires_duration_probe = False
     for raw_track_id, raw_target_codec in zip(selected_audio_tracks, audio_codec_choices):
         track_id = int(raw_track_id)
@@ -1358,11 +1377,11 @@ def validate_audio_conversion_tools(
             continue
         requires_duration_probe = True
         if target_codec == 'aac':
-            requires_fdkaac = True
+            requires_aac = True
     if requires_duration_probe:
         require_tool_path("FFPROBE_PATH")
-    if requires_fdkaac:
-        require_tool_path("FDK_AAC_PATH")
+    if requires_aac:
+        require_aac_encoder(aac_encoder)
 
 
 def mux_with_audio_conversion(
@@ -1806,7 +1825,7 @@ def mux_with_audio_conversion(
 __all__ = [
     'AudioEncodingSettings',
     'AudioMuxFailure',
-    'encode_fdkaac_from_ffmpeg',
+    'require_aac_encoder',
     'audio_gap_sidecar_path',
     'is_immersive_audio_codec',
     'is_lossless_audio_codec',

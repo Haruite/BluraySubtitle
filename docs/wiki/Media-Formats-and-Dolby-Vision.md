@@ -56,7 +56,7 @@ These tags must match the intended signal. Remuxing should preserve correct sign
 | DTS core | Lossy compatibility layer for older decoders. |
 | DTS-HD High Resolution | Lossy extension to DTS core. |
 | DTS-HD Master Audio | Lossless residual plus a compatible lossy core; a capable decoder reconstructs the master. |
-| AAC | Lossy Encode target via `fdkaac`; bitrate `0` selects FDK-AAC VBR mode 5. |
+| AAC | Lossy AAC-LC output. Choose an [AAC encoder and bitrate](../development/media-pipeline-and-tool-selection.md#aac-encoders) under Advanced settings. |
 | Opus | Lossy Encode target; Auto uses 128 kbps for up to two channels and 256 kbps for more channels. |
 
 FLAC preserves decoded PCM, not DTS:X or TrueHD Atmos object metadata. The project's FLAC output follows effective sample depth; conversion controls are in the [README](../../README.md#audio-controls).

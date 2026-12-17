@@ -11,6 +11,7 @@ from src.core.tool_paths import ENCODER_PATH_NAMES, require_tool_path, tool_path
 from src.core.video_format import CHROMA_FORMATS, OutputResolution
 from src.runtime.audio_conversion import (
     AudioEncodingSettings,
+    require_aac_encoder,
     validate_audio_cleanup_tools,
     validate_audio_conversion_tools,
 )
@@ -504,6 +505,11 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
             for row, _is_sp_row in pending_rows
     ):
         validate_audio_cleanup_tools()
+    if request.input_mode == 'bdmv' and any(
+            'aac' in row.audio_codec_choices or row.output_path.lower().endswith('.m4a')
+            for row, _ in pending_rows
+    ):
+        require_aac_encoder(request.settings.audio_encoding.aac_encoder)
     if request.input_mode == 'remux':
         for row, _is_sp_row in pending_rows:
             source_extension = os.path.splitext(row.source_path)[1].lower()
@@ -513,6 +519,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                 row.source_path,
                 row.audio_tracks,
                 row.audio_codec_choices,
+                request.settings.audio_encoding.aac_encoder,
             )
     if request.input_mode == 'bdmv' and pending_rows:
         require_tool_path('TS_MUXER_PATH')

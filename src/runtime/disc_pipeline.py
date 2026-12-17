@@ -223,6 +223,8 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
     if standalone and len(tracks) == 1 and tracks[0].kind == 'audio':
         codec = {'.m4a': 'aac', '.flac': 'flac', '.opus': 'opus'}.get(suffix, '')
         media = replace(media, tracks=(replace(tracks[0], target=codec),))
+        if codec == 'aac':
+            settings = replace(settings, standalone_m4a=True)
     media = prepare_audio(media, work, settings, clean=clean and not standalone,
                           lossless=lossless and not standalone, immersive=immersive or standalone,
                           cancel_event=reader.cancel, error_log=reader.error_log,

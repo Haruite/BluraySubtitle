@@ -39,7 +39,8 @@
   "audio": {
     "flac_compression_level": 8,
     "ffmpeg_flac_compression_level": 8,
-    "fdkaac_bitrate_kbps": 0,
+    "aac_encoder": "fdkaac",
+    "aac_bitrate_kbps": 0,
     "opus_bitrate_kbps": 0,
     "duration_loss_fallback_threshold_seconds": 1.0
   },

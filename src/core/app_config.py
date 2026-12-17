@@ -20,6 +20,7 @@ from src.core.encode_presets import (
     encode_preset_parameters,
     encode_presets_for_encoder,
 )
+from src.core.i18n import translate_text
 from src.core.tool_paths import MKVTOOLNIX_TOOLS, default_tool_paths, initial_tool_paths, migrate_tool_paths
 from src.core.video_format import CHROMA_FORMATS
 
@@ -91,7 +92,8 @@ class PathPreferences:
 class AudioPreferences:
     flac_compression_level: int = 8
     ffmpeg_flac_compression_level: int = 8
-    fdkaac_bitrate_kbps: int = 0
+    aac_encoder: str = "fdkaac"
+    aac_bitrate_kbps: int = 0
     opus_bitrate_kbps: int = 0
     duration_loss_fallback_threshold_seconds: float = 1.0
 
@@ -442,6 +444,9 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
     paths = _object_section(raw, "paths")
     tools = migrate_tool_paths(_object_section(raw, "tools"))
     audio = _object_section(raw, "audio")
+    aac_encoder = _string_value(audio, "aac_encoder", AudioPreferences.aac_encoder)
+    if aac_encoder not in ("fdkaac", "qaac", "ffmpeg"):
+        raise ValueError(translate_text("Unknown AAC encoder: {encoder}").format(encoder=aac_encoder))
     remux = _object_section(raw, "remux")
     encode = _object_section(raw, "encode")
 
@@ -564,9 +569,10 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
                 0,
                 12,
             ),
-            fdkaac_bitrate_kbps=_integer_value(
+            aac_encoder=aac_encoder,
+            aac_bitrate_kbps=_integer_value(
                 audio,
-                "fdkaac_bitrate_kbps",
+                "aac_bitrate_kbps" if "aac_bitrate_kbps" in audio else "fdkaac_bitrate_kbps",
                 0,
                 0,
                 1024,

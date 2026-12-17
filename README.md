@@ -50,6 +50,8 @@ Choose video, audio, and subtitles in **Edit tracks**. The program builds the mu
 - **Convert DTS:X and TrueHD Atmos to FLAC during Remux** starts disabled because FLAC cannot retain object metadata.
 - Remux and Encode remove silent and exact duplicate audio tracks, reporting each removal; standalone single-track audio is excluded.
 - Converted tracks with gaps require a Matroska container.
+- Choose **Settings → Advanced → Audio encoding → AAC encoder** for tracks set to AAC. The default is FDK-AAC. Auto targets 160 kbps for stereo, 384 for 5.1 and 512 for 7.1. A manual rate applies to each track. See the [encoder comparison](docs/development/media-pipeline-and-tool-selection.md#aac-lc-speed-and-quality).
+- Windows desktop setup prepares qaac and its Apple runtime. Release packages use an external installation. Set `QAAC_PATH` under **External tools** if necessary. Native AAC requires FFmpeg 9.1 or later with the AAC encoder enabled.
 - **Save .audio-gaps.json during Remux** in **Settings → Advanced → Audio encoding** is off by default. If you plan to encode the Remux output later, enable the option and keep the `.audio-gaps.json` file beside the output so Encode can reuse the audio gap information.
 - Extraction and decoding losses are reported separately. FLAC must preserve the input PCM sample count in every interval. The configurable duration-loss threshold applies to AAC and Opus only (default 1 second). Conversion or validation failure keeps the entire original track.
 
@@ -105,7 +107,7 @@ Merging subtitles with a BDMV folder requires only the GUI's Python packages abo
 | --- | --- |
 | Remux, muxing encoded output, and adding MKV chapters | MKVToolNix (`mkvmerge`, `mkvinfo`, `mkvextract`, `mkvpropedit`) |
 | Media inspection, decoding, and audio conversion | `ffmpeg`, `ffprobe` |
-| FLAC or AAC audio conversion | `flac` 1.5.0 or later for FLAC, `fdkaac` for AAC |
+| FLAC or AAC audio conversion | `flac` 1.5.0 or later for FLAC. AAC supports `fdkaac`, qaac on Windows or native FFmpeg 9.1+ |
 | Blu-ray Remux and Encode | `tsMuxeR` from [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) |
 | Dynamic HDR metadata | `dovi_tool` for Dolby Vision, `hdr10plus_tool` for HDR10+ |
 | ASS subtitle rendering | `libass` for ASSRender |

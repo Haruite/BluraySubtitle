@@ -70,6 +70,7 @@ from src.core.version import (
     parse_commit_record,
     release_version,
 )
+from src.runtime.audio_conversion import require_aac_encoder
 from src.runtime.desktop_integration import create_launch_shortcut, supports_desktop_entries
 from src.runtime.encode_source import probe_svt_av1_bit_depths
 from src.runtime.hardware_encode import GpuEncodeDevice, gpu_detection_supported, gpu_presets, hardware_encoder_parameters
@@ -646,14 +647,20 @@ class SettingsDialog(AnimatedDialog):
         )
         ffmpeg_level_hint.setWordWrap(True)
         audio_form.addRow(ffmpeg_level_hint)
-        self.fdkaac_bitrate_spin = StyledSpinBox(audio_group)
-        self.fdkaac_bitrate_spin.setRange(0, 1024)
-        self.fdkaac_bitrate_spin.setSpecialValueText(self.t("Auto"))
-        self.fdkaac_bitrate_spin.setSuffix(" kbps")
-        audio_form.addRow(
-            self.t("FDK-AAC bitrate"),
-            self.fdkaac_bitrate_spin,
-        )
+        self.aac_encoder_combo = StyledComboBox(audio_group)
+        self.aac_encoder_combo.addItem("FDK-AAC (fdkaac)", "fdkaac")
+        if sys.platform == "win32" or self._config.audio.aac_encoder == "qaac":
+            self.aac_encoder_combo.addItem("qaac (Windows)", "qaac")
+        self.aac_encoder_combo.addItem(self.t("FFmpeg native AAC (9.1+)"), "ffmpeg")
+        audio_form.addRow(self.t("AAC encoder"), self.aac_encoder_combo)
+        self.aac_encoder_status = QLabel(audio_group)
+        self.aac_encoder_status.setWordWrap(True)
+        audio_form.addRow(self.aac_encoder_status)
+        self.aac_bitrate_spin = StyledSpinBox(audio_group)
+        self.aac_bitrate_spin.setRange(0, 1024)
+        self.aac_bitrate_spin.setSpecialValueText(self.t("Auto"))
+        self.aac_bitrate_spin.setSuffix(" kbps")
+        audio_form.addRow(self.t("AAC bitrate"), self.aac_bitrate_spin)
         self.opus_bitrate_spin = StyledSpinBox(audio_group)
         self.opus_bitrate_spin.setRange(0, 1024)
         self.opus_bitrate_spin.setSpecialValueText(self.t("Auto"))
@@ -673,10 +680,9 @@ class SettingsDialog(AnimatedDialog):
         )
         bitrate_hint = QLabel(
             self.t(
-                "Auto keeps FDK-AAC VBR mode 5 and Opus 128/256 kbps "
-                "selection based on channel count. Suggested for stereo music: "
-                "FDK-AAC 128–256 kbps; Opus 64–128 kbps. For multichannel audio "
-                "or mixed channel layouts, use Auto or a higher value."
+                "Auto selects 80 kbps for mono AAC, 160 for stereo, 384 for 5.1 and 512 for 7.1. "
+                "Opus uses 128 kbps for mono or stereo and 256 kbps for multichannel audio. "
+                "A manual bitrate applies to the entire track."
             ),
             audio_group,
         )
@@ -1012,11 +1018,25 @@ class SettingsDialog(AnimatedDialog):
             self.external_tools_status_label.setText(str(error))
             return False
         with using_tool_paths(self._resolved_tools):
+            self._aac_encoder_errors = {}
+            for index in range(1, self.aac_encoder_combo.count()):
+                encoder = self.aac_encoder_combo.itemData(index)
+                problem = ""
+                try:
+                    require_aac_encoder(encoder, refresh=force)
+                except (OSError, ValueError) as error:
+                    problem = str(error)
+                    self._aac_encoder_errors[encoder] = problem
+                item = self.aac_encoder_combo.model().item(index)
+                item.setEnabled(not problem)
+                item.setToolTip(problem)
+            self.aac_encoder_status.setText("\n".join(self._aac_encoder_errors.values()))
+            self.aac_encoder_status.setVisible(bool(self._aac_encoder_errors))
             self.encode_device_controls.set_chroma_tool_paths(
                 self._resolved_tools["FFMPEG_PATH"], self._resolved_tools["FFPROBE_PATH"],
             )
         missing = []
-        optional = {"MPV_CONFIG_PATH", "MPV_PATH", "LIBASS_PATH"}
+        optional = {"MPV_CONFIG_PATH", "MPV_PATH", "LIBASS_PATH", "QAAC_PATH"}
         if sys.platform == "win32" or bundle_directory() is None:
             optional.add("PLUGIN_PATH")
         for row, name in enumerate(self._tool_path_edits):
@@ -1155,6 +1175,9 @@ class SettingsDialog(AnimatedDialog):
             AnimatedMessageBox.warning(self, self.t("Settings"), self.external_tools_status_label.text())
             return False
         selected = self.selected_config()
+        if problem := self._aac_encoder_errors.get(selected.audio.aac_encoder):
+            AnimatedMessageBox.warning(self, self.t("Settings"), problem)
+            return False
         if self._apply_config is not None and not self._apply_config(selected, self._resolved_tools):
             return False
         self._config = selected
@@ -1201,7 +1224,8 @@ class SettingsDialog(AnimatedDialog):
         self.ffmpeg_flac_compression_spin.setValue(
             config.audio.ffmpeg_flac_compression_level
         )
-        self.fdkaac_bitrate_spin.setValue(config.audio.fdkaac_bitrate_kbps)
+        self._set_combo_data(self.aac_encoder_combo, config.audio.aac_encoder)
+        self.aac_bitrate_spin.setValue(config.audio.aac_bitrate_kbps)
         self.opus_bitrate_spin.setValue(config.audio.opus_bitrate_kbps)
         self.audio_duration_loss_threshold_spin.setValue(
             config.audio.duration_loss_fallback_threshold_seconds
@@ -1324,7 +1348,8 @@ class SettingsDialog(AnimatedDialog):
                 ffmpeg_flac_compression_level=(
                     self.ffmpeg_flac_compression_spin.value()
                 ),
-                fdkaac_bitrate_kbps=self.fdkaac_bitrate_spin.value(),
+                aac_encoder=str(self.aac_encoder_combo.currentData()),
+                aac_bitrate_kbps=self.aac_bitrate_spin.value(),
                 opus_bitrate_kbps=self.opus_bitrate_spin.value(),
                 duration_loss_fallback_threshold_seconds=(
                     self.audio_duration_loss_threshold_spin.value()

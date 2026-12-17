@@ -23,6 +23,7 @@ from src.runtime.audio_conversion import (
     audio_gap_sidecar_path,
     load_audio_gap_sidecar,
     mux_with_audio_conversion,
+    require_aac_encoder,
     write_audio_gap_sidecar,
 )
 from src.runtime.dolby_vision import (
@@ -89,6 +90,33 @@ def _flac_header(samples: int) -> bytes:
 
 
 class AudioConversionTests(unittest.TestCase):
+    def test_aac_preflight_uses_the_configured_binary_and_requires_a_native_encoder(self):
+        with tempfile.TemporaryDirectory() as directory, patch('src.runtime.audio_conversion.run_command') as run:
+            for index, (version, enabled, allowed) in enumerate((
+                ('8.1', True, False), ('9.0.2', True, False), ('9.1', False, False),
+                ('9.1', True, True), ('n9.10.1', True, True), ('10.0', True, True), ('N-12345', True, False),
+            )):
+                path = Path(directory) / f'ffmpeg-{index}.exe'
+                path.touch(mode=0o755)
+                run.return_value = SimpleNamespace(
+                    returncode=0, stderr=f'ffmpeg version {version} build',
+                    stdout='Encoder aac [AAC (Advanced Audio Coding)]:' if enabled else 'Codec not found',
+                )
+                with self.subTest(version=version, enabled=enabled), using_tool_paths({'FFMPEG_PATH': str(path)}):
+                    if allowed:
+                        self.assertEqual(require_aac_encoder('ffmpeg'), str(path))
+                    else:
+                        with self.assertRaises(ValueError):
+                            require_aac_encoder('ffmpeg')
+            with patch('src.runtime.audio_conversion.sys.platform', 'linux'), self.assertRaises(ValueError):
+                require_aac_encoder('qaac')
+
+    def test_aac_rate_follows_the_track_unless_overridden(self):
+        auto = AudioEncodingSettings()
+        self.assertEqual([auto.aac_bitrate(n) for n in (1, 2, 6, 8)], [80, 160, 384, 512])
+        fixed = AudioEncodingSettings(aac_encoder='qaac', aac_bitrate_kbps=256)
+        self.assertEqual([fixed.aac_bitrate(n) for n in (2, 8)], [256, 256])
+
     def setUp(self) -> None:
         analysis_patcher = patch(
             'src.runtime.audio_conversion._analyze_audio_track',

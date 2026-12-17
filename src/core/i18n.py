@@ -592,7 +592,18 @@ I18N_ZH_TO_EN = {
     '音频编码': 'Audio encoding',
     'FLAC 压缩等级': 'FLAC compression level',
     'FFmpeg FLAC 压缩等级': 'FFmpeg FLAC compression level',
-    'FDK-AAC 码率': 'FDK-AAC bitrate',
+    'AAC 编码器': 'AAC encoder',
+    'FFmpeg 原生 AAC（9.1 及以上）': 'FFmpeg native AAC (9.1+)',
+    'AAC 码率': 'AAC bitrate',
+    'AAC 码率范围为 0 到 1024 kbps': 'AAC bitrate must be from 0 to 1024 kbps',
+    '未知的 AAC 编码器：{encoder}': 'Unknown AAC encoder: {encoder}',
+    'qaac 仅适用于 Windows。': 'qaac is available only on Windows.',
+    'qaac 无法加载 Apple CoreAudioToolbox。请检查 {path} 或运行 Windows 桌面安装脚本。': (
+        'qaac could not load Apple CoreAudioToolbox. Check {path} or run Windows desktop setup.'
+    ),
+    '原生 AAC 需要已启用 aac 编码器的 FFmpeg 9.1 或更高版本。请检查 {path}。': (
+        'Native AAC requires FFmpeg 9.1 or later with the aac encoder enabled. Check {path}.'
+    ),
     'Opus 码率': 'Opus bitrate',
     ' 秒': ' seconds',
     '自动': 'Auto',
@@ -602,7 +613,11 @@ I18N_ZH_TO_EN = {
     'Matroska 混流': 'Matroska muxing',
     '使用 zlib 压缩 PGS 字幕': 'Compress PGS subtitles with zlib',
     '关闭压缩可以加快 Remux 和压制时的 PGS 字幕混流，开启压缩可以减小文件体积。': 'Remux and Encode can mux PGS subtitles faster without compression. Compression reduces file size.',
-    '自动模式会保持 FDK-AAC VBR 模式 5，并根据声道数选择 Opus 128/256 kbps。立体声音乐建议：FDK-AAC 128–256 kbps；Opus 64–128 kbps。对于多声道音频或混合声道布局，请使用自动或更高的值。': 'Auto keeps FDK-AAC VBR mode 5 and Opus 128/256 kbps selection based on channel count. Suggested for stereo music: FDK-AAC 128–256 kbps; Opus 64–128 kbps. For multichannel audio or mixed channel layouts, use Auto or a higher value.',
+    '自动模式下，AAC 单声道使用 80 kbps，立体声使用 160 kbps，5.1 声道使用 384 kbps，7.1 声道使用 512 kbps。Opus 单声道和立体声使用 128 kbps，多声道使用 256 kbps。手动设置的码率为整条音轨的总码率。': (
+        'Auto selects 80 kbps for mono AAC, 160 for stereo, 384 for 5.1 and 512 for 7.1. '
+        'Opus uses 128 kbps for mono or stereo and 256 kbps for multichannel audio. '
+        'A manual bitrate applies to the entire track.'
+    ),
     '默认压制设置': 'Default encode settings',
     '默认编码器': 'Default encoder',
     '默认位深': 'Default bit depth',

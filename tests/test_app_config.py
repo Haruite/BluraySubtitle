@@ -26,6 +26,17 @@ from src.core.tool_paths import TOOL_PATH_NAMES, require_tool_path, resolve_tool
 
 
 class AppConfigTests(unittest.TestCase):
+    def test_aac_migrates_an_explicit_fdk_bitrate_and_keeps_the_selected_encoder(self) -> None:
+        config = app_config_from_mapping({"audio": {"fdkaac_bitrate_kbps": 224}})
+        self.assertEqual(config.audio.aac_bitrate_kbps, 224)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            settings = replace(config.audio, aac_encoder="ffmpeg", aac_bitrate_kbps=0)
+            save_app_config(replace(config, audio=settings), path)
+            self.assertEqual(load_app_config(path).audio, settings)
+        with self.assertRaises(ValueError):
+            app_config_from_mapping({"audio": {"aac_encoder": "missing"}})
+
     def test_ui_scale_is_read_before_tool_migration(self) -> None:
         self.assertEqual(app_config_from_mapping({}).ui.scale_percent, 0)
         with tempfile.TemporaryDirectory() as temporary_directory:

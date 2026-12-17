@@ -56,7 +56,7 @@ BluraySubtitle 按[视频压制设备](Video-Encoding-and-VapourSynth.zh-Hans.md
 | DTS core | 面向旧解码器的有损兼容层。 |
 | DTS-HD High Resolution | DTS core 的有损扩展。 |
 | DTS-HD Master Audio | 无损残差加兼容有损核心，完整解码器可重建母版。 |
-| AAC | 通过 `fdkaac` 输出的有损压制目标；码率 `0` 使用 FDK-AAC VBR 模式 5。 |
+| AAC | 有损的 AAC-LC 输出。在高级设置中选择 [AAC 编码器和码率](../development/media-pipeline-and-tool-selection.zh-Hans.md#aac-编码器)。 |
 | Opus | 有损压制目标；自动码率在不超过两声道时为 128 kbps，更多声道为 256 kbps。 |
 
 FLAC 保留解码 PCM，不保留 DTS:X 或 TrueHD Atmos 对象元数据。项目的 FLAC 输出遵循有效样本位深，转换控制见 [README](../../README.zh-Hans.md#音频控制)。

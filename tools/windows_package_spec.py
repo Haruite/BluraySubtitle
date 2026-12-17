@@ -140,6 +140,11 @@ def keep_runtime_file(destination, source, root_binary_names):
 
     if "__pycache__" in parts:
         return False
+    # Desktop setup installs qaac and its private Apple runtime outside the bundle.
+    if name in {"qaac.exe", "qaac64.exe", "coreaudiotoolbox.dll", "corefoundation.dll"} or (
+            "qtfiles64" in parts or Path(source).parent.name.lower() == "qtfiles64"
+    ):
+        return False
     if fnmatchcase(name, "tcl*.dll") or fnmatchcase(name, "tk*.dll"):
         return False
 

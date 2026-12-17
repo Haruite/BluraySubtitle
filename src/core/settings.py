@@ -28,6 +28,7 @@ X265_PATH = r"C:\Software\x265.exe"
 X264_PATH = r"C:\Software\x264.exe"
 SVT_AV1_PATH = r'C:\Software\SvtAv1EncApp.exe'
 FDK_AAC_PATH = _bundled_path("fdkaac.exe", r"C:\Software\fdkaac.exe")
+QAAC_PATH = r"C:\Software\qaac\qaac64.exe"
 DOVI_TOOL_PATH = _bundled_path("dovi_tool.exe", r"C:\Software\dovi_tool.exe")
 HDR10PLUS_TOOL_PATH = _bundled_path(
     "hdr10plus_tool.exe",
