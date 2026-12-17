@@ -115,9 +115,19 @@ class DemuxError(RuntimeError):
     """A failed extraction or invalid extraction report."""
 
 
-def _no_data(path: str, pid: int) -> DemuxError:
+def _no_data(path: str, pid: int, detail: str = '') -> DemuxError:
     return DemuxError(translate_text('Unable to extract {clip} PID {pid}. {error}').format(
-        clip=path, pid=pid, error=translate_text('No data for PID {pid}.').format(pid=pid)))
+        clip=path, pid=pid, error=detail or translate_text('No data for PID {pid}.').format(pid=pid)))
+
+
+def _part_error(track: dict, part: dict) -> str:
+    for occ in part.get('occurrences', ()):
+        if occ.get('pmtMissing') and not occ['pesCount'] and occ['playItem'] == part['failedPlayItem']:
+            return translate_text(
+                'PlayItem {item}, {track}, {clip} PID 0x{pid:04X} is absent from the PMT '
+                'and has no usable packets.'
+            ).format(item=occ['playItem'], track=track['selector'], clip=Path(occ['source']).name, pid=occ['pid'])
+    return part['error']
 
 
 def _repair_message(source: Source, slot: dict, counts: tuple[int, ...]) -> str:
@@ -183,13 +193,26 @@ class DiscDemuxer:
                     or [(r['start'], r['end']) for r in rows] != windows):
                 raise ValueError
             failed = False
+            errors = []
             for row in rows:
                 if [t['selector'] for t in row['tracks']] != [_selector(s) for s in slots]:
                     raise ValueError
                 for track in row['tracks']:
-                    if track.get('error'):
-                        raise DemuxError(f"{source.path} ({track['selector']}): {track['error']}")
+                    if conflict := track.get('conflict'):
+                        errors.append(translate_text(
+                            'PlayItem {item}, {track}, {clip} PID 0x{pid:04X} requires {expected}, '
+                            'but {table} lists {actual}.'
+                        ).format(item=conflict['playItem'], track=track['selector'], clip=Path(conflict['source']).name,
+                                 pid=conflict['pid'], expected=conflict['expected'], table=conflict['table'],
+                                 actual=conflict['actual']))
+                    elif track.get('error'):
+                        errors.append(f"{track['selector']} — {track['error']}")
                     failed |= any(p['status'] == 'failed' for p in track['parts'])
+            if errors:
+                # Show other failed selections with the fatal conflicts in the same request.
+                errors.extend(_part_error(t, p) for r in rows for t in r['tracks']
+                              for p in t['parts'] if p['status'] == 'failed')
+                raise DemuxError('\n'.join([source.path, *dict.fromkeys(errors)]))
             if result.returncode and not failed:
                 raise DemuxError(str(doc.get('sourceErrors') or result.stdout or result.returncode))
         except (KeyError, TypeError, ValueError) as error:
@@ -201,19 +224,19 @@ class DiscDemuxer:
         """Reuse good files and isolate only the failed PlayItems of a non-video track."""
         video = slot['type'] == 'video'
         if video and (track['gaps'] or track['status'] != 'success' or len(track['parts']) != 1):
-            error = next((p['error'] for p in track['parts'] if p.get('error')), '')
+            error = next((_part_error(track, p) for p in track['parts'] if p.get('error')), '')
             if error:
                 raise DemuxError(f"{source.path} ({track['selector']}): {error}")
             raise _no_data(source.path, slot['pid'])
         for n, part in enumerate(track['parts']):
             if part['status'] == 'failed':
+                error = _part_error(track, part)
                 if video or not self.service.allow_partial_missing_non_video_tracks or not source.end:
-                    raise DemuxError(translate_text('Unable to extract {clip} PID {pid}. {error}').format(
-                        clip=source.path, pid=part['failedPid'], error=part['error']))
+                    raise _no_data(source.path, part['failedPid'], error)
                 if retry is None:
                     occ = part['occurrences'][0]
                     warnings.append(translate_text('Leaving a gap for {clip} PID {pid}. {error}').format(
-                        clip=occ['source'], pid=occ['pid'], error=part['error']))
+                        clip=occ['source'], pid=occ['pid'], error=error))
                     continue
                 windows = [(o['start'], o['end']) for o in part['occurrences']]
                 if not windows:
@@ -244,9 +267,16 @@ class DiscDemuxer:
         for i, (slot, track) in enumerate(zip(source.slots, row['tracks'], strict=True)):
             results = list(self._parts(source, slot, track, row, folder, f'retry-{index}-{i}', warnings))
             if not results:
-                raise _no_data(source.path, slot['pid'])
+                failures = [_part_error(track, p) for p in track['parts'] if p.get('error')]
+                raise _no_data(source.path, slot['pid'], '\n'.join(dict.fromkeys(failures)))
             pieces, parts = zip(*results)
             first = parts[0]
+            recovered = dict.fromkeys((o['source'], o['pid']) for p in parts
+                                      for o in p.get('occurrences', ()) if o.get('pmtMissing'))
+            for clip, pid in recovered:
+                warnings.append(translate_text(
+                    'Recovered {track} from {clip} PID 0x{pid:04X} despite its absence from the PMT.'
+                ).format(track=track['selector'], clip=Path(clip).name, pid=pid))
             enhancement = slot.get('_mpls_bucket') == 'DVStreamEntries'
             if slot['type'] == 'video' and not enhancement and not video:
                 for occ in first['occurrences']:

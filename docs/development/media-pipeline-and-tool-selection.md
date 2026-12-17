@@ -22,6 +22,8 @@ The [demuxer](../../src/runtime/disc_demux.py) passes the original MPLS to tsMux
 
 For a logical selection such as `stn=audio:1`, tsMuxer follows the first primary audio slot across PlayItems. It resolves each PID, applies the clip windows and handles joins. Standalone M2TS files use `track=` to select physical PIDs over the entire clip and share the MPLS report format. Without CLPI, the first presentation timestamp and PCR span provide an estimate. This estimate is excluded from tail padding and extraction loss calculations.
 
+For a playlist cut without usable CLPI entry points, tsMuxer can scan the affected clip to rebuild a video index shared by the selected tracks and ranges. It keeps the pictures needed to decode the end of the selection in presentation order. Adjacent outputs can share pictures when a cut falls inside a GOP. For PGS, tsMuxer looks back for the display state at the cut so a subtitle already on screen appears from the start of the new interval.
+
 The application checks the source, time base, requested ranges and track selectors in the `--demux-result` JSON report. It verifies the reported files, codecs and byte counts. A video cut may start at an earlier random access point. For each file, `outputStart + fileOffset − requestedStart` gives its position relative to the requested cut. A common shift keeps the earliest track at or above zero and moves chapters with the tracks. Subtitle cues retain their local times.
 
 ### 3. Track-aligned remux fallback
@@ -29,6 +31,7 @@ The application checks the source, time base, requested ranges and track selecto
 | Observation | Action |
 | --- | --- |
 | A slot changes PID | Follow the same logical track across the change |
+| The PMT omits a declared PID | Try the same PID in the clip. Report recovered data. A conflicting type fails the track and the report identifies the PlayItem, PID and both types |
 | An audio or subtitle slot is absent in part of the playlist | Preserve the authored gap |
 | A declared audio or subtitle part fails | Stop by default. With **Allow partially missing non-video tracks**, retry just that track as separate PlayItem ranges, keeping successful files |
 | An individual retry still fails | Report the clip and PID and leave a gap if the output has other usable parts of that track |

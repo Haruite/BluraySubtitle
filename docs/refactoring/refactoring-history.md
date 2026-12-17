@@ -1611,3 +1611,11 @@ Disc Remux and Encode pass STN slots and ranges from the original playlist to ts
 Audio repair preserves authored gaps. The application reports extraction and decoding losses separately. FLAC validation compares the sample count of each interval with its PCM input. The duration-loss threshold applies only to AAC and Opus. One frame scan validates tracks with gaps after reconstruction without writing additional Wave64 files.
 
 Windows and Linux builds of `d8142380` produced byte-identical elementary streams for two test ranges. One extraction of two ranges from an *Avatar: The Way of Water* UHD playlist produced two MKVs. All seven audio tracks in each file passed strict FFmpeg decoding. The four FLAC tracks matched the decoded DTS-HD MA inputs byte for byte. Continuous and sparse MKV samples retained their PCM hashes, and the extracted FLAC files passed `flac -t`. A one-sample difference in either direction triggered fallback. Other checks covered PID changes, an eight-second gap, selective retries, video pre-roll and native TextST timing.
+
+## Disc extraction recovery and diagnostics
+
+2026-12-17 · Based on `13fd828`
+
+BluraySubtitle reads tsMuxer’s per-occurrence PMT recovery flags and structured codec conflicts. It reports recovered PIDs and groups failed selections by source. The native reader shares rebuilt video indexes across selections, trims trailing pictures in decode order and restores PGS state at range boundaries.
+
+Windows Remux checks on the *Zootopia 2* UHD disc preserved Dolby Vision Profile 7 with its enhancement layer, FLAC and PGS. Frame comparisons on that disc and *Avatar: The Way of Water* verified the retained picture sequences at chapter cuts.

@@ -1219,6 +1219,9 @@ I18N_ZH_TO_EN = {
     '正在从 {path} 提取 {count} 个播放区间': 'Extracting {count} playlist ranges from {path}',
     'tsMuxer 返回的 {path} 提取报告无效。': 'Invalid tsMuxer extraction report for {path}.',
     '{source}（{track}）中存在损坏的数据包。': 'Damaged packets in {source} ({track}).',
+    '已从 {clip} 恢复轨道 {track}，其 PID 0x{pid:04X} 未在 PMT 中列出。': 'Recovered {track} from {clip} PID 0x{pid:04X} despite its absence from the PMT.',
+    '播放项 {item}，轨道 {track}，{clip} 的 PID 0x{pid:04X} 要求 {expected}，但 {table} 中标记为 {actual}。': 'PlayItem {item}, {track}, {clip} PID 0x{pid:04X} requires {expected}, but {table} lists {actual}.',
+    '播放项 {item}，轨道 {track}，{clip} 的 PID 0x{pid:04X} 未在 PMT 中列出，且没有可用的数据包。': 'PlayItem {item}, {track}, {clip} PID 0x{pid:04X} is absent from the PMT and has no usable packets.',
     '{source}（{track}）音频修复结果：修复 {repaired} 个单元，找回原音 {recovered} 个，补静音 {padded} 个，未补齐 {unfilled} 个。':
         'Audio repair for {source} ({track}): {repaired} repaired, {recovered} recovered, '
         '{padded} padded with silence, {unfilled} unfilled.',
