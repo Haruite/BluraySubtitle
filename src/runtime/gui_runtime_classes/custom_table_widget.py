@@ -1,3 +1,4 @@
+import os
 from html import escape
 from typing import Optional, Callable
 
@@ -191,6 +192,28 @@ class TableCellDelegate(QStyledItemDelegate):
             return super().helpEvent(event, view, option, index)
         QToolTip.showText(event.globalPos(), '<qt>' + '<br>'.join(lines) + '</qt>', view)
         return True
+
+
+class PathCellDelegate(TableCellDelegate):
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if option.rect.width() <= 0:
+            return
+        # Prefer breaks at directory and title boundaries. Split a long name only if
+        # it cannot fit on its own line. The model and clipboard keep the original path.
+        view = option.widget
+        style = view.style()
+        rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, option, view)
+        width = rect.width() - 2 * (style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, option, view) + 1)
+        gap = '\u200b'
+        text = option.text.replace(os.sep, os.sep + gap).replace('[', gap + '[')
+        parts = [part for part in text.split(gap) if part]
+        if len(parts) > 1 and parts[0].endswith(':' + os.sep):
+            # Keep the drive root with the first path component.
+            parts[:2] = [parts[0] + parts[1]]
+        option.text = gap.join(
+            gap.join(part) if option.fontMetrics.horizontalAdvance(part) > width else part for part in parts
+        )
 
 
 class SelectionTableWidget(QTableWidget):

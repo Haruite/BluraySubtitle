@@ -87,7 +87,7 @@ from src.runtime.program_update import (
     update_executable,
 )
 
-from .custom_table_widget import SelectionTableWidget, StyledComboBox
+from .custom_table_widget import PathCellDelegate, SelectionTableWidget, StyledComboBox
 from .encode_devices import EncodeDeviceControls, GpuProbeThread
 from .encode_preset_editor import validate_custom_preset_names
 from .vpy_template_editor import VpyTemplateEditor
@@ -959,6 +959,7 @@ class SettingsDialog(AnimatedDialog):
         table = SelectionTableWidget(tab)
         table.setRowCount(len(TOOL_PATH_NAMES))
         table.setColumnCount(3)
+        table.setItemDelegateForColumn(2, PathCellDelegate(table))
         self.external_tools_table = table
         table.setHorizontalHeaderLabels([
             self.t("Tool name"), self.t("Configured path"), self.t("Resolved path"),

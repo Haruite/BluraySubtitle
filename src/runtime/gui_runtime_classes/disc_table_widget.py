@@ -1,34 +1,15 @@
 """Disc selection and row moves that retain embedded playlist editors."""
 
-import os
 from html import escape
 
 from PyQt6.QtCore import QEvent, QPersistentModelIndex, QPoint, QRect, Qt, pyqtSignal
 from PyQt6.QtGui import QCursor, QPainter, QPalette, QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QAbstractItemView, QLabel, QStyle, QStyleOptionViewItem, QTableWidgetItem, QToolTip, QWidget,
+    QApplication, QAbstractItemView, QLabel, QStyleOptionViewItem, QTableWidgetItem, QToolTip, QWidget,
 )
 
 from src.core.i18n import translate_text
-from .custom_table_widget import CustomTableWidget, TableCellDelegate
-
-
-class _DiscPathDelegate(TableCellDelegate):
-    def initStyleOption(self, option, index):
-        super().initStyleOption(option, index)
-        if option.rect.width() <= 0:
-            return
-        # Prefer breaks at directory and title boundaries. Split a long name only if
-        # it cannot fit on its own line. The model and clipboard keep the original path.
-        view = option.widget
-        style = view.style()
-        rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, option, view)
-        width = rect.width() - 2 * (style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, option, view) + 1)
-        gap = '\u200b'
-        parts = option.text.replace(os.sep, os.sep + gap).replace('[', gap + '[').split(gap)
-        option.text = gap.join(
-            gap.join(part) if option.fontMetrics.horizontalAdvance(part) > width else part for part in parts
-        )
+from .custom_table_widget import CustomTableWidget, PathCellDelegate
 
 
 class DiscTableWidget(CustomTableWidget):
@@ -41,7 +22,7 @@ class DiscTableWidget(CustomTableWidget):
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.setItemDelegateForColumn(0, _DiscPathDelegate(self))
+        self.setItemDelegateForColumn(0, PathCellDelegate(self))
         self._header_press_position: QPoint | None = None
         self._header_press_row = -1
         self._dragged_disc = QPersistentModelIndex()
