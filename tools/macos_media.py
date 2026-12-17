@@ -315,6 +315,14 @@ def build_bluray(name, ctx, src, work, stage):
 def build_ffmpeg(name, ctx, src, work, stage):
     # Prevent version.sh from reporting the parent application's Git revision.
     shutil.copyfile(src / "RELEASE", src / "FF_VERSION")
+    # Backport FFmpeg 8538c65284. Vulkan-Headers 1.4.370 dropped the macro,
+    # but existing portability drivers still require the extension.
+    vulkan = src / "libavutil/hwcontext_vulkan.c"
+    source = vulkan.read_bytes()
+    legacy = b"{ VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME,"
+    if legacy in source:
+        vulkan.write_bytes(source.replace(legacy, b'{ "VK_KHR_portability_subset",'))
+
     autotools(
         ctx,
         src,
