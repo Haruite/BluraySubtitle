@@ -301,6 +301,68 @@ class DemuxTests(unittest.TestCase):
                 self.assertEqual(media.tracks[0].pieces[0].timeline_start, 45000)
                 self.assertEqual(len(media.warnings), warnings)
 
+    def test_disc_log_reuses_audio_analysis_and_survives_failed_extraction(self):
+        from src.runtime.disc_audio import prepare_audio
+
+        source = replace(self.source, slots=(self.audio,), end=90000)
+        reader = DiscDemuxer(self.service, None, log_folder=str(self.root))
+        diagnostic = SimpleNamespace(returncode=0, stdout='SHA256=abcd',
+                                     stderr='[truehd] [error] invalid frame\n[info] max_volume: -12 dB')
+        with (
+            patch('src.runtime.disc_audio.require_tool_path', side_effect=lambda key: key),
+            patch('src.runtime.disc_audio.run_command', return_value=diagnostic) as check,
+            patch('src.runtime.audio_conversion.run_command', return_value=diagnostic) as analysis,
+        ):
+            for label, clean, log in [('disabled', False, None), ('copy', False, reader.error_log),
+                                      ('clean', True, reader.error_log)]:
+                media, = (reader if log else self.reader).extract_ranges((source,), self.root / label)
+                media = replace(media, tracks=(replace(media.tracks[0], channels=2),))
+                result = prepare_audio(media, self.root, None, clean=clean, error_log=log)
+                self.assertEqual(result.tracks, media.tracks)
+            self.assertEqual((check.call_count, analysis.call_count), (1, 1))
+        self.fail.add(('audio:2', 0, 90000))
+        with self.assertRaises(DemuxError):
+            reader.extract_ranges((source,), self.root / 'failed')
+        path, = self.root.glob('disc-errors-*.log')
+        events = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
+        self.assertEqual([e['tracks'] for e in events if e['kind'] == 'selection'], [{'audio:2': 'partial'}])
+        self.assertEqual([e['selector'] for e in events if e['kind'] == 'decoder'], ['audio:2', 'audio:2'])
+        self.assertEqual((events[-1]['kind'], events[-1]['pidHex']), ('partError', '0x1100'))
+        self.assertEqual(events[-1]['source'], '0.m2ts')
+
+    def test_early_end_is_separate_from_internal_repair_and_extraction_loss(self):
+        from src.runtime.disc_pipeline import _standalone
+
+        source = replace(self.source, slots=(self.audio,), end=360000)
+        reader = DiscDemuxer(self.service, None, log_folder=str(self.root))
+
+        def extract(command, **kwargs):
+            folder = Path(command[-1])
+            path = folder / 'track.ac3'
+            path.write_bytes(b'audio')
+            clip = dict(playItem=1, source='00001.m2ts', pid=4352)
+            event = dict(**clip, action='padded', start=90000, duration=2880, units=1)
+            part = dict(path=str(path), start=0, end=270000, earlyEndTicks=90000, status='success',
+                        bytes=5, codec='A_AC3', fileOffset=0, samples=144000, sampleRate=48000, channels=2,
+                        recoveredUnits=0, repairedUnits=0, paddedUnits=1, unfilledUnits=0,
+                        occurrences=[clip], audioEvents=[event])
+            track = dict(selector='audio:2', status='partial', parts=[part], gaps=[dict(start=270000, end=360000)])
+            report = dict(format=1, source=source.path, timeBase=90000, issues=[],
+                          ranges=[dict(start=0, end=360000, outputStart=0, tracks=[track])])
+            (folder / 'result.json').write_text(json.dumps(report), encoding='utf-8')
+            return SimpleNamespace(returncode=0)
+
+        self.command.side_effect = extract
+        media, = reader.extract_ranges((source,), self.root / 'early')
+        self.assertEqual(len(media.warnings), 2)
+        output = self.root / 'output.ac3'
+        _standalone(media, output, None)
+        self.assertEqual(output.read_bytes(), b'audio')
+        events = [json.loads(line) for line in reader.error_log.path.read_text(encoding='utf-8').splitlines()]
+        self.assertEqual([e['kind'] for e in events], ['start', 'selection', 'audioRepair', 'earlyEnd'])
+        self.assertEqual([e['seconds'] for e in events[-2:]], [0.032, 1.0])
+        self.assertEqual((events[-1]['audioEnd'], events[-1]['expectedEnd']), (270000, 360000))
+
     def test_failed_track_only_retries_affected_occurrences(self):
         self.fail = {('audio:2', 0, 180000), ('audio:2', 90000, 180000)}
         with self.assertRaisesRegex(DemuxError, 'missing'):

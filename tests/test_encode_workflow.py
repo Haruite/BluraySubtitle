@@ -604,6 +604,9 @@ class EncodeWorkflowTests(unittest.TestCase):
             paths = [sources / f'{name}.mkv' for name in ('main', 'sp1', 'sp2')]
             for path in paths:
                 path.write_bytes(b'source')
+            from src.runtime.disc_errors import DiscErrorLog
+            disc_log = DiscErrorLog(str(sources)).path
+            (sources / 'disc-errors-notes.log').write_bytes(b'notes')
             device = GpuEncodeDevice('adapter1', 'GPU', 'nvenc', formats=(('hevc', '10'),))
             other_device = replace(device, key='adapter2')
             main, sp, other_sp = (
@@ -618,6 +621,8 @@ class EncodeWorkflowTests(unittest.TestCase):
                 result = ConcurrentService().episodes_encode(request, threading.Event())
 
             self.assertEqual([row.status for row in result.rows], ['completed'] * 3)
+            self.assertFalse((output / disc_log.name).exists())
+            self.assertEqual((output / 'disc-errors-notes.log').read_bytes(), b'notes')
             self.assertEqual([row.output_path for row in result.rows], [main.output_path, sp.output_path, other_sp.output_path])
             self.assertEqual(seen[main.output_path], ('--crf 18', 'x265', '10', None, 'captured-ffmpeg'))
             self.assertEqual(seen[sp.output_path], ('-preset p5 -cq 22', 'hevc', '10', device, 'captured-ffmpeg'))

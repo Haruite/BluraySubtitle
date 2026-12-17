@@ -153,39 +153,44 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 print_tb_string_terminal(s, with_header=False)
         except Exception:
             pass
+        self._show_task_summary(
+            translate_text('Error'), str(err_text or ''),
+            hint=translate_text('[BluraySubtitle] Error dialog: select text with mouse or use Copy.'),
+        )
+
+    def _show_task_summary(self, title: str, message: str, *, hint: str = '') -> None:
         if bool(getattr(self, '_close_pending', False)):
             return
-        dlg = AnimatedDialog(self)
-        dlg.setWindowTitle(translate_text('Error'))
-        layout = QVBoxLayout()
-        dlg.setLayout(layout)
-        hint = QLabel(translate_text('[BluraySubtitle] Error dialog: select text with mouse or use Copy.'))
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-        editor = QPlainTextEdit(dlg)
-        editor.setReadOnly(True)
-        editor.setPlainText(str(err_text or ''))
+        dialog = AnimatedDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
+        dialog.setSizeGripEnabled(True)
+        layout = QVBoxLayout(dialog)
+        if hint:
+            label = QLabel(hint, dialog)
+            label.setWordWrap(True)
+            layout.addWidget(label)
+        editor = QPlainTextEdit(dialog)
         editor.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextEditorInteraction
+            Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
         )
-        editor.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        layout.addWidget(editor)
-        btn_row = QWidget(dlg)
-        btn_layout = QHBoxLayout()
-        btn_layout.setContentsMargins(0, 0, 0, 0)
-        btn_row.setLayout(btn_layout)
-        btn_copy = QPushButton(self.t('Copy Info'), dlg)
-        btn_close = QPushButton(self.t('Close'), dlg)
-        btn_layout.addStretch(1)
-        btn_layout.addWidget(btn_copy)
-        btn_layout.addWidget(btn_close)
-        layout.addWidget(btn_row)
-        btn_copy.clicked.connect(lambda: QApplication.clipboard().setText(editor.toPlainText()))
-        btn_close.clicked.connect(dlg.accept)
-        dlg.resize(860, 520)
+        editor.setPlainText(message)
+        layout.addWidget(editor, 1)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        copy_button = QPushButton(self.t('Copy Info'), dialog)
+        copy_button.clicked.connect(lambda: QApplication.clipboard().setText(editor.toPlainText()))
+        buttons.addWidget(copy_button)
+        close_button = QPushButton(self.t('Close'), dialog)
+        close_button.setDefault(True)
+        close_button.clicked.connect(dialog.accept)
+        buttons.addWidget(close_button)
+        layout.addLayout(buttons)
+        available = self.screen().availableGeometry()
+        dialog.resize(min(860, max(1, available.width() - 80)), min(620, max(1, available.height() - 80)))
         editor.setFocus()
-        self._apply_window_opacity(dlg)
-        dlg.exec()
+        self._apply_window_opacity(dialog)
+        dialog.exec()
 
     def _cancel_subtitle_folder_scan(self) -> None:
         self._subtitle_scan_debounce.stop()
@@ -1079,6 +1084,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     dolby_vision_checkbox is None or dolby_vision_checkbox.isChecked()
                 ),
                 compress_pgs=self._app_config.remux.compress_pgs,
+                save_disc_error_log=self._app_config.remux.save_disc_error_log,
                 allow_partial_missing_non_video_tracks=(
                     bool(getattr(
                         getattr(self._app_config, 'remux', None),
@@ -1135,32 +1141,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self._encode_thread = None
             self._encode_worker = None
 
-        def show_encode_summary(title: str, message: str) -> None:
-            dialog = AnimatedDialog(self)
-            dialog.setWindowTitle(title)
-            layout = QVBoxLayout(dialog)
-            editor = QPlainTextEdit(dialog)
-            editor.setReadOnly(True)
-            editor.setPlainText(message)
-            editor.setTextInteractionFlags(
-                Qt.TextInteractionFlag.TextEditorInteraction
-            )
-            layout.addWidget(editor)
-            close_button = QPushButton(self.t('Close'), dialog)
-            close_button.clicked.connect(dialog.accept)
-            button_row = QHBoxLayout()
-            button_row.addStretch(1)
-            button_row.addWidget(close_button)
-            layout.addLayout(button_row)
-            available = dialog.screen().availableGeometry()
-            dialog.resize(
-                min(860, max(1, available.width() - 80)),
-                min(620, max(1, available.height() - 80)),
-            )
-            editor.setFocus()
-            self._apply_window_opacity(dialog)
-            dialog.exec()
-
         def on_finished():
             cleanup()
             self._show_bottom_message('Blu-ray encode completed!')
@@ -1168,20 +1148,12 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         def on_finished_with_warnings(message: str):
             cleanup()
             self._show_bottom_message('Blu-ray encode completed!')
-            if not bool(getattr(self, '_close_pending', False)):
-                show_encode_summary(
-                    self.t('Encode completed with warnings'),
-                    message,
-                )
+            self._show_task_summary(self.t('Encode completed with warnings'), message)
 
         def on_finished_with_errors(message: str):
             cleanup()
             self._show_bottom_message('Blu-ray encode completed with errors')
-            if not bool(getattr(self, '_close_pending', False)):
-                show_encode_summary(
-                    self.t('Encode completed with errors'),
-                    message,
-                )
+            self._show_task_summary(self.t('Encode completed with errors'), message)
 
         def on_canceled():
             cleanup()

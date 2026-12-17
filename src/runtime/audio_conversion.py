@@ -1078,6 +1078,20 @@ def _sparse_counts(ffprobe, path, runs, codec, track_id):
     return [(count, rate, channels) for count in counts]
 
 
+def _flac_streaminfo(path: str) -> tuple[int, int, int]:
+    """Read the exact sample count, rate and channels from a native FLAC encoder output."""
+    # The packaged libsndfile can read Wave64 even when built without FLAC support.
+    with open(path, 'rb') as stream:
+        header = stream.read(42)
+    if (len(header) != 42 or header[:4] != b'fLaC' or header[4] & 0x7f
+            or int.from_bytes(header[5:8], 'big') != 34):
+        raise ValueError(translate_text('Could not probe audio duration: {path}').format(path=path))
+    # STREAMINFO packs rate (20), channels minus one (3), depth minus one (5)
+    # and the per-channel sample count (36) into a single big-endian field.
+    fields = int.from_bytes(header[18:26], 'big')
+    return fields & ((1 << 36) - 1), fields >> 44, ((fields >> 41) & 7) + 1
+
+
 def _convert_audio_runs(
         ffmpeg: str, ffprobe: str, mkvmerge: str, track_id: int,
         runs: tuple[_ExtractedAudioRun, ...], codec: str, channels: int, wave_depth: int,
@@ -1114,8 +1128,7 @@ def _convert_audio_runs(
     if sparse:
         actual = _sparse_counts(ffprobe, path, runs, codec, track_id)
     elif codec == 'flac':
-        info = soundfile.info(path)
-        actual = [(info.frames, info.samplerate, info.channels)]
+        actual = [_flac_streaminfo(path)]
     if codec == 'flac':
         for i, (run, result) in enumerate(zip(runs, actual, strict=True), 1):
             pcm = run.pcm
@@ -1151,12 +1164,14 @@ def _analyze_audio_track(
         inputs: list[str] | None = None,
         wave64_output: str = '',
         cancel_event=None,
+        diagnostics: Callable[[str, int], None] | None = None,
 ) -> tuple[float, str]:
     """Measure volume and fingerprint, optionally writing decoded PCM in the same pass."""
     wave = ['-map', '0:a:0', '-c:a', 'pcm_s24le', '-f', 'w64', wave64_output] if wave64_output else []
+    logging = ['-loglevel', 'repeat+level+info', '-stats_period', '0.1', '-progress', 'pipe:2'] if diagnostics else []
     result = run_command(
         [
-            ffmpeg, '-nostdin', '-hide_banner', '-nostats', '-n', *(inputs or ['-i', extracted_audio]), *wave,
+            ffmpeg, '-nostdin', '-hide_banner', '-nostats', '-n', *logging, *(inputs or ['-i', extracted_audio]), *wave,
             '-map', '0:a:0', '-af', 'volumedetect',
             '-ar', '8000', '-c:a', 'pcm_s16le', '-f', 'hash', '-hash', 'sha256', '-',
         ],
@@ -1166,6 +1181,8 @@ def _analyze_audio_track(
         errors='ignore',
         log_template='Audio analysis command: {command}', cancel_event=cancel_event,
     )
+    if diagnostics:
+        diagnostics(result.stderr or '', result.returncode)
     output = f'{result.stdout or ""}\n{result.stderr or ""}'
     volume_match = re.search(
         r'max_volume:\s*(-?inf|[-+]?\d+(?:\.\d+)?)\s*dB',

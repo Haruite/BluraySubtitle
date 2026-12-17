@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 import json
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from src.runtime.audio_conversion import (
     is_immersive_audio_codec, is_lossless_audio_codec,
 )
 from src.runtime.disc_demux import DiscMedia, Piece, Track
+from src.runtime.disc_errors import DiscErrorLog
 
 
 def _intervals(track: Track) -> list[list[Piece]]:
@@ -27,13 +29,12 @@ def _intervals(track: Track) -> list[list[Piece]]:
 
 
 def _decode(ffmpeg, interval: list[Piece], path: Path, cancel_event, *,
-            clean: bool, convert: bool, track_id: int) -> _ExtractedAudioRun:
+            clean: bool, convert: bool, track_id: int, error_log: DiscErrorLog | None) -> _ExtractedAudioRun:
     first = interval[0]
     analysis = None
-    if len(interval) == 1 and first.path.lower().endswith('.w64'):
-        wave = first.path
-    else:
-        wave = str(path) if convert else ''
+    pcm_input = len(interval) == 1 and first.path.lower().endswith('.w64')
+    wave = str(path) if convert and not pcm_input else ''
+    if not pcm_input or error_log:
         if len(interval) == 1:
             inputs = ['-i', first.path]
         else:
@@ -47,13 +48,20 @@ def _decode(ffmpeg, interval: list[Piece], path: Path, cancel_event, *,
         if clean:
             analysis = _analyze_audio_track(
                 ffmpeg, first.path, first.path, track_id, inputs=inputs, wave64_output=wave, cancel_event=cancel_event,
+                diagnostics=partial(error_log.decoder, [p.path for p in interval]) if error_log else None,
             )
         else:
+            # Copy-only tracks need a decoder check only when the error log was requested.
+            output = ['-c:a', 'pcm_s24le', '-f', 'w64', wave] if wave else ['-f', 'null', '-']
+            logging = (['-loglevel', 'repeat+level+warning', '-stats_period', '0.1', '-progress', 'pipe:2']
+                       if error_log else ['-v', 'error'])
             result = run_command(
-                [ffmpeg, '-nostdin', '-v', 'error', '-n', *inputs, '-map', '0:a:0',
-                 '-c:a', 'pcm_s24le', '-f', 'w64', wave],
+                [ffmpeg, '-nostdin', '-nostats', '-n', *logging, *inputs, '-map', '0:a:0', *output],
+                capture_output=bool(error_log), text=True, encoding='utf-8', errors='replace',
                 cancel_event=cancel_event, log_template='Audio command: {command}',
             )
+            if error_log:
+                error_log.decoder([p.path for p in interval], result.stderr or '', result.returncode)
             if result.returncode:
                 raise RuntimeError(translate_text('Audio decoding failed for {path}.').format(path=first.path))
         if wave and (not path.is_file() or path.stat().st_size <= 128):
@@ -61,21 +69,23 @@ def _decode(ffmpeg, interval: list[Piece], path: Path, cancel_event, *,
     # Compare the decode to delivered samples. The demux report accounts for
     # damage and authored gaps before this stage.
     duration = sum(p.samples / p.sample_rate if p.sample_rate else (p.end - p.start) / PTS_HZ for p in interval)
-    return _ExtractedAudioRun(first.timeline_start / PTS_HZ, duration, wave, analysis)
+    return _ExtractedAudioRun(first.timeline_start / PTS_HZ, duration, first.path if pcm_input else wave, analysis)
 
 
 def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings, *,
                   clean: bool, lossless: bool = False, immersive: bool = False,
-                  cancel_event=None, progress=None) -> DiscMedia:
+                  cancel_event=None, progress=None, error_log: DiscErrorLog | None = None) -> DiscMedia:
     audio = {i: t for i, t in enumerate(media.tracks) if t.kind == 'audio'}
-    if not audio or not (clean or lossless or any(t.target for t in audio.values())):
+    process = clean or lossless or any(t.target for t in audio.values())
+    if not audio or not (error_log or process):
         return media
     ffmpeg = require_tool_path('FFMPEG_PATH')
-    ffprobe = require_tool_path('FFPROBE_PATH')
+    ffprobe = require_tool_path('FFPROBE_PATH') if process else ''
     originals, decoded, conversions = [], {}, {}
     warnings = list(media.warnings)
     if progress:
-        progress(text=translate_text('Decoding selected audio tracks to Wave64'))
+        progress(text=translate_text('Checking selected audio tracks by decoding') if error_log else
+                 translate_text('Decoding selected audio tracks to Wave64'))
     for i, track in audio.items():
         source = track.pieces[0].path
         properties = {'language': track.language}
@@ -87,10 +97,10 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings,
             )
             if not immersive and not track.profile and track.codec in ('truehd', 'dts_hd_ma'):
                 convert = False
-            if not clean and not convert:
+            if not clean and not convert and not error_log:
                 continue
             channels = track.channels
-            if not channels:
+            if not channels and (clean or convert):
                 probe = run_command([ffprobe, '-v', 'error', '-select_streams', 'a:0', '-show_entries',
                                      'stream=channels', '-of', 'json', source], capture_output=True,
                                     cancel_event=cancel_event)
@@ -101,7 +111,7 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings,
             intervals = _intervals(track)
             decoded[i] = tuple(
                 _decode(ffmpeg, group, work / f'pcm-{i}-{n}.w64', cancel_event,
-                        clean=clean, convert=bool(convert), track_id=i)
+                        clean=clean, convert=bool(convert), track_id=i, error_log=error_log)
                 for n, group in enumerate(intervals)
             )
             if convert:

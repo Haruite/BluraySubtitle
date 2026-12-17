@@ -102,6 +102,7 @@ class RemuxPreferences:
     convert_immersive_audio_to_flac: bool = False
     allow_partial_missing_non_video_tracks: bool = False
     save_audio_gaps: bool = False
+    save_disc_error_log: bool = False
     keep_sp_by_default: bool = True
     compress_pgs: bool = False
 
@@ -602,6 +603,7 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
                 False,
             ),
             save_audio_gaps=_boolean_value(remux, "save_audio_gaps", False),
+            save_disc_error_log=_boolean_value(remux, "save_disc_error_log", False),
             compress_pgs=_boolean_value(remux, "compress_pgs", RemuxPreferences.compress_pgs),
             keep_sp_by_default=_boolean_value(remux, "keep_sp_by_default", RemuxPreferences.keep_sp_by_default),
         ),

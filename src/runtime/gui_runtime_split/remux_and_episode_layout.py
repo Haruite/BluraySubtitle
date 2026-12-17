@@ -28,7 +28,6 @@ from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDia
 from src.runtime.sp import SpEntry
 from src.runtime.remux import RemuxRequest, movie_output_names, validate_remux_tools
 from src.runtime.services import BluraySubtitle
-from src.runtime.gui_runtime_classes.widget_animations import AnimatedMessageBox
 from .gui_base import BluraySubtitleGuiBase
 
 
@@ -1166,6 +1165,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                     self._app_config.remux.convert_immersive_audio_to_flac
                 ),
                 save_audio_gaps=self._app_config.remux.save_audio_gaps,
+                save_disc_error_log=self._app_config.remux.save_disc_error_log,
                 compress_pgs=self._app_config.remux.compress_pgs,
                 allow_partial_missing_non_video_tracks=(
                     bool(getattr(
@@ -1235,9 +1235,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
 
         def on_finished_with_warnings(message: str):
             cleanup()
-            title = self.t('Blu-ray remux completed with warnings')
             self._show_bottom_message('Blu-ray remux completed with warnings')
-            AnimatedMessageBox.warning(self, title, message)
+            self._show_task_summary(self.t('Blu-ray remux completed with warnings'), message)
 
         def on_failed(message: str):
             cleanup()

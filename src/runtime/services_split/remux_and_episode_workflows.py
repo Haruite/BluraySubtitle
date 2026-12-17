@@ -621,11 +621,11 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                                    request.track_selection_config, request.track_language_config or {})
         plans = plan_outputs(jobs, sp)
         validate_remux_tools(request)
-        reader = DiscDemuxer(self, cancel_event)
         if request.save_audio_gaps:
             for output in plans:
                 if os.path.exists(audio_gap_sidecar_path(output)):
                     raise FileExistsError(audio_gap_sidecar_path(output))
+        reader = DiscDemuxer(self, cancel_event, log_folder=dst_folder if request.save_disc_error_log else '')
         subtitle_by_output = {
             output: (request.subtitle_files[position], request.episode_subtitle_languages[position])
             for position, output in enumerate(
@@ -1145,6 +1145,9 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     source_path = os.path.join(current_folder, filename)
                     if os.path.normcase(os.path.abspath(source_path)) in encoded_source_paths:
                         continue
+                    # Disc diagnostics contain source paths and belong to the original Remux task.
+                    if re.fullmatch(r'disc-errors-\d{8}-\d{6}-[a-z0-9_]+\.log', filename):
+                        continue
                     if filename.lower().endswith('.mkv.audio-gaps.json') or (
                             filename.lower().endswith('.mka.audio-gaps.json')):
                         owner_path = source_path[:-len('.audio-gaps.json')]
@@ -1217,7 +1220,9 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
         parallel = len(queues) > 1
         if parallel and cancel_event is None:
             cancel_event = threading.Event()
-        reader = DiscDemuxer(self, cancel_event) if disc_jobs else None
+        reader = None
+        if disc_jobs:
+            reader = DiscDemuxer(self, cancel_event, log_folder=request.output_folder if request.save_disc_error_log else '')
         source_counts = Counter(source_key(row.source_path) for _, row, _, _, _, lane in planned_rows if lane and not disc_jobs)
         source_locks = {
             key: threading.Lock() for key, count in source_counts.items() if parallel and count > 1

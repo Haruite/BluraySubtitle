@@ -66,13 +66,15 @@ class RemuxRequest:
     main_alternate_mpls: dict[str, tuple[str, ...]] | None = None
     save_audio_gaps: bool = False
     compress_pgs: bool = False
+    save_disc_error_log: bool = False
 
 
 def validate_remux_tools(request: RemuxRequest) -> None:
     require_tool_path('TS_MUXER_PATH')
     require_tool_path('MKV_MERGE_PATH')
-    if request.clean_audio_tracks or request.convert_lossless_audio_to_flac:
+    if request.clean_audio_tracks or request.convert_lossless_audio_to_flac or request.save_disc_error_log:
         validate_audio_cleanup_tools()
+    if request.clean_audio_tracks or request.convert_lossless_audio_to_flac:
         require_tool_path('FFPROBE_PATH')
 
 

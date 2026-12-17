@@ -37,6 +37,7 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下四项功�
 在**编辑轨道**中选择视频、音频和字幕。程序根据选轨和输出区间自动生成混流命令。
 
 - **允许非视频轨道部分缺失**默认关闭。开启后，逐段重试仍无法提取的音频或字幕片段留为空档。视频缺段或整条已选轨道缺失仍会失败。详见[缺轨处理](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#3-轨道对齐的-remux-回退)。
+- **设置 → 常规 → 保存原盘错误日志**默认关闭。开启后，原盘 Remux 和压制会在输出目录生成 `disc-errors-*.log`，检查原本直接复制的音轨需要额外时间。音轨提前结束时保留实际长度，末尾不补静音。详见[原盘错误日志](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#原盘错误日志)。
 - 原盘提取会自动尝试[修复受损音频](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#音频修复与编排空档)。完成报告按轨道列出修复、找回原音、补静音和未补齐的数量。原盘编排的空档保持原样。
 - **自动裁剪多余内容**按 M2TS 分界点裁剪每集开头和结尾，每端最多 30 秒。请核对[裁剪规则](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#分集自动裁剪)，可在[调整时间](docs/wiki/Interface-Guide.zh-Hans.md#调整时间)中预览并修改切点。
 - 所选外挂字幕内封为正片 MKV 的软字幕轨道。

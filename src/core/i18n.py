@@ -640,6 +640,34 @@ I18N_ZH_TO_EN = {
     'Remux 时将 DTS:X 和 TrueHD Atmos 转换为 FLAC': 'Convert DTS:X and TrueHD Atmos to FLAC during Remux',
     '将 DTS:X 或 TrueHD Atmos 转换为 FLAC 会永久丢弃沉浸式对象元数据，只保留解码后的声道。': 'Converting DTS:X or TrueHD Atmos to FLAC permanently removes immersive object metadata and keeps only decoded channels.',
     'Remux 时保存 .audio-gaps.json': 'Save .audio-gaps.json during Remux',
+    '保存原盘错误日志': 'Save a Blu-ray error log',
+    '提取区间与所选轨道': 'Extraction range and selected tracks',
+    '播放列表与片段时间轴不一致': 'Playlist and clip clocks differ',
+    '同一条逻辑轨道在不同播放项中的声明不兼容': 'The same playlist track has incompatible declarations across PlayItems',
+    '播放列表与 PMT 声明的编码类型冲突': 'Playlist and PMT stream types conflict',
+    'PMT 未列出该 PID': 'The PMT does not list this PID',
+    '片段中未找到 PMT': 'No PMT was found for this clip',
+    '无法重建视频索引': 'The video index could not be rebuilt',
+    '已根据片段重建视频索引': 'The video index was rebuilt from the clip',
+    '传输数据损坏': 'Damaged transport data',
+    '提取过程中出现音频损失': 'Audio lost during extraction',
+    '音轨提前结束，末尾未补静音': 'Audio ended early without silence padding',
+    '音频帧修复': 'Audio frame repair',
+    '音频帧异常': 'Audio frame anomalies',
+    'FFmpeg 解码诊断': 'FFmpeg decoder diagnostic',
+    '此 tsMuxer 报告缺少原盘诊断信息。请更新 tsMuxer 以获取完整记录。': (
+        'This tsMuxer report lacks disc diagnostics. Update tsMuxer for full coverage.'
+    ),
+    '音频解码失败': 'Audio decoding failed',
+    '原盘 Remux 和压制时，在输出目录保存 disc-errors-*.log。检查原本直接复制的所选音轨需要额外的解码时间。': (
+        'Save disc-errors-*.log in the output folder during Blu-ray Remux and Encode. '
+        'Checking selected audio tracks that would otherwise be copied takes extra time.'
+    ),
+    '原盘错误日志保存在 {path}': 'Blu-ray error log saved to {path}',
+    '正在解码检查所选音轨': 'Checking selected audio tracks by decoding',
+    '{source}（{track}）在 {clip} 提前结束，末尾 {seconds:.3f} 秒未补静音。': (
+        '{source} ({track}) ended early in {clip}. The last {seconds:.3f} seconds were left unpadded.'
+    ),
     '如果 Remux 成品要用于后续压制，建议开启，压制时可直接复用音轨间隙检测结果。': 'Enable this if you plan to encode the Remux output later so Encode can reuse the audio gap information.',
     '工具名称': 'Tool name',
     '配置路径': 'Configured path',

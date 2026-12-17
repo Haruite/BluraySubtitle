@@ -881,6 +881,9 @@ class BluraySubtitleGuiBase(QWidget):
     def _show_settings_dialog(self) -> None:
         raise NotImplementedError
 
+    def _show_task_summary(self, title: str, message: str, *, hint: str='') -> None:
+        raise NotImplementedError
+
     def _show_tracks_dialog(self, title: str, streams: list[dict[str, object]], selected_indexes: Optional[set[str]]=None, pid_lang: Optional[dict[int, str]]=None, source_mkv: Optional[str]=None, language_map: Optional[dict[str, str]]=None, lossless_audio_map: Optional[dict[str, str]]=None) -> Optional[set[str]]:
         raise NotImplementedError
 

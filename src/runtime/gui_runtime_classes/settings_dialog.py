@@ -242,6 +242,12 @@ class SettingsDialog(AnimatedDialog):
             "Turn this off to load discs with the SP table unchecked in Blu-ray Remux and Blu-ray Encode."
         ))
         form.addRow(self.keep_sp_checkbox)
+        self.save_disc_error_log_checkbox = QCheckBox(self.t("Save a Blu-ray error log"), tab)
+        self.save_disc_error_log_checkbox.setToolTip(self.t(
+            "Save disc-errors-*.log in the output folder during Blu-ray Remux and Encode. "
+            "Checking selected audio tracks that would otherwise be copied takes extra time."
+        ))
+        form.addRow(self.save_disc_error_log_checkbox)
 
         self.language_combo = StyledComboBox(tab)
         self.language_combo.addItem("English", "en")
@@ -1210,6 +1216,7 @@ class SettingsDialog(AnimatedDialog):
             config.remux.allow_partial_missing_non_video_tracks
         )
         self.save_audio_gaps_checkbox.setChecked(config.remux.save_audio_gaps)
+        self.save_disc_error_log_checkbox.setChecked(config.remux.save_disc_error_log)
         self.compress_pgs_checkbox.setChecked(config.remux.compress_pgs)
         self.keep_sp_checkbox.setChecked(config.remux.keep_sp_by_default)
         self.default_encoder_combo.blockSignals(True)
@@ -1334,6 +1341,7 @@ class SettingsDialog(AnimatedDialog):
                     self.allow_partial_missing_non_video_tracks_checkbox.isChecked()
                 ),
                 save_audio_gaps=self.save_audio_gaps_checkbox.isChecked(),
+                save_disc_error_log=self.save_disc_error_log_checkbox.isChecked(),
                 compress_pgs=self.compress_pgs_checkbox.isChecked(),
                 keep_sp_by_default=self.keep_sp_checkbox.isChecked(),
             ),

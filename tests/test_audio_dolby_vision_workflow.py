@@ -82,6 +82,12 @@ def _write_extracted_tracks(command: list[str], payload=b'audio') -> None:
         )
 
 
+def _flac_header(samples: int) -> bytes:
+    # Native FLAC STREAMINFO for stereo 24-bit PCM at 48 kHz.
+    properties = (48000 << 44) | (1 << 41) | (23 << 36) | samples
+    return b'fLaC\x80\x00\x00\x22\x10\x00\x10\x00' + bytes(6) + properties.to_bytes(8, 'big') + bytes(16)
+
+
 class AudioConversionTests(unittest.TestCase):
     def setUp(self) -> None:
         analysis_patcher = patch(
@@ -141,7 +147,7 @@ class AudioConversionTests(unittest.TestCase):
                     )
                 elif command[0] == 'flac':
                     converted = Path(command[command.index('-o') + 1])
-                    converted.write_bytes(b'flac!' if 'track-1' in converted.name else b'larger-flac-output')
+                    converted.write_bytes(_flac_header(2880000 if 'track-1' in converted.name else 2879999))
                 else:
                     Path(command[command.index('-o') + 1]).write_bytes(b'muxed')
                 return SimpleNamespace(returncode=0)
@@ -162,9 +168,8 @@ class AudioConversionTests(unittest.TestCase):
                             ('DTS-HD MA', 60.0),
                         ],
                     ),
-                    patch('src.runtime.audio_conversion.soundfile.info', side_effect=lambda path: SimpleNamespace(
-                        frames=2880000 - int('track-2-run-000.flac' in path), samplerate=48000, channels=2,
-                        duration=60.0)),
+                    patch('src.runtime.audio_conversion.soundfile.info', return_value=SimpleNamespace(
+                        frames=2880000, samplerate=48000, channels=2, duration=60.0)),
             ):
                 mux_with_audio_conversion(
                     str(source),
@@ -244,9 +249,10 @@ class AudioConversionTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as folder,
             patch('src.runtime.disc_audio.require_tool_path', side_effect=lambda name: name),
-            patch('src.runtime.audio_conversion._encode_wave64_to_codec', return_value=True),
+            patch('src.runtime.audio_conversion._encode_audio_intervals', return_value=[str(Path(folder) / 'track.flac')]),
             patch('src.runtime.audio_conversion.soundfile.info', return_value=pcm),
         ):
+            (Path(folder) / 'track.flac').write_bytes(_flac_header(pcm.frames))
             result = prepare_audio(media, Path(folder), AudioEncodingSettings(), clean=False, lossless=True)
         self.assertEqual(result.tracks[0].codec, 'flac')
         self.assertEqual(len(result.warnings), 1)
@@ -524,7 +530,8 @@ class DolbyVisionTests(unittest.TestCase):
                 for i, name in enumerate(('bl.hevc', 'el.hevc')[:len(source.slots)])
             ), 90000)]
 
-        reader = SimpleNamespace(extract_ranges=extract_ranges, service=SimpleNamespace(_progress=None), cancel=None)
+        reader = SimpleNamespace(extract_ranges=extract_ranges, service=SimpleNamespace(_progress=None),
+                                 cancel=None, error_log=None)
         with (
             patch('src.runtime.disc_pipeline.inspect_dolby_vision', return_value=(7, 'MEL')),
             patch('src.runtime.disc_pipeline.mux_dolby_vision_layers') as merge,

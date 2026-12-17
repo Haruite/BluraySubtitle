@@ -37,6 +37,7 @@ BluraySubtitle is a cross-platform GUI for four Blu-ray workflows.
 Choose video, audio, and subtitles in **Edit tracks**. The program builds the mux command from the selected tracks and output ranges.
 
 - **Allow partially missing non-video tracks** is off by default. When enabled, audio or subtitle clips that still fail after individual retries leave gaps. Missing video or a whole selected track still fails. See [missing-track handling](docs/development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback).
+- **Settings → General → Save a Blu-ray error log** is off by default. Enable it to write `disc-errors-*.log` in the output folder during Blu-ray Remux or Encode. Checking audio that would otherwise be copied takes extra time. An audio track that ends early keeps its actual length. See [disc diagnostics](docs/development/media-pipeline-and-tool-selection.md#blu-ray-error-log).
 - Disc extraction automatically attempts to [repair damaged audio](docs/development/media-pipeline-and-tool-selection.md#audio-repair-and-authored-gaps). The completion report lists repaired, recovered, silence-padded and unfilled units per affected track. Authored gaps stay in place.
 - **Automatically trim extra content** trims up to 30 seconds from each end of an episode at M2TS boundaries. Review the [trimming rules](docs/wiki/Blu-ray-Disc-Structure.md#automatic-episode-trimming) and use [Adjust time](docs/wiki/Interface-Guide.md#adjust-time) to preview or change the cuts.
 - Selected external subtitles are soft-muxed into the main MKV.

@@ -1619,3 +1619,11 @@ Windows and Linux builds of `d8142380` produced byte-identical elementary stream
 BluraySubtitle reads tsMuxer’s per-occurrence PMT recovery flags and structured codec conflicts. It reports recovered PIDs and groups failed selections by source. The native reader shares rebuilt video indexes across selections, trims trailing pictures in decode order and restores PGS state at range boundaries.
 
 Windows Remux checks on the *Zootopia 2* UHD disc preserved Dolby Vision Profile 7 with its enhancement layer, FLAC and PGS. Frame comparisons on that disc and *Avatar: The Way of Water* verified the retained picture sequences at chapter cuts.
+
+## Disc error logs and early audio endings
+
+2026-12-17 · Based on `d44d956`
+
+Blu-ray Remux, batch movie Remux and disc Encode can save tsMuxer findings and FFmpeg diagnostics together. The check reuses the cleanup or conversion decode and checks copied audio separately. An early audio ending now retains its actual length. Internal gaps and damaged final frames still receive repair. The bilingual settings and media guide explain the scope of the check.
+
+Windows tests on the *Zootopia 2* UHD disc distinguished a short DTS ending from an internal gap and captured TrueHD decoder errors in both copy and conversion workflows. Disc Encode exported FLAC and DTS from separate playlists and saved the diagnostics in one task log. Automated checks covered failed extraction, decode reuse and batch logging. A full disc video Encode with logging remains untested.

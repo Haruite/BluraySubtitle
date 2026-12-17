@@ -20,7 +20,7 @@ The setup scripts resolve the latest commit on [Haruite/tsMuxer](https://github.
 
 The [demuxer](../../src/runtime/disc_demux.py) passes the original MPLS to tsMuxer. Each `--playlist-ranges` interval includes its start and excludes its end, in 90 kHz ticks from the start of the playlist. For example, `0:5400000,5400000:10800000` requests two one-minute outputs. Consecutive Remux rows with the same primary playlist, selectors and codecs share a request. tsMuxer can merge overlapping reads during a clip visit. A repeated visit to that clip can still require another read.
 
-For a logical selection such as `stn=audio:1`, tsMuxer follows the first primary audio slot across PlayItems. It resolves each PID, applies the clip windows and handles joins. Standalone M2TS files use `track=` to select physical PIDs over the entire clip and share the MPLS report format. Without CLPI, the first presentation timestamp and PCR span provide an estimate. This estimate is excluded from tail padding and extraction loss calculations.
+For a logical selection such as `stn=audio:1`, tsMuxer follows the first primary audio slot across PlayItems. It resolves each PID, applies the clip windows and handles joins. Standalone M2TS files use `track=` to select physical PIDs over the entire clip and share the MPLS report format. Without CLPI, the first presentation timestamp and PCR span provide an estimate. This estimate is excluded from early-end and extraction loss calculations.
 
 For a playlist cut without usable CLPI entry points, tsMuxer can scan the affected clip to rebuild a video index shared by the selected tracks and ranges. It keeps the pictures needed to decode the end of the selection in presentation order. Adjacent outputs can share pictures when a cut falls inside a GOP. For PGS, tsMuxer looks back for the display state at the cut so a subtitle already on screen appears from the start of the new interval.
 
@@ -76,6 +76,16 @@ The application passes the configured FFmpeg path to tsMuxer when available. [Au
 The completion report gives counts of repaired, recovered, silence-padded and unfilled units for each affected output and track. Units depend on the codec. Silence helps retain timing but cannot restore dialogue. Gaps longer than ten seconds or without compatible padding can remain unfilled and affect sync. A successful exit code alone cannot establish complete recovery.
 
 For example, if the playlist omits an audio slot from seconds 4 to 12, the next part still starts at second 12. Extraction and conversion leave that interval empty. The partial-track option controls retries for failed occurrences independently of repair.
+
+When the last complete audio frame ends before the selected interval, the track keeps its actual length. A truncated final frame can still be repaired. An internal gap followed by more audio still needs timing correction. The demux report distinguishes an early end of more than 32 ms from missing units and excludes estimated clip durations.
+
+## Blu-ray error log
+
+**Settings → General → Save a Blu-ray error log** also applies to the batch movie script through `remux.save_disc_error_log`. Each task writes a separate UTF-8 `disc-errors-*.log` in its output folder, with one JSON object per line. Entries survive extraction failures. The log contains source paths and decoder messages. Review it before sharing. Encoding a Remux file leaves the log in the source folder.
+
+The [disc log](../../src/runtime/disc_errors.py) records the selected ranges and tracks, playlist clock corrections, incompatible declarations across PlayItems, STN and PMT discrepancies, failed selections, frame damage, repairs and early endings. Playlist checks use the declarations for clips visited by the task, including unselected slots. Only selected audio is decoded. The checks reuse audio analysis or conversion, and FFmpeg decodes copy-only tracks to a null output. Decoder messages describe the extracted stream and can include splice warnings.
+
+Positions and durations use 90 kHz ticks unless a field specifies seconds. PlayItem indices start at zero. `lastProgress` is the last reported FFmpeg position and can be absent. For a multi-clip interval the associated clip is approximate. For an early ending, `audioEnd` and `expectedEnd` give the actual and planned ends on the playlist timeline.
 
 ## Audio processing
 

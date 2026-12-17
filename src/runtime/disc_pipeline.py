@@ -225,14 +225,14 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
         media = replace(media, tracks=(replace(tracks[0], target=codec),))
     media = prepare_audio(media, work, settings, clean=clean and not standalone,
                           lossless=lossless and not standalone, immersive=immersive or standalone,
-                          cancel_event=reader.cancel,
+                          cancel_event=reader.cancel, error_log=reader.error_log,
                           progress=report_track_progress if progress_name else reader.service._progress)
     return replace(media, warnings=tuple(f'{Path(job.output).name}: {w}' for w in media.warnings))
 
 
 def _standalone(media: DiscMedia, output: Path, cancel_event) -> None:
     track, = media.tracks
-    if track.pieces[0].start or track.pieces[-1].end != media.duration or any(
+    if track.pieces[0].start or track.pieces[-1].end + track.early_end_ticks != media.duration or any(
             a.end != b.start for a, b in zip(track.pieces, track.pieces[1:])):
         raise RuntimeError(translate_text('Standalone audio output cannot preserve playlist gaps: {path}').format(path=output))
     if len(track.pieces) == 1 and Path(track.pieces[0].path).suffix.lower() == output.suffix.lower():

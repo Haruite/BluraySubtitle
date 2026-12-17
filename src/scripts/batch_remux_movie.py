@@ -86,6 +86,7 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
         convert_lossless_audio_to_flac=remux.convert_lossless_audio_to_flac,
         convert_immersive_audio_to_flac=remux.convert_immersive_audio_to_flac,
         save_audio_gaps=remux.save_audio_gaps,
+        save_disc_error_log=remux.save_disc_error_log,
         compress_pgs=remux.compress_pgs,
         allow_partial_missing_non_video_tracks=remux.allow_partial_missing_non_video_tracks,
         audio_encoding=AudioEncodingSettings(**asdict(app_config.audio)),

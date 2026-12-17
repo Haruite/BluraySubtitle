@@ -12,6 +12,7 @@ from src.bdmv.m2ts import DISC_CODECS, M2TS
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path, tool_path
 from src.exports.utils import run_command_with_progress
+from src.runtime.disc_errors import DiscErrorLog
 
 _RATES = {1: '24000/1001', 2: '24', 3: '25', 4: '30000/1001', 6: '50', 7: '60000/1001'}
 _CATEGORIES = {
@@ -73,6 +74,7 @@ class Track:
     enhancement: bool = False
     audio_runs: tuple[tuple[float, float], ...] = ()
     order: int = 0
+    early_end_ticks: int = 0
 
 
 @dataclass(frozen=True)
@@ -140,11 +142,12 @@ def _repair_message(source: Source, slot: dict, counts: tuple[int, ...]) -> str:
 
 
 class DiscDemuxer:
-    def __init__(self, service, cancel_event: Event | None):
+    def __init__(self, service, cancel_event: Event | None, *, log_folder: str = ''):
         self.service = service
         self.cancel = cancel_event
         self.exe = require_tool_path('TS_MUXER_PATH')
         self.ffmpeg = tool_path('FFMPEG_PATH')
+        self.error_log = DiscErrorLog(log_folder) if log_folder else None
 
     def _request(self, source, slots, windows, work, progress=None):
         work.mkdir()
@@ -178,6 +181,8 @@ class DiscDemuxer:
         # Exit 2 can carry usable tracks and a failure attributed to a specific part.
         if result.returncode not in (0, 2) or not report.is_file():
             detail = (result.stderr or result.stdout or str(result.returncode))[-1500:]
+            if self.error_log:
+                self.error_log.write('demuxFailed', input=source.path, returncode=result.returncode, error=detail)
             if not report.is_file() and (not result.returncode or '--playlist-ranges' in detail or '--check-pmt' in detail):
                 detail = translate_text('Use the tsMuxer executable from Haruite/tsMuxer.')
             raise DemuxError(f"{source.path}: {detail}")
@@ -185,6 +190,8 @@ class DiscDemuxer:
             doc = json.loads(report.read_text(encoding='utf-8-sig'))
             if not isinstance(doc, dict):
                 raise ValueError
+            if self.error_log:
+                self.error_log.extraction(source.path, doc)
             if 'ranges' not in doc and doc.get('sourceErrors'):
                 raise DemuxError(str(doc['sourceErrors']))
             rows = doc['ranges']
@@ -216,6 +223,8 @@ class DiscDemuxer:
             if result.returncode and not failed:
                 raise DemuxError(str(doc.get('sourceErrors') or result.stdout or result.returncode))
         except (KeyError, TypeError, ValueError) as error:
+            if self.error_log:
+                self.error_log.write('invalidReport', input=source.path, error=str(error))
             raise DemuxError(translate_text('Invalid tsMuxer extraction report for {path}.').format(
                 path=source.path)) from error
         return target, rows, doc.get('durationEstimated', False)
@@ -295,17 +304,28 @@ class DiscDemuxer:
                 warnings.append(translate_text('Damaged packets in {source} ({track}).').format(
                     source=source.path, track=track['selector']))
             if slot['type'] == 'audio' and not estimated:
+                for part in parts:
+                    if part.get('earlyEndTicks'):
+                        warnings.append(translate_text(
+                            '{source} ({track}) ended early in {clip}. The last {seconds:.3f} seconds were left unpadded.'
+                        ).format(source=Path(source.path).name, track=track['selector'],
+                                 clip=Path(part['occurrences'][-1]['source']).name,
+                                 seconds=part['earlyEndTicks'] / PTS_HZ))
                 # Leading offsets and gaps between files carry no expected samples.
                 loss = max((p.end - max(p.start, p.timeline_start) - p.sample_duration
                             for p in pieces if p.sample_rate), default=0)
                 if loss > PTS_HZ // 10:
+                    if self.error_log:
+                        self.error_log.write('extractionShortfall', input=source.path, selector=track['selector'],
+                                             seconds=loss / PTS_HZ)
                     warnings.append(translate_text(
                         'Extraction shortfall for {source} ({track}): up to {loss:.3f} seconds per interval.'
                     ).format(source=Path(source.path).name, track=track['selector'], loss=loss / PTS_HZ))
             tracks.append(Track(slot['type'], slot['codec_name'], slot.get('language') or 'und', pieces,
                                 target=slot.get('target', ''), profile=' '.join(dict.fromkeys(p.get('profile', '') for p in parts)),
                                 channels=first.get('channels', 0), bits=first.get('bitsPerSample', 0),
-                                enhancement=enhancement, order=slot.get('order', i)))
+                                enhancement=enhancement, order=slot.get('order', i),
+                                early_end_ticks=parts[-1].get('earlyEndTicks', 0)))
         return DiscMedia(tuple(tracks), row['end'] - row['start'], fps=fps, warnings=tuple(warnings),
                          video_clips=tuple(video))
 
