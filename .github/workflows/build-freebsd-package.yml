@@ -35,13 +35,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Record Commit and Cache Period
+      - name: Record Commit, tsMuxer Revision and Cache Period
         id: inputs
         run: |
           set -euo pipefail
           [[ "$FREEBSD_RELEASE" =~ ^(14|15)\.[0-9]+$ ]]
           mkdir -p build/freebsd-cache
           git show --no-patch --no-notes --no-show-signature --format='commit=%H%ncommit_time=%cI' HEAD > build/freebsd-commit.txt
+          # The cached FreeBSD runtime can package the application without installing Git.
+          tsmuxer=$(python3 -B -c 'from tools.macos_media import tsmuxer_source; print(tsmuxer_source()[0])')
+          printf 'Haruite/tsMuxer master %s\n' "$tsmuxer"
+          printf 'tsmuxer=%s\n' "$tsmuxer" >> "$GITHUB_OUTPUT"
           printf 'period=%s\n' "$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
 
       - name: Restore FreeBSD Runtime and Build Cache
@@ -71,6 +75,7 @@ jobs:
         uses: vmactions/freebsd-vm@v1
         env:
           FREEBSD_CACHE_PERIOD: ${{ steps.inputs.outputs.period }}
+          FREEBSD_TSMUXER_COMMIT: ${{ steps.inputs.outputs.tsmuxer }}
         with:
           release: ${{ inputs.release }}
           arch: x86_64
@@ -78,9 +83,10 @@ jobs:
           mem: 8192
           sync: rsync
           disable-cache: true
-          envs: FREEBSD_RELEASE FREEBSD_REFRESH_RUNTIME FREEBSD_CACHE_PERIOD BLURAY_LANG GITHUB_SHA CCACHE_MAXSIZE
+          envs: FREEBSD_RELEASE FREEBSD_REFRESH_RUNTIME FREEBSD_CACHE_PERIOD FREEBSD_TSMUXER_COMMIT BLURAY_LANG GITHUB_SHA CCACHE_MAXSIZE
           run: |
             set -eu
+            : "${FREEBSD_TSMUXER_COMMIT:?Missing tsMuxer revision}"
             export BLURAY_SETUP_CACHE_DIR="$PWD/build/freebsd-cache"
             # Let the VM action copy completed work back without merging a partial runtime.
             trap '

@@ -15,7 +15,6 @@ from tools.mkvtoolnix_source import latest_mkvtoolnix_version
 from tools.vapoursynth_plugin_releases import SOURCES, latest_tag
 
 
-TSMUXER_SOURCE = ("Haruite/tsMuxer", None)
 GPU_CAPABILITIES_SOURCE = Path(__file__).with_name("gpu_encode_capabilities.cpp")
 
 
@@ -31,13 +30,19 @@ def tags(repo, pattern):
     return max(entries, key=lambda x: tuple(map(int, re.findall(r"\d+", x[0]))))
 
 
-def github(repo, pattern=r"([vV]?\d+(?:\.\d+)+)"):
-    if pattern is None:
+def tsmuxer_source(commit=None):
+    repo = "Haruite/tsMuxer"
+    if commit is None:
         ref = output("git", "ls-remote", "--exit-code", f"https://github.com/{repo}.git", "refs/heads/master")
-        commit = ref.split()[0]
-        if not re.fullmatch("[0-9a-f]{40}", commit):
-            raise ValueError(f"Invalid master revision for {repo}")
-        return commit, f"https://codeload.github.com/{repo}/tar.gz/{commit}"
+        commit, branch = ref.split()
+        if branch != "refs/heads/master":
+            raise ValueError(f"Unexpected branch for {repo}: {branch}")
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        raise ValueError(f"Invalid master revision for {repo}")
+    return commit, f"https://codeload.github.com/{repo}/tar.gz/{commit}"
+
+
+def github(repo, pattern=r"([vV]?\d+(?:\.\d+)+)"):
     tag, commit = tags(f"https://github.com/{repo}.git", pattern)
     return tag, f"https://codeload.github.com/{repo}/tar.gz/{commit}"
 
@@ -52,7 +57,7 @@ def releases(arch):
         "fdkaac": lambda: github("nu774/fdkaac"),
         "flac": lambda: github("xiph/flac"),
         "ffmpeg": lambda: github("FFmpeg/FFmpeg", r"n(\d+(?:\.\d+)+)"),
-        "tsmuxer": lambda: github(*TSMUXER_SOURCE),
+        "tsmuxer": tsmuxer_source,
         "dovi": lambda: github("quietvoid/dovi_tool"),
         "hdr10plus": lambda: github("quietvoid/hdr10plus_tool"),
         "7zip": lambda: github("ip7z/7zip"),

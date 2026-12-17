@@ -20,7 +20,10 @@ def verify_application_assets(support: Path) -> None:
         compile((support / relative).read_bytes(), str(relative), "exec")
 
 
-def verify_tsmuxer(help_text: str) -> None:
-    if (not re.search(r"\(git-[0-9a-f]{40}\)", help_text)
-            or not all(option in help_text for option in ("--playlist-ranges=", "--demux-result=", "--check-pmt", "stn=audio:"))):
+def verify_tsmuxer(help_text: str, expected_commit: str | None = None) -> None:
+    revision = re.search(r"\(git-([0-9a-f]{40})\)", help_text)
+    required = ("--playlist-ranges=", "--demux-result=", "--check-pmt", "stn=audio:")
+    if not revision or not all(option in help_text for option in required):
         raise RuntimeError("The packaged tsMuxeR lacks the Haruite/tsMuxer playlist interface or build revision")
+    if expected_commit is not None and revision[1] != expected_commit:
+        raise RuntimeError(f"Packaged tsMuxeR revision {revision[1]} does not match {expected_commit}")

@@ -327,6 +327,7 @@ def stage_runtime(ctx, runtime, sources, recipe):
         (wrappers / name).chmod(0o755)
     stage_mpv(ctx, runtime)
     (runtime / "runtime.json").write_text(json.dumps({"recipe": recipe, "release": ctx.version,
+                                                        "tsmuxer_commit": sources["tsmuxer"][0],
                                                         "base_compat": compatibility,
                                                         "components": ctx.built, "plugins": PLUGIN_NAMESPACES},
                                                        indent=2, sort_keys=True) + "\n")

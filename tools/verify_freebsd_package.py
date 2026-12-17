@@ -72,7 +72,11 @@ def verify_runtime(runtime: Path, work: Path):
     meta = work / "sample.meta"
     meta.write_text(f'MUXOPT --vbr\nV_MPEG4/ISO/AVC, "{avc}", fps=24\n', encoding="utf-8")
     transport = work / "sample.m2ts"
-    verify_tsmuxer(run("tsMuxeR", "--help"))
+    commit = manifest.get("tsmuxer_commit")
+    if not commit or commit != os.environ.get("FREEBSD_TSMUXER_COMMIT", commit):
+        raise RuntimeError(f"Missing or unexpected tsMuxeR revision in runtime.json: {commit}")
+    verify_tsmuxer(run("tsMuxeR", "--help"), commit)
+    print(f"Verified tsMuxeR revision {commit}", flush=True)
     run("tsMuxeR", meta, transport)
     video = json.loads(run("tsMuxeR", "--json", transport))["tracks"][0]
     assert video["id"] == 0x1011 and video["codec"] == "V_MPEG4/ISO/AVC"

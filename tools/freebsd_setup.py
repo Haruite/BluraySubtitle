@@ -21,6 +21,7 @@ from tools.build_ass_extension import SOURCES as ASS_EXTENSION_SOURCES
 from tools.freebsd_build import FreeBSDBuild, ROOT, build_source_tools
 from tools.freebsd_bundle import ARCHIVE, archive, stage_application, stage_runtime
 from tools.macos_build_support import digest, fingerprint, message, output
+from tools.macos_media import tsmuxer_source
 from tools.mpv import install as mpv_config
 from tools.verify_freebsd_package import verify_package, verify_runtime
 
@@ -121,19 +122,25 @@ def main():
         for path in (args.destination / ARCHIVE, args.destination / (ARCHIVE + ".txt")):
             if os.path.lexists(path):
                 raise FileExistsError(path)
+    tsmuxer = tsmuxer_source(os.environ.get("FREEBSD_TSMUXER_COMMIT"))
     with (cache / "setup.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         record_file = runtime / "runtime.json"
         record = json.loads(record_file.read_text()) if record_file.is_file() else {}
+        cached_commit = record.get("tsmuxer_commit")
+        tsmuxer_matches = cached_commit == tsmuxer[0]
         if args.restore_only:
+            if not tsmuxer_matches:
+                raise SystemExit(f"Cached tsMuxer revision {cached_commit or 'unknown'} does not match {tsmuxer[0]}")
             if record.get("recipe") != recipe:
                 raise ValueError("The restored FreeBSD runtime was built with different recipes")
         else:
             ctx = FreeBSDBuild(cache)
             ctx.start_install()
-            sources = build_source_tools(ctx)
+            sources = build_source_tools(ctx, tsmuxer)
             version_key = fingerprint(ctx.system_packages)
-            if (record.get("recipe"), record.get("components"), record.get("ports")) != (recipe, ctx.built, version_key):
+            if (not tsmuxer_matches or record.get("recipe") != recipe or record.get("components") != ctx.built
+                    or record.get("ports") != version_key):
                 with tempfile.TemporaryDirectory(dir=cache, prefix=".runtime-") as tmp:
                     work = Path(tmp)
                     staged = work / "runtime"

@@ -20,7 +20,7 @@ from zipfile import ZipFile
 from tools.lsmash_ffmpeg_compat import adapt_sources
 from tools.vs_placebo_compat import guard_placebo_context
 from tools.macos_build_support import Build, copy, copy_licenses, digest, download, fingerprint, output, recipe_digest
-from tools.macos_media import TSMUXER_SOURCE, autoconf_flags, build_tsmuxer, github
+from tools.macos_media import autoconf_flags, build_tsmuxer, github
 from tools.macos_python_runtime import pypi
 from tools.mpv.install import UOSC_DIR, UOSC_FONTS
 from tools.mpv.vapoursynth.rife_assets import RIFE_LIBRARY, RIFE_MODEL_DIR
@@ -34,7 +34,6 @@ PYTHON_SITE = Path("lib") / f"python{PYTHON_VERSION}" / "site-packages"
 VAPOURSYNTH_VERSION = "79"
 PLUGIN_NAMESPACES = R79_PLUGIN_NAMESPACES | {"ccd": "ccd", "bm3d": "bm3d", "rife": "rife"}
 SOURCE_TOOLS = {
-    "tsmuxer": TSMUXER_SOURCE,
     "vsedit": ("YomikoR/VapourSynth-Editor", r"(R\d+-mod-[\d.]+)"),
     "hdr10plus_tool": ("quietvoid/hdr10plus_tool", r"(v?\d+(?:\.\d+)+)"),
     "fdkaac": ("nu774/fdkaac", r"(v?\d+(?:\.\d+)+)"),
@@ -267,10 +266,11 @@ def install_mcp(ctx, stage, version):
             "--target", stage / "mcp", f"mcp=={version}")
 
 
-def build_source_tools(ctx):
+def build_source_tools(ctx, tsmuxer):
+    tools = {"tsmuxer": tsmuxer}
     with ThreadPoolExecutor(max_workers=8) as pool:
         renderer = pool.submit(github, "haasn/libplacebo", r"(v\d+(?:\.\d+)+)")
-        tools = list(pool.map(lambda pair: github(*pair), SOURCE_TOOLS.values()))
+        tools.update(zip(SOURCE_TOOLS, pool.map(lambda pair: github(*pair), SOURCE_TOOLS.values()), strict=True))
         rife_source = SOURCES["rife"]
         rife = pool.submit(github, rife_source.repository, f"({rife_source.stable_tags})")
         filters = pool.submit(resolve_releases, (LEGACY_SOURCE_KEYS.get(name, name)
@@ -290,7 +290,7 @@ def build_source_tools(ctx):
                 "libplacebo-mpv": placebo}
     builders = {"tsmuxer": build_freebsd_tsmuxer, "vsedit": build_vsedit, "mpv": build_mpv,
                 "fdkaac": build_fdkaac, "hdr10plus_tool": build_hdr10plus, "uosc": build_uosc}
-    for name, (tag, url) in zip(SOURCE_TOOLS, tools, strict=True):
+    for name, (tag, url) in tools.items():
         builder = builders[name]
 
         def install(work, stage):
