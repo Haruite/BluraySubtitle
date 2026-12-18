@@ -15,7 +15,7 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 
 1. **原盘 Remux**
 2. **原盘压制**
-3. **原盘 DIY（只读分析与预检）**
+3. **原盘 DIY**
 4. **生成合并字幕**
 5. **给 MKV 添加章节**
 
@@ -109,10 +109,10 @@ python -m pip install PyQt6 numpy soundfile pycountry
 | Remux、压制封装和添加 MKV 章节 | MKVToolNix（`mkvmerge`、`mkvinfo`、`mkvextract`、`mkvpropedit`） |
 | 媒体检测、解码和音频转换 | `ffmpeg`、`ffprobe` |
 | FLAC 或 AAC 音轨转换 | FLAC 使用 `flac` 1.5.0 及以上版本。AAC 可选 `fdkaac`、Windows 上的 qaac 或 FFmpeg 9.1 及以上版本的原生编码器 |
-| 原盘 Remux、压制和 DIY 预检 | [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) 的 `tsMuxeR` |
+| 原盘 Remux、压制和 DIY | [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) 的 `tsMuxeR` |
 | 读取 ISO 镜像（合并字幕、原盘 Remux、压制和 DIY） | [libudfread](https://code.videolan.org/videolan/libudfread)（发布包已包含，可通过 `LIBUDFREAD_PATH` 指定路径） |
 | 动态 HDR 元数据 | Dolby Vision 用 `dovi_tool`，HDR10+ 用 `hdr10plus_tool` |
-| ASS 字幕渲染 | `libass` 供 ASSRender 使用 |
+| ASS 字幕渲染、原盘 DIY 文本转 PGS | `libass` |
 | Windows 打包版自动更新 | 随包提供的 7-Zip |
 
 ### 压制模式额外依赖
@@ -204,13 +204,14 @@ python src/main.py
 
 ## 5）原盘 DIY
 
-原盘 DIY 以只读方式模拟新增一条 PGS 字幕，不会修改原盘或生成新盘。
+原盘 DIY 将字幕写入新目录，源盘保持不变。请为选中的各卷预留完整复制和临时文件所需的空间。
 
-1. 选择 BDMV 目录、上级目录或 ISO 镜像。多盘目录可在**原盘预检**页签中切换原盘。
-2. 勾选目标播放列表，核对轨道和共享片段。新增字幕的 PID 可留空让程序自动选择，也可填写十六进制值。
-3. 点击**运行 DIY 预检**，在**预检结果**中查看阻断项和警告。再次点击预检条可取消检查。
+1. 选择 BDMV 目录、上级目录或 ISO。**原盘预检**可逐卷查看播放列表并用 mpv 播放原盘。视频时间线相同的列表共用字幕，部分重叠的列表暂不能一起处理。
+2. **原盘分集**默认列出全部卷，可勾选和排序。在**字幕 DIY** 中按播放列表或分集匹配字幕文件夹，也可逐行选文件。
+3. SRT 优先使用 TextST 文本字幕，在**设置 → 原盘 DIY** 中下拉选择字体。计划用蓝光机播放时，请保持勾选**兼容蓝光机**。
+4. 选择源盘以外的新目录，点击**开始原盘 DIY**。也可以先单独**运行 DIY 预检**。
 
-各列含义与 PID 示例见[原盘 DIY 使用说明](docs/wiki/Blu-ray-DIY.zh-Hans.md)。
+格式选择、替换限制与播放验证见[原盘 DIY 使用说明](docs/wiki/Blu-ray-DIY.zh-Hans.md)。
 
 ---
 

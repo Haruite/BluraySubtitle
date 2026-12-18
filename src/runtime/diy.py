@@ -1,4 +1,4 @@
-"""Preflight one additional primary PGS track without modifying the source."""
+"""Read-only preflight of the selected disc and proposed subtitle changes."""
 
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -30,6 +30,9 @@ class Preflight:
     candidate: int | None = None
     deep_reports: dict[str, dict] | None = None
     verified: int = 0
+    clip_pids: dict[str, int] = field(default_factory=dict)
+    tool: str = ""
+    compatible: bool = True
 
     @property
     def counts(self):
@@ -53,48 +56,77 @@ def _pg_range(disc, clips):
     return tuple(range(0x12A0, 0x12C0)) + standard if uhd else standard
 
 
-def prepare_preflight(disc: Disc, playlists: tuple[str, ...], pid_text: str) -> Preflight:
+def video_timeline(playlist):
+    return tuple((i.clip, i.stc, i.start, i.end, i.angles, i.angle_stcs) for i in playlist.items)
+
+
+def video_groups(disc, playlists):
+    """Only identical ordered main paths can share a subtitle timeline."""
+    grouped = {}
+    for name in playlists:
+        key = video_timeline(disc.playlists[name])
+        grouped.setdefault(key, []).append(name)
+    return tuple(tuple(names) for names in grouped.values())
+
+
+def prepare_preflight(disc: Disc, playlists: tuple[str, ...], pid_text: str, *,
+                      text_lists=(), replacements=None, compatible=True) -> Preflight:
     """Evaluate the visible selection using only the inventory collected at load time."""
     if not disc or not playlists or not all(name in disc.playlists for name in playlists):
         raise ValueError("Check at least one available playlist.")
     clips = tuple(dict.fromkeys(clip for name in playlists for item in disc.playlists[name].items
                                 for clip in (item.clip, *item.angles)))
-    available_range = _pg_range(disc, clips)
+    replacements = replacements or {}
     pid = None
-    if pid_text.strip():
+    if pid_text.strip() and any(n not in text_lists and n not in replacements for n in playlists):
         try:
             pid = int(pid_text, 16)
         except ValueError:
             raise ValueError("Enter a valid hexadecimal PGS PID or leave it blank.") from None
-        if pid not in available_range:
-            raise ValueError("PGS PID outside the range for this disc.")
-    # Every main angle needs the same PGS PID. SubPaths are read-only dependencies.
     selected = set(playlists)
     dependencies = sorted(name for name, refs in disc.references.items() if not refs.isdisjoint(selected))
     check_clips = tuple(dict.fromkeys((*clips, *dependencies)))
     shared = set().union(*(disc.references.get(name, set()) for name in clips))
-    result = Preflight(disc, playlists, clips, check_clips, tuple(sorted(shared - selected)))
-    _inspect_scope(result)
+    result = Preflight(disc, playlists, clips, check_clips, tuple(sorted(shared - selected)), compatible=compatible)
+    _inspect_scope(result, replacements)
     blocked = {issue.clip for issue in result.findings if issue.blocking}
     result.passed_clips = [name for name in check_clips if name in disc.transport and name not in blocked]
-    conflicts = [name for name in clips if pid in disc.reserved.get(name, ())]
-    if conflicts:
-        result.findings.append(Finding("Requested PID already in use", f"0x{pid:04X} · " + ", ".join(conflicts),
-                                       clip=conflicts[0], blocking=True))
-    elif clips:
-        used = set().union(*(disc.reserved.get(name, ()) for name in clips))
-        candidate = pid or next((p for p in available_range if p not in used), None)
-        if candidate is None:
-            ranges = "0x1200–0x121F"
-            if 0x12A0 in available_range:
-                ranges += ", 0x12A0–0x12BF"
-            result.findings.append(Finding("No common free PGS PID", ranges, blocking=True))
-        elif not result.blocked:
-            result.candidate = candidate
+    seen = set()
+    for group in video_groups(disc, playlists):
+        name = group[0]
+        targets = disc.playlists[name].clips
+        common = seen.intersection(targets)
+        if common:
+            result.findings.append(Finding("Partially overlapping playlists are unsupported",
+                                           ", ".join(sorted(common)), name, blocking=True))
+        seen.update(targets)
+        if name in text_lists:
+            continue
+        if name in replacements:
+            result.clip_pids.update(dict.fromkeys(targets, replacements[name]))
+            continue
+        available = _pg_range(disc, targets)
+        if pid is not None and pid not in available:
+            raise ValueError("PGS PID outside the range for this disc.")
+        used = set().union(*(disc.reserved.get(c, ()) for c in targets))
+        conflicts = sorted(c for c in targets if pid in disc.reserved.get(c, ()))
+        if conflicts:
+            result.findings.append(Finding("Requested PID already in use", f"0x{pid:04X} · " + ", ".join(conflicts),
+                                           clip=conflicts[0], blocking=True))
+        elif targets:
+            candidate = pid or next((p for p in available if p not in used), None)
+            if candidate is None:
+                ranges = "0x1200–0x121F" + (", 0x12A0–0x12BF" if 0x12A0 in available else "")
+                result.findings.append(Finding("No common free PGS PID", ranges, name, blocking=True))
+            else:
+                result.clip_pids.update(dict.fromkeys(targets, candidate))
+    candidates = set(result.clip_pids.values())
+    if len(candidates) == 1 and not result.blocked:
+        result.candidate = candidates.pop()
     return result
 
 
-def _inspect_scope(result):
+def _inspect_scope(result, replacements):
     disc = result.disc
     main_clips = set(result.clips)
     check_clips = set(result.check_clips)
@@ -125,7 +157,7 @@ def _inspect_scope(result):
         playlist = disc.playlists[name]
         if "Multi-angle" in playlist.features:
             findings.append(Finding("Preserve subtitle timing across all angles", playlist=name))
-        unsupported = playlist.features.intersection({"PiP", "TextST", "SubPath", "Still"})
+        unsupported = playlist.features.intersection({"PiP", "SubPath", "Still"})
         if unsupported:
             findings.append(Finding("Additional timeline handling required", ", ".join(sorted(unsupported)),
                                     name, blocking=True))
@@ -142,6 +174,8 @@ def _inspect_scope(result):
             findings.append(Finding("Trim subtitles to PlayItem windows", playlist=name))
         # Logical numbers belong to an MPLS. Different playlists may expose different slots.
         slots = playlist.next_pg_slots
+        if name in replacements:
+            continue
         if len(slots) > 1:
             findings.append(Finding("Appending would give different PG numbers", ", ".join(map(str, slots)),
                                     name, blocking=True))
@@ -178,7 +212,10 @@ def _read_position(process, source):
 
 
 def _deep_check(tool, path, cancel_event, result, on_poll):
-    completed = run_command([tool, "--check-bdmv-clip=deep", str(path)], log_template="tsMuxer command: {command}",
+    command = [tool, "--check-bdmv-clip=deep"]
+    if not result.compatible:
+        command.append("--clip-profile=software")
+    completed = run_command([*command, str(path)], log_template="tsMuxer command: {command}",
                             cancel_event=cancel_event, on_poll=on_poll, capture_output=True, text=True,
                             encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     try:
@@ -190,6 +227,8 @@ def _deep_check(tool, path, cancel_event, result, on_poll):
     result.deep_reports[path.stem] = report
     if (completed.returncode or report.get("status") not in ("success", "warning") or report.get("error")
             or report.get("deep") is not True or report.get("format") != 1):
+        if "Unknown clip profile" in (report.get("error") or "") and not result.compatible:
+            raise ValueError("Update tsMuxeR to use the software playback profile.")
         if report.get("error") == "Incomplete program table at end of clip":
             # Older checkers stopped before validating final PES and EP_map data.
             raise ValueError("tsMuxeR stopped at the final program table. Update tsMuxeR and repeat the deep check.")
@@ -208,7 +247,7 @@ def _deep_check(tool, path, cancel_event, result, on_poll):
     expected = result.disc.transport.get(path.stem, {})
     if not tracks or tracks != {pid: stream.coding for pid, stream in expected.items()}:
         raise ValueError("Deep check and initial PMT disagree")
-    if path.stem in result.clips and result.candidate in (report["pmtPid"], report["pcrPid"]):
+    if result.clip_pids.get(path.stem) in (report["pmtPid"], report["pcrPid"]):
         raise ValueError("Requested PID already in use")
 
 
@@ -225,7 +264,7 @@ def preflight(request: DiyRequest, cancel_event, progress) -> Preflight:
     """Recheck each physical clip once and retain the PMT preview throughout the run."""
     # Replace the bounded PMT tail probe with the full checker's verdict.
     findings = [f for f in request.scope.findings if f.message != PMT_REPEAT]
-    result = replace(request.scope, findings=findings, passed_clips=[], deep_reports={})
+    result = replace(request.scope, findings=findings, passed_clips=[], deep_reports={}, tool=request.tool)
     disc = result.disc
     count = len(result.check_clips)
     total = max(1, disc.size_of(result.check_clips))

@@ -19,7 +19,7 @@ from typing import Optional
 
 from PyQt6.QtCore import QSize, Qt, QTimer, QCoreApplication, QThread
 from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget, QHBoxLayout, QLabel, QGroupBox, \
-    QLineEdit, QTabBar, QTabWidget, QRadioButton, QButtonGroup, QPushButton, QCheckBox, QSizePolicy, QScrollArea, \
+    QLineEdit, QTabBar, QRadioButton, QButtonGroup, QPushButton, QCheckBox, QSizePolicy, QScrollArea, \
     QFrame, QMenu, QStyle, QSystemTrayIcon
 
 from src.core import APP_TITLE, BDMV_LABELS, SUBTITLE_LABELS, ENCODE_SP_LABELS
@@ -38,7 +38,7 @@ from src.runtime.gui_runtime_classes.application_log_dialog import ApplicationLo
 from src.runtime.gui_runtime_classes.custom_box import CustomBox
 from src.runtime.gui_runtime_classes.custom_table_widget import CustomTableWidget, SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_table_widget import DiscTableWidget
-from src.runtime.gui_runtime_classes.diy_page import DiyPage
+from src.runtime.gui_runtime_classes.diy_page import DiyPage, DiyTabs
 from src.runtime.gui_runtime_classes.documentation_dialog import DocumentationDialog
 from src.runtime.gui_runtime_classes.encode_devices import EncodeDeviceControls, GPU_PROBE_THREAD_TYPES
 from src.runtime.gui_runtime_classes.execution_button import ExecutionButton
@@ -719,11 +719,13 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.exe_button.setObjectName('primaryAction')
         self.exe_button.clicked.connect(self.main)
         outer_layout.addWidget(self.exe_button)
-        self.diy_tabs = QTabWidget(self)
+        self.diy_tabs = DiyTabs(self)
         self.diy_tabs.setDocumentMode(True)
         self.diy_tabs.tabBar().setExpanding(False)
-        self.diy_page = DiyPage(self)
+        self.diy_page = DiyPage(self, (v_layout, subtitle_inner_layout))
         self.diy_tabs.addTab(self.diy_page, self.t("Disc preflight"))
+        self.diy_tabs.addTab(self.diy_page.author.episodes, self.t("Disc episodes"))
+        self.diy_tabs.addTab(self.diy_page.author, self.t("Subtitle DIY"))
         self.layout.insertWidget(self.layout.indexOf(self.bdmv_path_row) + 1, self.diy_tabs)
         self.bottom_message_label = QLabel('', self)
         self.bottom_message_label.setStyleSheet('color: #007BFF;')

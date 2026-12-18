@@ -53,7 +53,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                     self.approx_episode_minutes_combo.setEnabled(
                         self.series_mode_radio.isChecked() if hasattr(self, 'series_mode_radio') else True)
                 if hasattr(self, 'auto_trim_checkbox') and self.auto_trim_checkbox:
-                    self.auto_trim_checkbox.setVisible(self.get_selected_function_id() == 3)
+                    self.auto_trim_checkbox.setVisible(self.get_selected_function_id() in (3, 5))
                 if hasattr(self, 'mux_dolby_vision_checkbox') and self.mux_dolby_vision_checkbox:
                     self.mux_dolby_vision_checkbox.setVisible(self.get_selected_function_id() == 3)
                 if hasattr(self, 'remux_flac_checkbox') and self.remux_flac_checkbox:
@@ -169,6 +169,9 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             self.on_bdmv_folder_path_change()
             return
         function_id = self.get_selected_function_id()
+        if function_id == 5:
+            self.diy_page.author.update_mode()
+            return
         if function_id == 1:
             if self._is_movie_mode():
                 self._refresh_movie_subtitle_table2()
@@ -182,7 +185,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
     def _update_auto_trim_checkbox_for_episode_movie_mode(self) -> None:
         """Movie mode: trim checkbox off and disabled. Series mode: restore last series choice (default on)."""
         cb = getattr(self, 'auto_trim_checkbox', None)
-        if not cb or self.get_selected_function_id() not in (3, 4):
+        if not cb or self.get_selected_function_id() not in (3, 4, 5):
             return
         try:
             if self._is_movie_mode():
@@ -211,7 +214,8 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         start_col = labels.index('start_at_chapter')
         end_col = labels.index('end_at_chapter')
         bdmv_col = labels.index('bdmv_index')
-        selected_mpls = self.get_selected_mpls_no_ext()
+        selected_mpls = (self.diy_page.author.selected_playlists() if self.get_selected_function_id() == 5
+                         else self.get_selected_mpls_no_ext())
         # bdmv_index must match table1 row order (bdmv_index = row + 1), not "nth disc in selected list".
         bdmv_to_mpls: dict[int, str] = {}
         try:
@@ -274,6 +278,9 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         if self._is_movie_mode() or not self.auto_trim_checkbox.isEnabled():
             return
         self._auto_trim_last_series_checked = _checked
+        if self.get_selected_function_id() == 5:
+            self.diy_page.author.refresh_intervals()
+            return
         labels = self._table2_labels_for_current_mode()
         if labels and 'adjust_time' in labels and self._last_configuration_34:
             # Trimming only changes the extent of existing episodes, never their grouping.
@@ -342,7 +349,9 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             prev_conf = dict(getattr(self, '_last_configuration_34', {}) or {})
             approx_end_time = float(inputs['approx_episode_seconds'])
             target_seconds_by_row: dict[int, float] = {}
-            for row_index in range(self.table2.rowCount()):
+            # DIY subtitle assignments follow the chosen episode boundaries.
+            subtitle_rows = 0 if self.get_selected_function_id() == 5 else self.table2.rowCount()
+            for row_index in range(subtitle_rows):
                 target_seconds_by_row[row_index] = approx_end_time
                 try:
                     subtitle_item = self.table2.item(row_index, 0)
@@ -809,6 +818,9 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             print_exc_terminal()
 
     def _rebuild_configuration_for_function_34(self):
+        if self.get_selected_function_id() == 5:
+            self.diy_page.author.update_mode()
+            return
         if self.get_selected_function_id() not in (3, 4):
             return
         if not self.bdmv_folder_path.text().strip():
@@ -882,12 +894,8 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
 
                 labels = ENCODE_LABELS if function_id == 4 else REMUX_LABELS
                 bdmv_col = labels.index('bdmv_index')
-                start_col = labels.index('start_at_chapter')
-                end_col = labels.index('end_at_chapter')
-                m2ts_col = labels.index('m2ts_file')
                 language_col = labels.index('language')
                 output_col = labels.index('output_name')
-                play_col = labels.index('play')
                 auto_output_name_map = self._build_episode_output_name_map(configuration)
                 if self._is_movie_mode():
                     by_bdmv: dict[int, list[int]] = {}
@@ -990,11 +998,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                                 self.table2.setItem(row_i, 0, FilePathTableWidgetItem(sub_files_in_folder[idx]))
 
                         self.ensure_encode_row_widgets(row_i)
-                        btn_play = QToolButton(self.table2)
-                        btn_play.setText(self.t('play'))
-                        btn_play.clicked.connect(partial(self.on_play_table2_disc_row, row_i, bdmv_col, m2ts_col))
-                        self.table2.setItem(row_i, play_col, None)
-                        self.table2.setCellWidget(row_i, play_col, btn_play)
+                        self._set_episode_play_button(row_i, labels)
                         yield
                 else:
                     self.table2.setRowCount(len(configuration))
@@ -1004,8 +1008,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         bdmv_item = QTableWidgetItem(str(con['bdmv_index']))
                         bdmv_item.setData(Qt.ItemDataRole.UserRole, str(con.get('selected_mpls') or ''))
                         self.table2.setItem(sub_index, bdmv_col, bdmv_item)
-                        chapter_combo = StyledComboBox()
-                        chapter_combo.setProperty('chapterRange', True)
                         chapter = _chapter_cached(str(con['selected_mpls']))
                         rows = sum(map(len, chapter.mark_info.values()))
                         j1 = int(con.get('chapter_index') or 1)
@@ -1023,29 +1025,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         # A start must be a real chapter node; ending is end-only.
                         j1 = max(1, min(j1, max(1, rows)))
                         j2 = min(rows + 1, max(j1 + 1, j2))
-                        try:
-                            has_beginning = bool(
-                                self._chapter_node_data(str(con['selected_mpls'])).get('has_beginning'))
-                        except Exception:
-                            has_beginning = False
-                        for chapter_value in range(1, rows + 1):
-                            chapter_combo.addItem(
-                                self._chapter_label_text(chapter_value, rows, has_beginning), chapter_value
-                            )
-                        selected_idx = 0
-                        for i_opt in range(chapter_combo.count()):
-                            if int(chapter_combo.itemData(i_opt) or 0) == int(con['chapter_index']):
-                                selected_idx = i_opt
-                                break
-                        chapter_combo.setCurrentIndex(selected_idx)
-                        chapter_combo._prev_start_value = int(
-                            chapter_combo.currentData() or (chapter_combo.currentIndex() + 1))
-                        chapter_combo.currentIndexChanged.connect(partial(self.on_chapter_combo, sub_index))
-                        self.table2.setCellWidget(sub_index, start_col, chapter_combo)
-                        end_combo = self._build_end_chapter_combo(rows, has_beginning, int(j1), int(j2))
-                        end_combo.currentIndexChanged.connect(
-                            partial(self._on_end_chapter_combo_changed, sub_index, labels))
-                        self.table2.setCellWidget(sub_index, end_col, end_combo)
+                        self._set_series_chapter_widgets(sub_index, labels, chapter, j1, j2)
 
                         prev_lang_widget = self.table2.cellWidget(sub_index, language_col)
                         prev_lang = ''
@@ -1074,12 +1054,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         new_item.setData(Qt.ItemDataRole.UserRole, auto_name)
                         self.table2.setItem(sub_index, output_col, new_item, editable=True)
                         self.ensure_encode_row_widgets(sub_index)
-                        btn_play = QToolButton(self.table2)
-                        btn_play.setText(self.t('play'))
-                        btn_play.clicked.connect(
-                            partial(self.on_play_table2_disc_row, sub_index, bdmv_col, m2ts_col))
-                        self.table2.setItem(sub_index, play_col, None)
-                        self.table2.setCellWidget(sub_index, play_col, btn_play)
+                        self._set_episode_play_button(sub_index, labels)
                         yield
                 if self.subtitle_folder_path.text().strip():
                     try:
@@ -1201,10 +1176,12 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             self._refresh_function_page_colors()
         self._restore_output_folder_for_function(function_id)
         self.diy_tabs.setVisible(function_id == 5)
+        self.diy_page.author.attach(function_id == 5)
         if last_function_id == 5 and function_changed and getattr(self, "_current_cancel_event", None) is None:
             self.exe_button.setEnabled(True)
         self.label2_container.setVisible(function_id != 5)
         if function_id == 5:
+            self._update_auto_trim_checkbox_for_episode_movie_mode()
             self.label1_container.hide()
             self.merge_options_row.hide()
             self.encode_box.hide()
@@ -1221,7 +1198,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         if hasattr(self, 'remux_flac_checkbox') and self.remux_flac_checkbox:
             self.remux_flac_checkbox.setVisible(function_id == 3)
         if hasattr(self, 'episode_mode_row') and self.episode_mode_row:
-            self.episode_mode_row.setVisible(function_id in (1, 3, 4))
+            self.episode_mode_row.setVisible(function_id in (1, 3, 4, 5))
         if hasattr(self, 'encode_source_row') and self.encode_source_row:
             self.encode_source_row.setVisible(function_id == 4)
         if hasattr(self, 'table3'):

@@ -1795,9 +1795,16 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self.remux_episodes()
         if function_id == 4:
             self.encode_bluray()
+        if function_id == 5:
+            self.diy_page.author.start()
 
     def on_button_click(self, mpls_path: str, bdmv_index: int = 0):
-        is_main = self._is_mpls_currently_main(mpls_path)
+        diy = self.get_selected_function_id() == 5
+        if diy:
+            is_main = not self._is_movie_mode() and any(
+                path + '.mpls' == mpls_path for _, path in self.diy_page.author.selected_playlists())
+        else:
+            is_main = self._is_mpls_currently_main(mpls_path)
 
         class ChapterWindow(MediaDetailsDialog):
             def __init__(this):
@@ -1905,7 +1912,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         self._apply_window_opacity(chapter_window)
         result = chapter_window.exec()
         if result == QDialog.DialogCode.Accepted:
-            if not self._is_mpls_currently_main(mpls_path):
+            if not is_main or not self._is_mpls_currently_main(mpls_path):
                 return
             # Save checkbox states for this mpls_path
             states = []
@@ -1914,6 +1921,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 if item:
                     states.append(item.checkState() == Qt.CheckState.Checked)
             self._chapter_checkbox_states[mpls_path] = states
+            if diy:
+                self.diy_page.author.apply_chapter_edit()
+                return
             progress = ScanProgressDialog(self, self.t('Applying chapter selection...'), show_delay_ms=None)
             self._apply_window_opacity(progress)
             progress.setWindowModality(Qt.WindowModality.ApplicationModal)
@@ -1994,6 +2004,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         dialog.exec()
 
     def on_button_main(self, mpls_path: str, clicked_checked: Optional[bool] = None):
+        if self.get_selected_function_id() == 5:
+            self.diy_page.author.toggle(mpls_path, clicked_checked)
+            return
         subtitle = self._has_subtitle_in_table2()
 
         for bdmv_index in range(self.table1.rowCount()):

@@ -1,7 +1,8 @@
-"""Read-only disc inspection and PGS preflight page."""
+"""Disc selection, preflight and subtitle authoring workers."""
 
 from collections import Counter, defaultdict
 from contextvars import copy_context
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import threading
@@ -14,27 +15,42 @@ from PyQt6.QtWidgets import (
 )
 
 from src.core import disc_files
-from src.bdmv import M2TS
-from src.bdmv.disc import Playlist, disc_roots, read_disc
-from src.core.project_documentation import DIY_GUIDES
+from src.bdmv import Chapter, M2TS
+from src.bdmv.disc import Disc, Playlist, disc_roots, read_disc
+from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.exports.utils import get_time_str
 from src.runtime import TaskCancelled
-from src.runtime.diy import DiyRequest, preflight, prepare_preflight
+from src.runtime.diy import DiyRequest, Preflight, preflight, video_timeline
+from src.runtime.disc_author import AuthorRequest, DiscBatch, author_batch, author_disc
+from .diy_author import DiyAuthor
 from .custom_table_widget import SelectionTableWidget, StyledComboBox
 from .execution_button import ExecutionButton
 
 
+WRITING = (AuthorRequest, DiscBatch)
+
+
+@dataclass
+class Volume:
+    disc: Disc
+    chapters: dict[str, Chapter]
+    selected: tuple[str, ...]
+    pid: str = ""
+    checked: Preflight | None = None
+
+
 class DiyWorker(QThread):
     progress = pyqtSignal(int, str)
+    verified = pyqtSignal(object)
 
-    def __init__(self, request: Path | DiyRequest, parent):
+    def __init__(self, request: Path | DiyRequest | AuthorRequest | DiscBatch, parent):
         super().__init__(parent)
         self.request = request
         self.context = copy_context()
         self.cancel_event = threading.Event()
         self.error = ""
-        self.roots = ()
+        self.volumes: dict[str, Volume] = {}
         self.result = None
 
     def check_cancel(self):
@@ -49,16 +65,34 @@ class DiyWorker(QThread):
             self.context.run(self.execute)
         except TaskCancelled:
             self.cancel_event.set()
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             self.error = str(exc)
         except Exception:
             self.error = traceback.format_exc()
 
     def execute(self):
         if isinstance(self.request, Path):
-            self.roots = disc_roots(self.request, self.check_cancel)
-            if self.roots:
-                self.result = read_disc(self.roots[0], self.check_cancel, self.update_progress)
+            roots = disc_roots(self.request, self.check_cancel)
+            for index, root in enumerate(roots):
+                self.check_cancel()
+
+                def progress(n, total, label):
+                    self.update_progress(index * total + n, len(roots) * total, f"{index + 1}/{len(roots)} · {label}")
+
+                disc = read_disc(root, self.check_cancel, progress)
+                chapters = {}
+                with disc_files.session(disc.image):
+                    for p in sorted(disc.playlists.values(), key=Playlist.sort_key):
+                        self.check_cancel()
+                        chapters[p.name] = Chapter(str(disc.root / "PLAYLIST" / (p.name + ".mpls")))
+                key = str(disc.root.parent)
+                self.volumes[key] = Volume(disc, chapters, tuple(chapters)[:1])
+                print(translate_text("Disc loaded · {root} · PMT read for {read}/{count} referenced clips").format(
+                    root=disc.root, read=len(disc.transport), count=len(disc.references)), flush=True)
+        elif isinstance(self.request, DiscBatch):
+            self.result = author_batch(self.request, self.cancel_event, self.update_progress, self.verified.emit)
+        elif isinstance(self.request, AuthorRequest):
+            self.result = author_disc(self.request, self.cancel_event, self.update_progress, self.verified.emit)
         else:
             self.result = preflight(self.request, self.cancel_event, self.update_progress)
 
@@ -90,18 +124,44 @@ def _label():
     return label
 
 
+class DiyTabs(QTabWidget):
+    """Size the outer scroll area for the active page, including resizable disc tables."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.currentChanged.connect(self.updateGeometry)
+
+    def minimumSizeHint(self):
+        size = super().minimumSizeHint()
+        if page := self.currentWidget():
+            size.setHeight(self.tabBar().sizeHint().height() + page.minimumSizeHint().height() + 6)
+        return size
+
+    def heightForWidth(self, width):
+        page = self.currentWidget()
+        if not page or not page.hasHeightForWidth():
+            return self.minimumSizeHint().height()
+        return self.tabBar().sizeHint().height() + page.heightForWidth(max(1, width - 4)) + 6
+
+    def sizeHint(self):
+        return self.minimumSizeHint()
+
+
 class DiyPage(QWidget):
-    def __init__(self, gui):
+    def __init__(self, gui, parents):
         super().__init__(gui)
         self.gui = gui
         self.t = gui.t
-        self.worker = self.disc = self.result = None
+        self.worker = self.disc = self.result = self.checked = None
+        self.volumes: dict[str, Volume] = {}
         self.folder = ""
         self.rows = []
         self.headers = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 2, 8, 6)
         toolbar = QHBoxLayout()
+        layout.addLayout(toolbar)
+        toolbar.setContentsMargins(8, 0, 8, 0)
         self.roots = StyledComboBox()
         self.roots.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.roots.currentIndexChanged.connect(self._choose_disc)
@@ -109,13 +169,13 @@ class DiyPage(QWidget):
         self.reload_button = QPushButton(self.t("Reload disc"))
         self.reload_button.clicked.connect(self._reload)
         toolbar.addWidget(self.reload_button)
-        guide = QPushButton(self.t("DIY guide"))
-        guide.clicked.connect(lambda: gui.open_project_documentation(DIY_GUIDES[gui._language_code]))
-        toolbar.addWidget(guide)
+        self.play_disc = QPushButton(self.t("Play disc in mpv"))
+        self.play_disc.clicked.connect(self._play_disc)
+        toolbar.addWidget(self.play_disc)
         self.copy = QPushButton(self.t("Copy report"))
         self.copy.clicked.connect(self._copy_report)
         toolbar.addWidget(self.copy)
-        layout.addLayout(toolbar)
+        self.author = DiyAuthor(self, parents)
         self.summary = _label()
         layout.addWidget(self.summary)
         options = QHBoxLayout()
@@ -233,23 +293,50 @@ class DiyPage(QWidget):
         elif folder:
             self.summary.setText(self.t("Select a BDMV folder or an ISO image."))
 
+    def _play_disc(self):
+        if not self.disc:
+            return
+        try:
+            root = str(self.disc.root.parent)
+            self.gui._start_mpv_playback(require_tool_path("MPV_PATH"), ["--no-resume-playback"], root,
+                                         bluray_menu=True)
+        except (ValueError, RuntimeError, OSError) as exc:
+            self._error(str(exc))
+
     def _reload(self):
-        if self.roots.count() and self.folder == self.gui._normalize_path_input(self.gui.bdmv_folder_path.text()):
-            self._choose_disc(self.roots.currentIndex())
+        if self.disc and self.folder == self.gui._normalize_path_input(self.gui.bdmv_folder_path.text()):
+            self._run(self.disc.image or self.disc.root)
         else:
             self.gui.on_bdmv_folder_path_change()
 
+    def set_volume_order(self, keys):
+        if keys == [self.roots.itemData(i) for i in range(self.roots.count())]:
+            return
+        selected = self.roots.currentData()
+        with QSignalBlocker(self.roots):
+            self.roots.clear()
+            for index, key in enumerate(keys, 1):
+                self.roots.addItem(f"{index} · {key}", key)
+            if selected in keys:
+                self.roots.setCurrentIndex(keys.index(selected))
+
     def _choose_disc(self, index):
-        if index >= 0:
-            self._clear()
-            root = self.roots.itemData(index)
-            if root.exists():
-                self._run(root)
-            else:
-                self.summary.setText(self.t("The disc is no longer available. Reload the folder."))
+        if index < 0:
+            return
+        volume = self.volumes[self.roots.itemData(index)]
+        self.disc = volume.disc
+        self.checked = volume.checked
+        self.result = None
+        self.rows = []
+        with QSignalBlocker(self.pid):
+            self.pid.setText(volume.pid)
+        self.tabs.setCurrentIndex(0)
+        self.refresh()
 
     def _clear(self):
-        self.disc = self.result = None
+        self.disc = self.result = self.checked = None
+        self.volumes.clear()
+        self.author.clear()
         self.rows = []
         for table in self.headers:
             with QSignalBlocker(table):
@@ -273,7 +360,7 @@ class DiyPage(QWidget):
             self.gui.on_bdmv_folder_path_change()
             return
         try:
-            scope = prepare_preflight(self.disc, self._selected(), self.pid.text())
+            scope = self.author.scope()
             if not (scope.disc.image or scope.disc.root).exists():
                 raise ValueError("The disc is no longer available. Reload the folder.")
             request = DiyRequest(scope, require_tool_path("TS_MUXER_PATH"))
@@ -295,24 +382,50 @@ class DiyPage(QWidget):
                         self.gui.function_tabbar, self.gui.settings_button, self.gui.language_combo):
             control.setEnabled(not busy)
         self.pid.setReadOnly(busy)
+        self.author.episodes.setEnabled(not busy)
+        self.author.setEnabled(not busy)
+        self.gui.exe_button.setEnabled(busy and self.worker is not None and isinstance(self.worker.request, WRITING))
+        if not busy:
+            self.author.update_button()
 
     def _run(self, request):
         self.worker = DiyWorker(request, self)
+        writing = isinstance(request, WRITING)
+        if writing:
+            self.gui._current_cancel_event = self.worker.cancel_event
         self._set_busy(True)
-        self.preflight_button.setEnabled(True)
+        self.preflight_button.setEnabled(not writing)
+        self.worker.verified.connect(self._verified)
         self.worker.progress.connect(self._progress)
         self.worker.finished.connect(self._finished)
         self._progress(0, self.t("Scanning for Blu-ray discs...") if isinstance(request, Path)
-                       else self.t("Running DIY preflight"))
+                       else self.t("Start Blu-ray DIY") if writing else self.t("Running DIY preflight"))
         self.worker.start()
+
+    def _verified(self, result):
+        key = str(result.disc.root.parent)
+        if key in self.volumes:
+            self.volumes[key].checked = result
+        if result.blocked and result.disc is not self.disc:
+            self.roots.setCurrentIndex(self.roots.findData(key))
+        if result.disc is self.disc:
+            self.result = self.checked = result
+            self._render_result()
 
     def _progress(self, value, name):
         if self.worker and not self.worker.cancel_event.is_set():
-            self.preflight_button.show_progress(value, name, self.gui._theme_mode, self.t("(click to cancel)"))
+            if isinstance(self.worker.request, WRITING):
+                self.gui._update_exe_button_progress(value, name)
+            else:
+                self.preflight_button.show_progress(value, name, self.gui._theme_mode, self.t("(click to cancel)"))
 
     def _finished(self):
         worker, self.worker = self.worker, None
         worker.deleteLater()
+        writing = isinstance(worker.request, WRITING)
+        if writing:
+            self.gui._current_cancel_event = None
+            self.gui._reset_exe_button()
         self.preflight_button.setText(self.t("Run DIY preflight"))
         self.preflight_button.setStyleSheet("")
         self.preflight_button.setEnabled(self.result is not None)
@@ -322,31 +435,52 @@ class DiyPage(QWidget):
         if self.folder != self.gui._normalize_path_input(self.gui.bdmv_folder_path.text()):
             self.gui.on_bdmv_folder_path_change()
             return
-        if worker.roots and not self.roots.count() and not worker.cancel_event.is_set():
-            with QSignalBlocker(self.roots):
-                for root in worker.roots:
-                    self.roots.addItem(str(root if disc_files.is_image(root) else root.parent), root)
         if worker.cancel_event.is_set():
             print(self.t("Canceled."), flush=True)
             self.status.setText(self.t("Canceled.") + " " + self.status.text())
+            if writing:
+                self.author.status.setText(self.t("Canceled."))
         elif worker.error:
+            if writing and self.result and self.result.blocked:
+                self.gui.diy_tabs.setCurrentWidget(self)
+                self.tabs.setCurrentIndex(1)
             self._error(worker.error)
+        elif writing:
+            message = self.t("Blu-ray DIY completed: {path}").format(path=worker.result)
+            self.author.status.setText(message)
+            self.gui._show_bottom_message(message)
         elif isinstance(worker.request, Path):
-            if not worker.roots:
+            if not worker.volumes:
                 self.summary.setText(self.t("No BDMV directory found."))
                 return
-            self.disc = worker.result
-            self.refresh()
-            print(self.t("Disc loaded · {root} · PMT read for {read}/{count} referenced clips").format(
-                root=self.disc.root, read=len(self.disc.transport), count=len(self.disc.references)), flush=True)
+            if self.volumes:
+                key = self.roots.currentData()
+                if key not in worker.volumes:
+                    self._error(self.t("The disc is no longer available. Reload the folder."))
+                    return
+                previous = self.volumes[key]
+                volume = worker.volumes[key]
+                if previous.disc.stamps == volume.disc.stamps:
+                    volume.selected, volume.pid = previous.selected, previous.pid
+                else:
+                    self.author.forget_volume(key)
+                self.volumes[key] = volume
+                self.author.load(key)
+                self._choose_disc(self.roots.currentIndex())
+                return
+            self.volumes = worker.volumes
+            self.set_volume_order(list(self.volumes))
+            self.author.load()
+            self._choose_disc(0)
         else:
-            self.result = worker.result
-            self._render_result()
+            self._verified(worker.result)
             self.tabs.setCurrentIndex(1)
             self.gui.content_scroll.ensureWidgetVisible(self.status)
 
     def refresh(self):
+        self.author.retranslate()
         self.pid.setPlaceholderText(self.t("Auto"))
+        self.play_disc.setEnabled(self.disc is not None)
         self.copy.setEnabled(self.disc is not None)
         for table, headers in self.headers.items():
             table.setHorizontalHeaderLabels([self.t(label) for label in headers])
@@ -369,11 +503,11 @@ class DiyPage(QWidget):
         checked = self._selected() if self.rows else None
         self.rows = sorted(disc.playlists.values(), key=Playlist.sort_key)
         if checked is None:
-            checked = [self.rows[0].name] if self.rows else []
+            checked = self.volumes[str(self.disc.root.parent)].selected
         data = []
         timelines = defaultdict(list)
         for playlist in self.rows:
-            timelines[playlist.timeline].append(playlist.name)
+            timelines[video_timeline(playlist)].append(playlist.name)
         for playlist in self.rows:
             clips = playlist.clips
             hidden = set().union(*(disc.hidden(i) for i in playlist.items))
@@ -381,7 +515,7 @@ class DiyPage(QWidget):
             data.append((playlist.name, _time(playlist.duration), playlist.chapters, len(playlist.items), len(clips),
                          shared, len(hidden), _size(disc.size_of(clips)),
                          ", ".join(f"PG{slot}" for slot in playlist.next_pg_slots),
-                         ", ".join(name for name in timelines[playlist.timeline] if name != playlist.name),
+                         ", ".join(name for name in timelines[video_timeline(playlist)] if name != playlist.name),
                          " · ".join(self.t(f) for f in sorted(playlist.features))))
         item_row = self.items.currentRow()
         self._fill(self.playlists, data, checked, self.playlists.currentRow())
@@ -479,13 +613,26 @@ class DiyPage(QWidget):
             yield self.t("Passed"), playlist, index, clip, check, detail
 
     def _invalidate(self, *_):
-        if not self.disc:
+        if not self.disc or self.author.syncing:
             return
         try:
-            self.result = prepare_preflight(self.disc, self._selected(), self.pid.text())
+            key = str(self.disc.root.parent)
+            volume = self.volumes[key]
+            volume.selected = self._selected()
+            volume.pid = self.pid.text()
+            self.author.sync()
+            self.pid.setEnabled(any(not e.text and not e.replace_slot for e in self.author.edits(key)))
+            scope = self.author.scope()
+            if (self.checked and not self.checked.blocked and not scope.blocked
+                    and self.checked.disc is scope.disc and self.checked.compatible == scope.compatible
+                    and self.checked.playlists == scope.playlists
+                    and self.checked.clip_pids == scope.clip_pids):
+                scope = self.checked
+            self.result = scope
         except ValueError as exc:
             self.result = None
             self.status.setText(self.t(str(exc)))
+            self.author.show_plan(None)
             self._fill(self.checks, [])
             self.preflight_button.setEnabled(False)
             self.tabs.setTabEnabled(1, False)
@@ -494,6 +641,7 @@ class DiyPage(QWidget):
 
     def _render_result(self):
         result = self.result
+        self.author.show_plan(result)
         text = self.t(
             "{lists} checked · {count} main clips ({size}) · {extra} other clips · Full copy estimate {total} before adding subtitles"
         ).format(lists=len(result.playlists), count=len(result.clips), size=_size(self.disc.size_of(result.clips)),
@@ -509,7 +657,8 @@ class DiyPage(QWidget):
             "{mode} · Blockers {errors} · Warnings {warnings} · For review {notes} · "
             "{related} other playlists affected · Candidate PGS PID {pid}"
         ).format(mode=mode, errors=counts["Blocker"], warnings=counts["Warning"], notes=counts["Review"],
-                 related=len(result.related), pid=f"0x{result.candidate:04X}" if result.candidate else "—")
+                 related=len(result.related), pid=", ".join(f"0x{pid:04X}" for pid in sorted(set(result.clip_pids.values())))
+            if not result.blocked and result.clip_pids else "—")
         self.status.setText(text)
         rows = self._finding_rows(result.findings)
         rows.extend(self._passed_rows(result))

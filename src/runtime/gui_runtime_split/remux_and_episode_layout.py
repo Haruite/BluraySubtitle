@@ -347,10 +347,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         labels = ENCODE_LABELS if function_id == 4 else REMUX_LABELS
         bdmv_col = labels.index('bdmv_index')
 
-        m2ts_col = labels.index('m2ts_file')
         language_col = labels.index('language')
         output_col = labels.index('output_name')
-        play_col = labels.index('play')
 
         prev_lang_by_mpls: dict[str, str] = {}
         prev_auto_lang_by_mpls: dict[str, str] = {}
@@ -438,11 +436,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
 
             if function_id == 4:
                 self.ensure_encode_row_widgets(row_i)
-            btn_play = QToolButton(self.table2)
-            btn_play.setText(self.t('play'))
-            btn_play.clicked.connect(partial(self.on_play_table2_disc_row, row_i, bdmv_col, m2ts_col))
-            self.table2.setItem(row_i, play_col, None)
-            self.table2.setCellWidget(row_i, play_col, btn_play)
+            self._set_episode_play_button(row_i, labels)
 
             configuration[row_i] = {
                 'folder': folder,
@@ -655,6 +649,9 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
 
     def on_disc_table_changed(self) -> None:
         """Rebuild derived outputs from the visible disc selection and order."""
+        if self.get_selected_function_id() == 5:
+            self.diy_page._invalidate()
+            return
         if getattr(self, '_disc_refresh_active', False):
             self._disc_refresh_pending = True
             return

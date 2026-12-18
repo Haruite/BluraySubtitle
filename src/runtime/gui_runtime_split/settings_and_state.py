@@ -294,6 +294,8 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
                     self._auto_output_folders[function_id] = ""
                     if self.get_selected_function_id() == function_id:
                         self._restore_output_folder_for_function(function_id)
+            if selected.diy != previous.diy:
+                self.diy_page.author.apply_defaults(previous.diy, selected.diy)
             self._apply_saved_ui_preferences(previous_ui)
             self._apply_window_opacity(dialog)
             if selected.ui.scale_percent != previous.ui.scale_percent:

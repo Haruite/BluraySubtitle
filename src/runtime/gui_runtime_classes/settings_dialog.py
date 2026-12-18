@@ -45,6 +45,7 @@ from src.core.app_config import (
     UI_SCALE_PERCENTAGES,
     AppConfig,
     AudioPreferences,
+    DiyPreferences,
     EncodePreferences,
     FontPreferences,
     PathPreferences,
@@ -136,6 +137,7 @@ class SettingsDialog(AnimatedDialog):
             ("General", self._build_general_tab),
             ("Fonts", self._build_fonts_tab),
             ("Paths", self._build_paths_tab),
+            ("Blu-ray DIY", self._build_diy_tab),
             ("Advanced", self._build_advanced_tab),
             ("VPy templates", lambda: self._vpy_template_editor),
             ("Tools", self._build_tools_tab),
@@ -385,7 +387,7 @@ class SettingsDialog(AnimatedDialog):
         self.font_size_spin.setRange(6, 14)
         form.addRow(self.t("UI font size"), self.font_size_spin)
 
-        families = sorted(QFontDatabase.families(), key=str.casefold)
+        self.font_families = sorted(QFontDatabase.families(), key=str.casefold)
         self.font_family_combos: dict[str, QComboBox] = {}
         for role, label, default_label in (
             ("interface", "Interface font", "System default font"),
@@ -396,7 +398,7 @@ class SettingsDialog(AnimatedDialog):
             combo = StyledComboBox(tab, compact_popup=True)
             combo.setProperty("fontDefaultLabel", default_label)
             combo.addItem(self.t(default_label), "")
-            for family in families:
+            for family in self.font_families:
                 combo.addItem(family, family)
             self.font_family_combos[role] = combo
             form.addRow(self.t(label), combo)
@@ -618,6 +620,36 @@ class SettingsDialog(AnimatedDialog):
         form.addRow(self.t("Main window background image"), main_background_row)
         log_background_row, self.log_background_edit = self._path_row(tab, image=True)
         form.addRow(self.t("Log window background image"), log_background_row)
+        return tab
+
+    def _build_diy_tab(self) -> QWidget:
+        tab = QWidget(self)
+        form = QFormLayout(tab)
+        row, self.diy_output = self._path_row(tab)
+        form.addRow(self.t("DIY output parent folder"), row)
+        self.diy_text = QCheckBox(self.t("Prefer TextST for SRT subtitles"))
+        form.addRow(self.diy_text)
+        self.diy_font = StyledComboBox(tab, compact_popup=True)
+        self.diy_font.addItem(self.t("System default font"), "")
+        for family in self.font_families:
+            self.diy_font.addItem(family, family)
+        form.addRow(self.t("TextST font"), self.diy_font)
+        hint = QLabel(self.t("The selected font is embedded in AUXDATA. Choose a font covering your subtitles."))
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        self.diy_compatible = QCheckBox(self.t("Blu-ray player compatibility"))
+        form.addRow(self.diy_compatible)
+        hint = QLabel(self.t("Disable only for software playback. The transport rate may exceed Blu-ray player limits."))
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        row, self.diy_ass_fonts = self._path_row(tab)
+        form.addRow(self.t("Extra ASS font folder"), row)
+        self.diy_step = StyledSpinBox(tab)
+        self.diy_step.setRange(1, 12)
+        form.addRow(self.t("ASS animation step (frames)"), self.diy_step)
+        hint = QLabel(self.t("1 keeps every frame. A larger interval reduces the bitrate of consecutive animated frames."))
+        hint.setWordWrap(True)
+        form.addRow(hint)
         return tab
 
     def _build_advanced_tab(self) -> QWidget:
@@ -1213,6 +1245,15 @@ class SettingsDialog(AnimatedDialog):
         self.suppress_mpv_output_checkbox.setChecked(config.ui.suppress_mpv_output)
         self.log_line_limit_spin.setValue(config.ui.log_line_limit)
         self._set_combo_data(self.log_theme_combo, config.ui.log_theme)
+        self.diy_output.setText(config.diy.output)
+        self.diy_text.setChecked(config.diy.text_srt)
+        family = config.diy.text_font
+        if family and self.diy_font.findData(family) < 0:
+            self.diy_font.addItem(Path(family).name, family)
+        self._set_combo_data(self.diy_font, family)
+        self.diy_compatible.setChecked(config.diy.compatible)
+        self.diy_ass_fonts.setText(config.diy.font_directory)
+        self.diy_step.setValue(config.diy.animation_step)
         self.remux_output_edit.setText(config.paths.remux_output)
         self.encode_output_edit.setText(config.paths.encode_output)
         self.main_background_edit.setText(config.ui.main_background_path)
@@ -1338,6 +1379,14 @@ class SettingsDialog(AnimatedDialog):
             startup=StartupPreferences(
                 function_page=str(self.function_page_combo.currentData()),
                 episode_mode=str(self.episode_mode_combo.currentData()),
+            ),
+            diy=DiyPreferences(
+                output=self.diy_output.text().strip(),
+                text_font=str(self.diy_font.currentData() or ""),
+                compatible=self.diy_compatible.isChecked(),
+                font_directory=self.diy_ass_fonts.text().strip(),
+                text_srt=self.diy_text.isChecked(),
+                animation_step=self.diy_step.value(),
             ),
             paths=PathPreferences(
                 remux_output=self.remux_output_edit.text().strip(),

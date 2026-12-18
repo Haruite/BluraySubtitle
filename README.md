@@ -15,7 +15,7 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 
 1. **Blu-ray Remux**
 2. **Blu-ray Encode**
-3. **Blu-ray DIY (read-only analysis and preflight)**
+3. **Blu-ray DIY**
 4. **Merge Subtitles**
 5. **Add Chapters To MKV**
 
@@ -109,10 +109,10 @@ Merging subtitles with a BDMV folder requires only the GUI's Python packages abo
 | Remux, muxing encoded output, and adding MKV chapters | MKVToolNix (`mkvmerge`, `mkvinfo`, `mkvextract`, `mkvpropedit`) |
 | Media inspection, decoding, and audio conversion | `ffmpeg`, `ffprobe` |
 | FLAC or AAC audio conversion | `flac` 1.5.0 or later for FLAC. AAC supports `fdkaac`, qaac on Windows or native FFmpeg 9.1+ |
-| Blu-ray Remux, Encode and DIY preflight | `tsMuxeR` from [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) |
+| Blu-ray Remux, Encode and DIY | `tsMuxeR` from [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) |
 | ISO input for Merge Subtitles, Blu-ray Remux, Encode and DIY | [libudfread](https://code.videolan.org/videolan/libudfread) (bundled, configurable via `LIBUDFREAD_PATH`) |
 | Dynamic HDR metadata | `dovi_tool` for Dolby Vision, `hdr10plus_tool` for HDR10+ |
-| ASS subtitle rendering | `libass` for ASSRender |
+| ASS rendering and DIY text-to-PGS conversion | `libass` |
 | Windows package updates | Bundled 7-Zip |
 
 ### Encode mode extras
@@ -204,13 +204,14 @@ Blu-ray input rejects existing outputs. Remux input skips completed main/SP, ext
 
 ## 5) Blu-ray DIY
 
-Blu-ray DIY simulates adding one PGS subtitle track without changing the source or creating a new disc.
+Blu-ray DIY adds subtitles to a new disc folder and keeps the source unchanged. Allow space for a full copy of every selected volume and temporary files.
 
-1. Select a BDMV folder, its parent or an ISO image. For folders with several discs, switch discs on the **Disc preflight** tab.
-2. Check the target playlists and review their tracks and shared clips. Leave the new subtitle PID blank for automatic selection or enter a hexadecimal value.
-3. Click **Run DIY preflight** and review blockers and warnings under **Preflight**. Click the progress bar again to cancel the check.
+1. Open a BDMV folder, its parent or an ISO. Use **Disc preflight** to inspect each volume and play it in mpv. Identical video timelines share subtitles. Playlists that share only part of the video cannot be processed together.
+2. Check and reorder volumes under **Disc episodes**. All volumes are included by default. Under **Subtitle DIY**, match a folder or choose individual files by playlist or episode.
+3. For SRT, select a TextST font from the list under **Settings → Blu-ray DIY**. Keep **Blu-ray player compatibility** enabled for hardware playback.
+4. Choose a new folder outside the source disc and click **Start Blu-ray DIY**. You can also **Run DIY preflight** separately.
 
-See the [Blu-ray DIY guide](docs/wiki/Blu-ray-DIY.md) for column definitions and PID examples.
+See the [Blu-ray DIY guide](docs/wiki/Blu-ray-DIY.md) for supported formats, replacement limits and playback checks.
 
 ---
 

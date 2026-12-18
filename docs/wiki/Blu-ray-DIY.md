@@ -2,14 +2,67 @@
 
 English | [简体中文](Blu-ray-DIY.zh-Hans.md)
 
-Blu-ray DIY inspects a BDMV folder or a UDF ISO image and simulates adding one PGS graphics subtitle track to the checked playlists. All checks are read-only. They do not write subtitles, change menus or create an output disc.
+Blu-ray DIY inspects a BDMV folder or UDF ISO without changing it. You can also add subtitles across multiple volumes and save the discs in a new folder. Original menu files are copied unchanged. New tracks do not add menu buttons or update language labels.
 
 ## Using the page
 
-1. Choose a BDMV directory or its parent, or click **Select ISO**. You can also drag an image onto the Blu-ray path box. For a folder containing multiple discs or images, use the drop-down list on the **Disc preflight** tab below the folder path to switch discs. Loading checks navigation files, playlists, CLPI and BACKUP copies. It reads the program map table (PMT) near the start of each referenced clip, including external menus and alternate angles.
-2. Select a row to inspect it. Check the playlists to verify together. Changing the selection or subtitle PID immediately updates the candidate PID, shared references and findings using the loaded information.
+1. Choose a BDMV directory or its parent, or click **Select ISO**. You can also drag an image onto the Blu-ray path box. Switch volumes using the drop-down list inside **Disc preflight**. **Play disc in mpv** starts menu playback for that volume. Changing the volume here leaves the scope of the other tabs unchanged. Loading checks navigation files, playlists, CLPI and BACKUP copies. It reads the program map table (PMT) near the start of each referenced clip, including external menus and alternate angles.
+2. Under **Disc preflight**, select a row to inspect it. Check the playlists to verify together. Changing the selection or subtitle PID immediately updates the candidate PID, shared references and findings using the loaded information.
 3. Click **Run DIY preflight** below the target playlists. The application reads the full main clips, alternate angles and SubPaths referenced by the checked playlists. Each file is checked once. You can browse the lower tables, view the log or click the preflight button again to cancel. The bottom button is reserved for the main task.
 4. Open **Preflight** and use **Copy report** to keep the summary, table data and track mappings for the checked playlists. After a deep check the report includes the hashes and diagnostics returned by each checker. Reload the disc if its contents have changed.
+5. To add subtitles, review the chapter ranges under **Disc episodes** if needed. Assign files and a new folder under **Subtitle DIY**. Click **Start Blu-ray DIY** at the bottom. The main task runs the deep check if needed.
+
+## Disc episodes
+
+The upper table uses the disc and playlist controls from Blu-ray Remux. All volumes start checked. Drag a row number or disc path to reorder the volumes, or uncheck a volume to exclude it. The lower table and **Subtitle DIY** follow the checked volumes in this order. MPLS and M2TS numbers are local to each disc. The main playlist buttons and preflight checkboxes stay in sync. Playlists share an episode layout and subtitle assignment when their ordered video clip IDs, STC clock IDs, angles and IN/OUT times match. Each keeps its own audio, existing subtitles and menus. Independent playlists can be processed together. If different timelines share a main clip, such as a full movie and a shorter cut, process them separately.
+
+**Series mode** uses the Blu-ray Remux episode rules. Select or enter the approximate episode length in minutes and confirm it to regroup chapters.
+
+- The start chapter is inclusive and the end chapter is exclusive. For example, `chapter 01` through `chapter 07` covers chapters 1 through 6. Select `ending` for the end of the playlist. Editing a boundary recalculates later episodes in that playlist. Use **View chapters** to restore skipped chapters.
+- **Automatically trim extra content** excludes short leading and trailing clips using the [Remux trimming rules](Blu-ray-Disc-Structure.md#automatic-episode-trimming). Manual cuts in **Adjust time** take priority. Episode subtitle assignments use these intervals. The original chapters and video remain unchanged.
+- The M2TS column lists clips covered by the current interval. **Play** opens a single file directly or prompts you to choose among multiple files. Use **Preview** under **Subtitle DIY** to check external subtitles and offsets.
+
+**Movie mode** uses a fixed chapter range for the entire playlist and disables automatic trimming. **Play** opens the playlist. Switching back to series mode restores the previous trim preference.
+
+## Subtitle DIY
+
+Use **By playlist** for one subtitle file per distinct video timeline on each disc. In **By episode** mode, each file starts at its episode boundary. Check the row order before choosing **Match subtitle folder**. The application assigns ASS, SSA, SRT and SUP files from that folder in natural filename order, placing episode 2 before 10. A count mismatch leaves the assignments unchanged. You can also select files individually. Review the rows after changing the episode count or switching editions.
+
+| Column | Meaning |
+| --- | --- |
+| bdmv index | Row number in the upper Disc episodes table. |
+| MPLS | Playlists sharing this assignment. The summary shows each PG number and the output format. |
+| Episode | Row number in episode mode. |
+| Playlist interval | Start and end relative to the entire playlist. Cues are clipped to this range. Files with no cues inside the range produce an error. |
+| Subtitle file | Enter a path or use the button to choose an individual file. |
+| sub language | Choose a common language or type a three-letter code using the same editable list as Encode. This updates every episode on that track and leaves other volumes unchanged. |
+| Offset (ms) | Positive values delay subtitles. A value of `-500` advances them by half a second. |
+| No dialogue | Skip this episode, including during folder matching. Each timeline needs at least one subtitle file. |
+| Preview | Play this range in mpv with the external subtitle to check timing. Verify final fonts, effects and track selection on the output disc. |
+
+### Choosing a subtitle format
+
+- **SRT** defaults to Blu-ray TextST where possible. It keeps the text and line breaks with a common style. Select a system font under **Settings → Blu-ray DIY → TextST font**. Choose a font covering the required characters that you can copy with the disc. The application embeds that face in AUXDATA and writes UTF-8 dialogues in a separate clip on PID `0x1800`. A SubPath connects this clip to the playlist. Opening only the main M2TS omits the subtitle.
+- SRT uses PGS when the video clock jumps between clips, a track mixes file formats or an existing PGS track is replaced. Clear **Prefer TextST for SRT subtitles** to use graphics subtitles on players with limited text support.
+- **ASS and SSA** are rendered to PGS with libass. Set an extra font folder under Blu-ray DIY settings if needed. The animation step defaults to 1 frame. If animated effects exceed the clip's available bandwidth, try 4 frames. This reduces the animation update rate.
+- **SUP** uses existing graphics. Its canvas must match the target subtitle canvas. Pictures crossing a clip boundary reappear at the start of the next clip. UHD uses a 1920×1080 subtitle canvas.
+
+Each timeline gets one new track by default. Replacement is offered for a single group of equivalent playlists when every PlayItem has the same in-mux PGS slot and PID and no unchecked playlist references those main clips. Keeping the existing slot can make the track accessible through the original menu. Writing is unavailable for PiP, still frames, unsupported SubPaths and interleaved 3D discs. PGS writing also excludes multi-angle playlists and repeated main clips.
+
+### Blu-ray player compatibility
+
+**Blu-ray player compatibility** is enabled by default. Change the default under Blu-ray DIY settings. The active setting applies to both preflight and writing. Disc profiles limit the transport rate to 48 Mbit/s for regular Blu-ray and 109 or 127.9 Mbit/s for UHD. For software playback, if animated effects exceed the available bandwidth, try clearing the checkbox to retain per-frame animation. This requires a build of [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) with `--clip-profile=software`. It allows up to 256 Mbit/s while retaining clock, decode deadline, payload and subtitle mapping checks. The result can exceed hardware player limits.
+
+### Output and playback checks
+
+Choose **Select parent folder** and edit the proposed folder name if needed. Use a new folder outside the source disc. Allow enough space for the disc copy, subtitles and temporary files. The application keeps BDMV and CERTIFICATE, updates affected playlists, clip information and backups, then verifies the result before publishing the folder. Cancellation or failure removes the task's temporary files. For one volume the output folder contains BDMV directly. For multiple volumes it contains a numbered subfolder for each disc in processing order. The set is published only after every volume passes verification. The application does not create an ISO.
+
+Reload the output and use **Play disc in mpv** under **Disc preflight** for each volume, or open a disc in a Blu-ray capable build of [mpv](https://mpv.io/manual/master/#disc-devices) and substitute the actual playlist number. Check early and late cues, episode changes, seeking and menu selection. Menu playback requires support for `bd://menu`. BD-J menus also need Java and the matching libbluray BD-J component.
+
+```sh
+mpv --bluray-device="/path/to/Disc_DIY" bd://mpls/00001
+mpv --bluray-device="/path/to/Disc_DIY" bd://menu
+```
 
 ## Reading an ISO
 
@@ -21,7 +74,7 @@ Packages include libudfread. When running from source, leave `LIBUDFREAD_PATH` e
 
 A packet identifier (PID) distinguishes packets in a transport stream. Video, audio, subtitles and menu graphics in one M2TS each have a PID. Blu-ray uses PGS for graphics subtitles and IG for interactive menus.
 
-**Usually you can leave this field blank.** The application looks for a PID free in every main clip that would receive the new subtitle. This includes all alternative angles. It avoids hidden streams, program map and clock PIDs, and references from other playlists sharing those clips. A separate menu clip is checked without assigning the new subtitle to it.
+**Usually you can leave this field blank.** For each distinct video timeline the application looks for one PGS PID free in all its main clips. This includes all alternative angles. It avoids hidden streams, program map and clock PIDs, and references from other playlists sharing those clips. A separate menu clip is checked without assigning the new subtitle to it.
 
 For example, suppose the main clip has a `PG1` track on `0x1200` and a second playlist declares `0x1201` in that same clip. If all other main clips allow `0x1202`, the new subtitle can use that PID while appearing as the second subtitle (`PG2`) in the current playlist. For an explicit PID, enter a hexadecimal value such as `1202` or `0x1202`. The standard range is `0x1200–0x121F`. When all main clips are UHD, the application prefers `0x12A0–0x12BF`.
 
@@ -33,7 +86,7 @@ Playlists are initially ordered by the combined duration of distinct main clip w
 
 | Column | Meaning |
 | --- | --- |
-| MPLS | Playlist file number. Checkboxes control the preflight scope. The highlighted row controls the details below. |
+| MPLS | Playlist file number. Checkboxes control preflight and subtitle assignment. The highlighted row controls the details below. |
 | Duration | Sum of OUT minus IN across main PlayItems, counting each repeated interval. |
 | Chapters | Number of chapter entry marks. |
 | PlayItems | Number of playback entries. A clip can appear more than once. |
@@ -42,7 +95,7 @@ Playlists are initially ordered by the combined duration of distinct main clip w
 | Hidden PIDs | Distinct PIDs present in a main clip's CLPI or PMT and hidden by at least one corresponding PlayItem's STN. |
 | Size | Full size of each main clip counted once. For multiple playlists see the combined size above the table. |
 | New slot | Next PG number based on the primary subtitle count in each PlayItem. Multiple values within a playlist would give inconsistent numbers when appending. |
-| Same timeline | Other playlists with identical main clip IDs, order and IN/OUT times. They may expose different tracks. |
+| Same timeline | Other playlists with identical main clip IDs, order, STC IDs, angles and IN/OUT times. They may expose different tracks. |
 | Features | Flags such as HDR, DV, alternate angles, repeated clips, PID changes, partial tracks and subtitle restrictions. |
 
 Main clip counts include alternate angles. Other clips include separate menu, subtitle and dependent-view files. The full copy estimate sums logical file lengths under BDMV and CERTIFICATE, excluding new subtitles and file system overhead. On a 3D image, SSIF and M2TS files can share sectors. This estimate can exceed the image size.

@@ -441,7 +441,7 @@ def merge_segments(chunks: List[List[Segment]]) -> List[Event]:
                 merged.append(segment)
     return [Event(segment.start_frame, segment.end_frame, segment.crop, segment.graphics) for segment in merged]
 
-def _render_events(in_path, out_dir, width, height, fps_num, fps_den, font_dir, total_frames, jobs):
+def _render_events(in_path, out_dir, width, height, fps_num, fps_den, font_dir, total_frames, jobs, check_cancel=None):
     # Keep frame ranges small so animated sections do not leave one worker with a long tail.
     chunk_size = max(24, int(round(fps_num / fps_den * 1.5)))
     tasks = [(start, min(total_frames, start + chunk_size)) for start in range(0, total_frames, chunk_size)]
@@ -449,7 +449,11 @@ def _render_events(in_path, out_dir, width, height, fps_num, fps_den, font_dir, 
     if jobs == 1 or len(tasks) == 1:
         try:
             init_worker(*worker_args)
-            chunks = [render_range(task) for task in tasks]
+            chunks = []
+            for task in tasks:
+                if check_cancel:
+                    check_cancel()
+                chunks.append(render_range(task))
         finally:
             worker_cleanup()
     else:

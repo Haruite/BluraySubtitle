@@ -5,8 +5,10 @@ import subprocess
 import sys
 import traceback
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 
+from PyQt6 import sip
 from PyQt6.QtCore import QProcess, QProcessEnvironment, Qt, QUrl
 from PyQt6.QtWidgets import QToolButton
 
@@ -139,6 +141,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
 
     def _start_mpv_playback(
         self, executable: str, arguments: list[str], source_path: str, *, bluray_playlist: bool = False,
+        bluray_menu: bool = False,
     ) -> None:
         options = []
         menu_directory = None
@@ -167,7 +170,17 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                 if not environment.contains("LIBGL_ALWAYS_SOFTWARE"):
                     environment.insert("LIBGL_ALWAYS_SOFTWARE", "1")
         iina = sys.platform == "darwin" and Path(executable).name in ("iina-cli", "iina")
-        if bluray_playlist:
+        if bluray_menu:
+            arguments = [*arguments, f"--bluray-device={source_path}", "bd://menu"]
+            if sys.platform.startswith("linux"):
+                data_dir = Path.home() / ".local/share"
+                java = data_dir / "bluray/bdj-java-17"
+                jars = data_dir / "java"
+                if (java / "lib/server/libjvm.so").is_file():
+                    environment.insert("JAVA_HOME", str(java))
+                if not environment.contains("LIBBLURAY_CP") and any(jars.glob("libbluray-j2se-*.jar")):
+                    environment.insert("LIBBLURAY_CP", str(jars) + "/")
+        elif bluray_playlist:
             playlist = Path(source_path).absolute()
             disc = playlist.parent.parent.parent
             url = f"bd://mpls/{playlist.stem}"
@@ -191,7 +204,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             options.extend(menu_options)
 
         process = QProcess(self)
-        if not bluray_playlist and disc_files.image_path(source_path):
+        if not bluray_playlist and not bluray_menu and disc_files.image_path(source_path):
             # mpv opens whole playlists with libbluray. A standalone SP
             # needs its own seekable stream until the player exits.
             streams = ExitStack()
@@ -221,6 +234,8 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                 AnimatedMessageBox.warning(self, self.t("Open File Failed"), message)
 
         def finished(code: int, status: QProcess.ExitStatus) -> None:
+            if sip.isdeleted(process):
+                return
             if code or status != QProcess.ExitStatus.NormalExit:
                 message = self.t("Playback for {path} failed with exit code {code}.").format(path=source_path, code=code)
                 print_terminal_line(message, translate=False)
@@ -255,6 +270,15 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             self._start_mpv_playback(executable, [m2ts_path], m2ts_path)
         else:
             self.open_file_path(m2ts_path)
+
+    def _set_episode_play_button(self, row: int, labels: list[str]) -> None:
+        button = QToolButton(self.table2)
+        button.setText(self.t('play'))
+        button.clicked.connect(partial(
+            self.on_play_table2_disc_row, row, labels.index('bdmv_index'), labels.index('m2ts_file')))
+        col = labels.index('play')
+        self.table2.setItem(row, col, None)
+        self.table2.setCellWidget(row, col, button)
 
     def on_play_table2_disc_row(self, row_index: int, bdmv_col: int, m2ts_col: int):
         try:

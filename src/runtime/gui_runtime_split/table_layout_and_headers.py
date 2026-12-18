@@ -3,7 +3,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QFontMetrics, QPainter, QPalette, QPen
 from PyQt6.QtWidgets import QTableWidget, QComboBox, QDialog, QHeaderView, QGroupBox, QLabel, QVBoxLayout, QSizePolicy, QAbstractItemView, QWidget
 
-from src.core import BDMV_LABELS, SUBTITLE_LABELS, MKV_LABELS, \
+from src.core import BDMV_LABELS, SUBTITLE_LABELS, MKV_LABELS, REMUX_LABELS, \
     ENCODE_REMUX_SP_LABELS, ENCODE_SP_LABELS, CURRENT_UI_LANGUAGE, \
     MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
 from .gui_base import BluraySubtitleGuiBase
@@ -97,7 +97,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
             # For table2 (remux/encode views), show the language column as sub_language.
             if table is getattr(self, 'table2', None) and 'language' in display_keys:
                 function_id = self.get_selected_function_id() if hasattr(self, 'get_selected_function_id') else 0
-                if function_id in (3, 4):
+                if function_id in (3, 4, 5):
                     display_keys = ['sub_language' if k == 'language' else k for k in display_keys]
             table.setHorizontalHeaderLabels(self._localized_headers_for_keys(display_keys))
         except Exception:
@@ -117,6 +117,8 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                     self._set_table_headers(self.table2, SUBTITLE_LABELS)
                 elif function_id == 2:
                     self._set_table_headers(self.table2, MKV_LABELS)
+                elif function_id == 5:
+                    self._set_table_headers(self.table2, REMUX_LABELS)
                 else:
                     self._set_table_headers(self.table2, self._table2_labels_for_current_mode())
                 self._resize_table_columns_for_language(self.table2)
@@ -307,6 +309,10 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         elif function_id == 2:
             title = self.t('MKV files')
             description = self.t('These files receive the selected chapters. Review the source paths and durations.')
+        elif function_id == 5:
+            self.table1_description.setText(self.t("Select the playlists to use in both DIY pages."))
+            title = self.t("Disc episodes")
+            description = self.t("Chapter boundaries and adjusted times determine where each episode subtitle starts and ends.")
         elif function_id == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux':
             title = self.t('Main outputs')
             description = self.t('One row per main output. Adjust output names, tracks and the VPy script.')

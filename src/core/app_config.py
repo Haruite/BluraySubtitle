@@ -90,6 +90,16 @@ class PathPreferences:
 
 
 @dataclass(frozen=True)
+class DiyPreferences:
+    compatible: bool = True
+    output: str = ""
+    text_font: str = ""
+    font_directory: str = ""
+    text_srt: bool = True
+    animation_step: int = 1
+
+
+@dataclass(frozen=True)
 class AudioPreferences:
     flac_compression_level: int = 8
     ffmpeg_flac_compression_level: int = 8
@@ -161,6 +171,7 @@ class AppConfig:
     audio: AudioPreferences = AudioPreferences()
     remux: RemuxPreferences = RemuxPreferences()
     encode: EncodePreferences = EncodePreferences()
+    diy: DiyPreferences = DiyPreferences()
 
 
 def default_app_config() -> AppConfig:
@@ -448,6 +459,7 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
     aac_encoder = _string_value(audio, "aac_encoder", AudioPreferences.aac_encoder)
     if aac_encoder not in ("fdkaac", "qaac", "ffmpeg"):
         raise ValueError(translate_text("Unknown AAC encoder: {encoder}").format(encoder=aac_encoder))
+    diy = _object_section(raw, "diy")
     remux = _object_section(raw, "remux")
     encode = _object_section(raw, "encode")
 
@@ -547,6 +559,14 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
         startup=StartupPreferences(
             function_page=function_page,
             episode_mode=episode_mode,
+        ),
+        diy=DiyPreferences(
+            compatible=_boolean_value(diy, "compatible", True),
+            output=_string_value(diy, "output", ""),
+            text_font=_string_value(diy, "text_font", ""),
+            font_directory=_string_value(diy, "font_directory", ""),
+            text_srt=_boolean_value(diy, "text_srt", True),
+            animation_step=_integer_value(diy, "animation_step", 1, 1, 12),
         ),
         paths=PathPreferences(
             remux_output=_string_value(paths, "remux_output", ""),

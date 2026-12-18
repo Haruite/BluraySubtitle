@@ -331,7 +331,9 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         detail_item = QTableWidgetItem(detail)
         detail_item.setData(Qt.ItemDataRole.UserRole, (start, end))
         self.table2.setItem(row, labels.index('m2ts_file_detail'), detail_item)
-        self.table2.setItem(row, labels.index('m2ts_file'), QTableWidgetItem(', '.join(names)))
+        files = QTableWidgetItem(', '.join(names))
+        files.setToolTip(files.text())
+        self.table2.setItem(row, labels.index('m2ts_file'), files)
         self.table2.setItem(row, labels.index('ep_duration'), QTableWidgetItem(get_time_str((end - start) / PTS_HZ)))
         if 'adjust_time' not in labels:
             return
@@ -352,7 +354,9 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 else:
                     self._time_adjustments[key] = dialog.selection
                 self._set_output_time(row, labels, chapter, first, after)
-                if not movie:
+                if self.get_selected_function_id() == 5:
+                    self.diy_page.author.rebuild()
+                elif not movie:
                     self.refresh_sp_table(self._last_configuration_34)
             finally:
                 dialog.deleteLater()
@@ -470,8 +474,11 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 try:
                     mpl_path = k if k.lower().endswith('.mpls') else f'{k}.mpls'
                     path = os.path.normpath(mpl_path)
-                    playlist = self._loaded_playlist(path)
-                    chapter_cache[k] = playlist.chapter if playlist is not None else Chapter(path)
+                    if self.get_selected_function_id() == 5:
+                        chapter_cache[k] = self.diy_page.author.chapter(path)
+                    else:
+                        playlist = self._loaded_playlist(path)
+                        chapter_cache[k] = playlist.chapter if playlist is not None else Chapter(path)
                 except Exception:
                     return None
             return chapter_cache[k]
@@ -514,6 +521,26 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             j2 = max(j1 + 1, min(j2, rows + 1))
             self._set_output_time(r, labels, chapter, j1, j2)
             yield
+
+    def _set_series_chapter_widgets(self, row: int, labels: list[str], chapter: Chapter, first: int, after: int) -> None:
+        marks = chapter.timeline.marks
+        rows = len(marks)
+        has_beginning = bool(marks and marks[0] > PTS_HZ / 1000)
+        start = StyledComboBox()
+        start.setProperty('chapterRange', True)
+        for value in range(1, max(1, rows) + 1):
+            start.addItem(self._chapter_label_text(value, rows, has_beginning), value)
+        start.setCurrentIndex(first - 1)
+        start._prev_start_value = first
+        end = self._build_end_chapter_combo(rows, has_beginning, first, after)
+        if rows:
+            start.currentIndexChanged.connect(partial(self.on_chapter_combo, row))
+            end.currentIndexChanged.connect(partial(self._on_end_chapter_combo_changed, row, labels))
+        else:
+            start.setEnabled(False)
+            end.setEnabled(False)
+        self.table2.setCellWidget(row, labels.index('start_at_chapter'), start)
+        self.table2.setCellWidget(row, labels.index('end_at_chapter'), end)
 
     def _build_end_chapter_combo(self, rows: int, has_beginning: bool, start_value: int,
                                  selected_value: int = 0) -> QComboBox:
@@ -645,8 +672,11 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
 
     def _chapter_node_data(self, mpls_path_no_ext: str) -> dict[str, object]:
         path = mpls_path_no_ext + '.mpls'
-        playlist = self._loaded_playlist(path)
-        chapter = playlist.chapter if playlist is not None else Chapter(path)
+        if self.get_selected_function_id() == 5:
+            chapter = self.diy_page.author.chapter(path)
+        else:
+            playlist = self._loaded_playlist(path)
+            chapter = playlist.chapter if playlist is not None else Chapter(path)
         index_to_m2ts, index_to_offset = get_index_to_m2ts_and_offset(chapter)
         rows = sum(map(len, chapter.mark_info.values()))
         offsets: dict[int, float] = {}
@@ -986,6 +1016,9 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             self.table3.removeRow(r)
 
     def _run_chapter_combo_update(self):
+        if self.get_selected_function_id() == 5:
+            self.diy_page.author.apply_chapter_edit()
+            return
         if self.get_selected_function_id() not in (3, 4):
             return
         try:
@@ -1127,7 +1160,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         return segments, chapter_to_m2ts
 
     def on_chapter_combo(self, subtitle_index: int):
-        if self.get_selected_function_id() in (3, 4):
+        if self.get_selected_function_id() in (3, 4, 5):
             if str(getattr(self, '_chapter_change_reason', '') or '') != 'end':
                 self._chapter_change_reason = 'start'
             labels = ENCODE_LABELS if self.get_selected_function_id() == 4 else REMUX_LABELS

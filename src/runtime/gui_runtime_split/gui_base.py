@@ -841,6 +841,9 @@ class BluraySubtitleGuiBase(QWidget):
     def _set_compact_table(self, table: QTableWidget, row_height: int=28, header_height: int | None=None):
         raise NotImplementedError
 
+    def _set_episode_play_button(self, row: int, labels: list[str]) -> None:
+        raise NotImplementedError
+
     def _set_m2ts_file_detail_columns_visible(self, visible: bool) -> None:
         raise NotImplementedError
 
@@ -848,6 +851,9 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _set_segment_states_for_range(self, mpls_no_ext: str, start_idx: int, end_idx: int, checked: bool):
+        raise NotImplementedError
+
+    def _set_series_chapter_widgets(self, row: int, labels: list[str], chapter: Chapter, first: int, after: int) -> None:
         raise NotImplementedError
 
     def _set_sp_selection(self, selected: bool | None) -> None:
@@ -904,7 +910,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _start_bdmv_load(self) -> None:
         raise NotImplementedError
 
-    def _start_mpv_playback(self, executable: str, arguments: list[str], source_path: str, *, bluray_playlist: bool=False) -> None:
+    def _start_mpv_playback(self, executable: str, arguments: list[str], source_path: str, *, bluray_playlist: bool=False, bluray_menu: bool=False) -> None:
         raise NotImplementedError
 
     def _start_program_update(self, package: UpdatePackage) -> None:

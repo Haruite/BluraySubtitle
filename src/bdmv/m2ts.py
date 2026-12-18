@@ -5,9 +5,7 @@ from typing import Optional, BinaryIO, Callable
 
 from src.core import disc_files
 from src.core.disc_stream import media_input
-from .core import InfoDict, unpack_bytes
-from .structures.stream_attributes import StreamAttributes
-from .structures.stream_entry import StreamEntry
+from .core import unpack_bytes
 from src.core.i18n import sp_debug_log, translate_text
 from src.core.tool_paths import tool_path
 from src.exports.utils import run_command
@@ -1635,60 +1633,5 @@ class M2TS:
 
         return out_files
 
-    @staticmethod
-    def _mpls_stream_entry_from_pid(pid: int) -> StreamEntry:
-        entry = StreamEntry()
-        entry["Length"] = 9
-        entry["StreamType"] = 1
-        entry["RefToStreamPID"] = int(pid)
-        return entry
-
-    @staticmethod
-    def _mpls_stream_attributes_from_clpi_info(sc_info: InfoDict) -> StreamAttributes:
-        attrs = StreamAttributes()
-        attrs["Length"] = 5
-        stream_type = int(sc_info["StreamCodingType"])
-        attrs["StreamCodingType"] = stream_type
-
-        if stream_type in (0x01, 0x02, 0x1B, 0xEA):
-            attrs["VideoFormat"] = int(sc_info.get("VideoFormat", 0))
-            attrs["FrameRate"] = int(sc_info.get("FrameRate", 0))
-        elif stream_type == 0x24:
-            attrs["VideoFormat"] = int(sc_info.get("VideoFormat", 0))
-            attrs["FrameRate"] = int(sc_info.get("FrameRate", 0))
-            attrs["DynamicRangeType"] = int(sc_info.get("DynamicRangeType", 0))
-            attrs["ColorSpace"] = int(sc_info.get("ColorSpace", 0))
-            attrs["CRFlag"] = int(sc_info.get("CRFlag", 0))
-            attrs["HDRPlusFlag"] = int(sc_info.get("HDRPlusFlag", 0))
-        elif stream_type in (0x03, 0x04, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0xA1, 0xA2):
-            attrs["AudioFormat"] = int(sc_info.get("AudioFormat", 0))
-            attrs["SampleRate"] = int(sc_info.get("SampleRate", 0))
-            attrs["LanguageCode"] = str(sc_info.get("Language", "und"))[:3].ljust(3, " ")
-        elif stream_type in (0x90, 0x91):
-            attrs["LanguageCode"] = str(sc_info.get("Language", "und"))[:3].ljust(3, " ")
-        elif stream_type == 0x92:
-            attrs["CharacterCode"] = int(sc_info.get("CharCode", 0))
-            attrs["LanguageCode"] = str(sc_info.get("Language", "und"))[:3].ljust(3, " ")
-        else:
-            # Fallback for unknown/unsupported stream coding types: preserve stream type and force und language.
-            attrs["StreamCodingType"] = stream_type
-            attrs["LanguageCode"] = "und"
-        return attrs
-
-    @staticmethod
-    def _stn_bucket_name_for_stream_type(stream_type: int) -> Optional[str]:
-        if stream_type in (0x01, 0x02, 0x1B, 0xEA, 0x24):
-            return "PrimaryVideoStreamEntries"
-        if stream_type in (0x03, 0x04, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86):
-            return "PrimaryAudioStreamEntries"
-        if stream_type in (0xA1, 0xA2):
-            return "SecondaryAudioStreamEntries"
-        if stream_type in (0x90, 0x92):
-            return "PrimaryPGStreamEntries"
-        if stream_type == 0x91:
-            return "PrimaryIGStreamEntries"
-        if stream_type == 0x20:
-            return "SecondaryVideoStreamEntries"
-        return None
 
 __all__ = ["M2TS"]

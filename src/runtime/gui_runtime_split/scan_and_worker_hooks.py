@@ -133,13 +133,15 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
     def _reset_exe_button(self):
         if not hasattr(self, 'exe_button') or not self.exe_button:
             return
-        # The read-only DIY page has its own preflight control and no authoring task yet.
         diy = self.get_selected_function_id() == 5
         default_text = self.t("Start Blu-ray DIY") if diy else getattr(self, '_exe_button_default_text', None)
         if default_text:
             self.exe_button.setText(default_text)
         self.exe_button.setStyleSheet('')
-        self.exe_button.setEnabled(not diy)
+        if diy:
+            self.diy_page.author.update_button()
+        else:
+            self.exe_button.setEnabled(True)
 
     def _show_bottom_message(self, text: str, duration_ms: int = 10000):
         if not hasattr(self, 'bottom_message_label') or not self.bottom_message_label:

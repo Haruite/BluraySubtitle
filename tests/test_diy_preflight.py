@@ -1,8 +1,10 @@
-"""Small, generated disc structures for read-only DIY checks."""
+"""Small, generated disc structures for DIY inspection and authoring checks."""
 
+from dataclasses import replace
 from io import BytesIO
 import json
 from pathlib import Path
+from shutil import copytree
 from struct import pack
 from subprocess import CompletedProcess, run
 from tempfile import TemporaryDirectory
@@ -13,11 +15,17 @@ from unittest.mock import patch
 from src.bdmv.auxiliary import check_auxiliary
 from src.bdmv.disc import Clip, Stream, disc_roots, read_disc
 from src.bdmv.m2ts import M2TS
+from src.bdmv.mpls import MPLS
 from src.bdmv.structures import STNTable
+from src.domain.subtitles.disc_subtitles import Picture
+from src.runtime.disc_author import (
+    SubtitleEdit, SubtitlePart, _split_pictures, author_batch, author_disc, plan_authoring, plan_batch,
+    replacement_slots, subtitle_scope,
+)
 from src.core.tool_paths import tool_path
 from src.runtime.gui_runtime_classes.disc_scan_worker import DiscScanWorker
 from src.runtime import TaskCancelled
-from src.runtime.diy import DiyRequest, preflight, prepare_preflight
+from src.runtime.diy import DiyRequest, preflight, prepare_preflight, video_groups
 
 
 def _playlist(pids, repeats=1, angle=False):
@@ -123,6 +131,119 @@ class DiyTests(unittest.TestCase):
         self.assertEqual(list(M2TS.incomplete_final_pmt(BytesIO(data), len(data), sections)), [(256, 183, 196)])
         complete = data + source[384:576]
         self.assertFalse(list(M2TS.incomplete_final_pmt(BytesIO(complete), len(complete), sections)))
+
+    def test_shared_textst_is_published_once_with_independent_slots_and_backups(self):
+        source = self.root / "PLAYLIST/00800.mpls"
+        source.write_bytes(_playlist([0x1203, 0x1201]))
+        (self.root / "PLAYLIST/00001.mpls").write_bytes(_playlist([0x1201]))
+        disc = read_disc(self.root, lambda: None, lambda *_: None)
+        names = ("00800", "00001")
+        self.assertEqual(video_groups(disc, names), (names,))
+        self.assertEqual(replacement_slots(disc, names[:1]), {})
+        sub = self.root.parent / "test.srt"
+        sub.write_text("1\n00:00:00,100 --> 00:00:00,400\nFirst\nSecond\n\n"
+                       "2\n00:00:00,300 --> 00:00:00,800\n" + "A" * 300 + "\n", encoding="utf8")
+        font = self.root.parent / "test.otf"
+        font.write_bytes(b"OTTO" + bytes(32))
+        edit = SubtitleEdit(names, (SubtitlePart(0, 90000, str(sub), -50),), text=True)
+        with self.assertRaises(ValueError):
+            subtitle_scope(disc, tuple(replace(edit, names=(n,)) for n in names), "")
+        scope = subtitle_scope(disc, (edit,), "")
+        self.assertFalse(scope.blocked, scope.findings)
+        self.assertFalse(scope.clip_pids)
+        # Stub the input deep report only. Read back actual newly written structures.
+        scope.deep_reports = {clip: {} for clip in scope.check_clips}
+        scope.verified = len(scope.deep_reports)
+        scope.tool = "tsMuxeR"
+        with TemporaryDirectory() as folder, patch("src.runtime.disc_author.require_tool_path", return_value="tsMuxeR"):
+            target = Path(folder) / "output"
+            with self.assertRaises(ValueError):
+                plan_authoring(disc, (edit,), self.root / "output", font=str(font))
+            request = plan_authoring(disc, (edit,), target, checked=scope, font=str(font))
+            canceled = Event()
+            with self.assertRaises(TaskCancelled):
+                author_disc(request, canceled, lambda *_: canceled.set())
+            self.assertEqual(list(Path(folder).iterdir()), [])
+            author_disc(request, Event(), lambda *_: None)
+            out = target / "BDMV"
+            new = read_disc(out, lambda: None, lambda *_: None)
+            for name, pg in zip(names, ("PG3", "PG2")):
+                before, after = disc.playlists[name], new.playlists[name]
+                self.assertEqual(before.timeline, after.timeline)
+                original = before.items[0].tracks
+                tracks = after.items[0].tracks
+                self.assertEqual(original, tuple(t for t in tracks if t.slot != pg))
+                new_track, = (t for t in tracks if t.slot == pg)
+                self.assertEqual((new_track.pid, new_track.sources), (0x1800, ("00000",)))
+                rel = f"PLAYLIST/{name}.mpls"
+                self.assertEqual((out / rel).read_bytes(), (out / "BACKUP" / rel).read_bytes())
+            with new.media["00000"].open("rb") as stream:
+                report = check_auxiliary(stream, new.clips["00000"], lambda *_: None)
+            self.assertEqual(report["tracks"][0]["pesCount"], 4)  # Style and three distinct overlap states.
+            self.assertEqual((out / "AUXDATA/00000.otf").read_bytes(), font.read_bytes())
+            self.assertEqual(source.read_bytes(), _playlist([0x1203, 0x1201]))
+            with self.assertRaises(FileExistsError):
+                author_disc(request, Event(), lambda *_: None)
+
+    def test_batch_isolates_identical_playlist_numbers_and_rolls_back_the_set(self):
+        (self.root / "PLAYLIST/00001.mpls").write_bytes(_playlist([0x1201]))
+        with TemporaryDirectory() as folder, patch("src.runtime.disc_author.require_tool_path", return_value="tsMuxeR"):
+            base = Path(folder)
+            target = base / "output"
+            requests = []
+            for n, language in enumerate(("eng", "jpn")):
+                root = copytree(self.root, base / str(n) / "BDROM/BDMV")
+                disc = read_disc(root, lambda: None, lambda *_: None)
+                sub = base / f"{n}.srt"
+                sub.write_text(f"1\n00:00:00,100 --> 00:00:00,400\nVolume {n}\n", encoding="utf8")
+                edit = SubtitleEdit(("00001",), (SubtitlePart(0, 90000, str(sub)),), language, text=True)
+                scope = subtitle_scope(disc, (edit,), "")
+                scope.deep_reports = {clip: {} for clip in scope.check_clips}
+                scope.verified = len(scope.check_clips)
+                scope.tool = "tsMuxeR"
+                request = plan_authoring(disc, (edit,), target, checked=scope, font=b"OTTO" + bytes(32))
+                requests.append(request)
+                relaxed = plan_authoring(disc, (edit,), target, checked=scope, font=request.font, compatible=False)
+                self.assertIsNone(relaxed.scope.deep_reports)
+            batch = plan_batch(requests)
+            stop = Event()
+
+            def cancel_second(value, total, _):
+                if value * 2 > total:
+                    stop.set()
+
+            with self.assertRaises(TaskCancelled):
+                author_batch(batch, stop, cancel_second)
+            self.assertFalse(target.exists())
+            self.assertFalse(list(base.glob(".bluraysub-*")))
+            author_batch(batch, Event(), lambda *_: None)
+            languages = []
+            for volume in sorted(target.iterdir()):
+                disc = read_disc(volume / "BDMV", lambda: None, lambda *_: None)
+                track, = [t for t in disc.playlists["00001"].items[0].tracks if t.pid == 0x1800]
+                languages.append(track.stream.language)
+            self.assertEqual(languages, ["eng", "jpn"])
+
+    def test_overlapping_timelines_and_trimmed_clip_origins(self):
+        disc = read_disc(self.root, lambda: None, lambda *_: None)
+        result = prepare_preflight(disc, ("00800", "00001"), "")
+        self.assertTrue(any(f.blocking and "overlapping" in f.message for f in result.findings))
+        playlist = disc.playlists["00800"]
+        with self.assertRaises(ValueError):
+            subtitle_scope(disc, (SubtitleEdit(("00800",), (), text=True),), "")
+        left, right = playlist.items
+        playlist = replace(playlist, items=(replace(left, start=4500), replace(right, clip="00002", start=20000)))
+        disc.clips["00002"] = replace(disc.clips["00001"], windows={0: (19000, 45000)})
+        frame = Picture(79000, 87000, b"", b"", b"", (), 0)
+        (_, first), (_, second) = _split_pictures(disc, playlist, [frame])
+        self.assertEqual((first[0].start, first[0].end), (88000, 90000))
+        self.assertEqual((second[0].start, second[0].end), (2000, 8000))
+        raw = _playlist([0x1203, 0x1201])
+        updated = MPLS.with_subtitle(raw, 0x1201, "fra", replace_slot=2)
+        last = raw.rindex(b"eng")
+        self.assertEqual(updated, raw[:last] + b"fra" + raw[last + 3:])
+        with self.assertRaises(ValueError):
+            MPLS.with_subtitle(raw, 0x1203, "fra", replace_slot=2)
 
     def test_mixed_inputs_keep_their_own_playlists_tracks_and_timing_without_staging(self):
         tool = tool_path("TS_MUXER_PATH")
