@@ -2,6 +2,7 @@ import os
 import shutil
 from typing import Optional
 
+from src.core import disc_files
 from .clpi import CLPI
 from .core import InfoDict
 from .m2ts import M2TS, unsupported_disc_stream
@@ -33,8 +34,7 @@ class MPLS:
 
     def load(self, filename, strict):
         self.filename = os.path.abspath(filename)
-        with open(filename, "rb") as f:
-            data = f.read()
+        data = disc_files.read_bytes(filename)
         self.data = MPLSHeader.from_bytes(data, strict=strict)
 
     def save(self, destination, overwrite=False):

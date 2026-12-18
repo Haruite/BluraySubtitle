@@ -15,7 +15,7 @@ from src.bdmv.disc import Clip, Stream, disc_roots, read_disc
 from src.bdmv.m2ts import M2TS
 from src.bdmv.structures import STNTable
 from src.core.tool_paths import tool_path
-from src.domain.media.iso_playlists import extract_iso_playlists
+from src.runtime.gui_runtime_classes.disc_scan_worker import DiscScanWorker
 from src.runtime import TaskCancelled
 from src.runtime.diy import DiyRequest, preflight, prepare_preflight
 
@@ -124,7 +124,7 @@ class DiyTests(unittest.TestCase):
         complete = data + source[384:576]
         self.assertFalse(list(M2TS.incomplete_final_pmt(BytesIO(complete), len(complete), sections)))
 
-    def test_image_keeps_the_same_inventory_and_merge_only_stages_playlists(self):
+    def test_mixed_inputs_keep_their_own_playlists_tracks_and_timing_without_staging(self):
         tool = tool_path("TS_MUXER_PATH")
         if not tool or not tool_path("LIBUDFREAD_PATH"):
             self.skipTest("The ISO integration check requires libudfread and Haruite/tsMuxer")
@@ -139,12 +139,23 @@ class DiyTests(unittest.TestCase):
         self.assertEqual(disc.transport, folder.transport)
         self.assertEqual(disc.sizes, folder.sizes)
         self.assertEqual(disc.findings, folder.findings)
-        target = image.parent / "cache"
-        extract_iso_playlists(str(image), str(target), Event())
-        files = [p.relative_to(target) for p in target.rglob("*") if p.is_file()]
-        self.assertCountEqual(files, [Path(f"BDMV/PLAYLIST/{name}.mpls") for name in folder.playlists])
-        for path in files:
-            self.assertEqual((target / path).read_bytes(), (self.root.parent / path).read_bytes())
+        for mode in (1, 3, 4):
+            worker = DiscScanWorker(str(image.parent), mode, True, [str(image)])
+            worker.run()
+            self.assertFalse(worker.error, worker.error)
+            self.assertEqual(list(worker.discs), [str(image), str(image.parent)])
+            inside, outside = [
+                inventory.playlists[str(Path(root) / "BDMV/PLAYLIST/00800.mpls")]
+                for root, inventory in worker.discs.items()
+            ]
+            self.assertEqual(inside.chapter.in_out_time, outside.chapter.in_out_time)
+            self.assertEqual(inside.detail, outside.detail)
+            self.assertEqual(inside.stream_files, outside.stream_files)
+            if mode != 1:
+                self.assertEqual([t['pid'] for t in inside.tracks], [t['pid'] for t in outside.tracks])
+                self.assertTrue(inside.tracks)
+                self.assertEqual(inside.tracks[0]['_mpls_source_path'], inside.path)
+        self.assertCountEqual(image.parent.iterdir(), [image, self.root])
         scope = prepare_preflight(disc, ("00800",), "")
         self.assertEqual(scope.candidate, 0x1204)
         with image.open("ab") as stream:

@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QTabWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from src.core import disc_files
 from src.bdmv import M2TS
 from src.bdmv.disc import Playlist, disc_roots, read_disc
 from src.core.project_documentation import DIY_GUIDES
@@ -227,7 +228,7 @@ class DiyPage(QWidget):
             self.roots.clear()
         self._clear()
         path = Path(folder).absolute() if folder else None
-        if path and (path.is_dir() or path.suffix.lower() == ".iso" and path.is_file()):
+        if path and (path.is_dir() or disc_files.is_image(path)):
             self._run(path)
         elif folder:
             self.summary.setText(self.t("Select a BDMV folder or an ISO image."))
@@ -324,7 +325,7 @@ class DiyPage(QWidget):
         if worker.roots and not self.roots.count() and not worker.cancel_event.is_set():
             with QSignalBlocker(self.roots):
                 for root in worker.roots:
-                    self.roots.addItem(str(root if root.suffix.lower() == ".iso" else root.parent), root)
+                    self.roots.addItem(str(root if disc_files.is_image(root) else root.parent), root)
         if worker.cancel_event.is_set():
             print(self.t("Canceled."), flush=True)
             self.status.setText(self.t("Canceled.") + " " + self.status.text())

@@ -524,6 +524,7 @@ I18N_ZH_TO_EN = {
     'MKV 文件列表': 'MKV files',
     '所选章节将写入这些文件，请核对来源路径和时长。': 'These files receive the selected chapters. Review the source paths and durations.',
     '每行对应一个正片输出，可调整输出文件名、轨道和 VPy 脚本。': 'One row per main output. Adjust output names, tracks and the VPy script.',
+    '请配置 mpv 以预览 ISO 镜像。': 'Configure mpv to preview an ISO image.',
     '选择 ISO': 'Select ISO',
     'ISO 大小 {size} · {info}': 'ISO size {size} · {info}',
     'BDMV 所在的文件夹或 ISO': 'BDMV folder or ISO',
@@ -539,10 +540,7 @@ I18N_ZH_TO_EN = {
     '片尾 PMT 残段无法确认为同一张表的重复': 'Incomplete or changed PMT at end of clip',
     'tsMuxeR 在片尾节目表处停止了验证。请更新 tsMuxeR 后重新运行深度检查。':
         'tsMuxeR stopped at the final program table. Update tsMuxeR and repeat the deep check.',
-    'ISO 输入不支持预览': 'ISO input does not support preview',
-    '正在读取 ISO 播放列表：{path}': 'Reading ISO playlists: {path}',
-    'ISO 中没有 BDMV 播放列表': 'The ISO contains no BDMV playlists',
-    '无法读取 ISO 播放列表：{path}\n{error}': 'Failed to read ISO playlists: {path}\n{error}',
+    '在 {path} 中没有找到蓝光播放列表': 'No Blu-ray playlists found in {path}',
     '简体中文': 'Simplified Chinese',
     '路径': 'path',
     '原盘路径': 'Disc path',
@@ -626,7 +624,7 @@ I18N_ZH_TO_EN = {
     '正在内封字幕：{name}': 'Muxing subtitle: {name}',
     '不支持的无损音频编码：{codec}': 'Unsupported lossless audio codec: {codec}',
     '批量 Remux 蓝光电影原盘。': 'Batch Remux Blu-ray movie discs.',
-    '电影库、单张原盘根目录或 BDMV 目录': 'Movie library, disc root or BDMV folder',
+    '电影库、单张原盘根目录、BDMV 目录或 ISO 镜像': 'Movie library, disc root, BDMV folder or ISO image',
     '输出根目录（默认使用 config.json 中的 Remux 输出目录）':
         'Output root (defaults to the Remux output in config.json)',
     '目录路径不能为空。': 'Folder paths cannot be empty.',

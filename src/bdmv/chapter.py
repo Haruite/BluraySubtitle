@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Optional
 
+from src.core import disc_files
 from .clpi import CLPI
 from .core import unpack_bytes
 
@@ -12,7 +13,7 @@ def clip_file_range(bdmv_dir: str, clip_name: str) -> tuple[Optional[int], Optio
     file_start: Optional[int] = None
     file_end: Optional[int] = None
     clpi_path = os.path.join(bdmv_dir, 'CLIPINF', f'{clip_name}.clpi')
-    if not os.path.isfile(clpi_path):
+    if not disc_files.isfile(clpi_path):
         clpi_path = os.path.join(bdmv_dir, 'BACKUP', 'CLIPINF', f'{clip_name}.clpi')
     try:
         sequence_info = CLPI(clpi_path).data.get('SequenceInfo') or {}
@@ -109,7 +110,7 @@ class Chapter:
             tuple[tuple[str, int, int, Optional[int], Optional[int]], ...]
         ] = None
 
-        with open(file_path, 'rb') as mpls_file:
+        with disc_files.open_binary(file_path) as mpls_file:
             mpls_file.seek(8)
             playlist_start_address = unpack_bytes(mpls_file.read(4), 0, 4)
             playlist_mark_start_address = unpack_bytes(mpls_file.read(4), 0, 4)

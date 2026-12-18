@@ -137,8 +137,6 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._bdmv_load_timer.setSingleShot(True)
         self._bdmv_load_timer.setInterval(180)
         self._bdmv_load_timer.timeout.connect(self._start_bdmv_load)
-        self._iso_playlist_temp = None
-        self._iso_playlist_cache = {}
         self._window_geometry_restored = False
         self.altered = False
         self._sp_index_by_bdmv: dict[int, int] = {}
@@ -893,10 +891,6 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         if self._documentation_dialog is not None:
             self._documentation_dialog.close()
         self.cleanup_encode_vpys()
-        if self._iso_playlist_temp is not None:
-            self._iso_playlist_temp.cleanup()
-            self._iso_playlist_temp = None
-            self._iso_playlist_cache.clear()
         if self._log_dialog is not None:
             self._log_dialog.close()
         event.accept()

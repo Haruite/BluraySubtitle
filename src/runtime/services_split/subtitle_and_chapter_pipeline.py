@@ -7,6 +7,8 @@ import threading
 from typing import Optional
 
 from src.bdmv import Chapter, M2TS
+from src.core import disc_files
+from src.core.disc_stream import media_input
 from src.core.i18n import translate_text
 from src.core.tool_paths import tool_path
 from src.domain import MKV, Subtitle
@@ -50,12 +52,12 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
                 for row_folder, mpls_no_ext in playlist_rows
                 if os.path.normcase(os.path.normpath(row_folder)) == folder_key
             }
-            iso_source = os.path.isfile(folder) and folder.lower().endswith('.iso')
+            iso_source = disc_files.is_image(folder)
             if iso_source:
                 folder = os.path.splitext(folder)[0]
             if len(folder_playlists) > 1:
                 folder += '_' + os.path.basename(selected_mpls_no_ext)
-            # An ISO receives only an adjacent subtitle; extracted MPLS files are private inputs.
+            # ISO members are read-only. Write subtitles only beside the image.
             return folder + suffix, None if iso_source else selected_mpls_no_ext + suffix
 
         if movie_tasks:
@@ -276,6 +278,8 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
         if self.checked:
             self._progress(text='Completing Blu-ray folder layout')
             for folder in self.bluray_folders:
+                if disc_files.is_image(folder):
+                    continue
                 bdmv = os.path.join(folder, 'BDMV')
                 backup = os.path.join(bdmv, 'BACKUP')
                 if os.path.exists(backup):
@@ -305,10 +309,11 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
             )
         if output_path.lower().endswith('.png'):
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
-            result = run_command([
-                tool_path("FFMPEG_PATH"), '-y', '-i', image_sources[0],
-                '-frames:v', '1', '-update', '1', output_path,
-            ])
+            with media_input(image_sources[0]) as media_url:
+                result = run_command([
+                    tool_path("FFMPEG_PATH"), '-y', '-i', media_url,
+                    '-frames:v', '1', '-update', '1', output_path,
+                ])
             if result.returncode != 0 or not os.path.isfile(output_path):
                 raise RuntimeError(
                     translate_text('SP processing failed in row {row}: {path}').format(
@@ -336,10 +341,11 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
                         f'{os.path.splitext(os.path.basename(image_source))[0]}.png'
                     )
                     image_output = os.path.join(output_path, image_name)
-                    result = run_command([
-                        tool_path("FFMPEG_PATH"), '-y', '-i', image_source,
-                        '-frames:v', '1', '-update', '1', image_output,
-                    ])
+                    with media_input(image_source) as media_url:
+                        result = run_command([
+                            tool_path("FFMPEG_PATH"), '-y', '-i', media_url,
+                            '-frames:v', '1', '-update', '1', image_output,
+                        ])
                     if result.returncode != 0 or not os.path.isfile(image_output):
                         raise RuntimeError(
                             translate_text('SP processing failed in row {row}: {path}').format(

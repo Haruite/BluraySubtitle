@@ -2,6 +2,7 @@ import os
 import struct
 from pathlib import Path
 
+from src.core import disc_files
 from .core import InfoDict, unpack_bytes
 
 
@@ -39,8 +40,7 @@ class CLPI:
         return info, offset + ln + 1
 
     def load(self, filename, strict):
-        with open(filename, "rb") as f:
-            self.parse(f.read())
+        self.parse(disc_files.read_bytes(filename))
 
     def parse(self, data: bytes) -> None:
         cpi_start = int.from_bytes(data[16:20], "big")
@@ -180,7 +180,7 @@ def pid_to_lang_from_clpi_path(clpi_path: str) -> dict[int, str]:
     """Build transport-stream PID -> ISO-639-2 language (or ``und``) from a clip info file (first program)."""
     out: dict[int, str] = {}
     path = os.path.normpath(str(clpi_path or "").strip())
-    if not path or not os.path.isfile(path):
+    if not path or not disc_files.isfile(path):
         return out
     try:
         clip = CLPI(path, strict=False)

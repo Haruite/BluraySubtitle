@@ -10,6 +10,7 @@ from typing import Callable, Optional
 
 from PyQt6.QtCore import QCoreApplication, QThread
 
+from src.core import disc_files
 from src.bdmv import Chapter, MPLS
 from src.exports.utils import get_time_str
 from .service_base import BluraySubtitleServiceBase
@@ -31,11 +32,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         self.sub_files = sub_files
         self.bdmv_path = bluray_path
         if disc_folders is None:
-            disc_folders = []
-            for root, dirs, _files in os.walk(bluray_path):
-                dirs.sort()  # Sort dirs to ensure consistent order on all platforms
-                if 'BDMV' in dirs and 'PLAYLIST' in os.listdir(os.path.join(root, 'BDMV')):
-                    disc_folders.append(root)
+            disc_folders = sorted(disc_files.sources(bluray_path))
         self.bluray_folders = list(disc_folders)
         self.checked = checked
         self.progress_dialog = progress_dialog
@@ -162,7 +159,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         candidates = []
         playlist_paths = chapters if chapters is not None else (
             os.path.join(mpls_folder, name)
-            for name in sorted(os.listdir(mpls_folder)) if name.lower().endswith('.mpls')
+            for name in sorted(disc_files.listdir(mpls_folder)) if name.lower().endswith('.mpls')
         )
         stream_sizes: dict[str, int | None] = {}
         for mpls_file_path in playlist_paths:
@@ -179,7 +176,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
                     m2ts_file = os.path.join(stream_folder, f'{clip}.m2ts')
                     if clip not in stream_sizes:
                         try:
-                            stream_sizes[clip] = os.path.getsize(m2ts_file)
+                            stream_sizes[clip] = disc_files.getsize(m2ts_file)
                         except FileNotFoundError:
                             stream_sizes[clip] = None
                     size = stream_sizes[clip]
@@ -188,7 +185,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
                     else:
                         print(f'\033[31mError, m2ts file ｢{m2ts_file}｣ in ｢{mpls_file_path}｣ not found\033[0m')
             indicator = chapter.get_total_time_no_repeat() * (1 + sum(map(len, chapter.mark_info.values())) / 5
-                                                              ) * os.path.getsize(mpls_file_path) * total_size
+                                                              ) * disc_files.getsize(mpls_file_path) * total_size
             if indicator <= 0:
                 continue
             intervals = {}
@@ -274,16 +271,16 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
                 cp = os.path.normpath(cand)
             except Exception:
                 continue
-            if os.path.isfile(cp):
+            if disc_files.isfile(cp):
                 mpls_path = cp
                 break
         if not mpls_path:
             mpls_path = os.path.normpath(
                 os.path.join(root, 'BDMV', 'PLAYLIST', f'{stem}.mpls') if root else f'{stem}.mpls')
         playlist_dir = os.path.normpath(os.path.join(os.path.dirname(mpls_path), '..'))
-        if os.path.isdir(os.path.join(playlist_dir, 'PLAYLIST')):
+        if disc_files.isdir(os.path.join(playlist_dir, 'PLAYLIST')):
             bdmv_dir = playlist_dir
-        elif root and os.path.isdir(os.path.join(root, 'BDMV')):
+        elif root and disc_files.isdir(os.path.join(root, 'BDMV')):
             bdmv_dir = os.path.normpath(os.path.join(root, 'BDMV'))
         else:
             bdmv_dir = playlist_dir
@@ -308,16 +305,15 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
 
         def _read_xml_title(xml_path: str) -> str:
             try:
-                tree = et.parse(xml_path)
-                _folder = tree.getroot()
+                _folder = et.fromstring(disc_files.read_bytes(xml_path))
                 ns = {'di': 'urn:BDA:bdmv;discinfo'}
                 node = _folder.find('.//di:name', ns)
                 return (node.text or '').strip() if node is not None else ''
             except Exception:
                 return ''
 
-        if os.path.isdir(meta_folder):
-            xml_files = sorted([f for f in os.listdir(meta_folder) if f.lower().endswith('.xml')])
+        if disc_files.isdir(meta_folder):
+            xml_files = sorted([f for f in disc_files.listdir(meta_folder) if f.lower().endswith('.xml')])
             xml_map = {f.lower(): f for f in xml_files}
             lang_candidates = []
             if first_audio_lang:
@@ -358,8 +354,10 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         if not output_name:
             try:
                 resolved_root = os.path.normpath(os.path.join(os.path.dirname(mpls_path), '..', '..'))
-                fallback_root = resolved_root if os.path.isdir(os.path.join(resolved_root, 'BDMV')) else bdmv_root
+                fallback_root = resolved_root if disc_files.isdir(os.path.join(resolved_root, 'BDMV')) else bdmv_root
                 output_name = os.path.basename(os.path.normpath(str(fallback_root or '')).rstrip(os.sep))
+                if disc_files.is_image(fallback_root):
+                    output_name = os.path.splitext(output_name)[0]
                 output_name = output_name or os.path.split(mpls_path[:-24])[-1]
             except Exception:
                 output_name = os.path.split(mpls_path[:-24])[-1]

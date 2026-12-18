@@ -17,13 +17,15 @@ repo_root = str(Path(__file__).resolve().parents[2])
 if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
-from src.core import settings
+from src.core import disc_files, settings
 from src.core.app_config import AppConfig, app_config_path, load_app_config
 from src.core.i18n import translate_text
 from src.core.tool_paths import resolve_tool_paths, using_tool_paths
 
 
 def _folder_size_gib(folder: str) -> float:
+    if disc_files.is_image(folder):
+        return round(os.path.getsize(folder) / 1024 ** 3, 3)
     total = 0
     for root, _dirs, files in os.walk(folder):
         for name in files:
@@ -36,15 +38,7 @@ def _folder_size_gib(folder: str) -> float:
 
 def iter_bdmv_folders(movie_root: str) -> list[str]:
     """Find disc roots, including a single disc passed directly."""
-    def scan_error(error: OSError) -> None:
-        raise error
-
-    found = []
-    for root, dirs, _ in os.walk(movie_root, onerror=scan_error):
-        if 'BDMV' in dirs and os.path.isdir(os.path.join(root, 'BDMV', 'PLAYLIST')):
-            found.append(root)
-            dirs.clear()
-    return sorted(found)
+    return sorted(disc_files.sources(movie_root))
 
 
 def _progress_cb(value: int | None = None, text: str | None = None) -> None:
@@ -110,7 +104,7 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
 def main() -> int:
     parser = argparse.ArgumentParser(description=translate_text('Batch Remux Blu-ray movie discs.'))
     parser.add_argument('movie_folder', nargs='?', default=movie_folder,
-                        help=translate_text('Movie library, disc root or BDMV folder'))
+                        help=translate_text('Movie library, disc root, BDMV folder or ISO image'))
     parser.add_argument('output_folder', nargs='?',
                         help=translate_text('Output root (defaults to the Remux output in config.json)'))
     args = parser.parse_args()
@@ -146,7 +140,8 @@ def main() -> int:
         for i, disc in enumerate(discs, 1):
             print(f'[{i}/{len(discs)}] {disc}', flush=True)
             try:
-                remux_one_disc(disc, source, output, config)
+                with disc_files.session(disc):
+                    remux_one_disc(disc, source, output, config)
             except (OSError, RuntimeError, ValueError, KeyError, IndexError, struct.error,
                     subprocess.SubprocessError) as error:
                 failures += 1

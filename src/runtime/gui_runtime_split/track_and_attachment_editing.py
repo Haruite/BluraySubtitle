@@ -14,6 +14,7 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QPlainTextEdit, QWidget, QHBoxLayout, QPushButton, \
     QLabel, QTableWidget, QLineEdit, QTableWidgetItem, QToolButton, QHeaderView, QComboBox
 
+from src.core import disc_files
 from src.core import get_mkvtoolnix_ui_language, ENCODE_SP_LABELS
 from src.core.tool_paths import tool_path
 from src.exports.utils import run_command, mkv_codec_id_is_dts_family, print_terminal_line
@@ -238,7 +239,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     return self._read_mkvinfo_tracks(p)
             if k.startswith('main::'):
                 mpls = k[len('main::'):]
-                if mpls and os.path.isfile(mpls):
+                if mpls and disc_files.isfile(mpls):
                     return self._read_mpls_track_info(mpls)
             if k.startswith('sp::'):
                 parts = k.split('::')
@@ -253,13 +254,13 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                         playlist_dir = self._get_playlist_dir_for_bdmv_index(bdmv_index)
                         if playlist_dir:
                             mpls = os.path.normpath(os.path.join(playlist_dir, os.path.basename(rest)))
-                            if os.path.isfile(mpls):
+                            if disc_files.isfile(mpls):
                                 return self._read_mpls_track_info(mpls)
                     elif kind == 'm2ts' and rest:
                         stream_dir = self._get_stream_dir_for_bdmv_index(bdmv_index)
                         if stream_dir:
                             m2 = os.path.normpath(os.path.join(stream_dir, os.path.basename(rest)))
-                            if os.path.isfile(m2):
+                            if disc_files.isfile(m2):
                                 return self._read_m2ts_track_info(m2)
         except Exception:
             pass
@@ -1732,7 +1733,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                                             self.t('Matching Blu-ray directory not found (bdmv_index={bdmv_index}), cannot locate MPLS file').format(bdmv_index=bdmv_index))
                     return
                 mpls_path = os.path.normpath(os.path.join(playlist_dir, mpls_file))
-                if not os.path.exists(mpls_path):
+                if not disc_files.isfile(mpls_path):
                     AnimatedMessageBox.information(self, " ", self.t('MPLS file not found:\n{mpls_path}').format(mpls_path=mpls_path))
                     return
                 streams = self._read_mpls_track_info(mpls_path)
@@ -1755,7 +1756,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                                             self.t('Matching Blu-ray directory not found (bdmv_index={bdmv_index}), cannot locate M2TS file').format(bdmv_index=bdmv_index))
                     return
                 m2ts_path = os.path.normpath(os.path.join(stream_dir, m2ts_files[0]))
-                if not os.path.exists(m2ts_path):
+                if not disc_files.isfile(m2ts_path):
                     print_terminal_line(
                         f'[edit tracks] table3 SP (orphan m2ts): file missing m2ts_path={m2ts_path!s}'
                     )

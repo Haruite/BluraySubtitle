@@ -1,7 +1,6 @@
 """Preflight one additional primary PGS track without modifying the source."""
 
 from collections import Counter
-from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 import json
 import os
@@ -13,8 +12,8 @@ import time
 
 from src.bdmv.auxiliary import auxiliary_type, check_auxiliary
 from src.bdmv.disc import PMT_REPEAT, Disc, Finding
+from src.core import disc_files
 from src.core.i18n import translate_text
-from src.core.udf import UdfImage
 from src.exports.utils import run_command
 from src.runtime import TaskCancelled
 
@@ -234,8 +233,8 @@ def preflight(request: DiyRequest, cancel_event, progress) -> Preflight:
         root=disc.root, lists=", ".join(result.playlists), count=count), flush=True)
     _verify_snapshot(disc, cancel_event)
     auxiliary = {name: auxiliary_type(disc.clips.get(name)) for name in result.check_clips}
-    with UdfImage(disc.image) if disc.image and any(auxiliary.values()) else nullcontext() as image:
-        _check_clips(request, result, auxiliary, image, cancel_event, progress, total)
+    with disc_files.session(disc.image if any(auxiliary.values()) else None):
+        _check_clips(request, result, auxiliary, cancel_event, progress, total)
     _verify_snapshot(disc, cancel_event)
     if result.blocked:
         result.candidate = None
@@ -247,7 +246,7 @@ def preflight(request: DiyRequest, cancel_event, progress) -> Preflight:
     return result
 
 
-def _check_clips(request, result, auxiliary, image, cancel_event, progress, total):
+def _check_clips(request, result, auxiliary, cancel_event, progress, total):
     disc = result.disc
     count = len(result.check_clips)
     done = 0
@@ -288,7 +287,7 @@ def _check_clips(request, result, auxiliary, image, cancel_event, progress, tota
         verified = False
         try:
             if auxiliary[name]:
-                with (image.open(path) if image else path.open("rb")) as stream:
+                with disc_files.open_binary(path) as stream:
                     result.deep_reports[name] = check_auxiliary(stream, disc.clips[name], update)
             else:
                 _deep_check(request.tool, path, cancel_event, result,

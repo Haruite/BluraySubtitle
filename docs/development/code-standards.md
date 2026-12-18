@@ -87,7 +87,7 @@ Keep both language versions of these standards synchronized, and record confirme
 
 Keep this section limited to confirmed exceptions and product semantics that would otherwise be ambiguous. Ordinary implementation improvements need no new entry; explain algorithms and workflows in the relevant wiki or development document.
 
-- **ISO input:** Use libudfread for Blu-ray ISO playlist access in subtitle merging and for read-only DIY inspection. Preview, Remux and Encode require other supported inputs.
+- **ISO input:** Use libudfread for read-only access to Blu-ray images. Subtitle merging, disc Remux, disc Encode and DIY support mixed folders and ISO images, including playlist preview and time adjustment where available. Keep outputs outside the image.
 - **Dolby Vision enhancement layers.** Identify MEL/FEL before Remux or Encode that preserves Dolby Vision. Treat identification failure as FEL. Remux converts to P8.1 only when it can preserve the image residuals, otherwise retaining P7. Encode may use the base layer and must report discarded FEL residuals in the completion summary.
 - **HDR compatibility during Encode.** When the chosen output or VapourSynth colors prevent retention of Dolby Vision, HDR10+, or static HDR, continue with the chosen encoder settings and report the omissions in the row warnings. Retain compatible metadata. Report optional metadata-processing failures and keep the usable video.
 - **Blu-ray Remux and Encode selection.** Use the video, audio and subtitle choices in **Edit Tracks**. Disable unsupported types. Extract only the lossless stream for TrueHD and preserve native TextST. Cut by stream copy at the selected boundaries, with chapters and PlayItem boundaries available by default.

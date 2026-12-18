@@ -3,6 +3,8 @@ import subprocess
 import sys
 from typing import Optional, BinaryIO, Callable
 
+from src.core import disc_files
+from src.core.disc_stream import media_input
 from .core import InfoDict, unpack_bytes
 from .structures.stream_attributes import StreamAttributes
 from .structures.stream_entry import StreamEntry
@@ -89,8 +91,7 @@ class M2TS:
 
     def _ensure_cache_valid(self) -> None:
         try:
-            stat = os.stat(self.filename)
-            sig = (int(stat.st_size), int(stat.st_mtime_ns))
+            sig = disc_files.signature(self.filename)
         except OSError:
             sig = None
         if self._cache_file_sig != sig:
@@ -303,7 +304,7 @@ class M2TS:
         cache_key = (m2ts, max_bytes, M2TS._normalize_skip_pids(skip_pids))
         if cache_key in self._first_pts_cache:
             return self._first_pts_cache[cache_key]
-        with open(self.filename, 'rb') as f:
+        with disc_files.open_binary(self.filename) as f:
             pts = M2TS._scan_first_pts(
                 f, m2ts=m2ts, max_bytes=max_bytes, skip_pids=skip_pids, debug=debug, check_canceled=check_canceled,
             )
@@ -314,7 +315,7 @@ class M2TS:
             self._first_pts_cache[cache_key] = None
             return None
         for forced in (True, False):
-            with open(self.filename, 'rb') as f:
+            with disc_files.open_binary(self.filename) as f:
                 pts = M2TS._scan_first_pts(
                     f, m2ts=forced, max_bytes=max_bytes, skip_pids=skip_pids, debug=debug, check_canceled=check_canceled,
                 )
@@ -402,7 +403,7 @@ class M2TS:
         cache_key = (m2ts, max_bytes, M2TS._normalize_skip_pids(skip_pids))
         if cache_key in self._last_pts_cache:
             return self._last_pts_cache[cache_key]
-        file_size = os.path.getsize(self.filename)
+        file_size = disc_files.getsize(self.filename)
         # Search from file tail first; grow window progressively.
         tail_windows = [8 * 1024 * 1024, 32 * 1024 * 1024, 128 * 1024 * 1024]
         if max_bytes is not None:
@@ -412,7 +413,7 @@ class M2TS:
         for layout in layouts:
             for win in tail_windows:
                 start = max(file_size - win, 0)
-                with open(self.filename, 'rb') as f:
+                with disc_files.open_binary(self.filename) as f:
                     pts = M2TS._scan_last_pts(
                         f, m2ts=layout, max_bytes=None, skip_pids=skip_pids, start_pos=start, check_canceled=check_canceled,
                     )
@@ -422,13 +423,13 @@ class M2TS:
 
         # Rare fallback: full-file pass (keeps correctness if tail lacks PUSI/PES start).
         if m2ts is not None:
-            with open(self.filename, 'rb') as f:
+            with disc_files.open_binary(self.filename) as f:
                 pts = M2TS._scan_last_pts(f, m2ts=m2ts, max_bytes=max_bytes, skip_pids=skip_pids,
                                          check_canceled=check_canceled)
             self._last_pts_cache[cache_key] = pts
             return pts
         for forced in (True, False):
-            with open(self.filename, 'rb') as f:
+            with disc_files.open_binary(self.filename) as f:
                 pts = M2TS._scan_last_pts(f, m2ts=forced, max_bytes=max_bytes, skip_pids=skip_pids,
                                          check_canceled=check_canceled)
             if pts is not None:
@@ -459,13 +460,13 @@ class M2TS:
         for clock in (('pcr', 'pts') if prefer_pcr else ('pts', 'pcr'))[:2 if use_pts_fallback else 1]:
             if clock == 'pcr':
                 try:
-                    with open(self.filename, 'rb') as stream:
+                    with disc_files.open_binary(self.filename) as stream:
                         layout = self._choose_transport_layout_cached(stream, None)
                         first_pcr = next((value for packet in M2TS._iter_transport_packets(
                             stream, max_bytes=256 * 1024, layout=layout, check_canceled=check_canceled,
                         ) if (value := M2TS._pcr_from_packet(packet)) is not None), None)
                         last_pcr = None
-                        file_size = os.path.getsize(self.filename)
+                        file_size = disc_files.getsize(self.filename)
                         for window_size in (256 * 1024, 1024 * 1024):
                             for packet in M2TS._iter_transport_packets(
                                 stream, max_bytes=window_size, start_pos=max(file_size - window_size, 0), layout=layout,
@@ -617,7 +618,7 @@ class M2TS:
                 video_pid = int(video_tracks[0]['pid'])
                 codec_name = str(video_tracks[0].get('codec_name') or '')
                 elementary_stream = bytearray()
-                with open(self.filename, 'rb') as stream:
+                with disc_files.open_binary(self.filename) as stream:
                     for packet in M2TS._iter_transport_packets(stream, m2ts=m2ts, max_bytes=max_bytes):
                         payload, pid, payload_unit_start = M2TS._ts_payload(packet)
                         if payload is None or pid != video_pid:
@@ -643,14 +644,15 @@ class M2TS:
 
         if frame_rate is None and use_ffprobe_fallback:
             executable = tool_path("FFPROBE_PATH")
-            command = [
-                executable, '-v', 'error', '-select_streams', 'v:0', '-show_entries',
-                'stream=avg_frame_rate,r_frame_rate', '-of', 'default=nokey=1:noprint_wrappers=1', self.filename,
-            ]
             try:
-                output = run_command(
-                    command, text=True, stderr=subprocess.DEVNULL, timeout=8, capture_output=True, check=True
-                ).stdout
+                with media_input(self.filename) as media_url:
+                    command = [
+                        executable, '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+                        'stream=avg_frame_rate,r_frame_rate', '-of', 'default=nokey=1:noprint_wrappers=1', media_url,
+                    ]
+                    output = run_command(
+                        command, text=True, timeout=8, capture_output=True, check=True
+                    ).stdout
                 for value in (line.strip() for line in str(output or '').splitlines() if line.strip()):
                     numerator, separator, denominator = value.partition('/')
                     parsed = float(numerator) / float(denominator) if separator and float(denominator) else float(value)
@@ -791,7 +793,7 @@ class M2TS:
                 return
 
         try:
-            with open(self.filename, 'rb') as stream:
+            with disc_files.open_binary(self.filename) as stream:
                 for packet in M2TS._iter_transport_packets(stream, m2ts=m2ts, check_canceled=check_canceled):
                     payload, pid, payload_unit_start = M2TS._ts_payload(packet)
                     if payload is None or pid != video_pid:
@@ -1164,7 +1166,7 @@ class M2TS:
         if cached is not None:
             return [dict(item) for item in cached]
 
-        with open(self.filename, 'rb') as stream:
+        with disc_files.open_binary(self.filename) as stream:
             layout = self._choose_transport_layout_cached(stream, m2ts)
             tracks = self.read_pmt(stream, layout, max_scan_bytes)
         self._tracks_info_cache[cache_key] = [dict(item) for item in tracks]
@@ -1484,7 +1486,7 @@ class M2TS:
         if not igs_pids:
             return out_files
 
-        with open(self.filename, 'rb') as stream:
+        with disc_files.open_binary(self.filename) as stream:
             segment_buffers: dict[int, bytearray] = {pid: bytearray() for pid in igs_pids}
             # Per-PID state follows the igstools model while PSI/PID discovery stays shared with track parsing.
             palettes_by_pid: dict[int, list[dict[int, tuple[int, int, int, int]]]] = {pid: [] for pid in igs_pids}

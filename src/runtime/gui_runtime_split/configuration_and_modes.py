@@ -28,7 +28,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
     def _apply_encode_input_mode_ui(self):
         if getattr(self, '_language_updating', False):
             return
-        allow_iso = self.get_selected_function_id() in (1, 5)
+        allow_iso = self.get_selected_function_id() in (1, 3, 4, 5)
         if hasattr(self, 'iso_button'):
             self.iso_button.setVisible(allow_iso)
         if self.get_selected_function_id() != 4:
@@ -75,7 +75,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 self.remux_path_box.setVisible(remux_mode)
             if hasattr(self, 'bdmv_path_label') and self.bdmv_path_label:
                 self.bdmv_path_label.setText(
-                    self.t('Select the remux folder') if remux_mode else self.t('Select the BDMV folder')
+                    self.t('Select the remux folder') if remux_mode else self.t('BDMV folder or ISO')
                 )
             if hasattr(self, 'table1') and self.table1:
                 self.table1.setVisible(not remux_mode)
@@ -1196,12 +1196,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             if last_function_id in (3, 4):
                 self._retire_sp_table_scan()
         self._remember_output_folder_for_function(last_function_id)
-        if last_function_id == 1 and function_id != 1:
-            # ISO playlist snapshots belong only to subtitle merging.
-            for row in range(self.table1.rowCount() - 1, -1, -1):
-                item = self.table1.item(row, 0)
-                if item and item.text().lower().endswith('.iso') and os.path.isfile(item.text()):
-                    self.table1.removeRow(row)
         self._selected_function_id = function_id
         if function_changed:
             self._refresh_function_page_colors()

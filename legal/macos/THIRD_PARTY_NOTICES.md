@@ -6,16 +6,6 @@ BluraySubtitle is copyright © 2024 Haruite and distributed under the [MIT Licen
 
 ---
 
-## 7-Zip
-
-- **Files:** `bin/7zz`
-- **Version:** {{SEVEN_ZIP_VERSION}}
-- **License:** GNU LGPL, with BSD-3-Clause portions and the unRAR restriction
-- **Source:** https://github.com/ip7z/7zip/tree/{{SEVEN_ZIP_VERSION}}
-- **License text:** https://www.7-zip.org/license.txt
-
----
-
 ## FFmpeg / FFprobe
 
 - **Files:** `bin/ffmpeg`, `bin/ffprobe`

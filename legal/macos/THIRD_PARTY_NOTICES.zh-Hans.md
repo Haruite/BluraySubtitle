@@ -6,16 +6,6 @@ BluraySubtitle 版权所有 © 2024 Haruite，以 [MIT 许可证](BluraySubtitle
 
 ---
 
-## 7-Zip
-
-- **文件：** `bin/7zz`
-- **版本：** {{SEVEN_ZIP_VERSION}}
-- **许可证：** GNU LGPL，部分代码采用 BSD-3-Clause，并包含 unRAR 限制
-- **源码：** https://github.com/ip7z/7zip/tree/{{SEVEN_ZIP_VERSION}}
-- **许可原文：** https://www.7-zip.org/license.txt
-
----
-
 ## FFmpeg / FFprobe
 
 - **文件：** `bin/ffmpeg`, `bin/ffprobe`

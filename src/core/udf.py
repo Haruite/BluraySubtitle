@@ -98,12 +98,19 @@ class UdfImage:
         name = path.relative_to(self.path).as_posix()
         return b"/" if name == "." else name.encode("utf-8", "surrogatepass")
 
-    def entries(self, folder):
+    @contextmanager
+    def directory(self, folder):
         directory = self.lib.udfread_opendir(self.volume, self._name(folder))
         if not directory:
             raise FileNotFoundError(str(folder))
-        entries = []
         try:
+            yield directory
+        finally:
+            self.lib.udfread_closedir(directory)
+
+    def entries(self, folder):
+        entries = []
+        with self.directory(folder) as directory:
             entry = _Entry()
             while self.lib.udfread_readdir(directory, c.byref(entry)):
                 name = entry.name.decode("utf-8", "surrogatepass")
@@ -113,8 +120,6 @@ class UdfImage:
                 if not name or "/" in name or "\\" in name or Path(name).drive:
                     raise ValueError(translate_text("Invalid ISO directory entry in {path}").format(path=folder))
                 entries.append((folder / name, entry.kind == 1))
-        finally:
-            self.lib.udfread_closedir(directory)
         return entries
 
     @contextmanager
@@ -126,10 +131,6 @@ class UdfImage:
             yield _File(self.lib, handle, path)
         finally:
             self.lib.udfread_file_close(handle)
-
-    def read_bytes(self, path):
-        with self.open(path) as stream:
-            return stream.read()
 
     def walk(self, root, check_cancel):
         pending = [root]

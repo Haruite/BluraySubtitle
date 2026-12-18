@@ -4,6 +4,7 @@ import threading
 from typing import Optional
 
 from src.bdmv import Chapter
+from src.core import disc_files
 from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS
 from src.exports.utils import get_time_str
 from src.runtime.remux import movie_output_names
@@ -41,7 +42,7 @@ def _movie_main_duration_by_bdmv_from_mpls_paths(
             continue
         for p in paths or []:
             mp = os.path.normpath(str(p or ''))
-            if not mp or not os.path.isfile(mp):
+            if not mp or not disc_files.isfile(mp):
                 continue
             try:
                 out[bi] = float(Chapter(mp).get_total_time())
@@ -148,9 +149,9 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
         mpls_name = str(mpls_file or '').strip()
         playlist_dir = os.path.normpath(
             os.path.join(str(self.bdmv_path or ''), 'BDMV', 'PLAYLIST'))
-        if mpls_name and os.path.isdir(playlist_dir):
+        if mpls_name and disc_files.isdir(playlist_dir):
             mpls_path = os.path.normpath(os.path.join(playlist_dir, mpls_name))
-            if os.path.isfile(mpls_path):
+            if disc_files.isfile(mpls_path):
                 try:
                     detail = MediaInfoTrackMappingMixin.m2ts_file_detail_from_mpls_playlist(mpls_path).strip()
                     if detail and m2ts_files:
@@ -240,7 +241,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                 stream_dir = os.path.normpath(os.path.join(str(self.bdmv_path or ''), 'BDMV', 'STREAM'))
                 src = os.path.join(stream_dir, m2ts_files[0]) if stream_dir else ''
                 ext = '.mka'
-                if src and os.path.isfile(src):
+                if src and disc_files.isfile(src):
                     try:
                         if not MediaInfoTrackMappingMixin._is_audio_only_media(src):
                             ext = '.mkv'
@@ -268,7 +269,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
             os.path.basename(p) for paths in selected_main_by_bdmv.values() for p in paths
         }
         all_mpls_m2ts: set[str] = set()
-        for mpls_file in sorted(os.listdir(playlist_dir)):
+        for mpls_file in sorted(disc_files.listdir(playlist_dir)):
             if not str(mpls_file).lower().endswith('.mpls'):
                 continue
             mpls_file_path = os.path.join(playlist_dir, mpls_file)
@@ -314,13 +315,13 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
             })
 
         stream_folder = os.path.normpath(os.path.join(str(self.bdmv_path or ''), 'BDMV', 'STREAM'))
-        if os.path.isdir(stream_folder):
-            for sf in sorted(os.listdir(stream_folder)):
+        if disc_files.isdir(stream_folder):
+            for sf in sorted(disc_files.listdir(stream_folder)):
                 if not sf.endswith('.m2ts') or sf in all_mpls_m2ts:
                     continue
                 m2ts_path = os.path.join(stream_folder, sf)
                 try:
-                    sz = os.path.getsize(m2ts_path)
+                    sz = disc_files.getsize(m2ts_path)
                 except Exception:
                     sz = 0
                 if sz < _SP_ORPHAN_M2TS_SKIP_DURATION_BYTES:

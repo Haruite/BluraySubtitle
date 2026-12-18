@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from src.bdmv.chapter import PTS_HZ
+from src.core import disc_files
+from src.core.disc_stream import media_input
 from src.core.i18n import translate_text
 from src.core.tool_paths import tool_path
 from src.exports.utils import run_command
@@ -164,7 +166,7 @@ def detect_black_borders(
 ) -> VideoCropPlan:
     """Detect a fixed crop from stratified time seeks without writing images."""
     source_path = os.path.abspath(os.path.normpath(video_path))
-    if not os.path.isfile(source_path):
+    if not disc_files.isfile(source_path):
         raise FileNotFoundError(source_path)
     if video_clips and source_probe is not None:
         source_width, source_height = (int(source_probe.stream[axis]) for axis in ('width', 'height'))
@@ -173,9 +175,10 @@ def detect_black_borders(
         # frames when the authored clip windows and selected stream are unchanged.
         seed = '|'.join(f'{os.path.normcase(c.path)}:{c.source_in}:{c.end}:{pid}' for c, pid in video_clips)
     else:
-        source_width, source_height, duration = _probe_video_geometry_and_duration(
-            source_path, cancel_event=cancel_event,
-        )
+        with media_input(source_path) as media_url:
+            source_width, source_height, duration = _probe_video_geometry_and_duration(
+                media_url, cancel_event=cancel_event,
+            )
         seed = os.path.normcase(source_path)
     sample_count = adaptive_crop_sample_count(duration)
     timestamps = stratified_crop_timestamps(
@@ -194,36 +197,37 @@ def detect_black_borders(
             clip, pid = next(pair for pair in video_clips if pair[0].start <= tick < pair[0].end)
             sample_path, stream = str(clip.path), f'0:i:{pid}'
             seek = (clip.offset() + tick - clip.start) / PTS_HZ
-        result = run_command(
-            [
-                ffmpeg_path,
-                '-hide_banner',
-                '-loglevel',
-                'info',
-                '-nostdin',
-                '-ss',
-                f'{seek:.6f}',
-                '-i',
-                sample_path,
-                '-map',
-                stream,
-                '-an',
-                '-sn',
-                '-dn',
-                '-frames:v',
-                '3',
-                '-vf',
-                'cropdetect=limit=0.094:round=2:reset=1',
-                '-f',
-                'null',
-                '-',
-            ],
-            capture_output=True,
-            text=True,
-            encoding='utf-8',
-            errors='replace',
-            cancel_event=cancel_event,
-        )
+        with media_input(sample_path) as media_url:
+            result = run_command(
+                [
+                    ffmpeg_path,
+                    '-hide_banner',
+                    '-loglevel',
+                    'info',
+                    '-nostdin',
+                    '-ss',
+                    f'{seek:.6f}',
+                    '-i',
+                    media_url,
+                    '-map',
+                    stream,
+                    '-an',
+                    '-sn',
+                    '-dn',
+                    '-frames:v',
+                    '3',
+                    '-vf',
+                    'cropdetect=limit=0.094:round=2:reset=1',
+                    '-f',
+                    'null',
+                    '-',
+                ],
+                capture_output=True,
+                text=True,
+                encoding='utf-8',
+                errors='replace',
+                cancel_event=cancel_event,
+            )
         if result.returncode != 0:
             detail = str(result.stderr or result.stdout or '').strip()
             raise RuntimeError(detail or translate_text(

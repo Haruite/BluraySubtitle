@@ -111,7 +111,7 @@ def verify(bundle: Path, work: Path) -> None:
     assert len(commit) == 2 and commit[0].startswith("commit=") and commit[1].startswith("commit_time=")
     for filename in ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.zh-Hans.md"):
         notice = (legal / filename).read_text(encoding="utf-8")
-        if "{{" in notice or any(f"## {heading}" not in notice for heading in ("7-Zip", "FFmpeg", "mpv")):
+        if "{{" in notice or any(f"## {heading}" not in notice for heading in ("libudfread", "FFmpeg", "mpv")):
             raise RuntimeError(f"Incomplete bundled notice: {filename}")
         listed = {line.split("`linux/plugins/", 1)[1].split("`", 1)[0]
                   for line in notice.splitlines() if "`linux/plugins/" in line}
@@ -231,7 +231,6 @@ def verify(bundle: Path, work: Path) -> None:
 
     assert "Core R79" in "".join(run("vspipe", "--version"))
     assert "VapourSynth Editor" in "".join(run("vsedit", "--version"))
-    assert "7-Zip" in "".join(run("7zz", "i"))
     for tool in ("x264", "dovi_tool", "hdr10plus_tool"):
         assert any(run(tool, "--version"))
 

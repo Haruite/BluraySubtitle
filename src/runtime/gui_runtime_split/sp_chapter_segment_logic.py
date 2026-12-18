@@ -10,6 +10,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QTableWidgetItem, QToolButton, QComboBox, QTableWidget, QHeaderView
 
 from src.bdmv.chapter import Chapter, PTS_HZ
+from src.core import disc_files
 from src.core import ENCODE_SP_LABELS, SUBTITLE_LABELS, MKV_LABELS, ENCODE_LABELS, REMUX_LABELS, MPLS_INFO_LABELS
 from src.exports.utils import (
     get_index_to_m2ts_and_offset,
@@ -1038,7 +1039,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         if self.get_selected_function_id() not in (3, 4):
             return
         path = mpls_path if str(mpls_path).lower().endswith('.mpls') else f'{mpls_path}.mpls'
-        if not os.path.exists(path):
+        if not disc_files.isfile(path):
             return
         self._remove_table3_auto_chapter_sp_rows(bdmv_index, os.path.basename(path))
         self._sp_index_by_bdmv[bdmv_index] = self._max_sp_serial_for_bdmv(bdmv_index)
@@ -1390,16 +1391,16 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 if not root:
                     continue
                 playlist_dir = os.path.normpath(os.path.join(root, 'BDMV', 'PLAYLIST'))
-                if not os.path.isdir(playlist_dir):
+                if not disc_files.isdir(playlist_dir):
                     continue
                 selected_main_paths = list(dict.fromkeys(selected_main_by_bdmv.get(bdmv_index, [])))
-                selected_main_paths = [x for x in selected_main_paths if os.path.exists(x)]
+                selected_main_paths = [x for x in selected_main_paths if disc_files.isfile(x)]
                 selected_main_basename_set = {os.path.basename(x) for x in selected_main_paths}
 
                 inventory = self._bdmv_inventory.get(os.path.normpath(root))
                 if inventory is None:
                     try:
-                        playlist_files = sorted(os.listdir(playlist_dir))
+                        playlist_files = sorted(disc_files.listdir(playlist_dir))
                     except OSError:
                         print_exc_terminal()
                         playlist_files = []
@@ -1512,10 +1513,10 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 stream_folder = os.path.join(os.path.dirname(playlist_dir), 'STREAM')
                 if inventory is not None:
                     standalone = inventory.standalone_streams.items()
-                elif os.path.isdir(stream_folder):
+                elif disc_files.isdir(stream_folder):
                     try:
                         standalone = (
-                            (name, None) for name in sorted(os.listdir(stream_folder))
+                            (name, None) for name in sorted(disc_files.listdir(stream_folder))
                             if name.endswith('.m2ts') and name not in all_mpls_m2ts
                         )
                     except OSError:
@@ -1527,7 +1528,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     m2ts_path = os.path.join(stream_folder, sf)
                     if timing is None:
                         try:
-                            size = os.path.getsize(m2ts_path)
+                            size = disc_files.getsize(m2ts_path)
                         except OSError:
                             size = None
                         dur = 0.0

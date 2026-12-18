@@ -40,9 +40,13 @@ The *Spice and Wolf* folder names sort as volume 2, volume 4, DISC 1, and volume
 
 [![Spice and Wolf multi-volume interface](https://sbx.mysmy.top/pictures/interface-20260910-disc-order-input-en.jpg)](https://sbx.mysmy.top/pictures/interface-20260910-disc-order-input-en.jpg)
 
-### Mixed directories and ISO files for subtitle merging
+### Mixed disc folders and ISO images
 
-*Fullmetal Alchemist: Brotherhood* illustrates a source folder containing both ISO files and extracted disc directories. In **Merge Subtitles**, an ISO supplies its playlists without extracting the media; ISO preview, Remux, and Encode are unsupported. Sort by the full path and check the volume numbers before matching subtitles. Here volume 11 is an ISO and volume 12 is a directory.
+For **Merge Subtitles**, **Blu-ray Remux** and the Blu-ray input in **Encode**, select the parent folder to load extracted discs and UDF images together. For a single image, click **Select ISO** or drag it onto the Blu-ray path box. Each image has its own row. In this *Fullmetal Alchemist: Brotherhood* example, volume 11 is an ISO and volume 12 is a folder. Check the volume order before matching subtitles.
+
+- The reader opens playlists and clips in place. The path `Disc.iso/BDMV/PLAYLIST/00800.mpls` identifies playlist 00800 inside that image. Remux and Encode pass this path directly to the [Haruite build of tsMuxeR](https://github.com/Haruite/tsMuxer).
+- For an image named `Disc.iso`, a single merged subtitle can be named `Disc.en.srt`. If you select several playlists on the image, preview looks for files such as `Disc_00800.en.srt`. If the folder `Disc` and `Disc.iso` would create the same file, select only one copy of the disc.
+- Use mpv with Blu-ray support for playlist playback. [Adjust time](#adjust-time) works across clip boundaries. For individual M2TS previews, frame sampling and cropping, the application makes just the requested clip available through a temporary read-only address on `127.0.0.1`. Allow loopback connections for the media tools. Keep the image accessible until the preview or job finishes.
 
 [![Fullmetal Alchemist mixed ISO and directory sources](https://sbx.mysmy.top/pictures/interface-20260910-mixed-iso-subtitles-en.jpg)](https://sbx.mysmy.top/pictures/interface-20260910-mixed-iso-subtitles-en.jpg)
 

@@ -10,6 +10,7 @@ from pathlib import Path
 import tempfile
 import tokenize
 
+from src.core.disc_stream import media_input
 from src.core.i18n import translate_text
 from src.core.atomic_text import write_text_atomic as write_assistant_text
 from src.core.tool_paths import require_tool_path, tool_path
@@ -19,7 +20,7 @@ from src.runtime.encode_source import hdr_to_sdr_source, probe_actual_encode_sou
 from src.runtime.hdr_to_sdr import vpy_hdr_to_sdr
 from src.runtime.video_crop import detect_black_borders, write_vapoursynth_crop
 from src.runtime.vpy_output import vpy_with_output_format
-from src.runtime.vpy_templates import bind_vpy_paths
+from src.runtime.vpy_templates import bind_vpy_paths, bind_vpy_source
 
 
 CONNECTION_FILE = 'encode-mcp-connection.json'
@@ -196,15 +197,17 @@ def render_assistant_sample(sample: AssistantSample, folder: Path, *, input_mode
     vspipe = require_tool_path('VSPIPE_PATH')
     plugins = tool_path('PLUGIN_PATH')
     environment = get_vspipe_environment(vspipe, plugins)
-    environment['BLURAYSUB_VPY_SOURCE'] = sample.source
     for key in ('BLURAYSUB_VPY_TIMECODES', 'BLURAYSUB_VPY_FRAMES'):
         environment.pop(key, None)
     folder.mkdir()
-    with tempfile.TemporaryDirectory(prefix='vpy-', dir=folder) as work:
+    with tempfile.TemporaryDirectory(prefix='vpy-', dir=folder) as work, media_input(sample.source) as media_url:
+        environment['BLURAYSUB_VPY_SOURCE'] = media_url
         working_dir = Path(work)
         draft = None
         if sample.vpy_text is not None:
             script = bind_vpy_paths(sample.vpy_text, sample.source, sample.subtitle_path)
+            if media_url != sample.source:
+                script = bind_vpy_source(script, media_url)
             script = vpy_with_output_format(
                 script, sample.bit_depth, sample.chroma_format, sample.resolution,
                 hdr_to_sdr=hdr_source if sample.hdr_to_sdr else None,
@@ -215,7 +218,7 @@ def render_assistant_sample(sample: AssistantSample, folder: Path, *, input_mode
                 crop = detect_black_borders(sample.source, cancel_event=cancel_event)
                 write_vapoursynth_crop(str(draft), crop)
         request = {
-            'folder': str(folder), 'source': sample.source, 'range': sample.media_range,
+            'folder': str(folder), 'source': media_url, 'range': sample.media_range,
             'frames': sample.frames, 'script': str(draft) if draft else '',
             'script_dir': sample.vpy_directory or str(working_dir), 'hdr': hdr_source.is_hdr,
         }

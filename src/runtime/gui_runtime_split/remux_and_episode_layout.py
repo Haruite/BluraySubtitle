@@ -2,7 +2,6 @@
 import copy
 import os
 import threading
-import tempfile
 import traceback
 from collections.abc import Generator
 from functools import partial
@@ -14,6 +13,7 @@ from PyQt6.QtWidgets import QTableWidget, QToolButton, QTableWidgetItem, QComboB
     QAbstractItemView
 
 from src.bdmv import Chapter
+from src.core import disc_files
 from src.core import BDMV_LABELS, \
     ENCODE_REMUX_LABELS, ENCODE_REMUX_SP_LABELS, SUBTITLE_LABELS, ENCODE_LABELS, \
     REMUX_LABELS, CURRENT_UI_LANGUAGE, ENCODE_SP_LABELS, MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
@@ -399,7 +399,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             if playlist_dir:
                 mpls_full = os.path.normpath(
                     os.path.join(playlist_dir, os.path.basename(mpls_path)))
-            path = mpls_full if os.path.isfile(mpls_full) else mpls_path
+            path = mpls_full if disc_files.isfile(mpls_full) else mpls_path
             playlist = self._loaded_playlist(path)
             chapter = playlist.chapter if playlist else Chapter(path)
             disc_name, auto_name = output_names[row_i]
@@ -775,21 +775,12 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._apply_window_opacity(self._bdmv_load_dialog)
         self._bdmv_load_dialog.cancel_requested.connect(self._cancel_bdmv_load)
         self._bdmv_load_dialog.finished.connect(self._on_bdmv_progress_finished)
-        if function_id == 1 and self._iso_playlist_temp is None:
-            try:
-                self._iso_playlist_temp = tempfile.TemporaryDirectory(prefix='bluraysubtitle-playlists-')
-            except OSError as error:
-                self._bdmv_source_state_path = ''
-                self._clear_bdmv_tables(keep_secondary_table=True)
-                self._finish_bdmv_load(str(error))
-                return
-        temporary_folder = self._iso_playlist_temp.name if self._iso_playlist_temp is not None else ''
         state_path = os.path.normcase(os.path.abspath(path))
         previous_order = self._table1_bluray_folder_order() if state_path == self._bdmv_source_state_path else []
         for table in (self.table1, self.table2, self.table3):
             table.setEnabled(False)
         worker = DiscScanWorker(
-            path, function_id, self._is_movie_mode(), temporary_folder, self._iso_playlist_cache, previous_order, self,
+            path, function_id, self._is_movie_mode(), previous_order, self,
         )
         self._disc_scan_worker = worker
         self._bdmv_load_cancel_event = worker.cancel_event
@@ -856,7 +847,6 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         if worker is None or worker is not self._disc_scan_worker:
             return
         self._disc_scan_worker = None
-        self._iso_playlist_cache = worker.cache
         current_path = self._normalize_path_input(self.bdmv_folder_path.text())
         self._bdmv_load_replaced |= (
             current_path != worker.source_folder or self.get_selected_function_id() != worker.function_id
@@ -1059,9 +1049,6 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             btn3.setText(play_label)
             btn3.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn3.setProperty('action', 'play')
-            btn3.setEnabled(disc.root == source_path)
-            if disc.root != source_path:
-                btn3.setToolTip(self.t('ISO input does not support preview'))
             btn3.clicked.connect(partial(self.on_button_play, mpls_path, btn3))
             table_widget.setCellWidget(mpls_n, info_headers.index('play'), btn3)
             if function_id in (3, 4):
@@ -1100,7 +1087,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 folder_path = os.path.normpath(str(folder or '').strip())
                 playlist_path = os.path.normpath(str(mpls_no_extension or '').strip())
                 playlist_file = playlist_path if playlist_path.lower().endswith('.mpls') else f'{playlist_path}.mpls'
-                if not os.path.isfile(playlist_file):
+                if not disc_files.isfile(playlist_file):
                     raise FileNotFoundError(
                         self.t('Selected main playlist does not exist: {path}').format(path=playlist_file)
                     )

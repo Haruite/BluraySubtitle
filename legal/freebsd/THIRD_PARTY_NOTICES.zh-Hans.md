@@ -6,16 +6,6 @@ BluraySubtitle 按 [MIT 许可证](LICENSE) 分发。下文文件路径均相对
 
 ---
 
-## 7-Zip
-
-- **文件** `libexec/7zz`
-- **版本** {{SEVEN_ZIP_VERSION}}
-- **许可证** {{SEVEN_ZIP_LICENSE}}
-- **源码** {{SEVEN_ZIP_SOURCE}}
-- **许可原文** {{SEVEN_ZIP_LICENSE_FILES}}
-
----
-
 ## FFmpeg / FFprobe
 
 - **文件** `libexec/ffmpeg`、`libexec/ffprobe` 及 FFmpeg 共享库

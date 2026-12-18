@@ -110,13 +110,14 @@ Merging subtitles with a BDMV folder requires only the GUI's Python packages abo
 | Media inspection, decoding, and audio conversion | `ffmpeg`, `ffprobe` |
 | FLAC or AAC audio conversion | `flac` 1.5.0 or later for FLAC. AAC supports `fdkaac`, qaac on Windows or native FFmpeg 9.1+ |
 | Blu-ray Remux, Encode and DIY preflight | `tsMuxeR` from [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) |
-| ISO input for Blu-ray DIY and Merge Subtitles | [libudfread](https://code.videolan.org/videolan/libudfread) (bundled, configurable via `LIBUDFREAD_PATH`) |
+| ISO input for Merge Subtitles, Blu-ray Remux, Encode and DIY | [libudfread](https://code.videolan.org/videolan/libudfread) (bundled, configurable via `LIBUDFREAD_PATH`) |
 | Dynamic HDR metadata | `dovi_tool` for Dolby Vision, `hdr10plus_tool` for HDR10+ |
 | ASS subtitle rendering | `libass` for ASSRender |
+| Windows package updates | Bundled 7-Zip |
 
 ### Encode mode extras
 
-- The VapourSynth runtime and plugins used by your scripts. The default VPy needs BestSource for elementary video from Blu-ray and L-SMASH Works for MKV.
+- The VapourSynth runtime and plugins used by your scripts. The default VPy needs BestSource for elementary video from Blu-ray and L-SMASH Works for MKV and M2TS previews.
 - `x264`, `x265`, or `SvtAv1EncApp`, depending on which encoder you select.
 - `vsedit` for VPy previews.
 
@@ -138,11 +139,13 @@ On desktops with a system tray, closing the main window sends it to the tray by 
 
 ## Usage by mode
 
+**Merge Subtitles**, **Blu-ray Remux** and **Blu-ray Encode** accept a BDMV folder, a single ISO via **Select ISO**, or [a folder containing both](docs/wiki/Interface-Guide.md#mixed-disc-folders-and-iso-images). Images open read-only without mounting or extraction. For ISO playlist previews, use mpv with Blu-ray support.
+
 ## 1) Merge Subtitles
 
 Typical flow:
 
-1. Load Blu-ray folder.
+1. Load the Blu-ray sources.
 2. Load subtitle folder.
 3. Check paths / duration / chapter mapping.
 4. Reorder rows if needed.
@@ -150,13 +153,12 @@ Typical flow:
 
 Notes:
 
-- Use **Select ISO** for a single image. Folder scans also include ISO files larger than 5 GiB. Only playlists are copied to temporary storage. Merged subtitles are saved beside each image with the same base name. Preview, Remux and Encode still require other inputs.
 - If mapping fails, check **main MPLS** first.
 - If subtitle order is wrong, **click the filename column header** to sort, or drag rows to reorder.
 - If a subtitle duration looks impossible, fix the subtitle file first (right-click **edit** prioritizes lines with the latest end times; fix ends or delete bad lines).
 - SRT, ASS, SSA, and SUP are supported. Subtitle formats cannot be mixed within one merged output.
-- Results are saved beside the disc folder and its main playlist. Existing outputs cause an error and are not overwritten.
-- Multiple main playlists selected from one disc are merged independently. Their disc-folder-adjacent files append the MPLS stem to avoid filename collisions.
+- Each main playlist produces a separate subtitle beside the disc folder or ISO. With multiple selections on one disc, the name includes the playlist number. A directory source also gets a copy beside the playlist.
+- Existing or duplicate output paths stop the merge before any files are written.
 
 ## 2) Add Chapters To MKV
 
@@ -178,7 +180,7 @@ Behavior:
 
 Typical flow:
 
-1. Load Blu-ray folder.
+1. Load the Blu-ray sources.
 2. (Optional) Load subtitle folder.
 3. Verify main MPLS and chapter span.
 4. Review each output range with **Adjust time**.
@@ -222,7 +224,7 @@ See the [Blu-ray DIY guide](docs/wiki/Blu-ray-DIY.md) for column definitions and
 
 ## Repository helper scripts
 
-- [Batch movie Remux](src/scripts/batch_remux_movie.py) accepts a movie library, a disc root or a `BDMV` directory. It selects main playlists and tracks using movie-mode defaults and reads tool paths, audio settings and Remux preferences from `config.json`, including the default SP selection.
+- [Batch movie Remux](src/scripts/batch_remux_movie.py) accepts a movie library, a disc root, a `BDMV` directory or an ISO image. It selects main playlists and tracks using movie-mode defaults and reads tool paths, audio settings and Remux preferences from `config.json`, including the default SP selection.
   - From the repository root, run `python src/scripts/batch_remux_movie.py "E:\Movies"`. The output root defaults to `paths.remux_output`, falling back to the script’s `output_folder` if unset. Relative configuration paths start at the configuration directory.
   - To override the output root, run `python src/scripts/batch_remux_movie.py "E:\Movies" "D:\Remux"`. Command-line paths take precedence and resolve from the starting working directory. Batch output preserves the library hierarchy.
   - Existing files are protected. The script continues after a disc fails and reports success and failure counts. It returns a nonzero exit code if it finds no discs or any disc fails.

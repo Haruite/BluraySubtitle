@@ -89,7 +89,6 @@ def verify_runtime(runtime):
         if "Core R79" not in info or "API R3" not in info:
             raise ValueError(info)
         for name, flag in (
-            ("7zz", "i"),
             ("dovi_tool", "--version"),
             ("hdr10plus_tool", "--version"),
             ("mkvinfo", "--version"),
@@ -186,7 +185,7 @@ def verify_archive(archive):
             raise ValueError("Missing Finder icon")
         for filename in ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.zh-Hans.md"):
             notices = (runtime / "legal" / filename).read_text(encoding="utf-8")
-            if not all(term in notices for term in ("Haruite", "MIT", "## 7-Zip", "## FFmpeg / FFprobe", "VapourSynth", "PyQt6", "libass", "plugins/libznedi3.dylib")):
+            if not all(term in notices for term in ("Haruite", "MIT", "## libudfread", "## FFmpeg / FFprobe", "VapourSynth", "PyQt6", "libass", "plugins/libznedi3.dylib")):
                 raise ValueError(f"Incomplete notices: {filename}")
         verify_application_assets(runtime / "app")
         for tool in ("tools/macos_entry.py", "tools/macos_update.py", "tools/macos_finish_update.sh", "src/runtime/macos_files.js"):

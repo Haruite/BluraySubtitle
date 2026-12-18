@@ -40,9 +40,13 @@
 
 [![《狼与香辛料》多卷界面](https://sbx.mysmy.top/pictures/interface-20260910-disc-order-input-zh.jpg)](https://sbx.mysmy.top/pictures/interface-20260910-disc-order-input-zh.jpg)
 
-### 字幕合并中的目录与 ISO 混合输入
+### 原盘目录与 ISO 混合输入
 
-《钢之炼金术师 FULLMETAL ALCHEMIST》的输入同时包含 ISO 和已解压的原盘目录。在“生成合并字幕”中，ISO 只提供播放列表，无需解压媒体；ISO 不支持预览、Remux 或 Encode。按完整路径排序后，先核对卷号，再匹配字幕。图中第 11 卷为 ISO，第 12 卷为目录。
+在**生成合并字幕**、**原盘 Remux** 和**原盘压制**的蓝光输入模式下，选择上级目录即可一起加载已解压的原盘和 UDF 镜像。单独打开镜像时，可以点击**选择 ISO**，也可以将镜像拖到蓝光路径框。每个镜像单独占一行。下图以《钢之炼金术师 FULLMETAL ALCHEMIST》为例，第 11 卷是 ISO，第 12 卷是目录。匹配字幕前请先核对卷号和顺序。
+
+- 程序直接读取播放列表和片段。`Disc.iso/BDMV/PLAYLIST/00800.mpls` 表示镜像内编号为 00800 的播放列表。Remux 和压制会将这个路径直接交给 [Haruite 版 tsMuxeR](https://github.com/Haruite/tsMuxer)。
+- 以 `Disc.iso` 为例，单个播放列表的合并字幕可命名为 `Disc.en.srt`。同一镜像选中多个播放列表时，预览会查找 `Disc_00800.en.srt` 这样的文件。如果同名的 `Disc` 目录和 `Disc.iso` 会生成相同的字幕文件，请只勾选其中一份。
+- 播放列表预览需要支持蓝光的 mpv。[调整时间](#调整时间)支持跨片段查看画面。预览单个 M2TS、取帧和裁边时，程序通过 `127.0.0.1` 上的临时只读地址提供当前片段。请允许媒体工具访问本机回环地址，并在预览或任务结束前保持镜像可读。
 
 [![钢炼 ISO 与目录混合输入](https://sbx.mysmy.top/pictures/interface-20260910-mixed-iso-subtitles-zh.jpg)](https://sbx.mysmy.top/pictures/interface-20260910-mixed-iso-subtitles-zh.jpg)
 

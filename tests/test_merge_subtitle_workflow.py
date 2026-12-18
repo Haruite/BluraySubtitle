@@ -238,8 +238,7 @@ class MergeSubtitleWorkflowTests(unittest.TestCase):
             image.write_bytes(b'original image')
             subtitle = root / 'episode.srt'
             self._write_srt(subtitle, 'Episode')
-            playlists = root / 'private' / 'BDMV' / 'PLAYLIST'
-            playlists.mkdir(parents=True)
+            playlists = image / 'BDMV' / 'PLAYLIST'
             playlist_base = str(playlists / '00001')
             configuration = {
                 0: {'folder': str(image), 'selected_mpls': playlist_base, 'bdmv_index': 1, 'offset': '00:00:10'},
@@ -251,12 +250,31 @@ class MergeSubtitleWorkflowTests(unittest.TestCase):
             self.assertEqual(outputs, [str(root / 'Disc.en.srt')])
             self.assertEqual(Path(outputs[0]).read_text(encoding='utf-8-sig').strip(),
                              '1\n00:00:10,000 --> 00:00:11,000\nEpisode')
-            self.assertEqual(list(playlists.iterdir()), [])
+            self.assertFalse(playlists.exists())
             self.assertEqual(image.read_bytes(), b'original image')
             with self.assertRaises(FileExistsError):
                 SubtitleChapterPipelineMixin.merge_subtitles(
                     service, [(str(image), playlist_base)], subtitle_suffix='.en',
                 )
+
+    def test_matching_image_and_directory_names_collide_before_the_first_write(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            disc = root / 'Volume'
+            image = root / 'Volume.iso'
+            image.write_bytes(b'original')
+            (disc / 'BDMV/PLAYLIST').mkdir(parents=True)
+            subtitle = root / 'episode.srt'
+            self._write_srt(subtitle, 'Episode')
+            selected = [(str(source), str(source / 'BDMV/PLAYLIST/00001')) for source in (disc, image)]
+            service = self._service([str(subtitle)], {})
+            with self.assertRaisesRegex(ValueError, 'Duplicate output path'):
+                SubtitleChapterPipelineMixin.merge_subtitles(
+                    service, selected, movie_tasks=[(str(subtitle), *pair) for pair in selected],
+                )
+            self.assertFalse((root / 'Volume.srt').exists())
+            self.assertFalse((disc / 'BDMV/PLAYLIST/00001.srt').exists())
+            self.assertEqual(image.read_bytes(), b'original')
 
     def test_existing_output_aborts_before_any_new_output_is_written(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

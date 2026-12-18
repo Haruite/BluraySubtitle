@@ -4,7 +4,7 @@ import os
 import re
 import sys
 import tempfile
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -17,6 +17,8 @@ from PyQt6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLineEdit, QPushButton, QTableWidget, QVBoxLayout, QWidget,
 )
 
+from src.core import disc_files
+from src.core.disc_stream import media_input
 from src.core.atomic_text import write_text_atomic
 from src.core.settings import ENCODE_REMUX_LABELS, ENCODE_LABELS, ENCODE_SP_LABELS, ENCODE_REMUX_SP_LABELS
 from src.core.tool_paths import bundle_directory, is_bundled_tool, require_tool_path, tool_path
@@ -31,7 +33,7 @@ from src.runtime.hdr_to_sdr import HdrToSdrSource
 from src.runtime.video_crop import VideoCropPlan, detect_black_borders, remove_vapoursynth_crop, write_vapoursynth_crop
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedDialog, AnimatedMessageBox
 from src.runtime.vpy_output import vpy_with_output_format
-from src.runtime.vpy_templates import BUILTIN_VPY_TEMPLATE, VpyTemplate, bind_vpy_paths, vpy_source_path, vpy_subtitle_path
+from src.runtime.vpy_templates import BUILTIN_VPY_TEMPLATE, VpyTemplate, bind_vpy_paths, bind_vpy_source, vpy_source_path, vpy_subtitle_path
 from .gui_base import BluraySubtitleGuiBase
 
 
@@ -486,13 +488,17 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
                             bit_depth: str, chroma_format: str, resolution: OutputResolution,
                             crop_plan: VideoCropPlan | None, hdr_source: HdrToSdrSource | None) -> None:
         original = path.read_text(encoding='utf-8-sig')
-        if not os.path.isfile(source_path):
+        if not disc_files.isfile(source_path):
             raise FileNotFoundError(source_path)
         descriptor, temporary = tempfile.mkstemp(prefix='.preview-', suffix='.vpy', dir=path.parent)
         os.close(descriptor)
         preview = Path(temporary)
+        streams = ExitStack()
         try:
             script = bind_vpy_paths(original, source_path, subtitle_path)
+            if disc_files.image_path(source_path):
+                # Bind a transient seekable URL only in the editor copy.
+                script = bind_vpy_source(script, streams.enter_context(media_input(source_path)))
             bits = max(int(bit_depth), 10) if hdr_source is not None and hdr_source.is_hdr else int(bit_depth)
             script = '\n'.join(self._patch_fmtc_output_bits_in_text(line, bits) for line in script.splitlines())
             preview.write_text(vpy_with_output_format(script, bit_depth, chroma_format, resolution,
@@ -502,13 +508,18 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
             opened_text = preview.read_text(encoding='utf-8-sig')
             process = self.open_vpy_in_vsedit(str(preview))
             if process is None:
+                streams.close()
                 preview.unlink(missing_ok=True)
                 return
         except Exception:
+            streams.close()
             preview.unlink(missing_ok=True)
             raise
 
+        process.destroyed.connect(lambda *_: streams.close())
+
         def finish():
+            streams.close()
             preserve_preview = False
             try:
                 edited = preview.read_text(encoding='utf-8-sig')

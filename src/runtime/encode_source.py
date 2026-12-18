@@ -13,6 +13,8 @@ from fractions import Fraction
 from threading import Event
 from typing import Sequence
 
+from src.core import disc_files
+from src.core.disc_stream import media_input
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path, tool_path
 from src.exports.utils import run_command, run_vspipe
@@ -548,7 +550,7 @@ def probe_video_geometry(
 def probe_actual_encode_source(source_path: str, *, cancel_event: Event | None = None) -> ActualEncodeSource:
     """Probe the first video stream from the resolved per-row Encode source."""
     normalized_path = os.path.abspath(os.path.normpath(str(source_path or '').strip()))
-    if not os.path.isfile(normalized_path):
+    if not disc_files.isfile(normalized_path):
         raise FileNotFoundError(
             translate_text('Actual encode source does not exist: {path}').format(
                 path=normalized_path
@@ -556,28 +558,29 @@ def probe_actual_encode_source(source_path: str, *, cancel_event: Event | None =
         )
 
     executable = tool_path("FFPROBE_PATH")
-    result = run_command(
-        [
-            executable,
-            '-v',
-            'error',
-            '-select_streams',
-            'v:0',
-            '-read_intervals',
-            '%+#1',
-            '-show_streams',
-            '-show_frames',
-            '-of',
-            'json',
-            normalized_path,
-        ],
-        capture_output=True,
-        text=True,
-        encoding='utf-8',
-        errors='replace',
-        timeout=120,
-        cancel_event=cancel_event,
-    )
+    with media_input(normalized_path) as media_url:
+        result = run_command(
+            [
+                executable,
+                '-v',
+                'error',
+                '-select_streams',
+                'v:0',
+                '-read_intervals',
+                '%+#1',
+                '-show_streams',
+                '-show_frames',
+                '-of',
+                'json',
+                media_url,
+            ],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=120,
+            cancel_event=cancel_event,
+        )
     if result.returncode != 0:
         error = str(result.stderr or '').strip()
         raise RuntimeError(

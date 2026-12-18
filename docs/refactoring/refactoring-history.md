@@ -1662,3 +1662,19 @@ Windows checks covered desktop installation in an isolated folder, the FFmpeg 9.
 | *Billy Lynn’s Long Halftime Walk* UHD | Deep check of `00001` and a separate tsMuxeR write test | Preflight accepted a final PMT repeat containing 183 of 227 bytes and suggested `0x12AD`. Adding PGS at that PID to a temporary copy produced a complete 232-byte PMT. Read-back matched the elementary stream and PES header hashes, first and last timestamps and packet counts for all 21 original tracks. All 7,591 entry points passed verification. |
 
 Automated checks covered matching ISO and folder inventories, source changes, alternate-angle PID conflicts, PiP references, TextST dialog counts and multi-packet PMTs. tsMuxeR regression tests confirmed that a conflicting map, an incomplete final PAT or insufficient room for the new PMT still causes failure. Linux Qt checks covered disc switching, live progress, independent cancellation and report copying. A frozen Linux reader opened the ISOs of *The Mummy* and *Alita*. Native Windows, macOS and FreeBSD package tests remain outstanding. The BluraySubtitle DIY page remains read-only. Full disc writing and SSIF reconstruction are deferred.
+
+## Mixed Blu-ray folders and ISO images
+
+2026-12-18 · Based on `673a326`
+
+Merge Subtitles, Blu-ray Remux, Blu-ray Encode and batch movie Remux now retain a separate source path for each folder or ISO. The shared reader opens UDF members with libudfread and reuses a volume during each scan. The same file operations serve playlist parsing, clip timing, track selection and DIY checks. This removes the temporary playlist tree, its cache and the 5 GiB discovery threshold. tsMuxeR reads virtual paths directly. Merged subtitles stay beside the image, and the output check catches collisions with a same-named extracted disc before writing.
+
+mpv opens an ISO playlist using its disc path and playlist number. For tools that need a seekable M2TS, a temporary loopback address exposes just the chosen clip. This supports SP playback and image export, frame strips, cropping and VPy previews. The editor writes changes back with the original task paths. Linux, macOS and FreeBSD drop 7-Zip from installation, packaging and verification. Windows keeps it for package creation and updates. Both languages now cover mixed inputs, preview requirements and output naming in the README, interface guide and messages.
+
+**Linux verification with original discs**
+
+- All three Qt pages loaded the two images and three directories in one scan per page. Four-second Remux samples from all five sources decoded successfully, including the UHD editions of *Billy Lynn’s Long Halftime Walk* and *The Boy and the Heron*.
+- *The Mummy* (1999, UK) matched across the image and folder for 104 playlists, 133 CLPI files and 133 PMTs. The main video and audio hashes matched after Remux. Frame strips matched at 600 s and 7,021 s. A playlist extra, an individual M2TS and a PNG exported from the ISO. Mixed subtitle tests with a temporary directory copy verified offsets, placement and collision handling.
+- *Alita: Battle Angel* (3D ISO) played in mpv. Remux and a mixed x264 batch with *The Mummy* covered the base-view transition in playlist `00800`. The VPy preview rendered frames and the time dialog located the IDR at the transition. A non-IDR start in the first clip produced identical AVC bytes and the same initial decode error from both source types.
+
+The regression suite covers mixed-source identity and output safety. Tool-path and notice checks confirmed the Windows-only 7-Zip dependency. Native package and player checks on Windows, macOS and FreeBSD remain pending.

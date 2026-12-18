@@ -77,9 +77,6 @@ def _common_versions(
         raise RuntimeError(f"Unable to read FFmpeg release from: {ffmpeg_build}")
 
     return {
-        "SEVEN_ZIP_VERSION": _command_version(
-            settings["SEVEN_ZIP_PATH"], ("i",), rf"^7-Zip(?:\s+\([^)]+\))?\s+({VERSION})"
-        ),
         "FFMPEG_BUILD": ffmpeg_build,
         "FFMPEG_VERSION": ffmpeg_release.group(1),
         "FLAC_VERSION": _command_version(
@@ -167,6 +164,9 @@ def generate_third_party_notices(
         "FDK_AAC_VERSION": "2.0.3",
         "X264_OPTIMIZATIONS": "NEON" if arm64 else "PGO + LTO",
         "X265_VERSION": _marker(software_root / "x265-version.txt"),
+        "SEVEN_ZIP_VERSION": _command_version(
+            settings["SEVEN_ZIP_PATH"], ("i",), rf"^7-Zip(?:\s+\([^)]+\))?\s+({VERSION})"
+        ),
         "LIBUDFREAD_VERSION": _marker(Path(settings["LIBUDFREAD_PATH"]).with_name("libudfread-version.txt")),
         "LIBASS_VERSION": _marker(software_root / "libass-version.txt"),
         "LIBASS_ASSEMBLY": "AArch64" if arm64 else "x86-64",

@@ -29,7 +29,7 @@ MKVTOOLNIX_TOOLS = {
 TOOL_DIRECTORY_NAMES = frozenset({"PLUGIN_PATH", "MKVTOOLNIX_PATH", "MPV_CONFIG_PATH"})
 TOOL_LIBRARY_NAMES = frozenset({"LIBASS_PATH", "LIBUDFREAD_PATH"})
 TOOL_PATH_NAMES = (
-    "SEVEN_ZIP_PATH", "FLAC_PATH", "FFMPEG_PATH", "FFPROBE_PATH",
+    *(("SEVEN_ZIP_PATH",) if sys.platform == "win32" else ()), "FLAC_PATH", "FFMPEG_PATH", "FFPROBE_PATH",
     *ENCODER_PATH_NAMES.values(), "FDK_AAC_PATH", *(("QAAC_PATH",) if sys.platform == "win32" else ()),
     "DOVI_TOOL_PATH", "HDR10PLUS_TOOL_PATH",
     "VSEDIT_PATH", "VSPIPE_PATH", "PLUGIN_PATH", "LIBASS_PATH", "LIBUDFREAD_PATH", "TS_MUXER_PATH",
@@ -40,7 +40,6 @@ TOOL_EXECUTABLE_NAMES = tuple(
 )
 
 _EXECUTABLE_CANDIDATES = {
-    "SEVEN_ZIP_PATH": ("7zz", "7z"),
     "FLAC_PATH": ("flac",),
     "FFMPEG_PATH": ("ffmpeg",),
     "FFPROBE_PATH": ("ffprobe",),
@@ -55,6 +54,7 @@ _EXECUTABLE_CANDIDATES = {
     "TS_MUXER_PATH": ("tsMuxeR", "tsmuxer"),
 }
 if sys.platform == "win32":
+    _EXECUTABLE_CANDIDATES["SEVEN_ZIP_PATH"] = ("7z",)
     _EXECUTABLE_CANDIDATES["QAAC_PATH"] = ("qaac64", "qaac")
 
 

@@ -4,12 +4,14 @@ import re
 import subprocess
 import sys
 import traceback
+from contextlib import ExitStack
 from pathlib import Path
 
 from PyQt6.QtCore import QProcess, QProcessEnvironment, Qt, QUrl
 from PyQt6.QtWidgets import QToolButton
 
-from src.core import ENCODE_SP_LABELS
+from src.core import ENCODE_SP_LABELS, disc_files
+from src.core.disc_stream import media_input
 from src.core.tool_paths import is_bundled_tool, tool_path
 from src.exports.utils import print_terminal_line, run_command, system_tool_environment
 from src.runtime.desktop_integration import supports_desktop_entries
@@ -83,9 +85,9 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             bdmv_dir = os.path.join(root, 'BDMV')
             playlist_dir = os.path.join(bdmv_dir, 'PLAYLIST')
             stream_dir = os.path.join(bdmv_dir, 'STREAM')
-            if os.path.isdir(playlist_dir) and os.path.isdir(stream_dir):
+            if disc_files.isdir(playlist_dir) and disc_files.isdir(stream_dir):
                 return os.path.normpath(root)
-            if os.path.isdir(bdmv_dir):
+            if disc_files.isdir(bdmv_dir):
                 return os.path.normpath(root)
         return ''
 
@@ -189,6 +191,15 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             options.extend(menu_options)
 
         process = QProcess(self)
+        if not bluray_playlist and disc_files.image_path(source_path):
+            # mpv opens whole playlists with libbluray. A standalone SP
+            # needs its own seekable stream until the player exits.
+            streams = ExitStack()
+            url = streams.enter_context(media_input(source_path))
+            arguments = [url if arg == source_path else arg for arg in arguments]
+            process.destroyed.connect(lambda *_: streams.close())
+            process.finished.connect(lambda *_: streams.close())
+            process.errorOccurred.connect(lambda *_: streams.close())
         process.setProcessEnvironment(environment)
         if self._app_config.ui.suppress_mpv_output and not iina:
             process.setStandardOutputFile(QProcess.nullDevice())
@@ -230,10 +241,17 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             process.start(executable, [*options, *arguments])
 
     def _play_m2ts_path(self, m2ts_path: str):
-        if not m2ts_path or not os.path.exists(m2ts_path):
+        if not m2ts_path or not disc_files.isfile(m2ts_path):
             AnimatedMessageBox.information(self, " ", self.t('M2TS file not found:\n{m2ts_path}').format(m2ts_path=m2ts_path))
             return
-        if executable := self._mpv_playback_executable("video/mp2t"):
+        if disc_files.image_path(m2ts_path):
+            executable = tool_path("MPV_PATH")
+            if not executable:
+                self._show_error_dialog(self.t("Configure mpv to preview an ISO image."))
+                return
+        else:
+            executable = self._mpv_playback_executable("video/mp2t")
+        if executable:
             self._start_mpv_playback(executable, [m2ts_path], m2ts_path)
         else:
             self.open_file_path(m2ts_path)
@@ -250,7 +268,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                 if sm:
                     mpls_path = sm if sm.lower().endswith('.mpls') else sm + '.mpls'
                     mpls_path = os.path.normpath(mpls_path)
-                    if os.path.isfile(mpls_path):
+                    if disc_files.isfile(mpls_path):
                         self._play_mpls_path(mpls_path)
                         return
                     AnimatedMessageBox.information(self, " ", self.t('MPLS file not found:\n{mpls_path}').format(mpls_path=mpls_path))
@@ -279,7 +297,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                                             self.t('Matching Blu-ray directory not found (bdmv_index={bdmv_index}), cannot locate MPLS file').format(bdmv_index=bdmv_index))
                     return
                 mpls_path = os.path.normpath(os.path.join(playlist_dir, mpls_file))
-                if os.path.exists(mpls_path):
+                if disc_files.isfile(mpls_path):
                     self._play_mpls_path(mpls_path)
                     return
                 AnimatedMessageBox.information(self, " ", self.t('MPLS file not found:\n{mpls_path}').format(mpls_path=mpls_path))

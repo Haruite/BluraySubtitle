@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from src.core import disc_files
 from src.core.i18n import translate_text
 from src.core.tool_paths import ENCODER_PATH_NAMES, require_tool_path, tool_path
 from src.core.video_format import CHROMA_FORMATS, OutputResolution
@@ -173,7 +174,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
             )
     source_root = os.path.abspath(os.path.normpath(request.source_root))
     output_folder = os.path.abspath(os.path.normpath(request.output_folder))
-    if not os.path.isdir(source_root):
+    if not os.path.isdir(source_root) and not (request.input_mode == "bdmv" and disc_files.is_image(source_root)):
         raise FileNotFoundError(
             translate_text('Encode source folder does not exist: {path}').format(path=source_root)
         )
@@ -202,7 +203,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
         def resolve_playlist_path(playlist_root: str, playlist_value: str) -> str:
             root = os.path.normpath(str(playlist_root or request.source_root)).rstrip(os.sep)
             raw_playlist = str(playlist_value or '').strip()
-            if os.path.isfile(raw_playlist):
+            if disc_files.isfile(raw_playlist):
                 return os.path.abspath(os.path.normpath(raw_playlist))
             normalized_playlist = raw_playlist.replace('\\', '/')
             if normalized_playlist.lower().endswith('.mpls'):
@@ -216,7 +217,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
         selected_playlist_paths: set[str] = set()
         for playlist_root, selected_playlist in request.selected_mpls:
             playlist_path = resolve_playlist_path(playlist_root, selected_playlist)
-            if not os.path.isfile(playlist_path):
+            if not disc_files.isfile(playlist_path):
                 raise FileNotFoundError(
                     translate_text('Selected main playlist does not exist: {path}').format(
                         path=playlist_path

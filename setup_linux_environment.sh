@@ -220,7 +220,6 @@ from pathlib import Path
 import sys
 
 names = (
-    "SEVEN_ZIP_PATH",
     "FLAC_PATH",
     "FFMPEG_PATH",
     "FFPROBE_PATH",
@@ -337,7 +336,7 @@ sync_mkvtoolnix_paths() {
 verify_configured_tool_paths() {
   local path
   for path in \
-    "$SEVEN_ZIP_PATH" "$FLAC_PATH" "$FFMPEG_PATH" "$FFPROBE_PATH" \
+    "$FLAC_PATH" "$FFMPEG_PATH" "$FFPROBE_PATH" \
     "$X265_PATH" "$X264_PATH" "$SVT_AV1_PATH" "$FDK_AAC_PATH" \
     "$DOVI_TOOL_PATH" "$HDR10PLUS_TOOL_PATH" \
     "$VSEDIT_PATH" "$VSPIPE_PATH" "$TS_MUXER_PATH" \
@@ -2623,42 +2622,6 @@ install_descale() {
 }
 
 # ---------------------------------------------------------------------------
-# 7-Zip CLI (ISO playlists and VapourSynth portable archives)
-# ---------------------------------------------------------------------------
-
-ensure_modern_7zip_cli() {
-  local release version asset_version asset_arch=x64 installed_version=""
-  release="${SEVENZIP_VERSION:-$(latest_stable_tag https://github.com/ip7z/7zip.git '^[0-9]+[.][0-9]+$')}"
-  version="${release#v}"
-  asset_version="${version//./}"
-  if [[ "$APT_ARCH" == arm64 ]]; then
-    asset_arch=arm64
-  fi
-  BLURAY_7ZZ_BIN="$SEVEN_ZIP_PATH"
-  if [[ -x "$SEVEN_ZIP_PATH" ]]; then
-    installed_version="$("$SEVEN_ZIP_PATH" i | sed -nE 's/^7-Zip[^0-9]*([0-9]+[.][0-9]+).*/\1/p' | head -n 1)" \
-      || installed_version=""
-  fi
-  if [[ "$installed_version" == "$version" ]]; then
-    return 0
-  fi
-
-  local build_dir
-  build_dir="$(bluray_mktemp_dir)"
-  if ! command -v xz >/dev/null 2>&1; then
-    apt_install xz-utils
-  fi
-  log "$(msg "Installing 7-Zip ${version} at ${SEVEN_ZIP_PATH}" "正在将 7-Zip ${version} 安装到 ${SEVEN_ZIP_PATH}")"
-  download_github_release_asset ip7z/7zip "$release" "7z${asset_version}-linux-${asset_arch}.tar.xz" "$build_dir/7zip.tar.xz" \
-    || die "$(msg 'Failed to download official 7-Zip CLI' '下载官方 7-Zip 命令行程序失败')"
-  tar -xJf "$build_dir/7zip.tar.xz" -C "$build_dir" \
-    || die "$(msg 'Failed to extract official 7-Zip CLI' '解压官方 7-Zip 命令行程序失败')"
-  install_configured_executable "$build_dir/7zz" "$SEVEN_ZIP_PATH"
-  "$SEVEN_ZIP_PATH" i >/dev/null
-  rm -rf "$build_dir"
-}
-
-# ---------------------------------------------------------------------------
 # VapourSynthScripts
 # ---------------------------------------------------------------------------
 
@@ -3831,9 +3794,6 @@ collect_linux_build_inputs() {
     flac)
       cache_build_tag "$FLAC_SOURCE_REPOSITORY" "${FLAC_VERSION:-}" || return $?
       ;;
-    7zip)
-      cache_build_tag https://github.com/ip7z/7zip.git "${SEVENZIP_VERSION:-}" '^[0-9]+[.][0-9]+$' || return $?
-      ;;
     vsedit)
       cache_build_tag "$VSEDIT_SOURCE_REPOSITORY" "${VSEDIT_TAG:-}" '^[rR][0-9]+-mod-[0-9]+([.][0-9]+)*$' || return $?
       ;;
@@ -4118,7 +4078,6 @@ resolve_vs_plugin_releases descale lsmas bestsource eedi3m znedi3 addgrain assre
   fmtconv legacy-filters vivtc removegrain sangnom placebo nlm_ispc zsmooth mvtools ccd bm3d rife \
   || die "$(msg 'Failed to resolve stable VapourSynth plugin releases' '查询 VapourSynth 插件稳定版失败')"
 cached_linux_build descale install_descale files "$vapoursynth_cache_abi ${vs_plugin_sources[descale]}" "$PLUGIN_PATH/libdescale.so"
-cached_linux_build 7zip ensure_modern_7zip_cli files "${SEVENZIP_VERSION:-}" "$SEVEN_ZIP_PATH"
 install_vapoursynth_scripts
 cached_linux_build vsedit install_vapoursynth_editor files \
   "$VSEDIT_SOURCE_REPOSITORY ${VSEDIT_TAG:-} $vapoursynth_cache_abi $qt_cache_abi" \

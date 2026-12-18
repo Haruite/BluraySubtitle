@@ -60,7 +60,6 @@ def releases(arch):
         "tsmuxer": tsmuxer_source,
         "dovi": lambda: github("quietvoid/dovi_tool"),
         "hdr10plus": lambda: github("quietvoid/hdr10plus_tool"),
-        "7zip": lambda: github("ip7z/7zip"),
         "vsedit": lambda: github("YomikoR/VapourSynth-Editor", r"(R\d+-mod-[\d.]+)"),
     }
     with ThreadPoolExecutor(6) as pool:
@@ -242,18 +241,6 @@ def install_moltenvk(name, ctx, work, stage, release):
     data = json.loads(manifests[0].read_text())
     data["ICD"]["library_path"] = "../../../lib/libMoltenVK.dylib"
     icd.write_text(json.dumps(data))
-
-
-def install_7zip(name, ctx, work, stage, release):
-    tag, _ = release
-    suffix = "mac-x64" if ctx.arch == "x86_64" else "mac"
-    archive = download(
-        f"https://github.com/ip7z/7zip/releases/download/{tag}/7z{tag.replace('.', '')}-{suffix}.tar.xz",
-        ctx.downloads,
-    )
-    ctx.run("tar", "-xf", archive, "-C", work)
-    copy_licenses(work, stage / "legal" / name)
-    copy(next(work.rglob("7zz")), stage / "bin/7zz")
 
 
 def build_qmake(ctx):
@@ -457,7 +444,6 @@ MEDIA_RECIPES = {
     "fdk-aac": (build_aac, (), _AUTOTOOLS),
     "fdkaac": (build_aac, ("fdk-aac",), _AUTOTOOLS + ("pkg-config", "libiconv")),
     "flac": (build_cmake_media, (), ("pkg-config", "libiconv", "libogg")),
-    "7zip": (install_7zip, (), ()),
     "dovi": (build_hdr_cli, (), ()),
     "hdr10plus": (build_hdr_cli, (), ()),
     "mkvtoolnix": (build_mkvtoolnix, ("flac",), (
@@ -474,7 +460,7 @@ def build_media(ctx, versions, vapoursynth_sdk):
         if name == "sse2neon" and ctx.arch != "arm64":
             continue
         release = versions[name]
-        prebuilt = builder in (install_7zip, install_moltenvk, build_hdr_cli)
+        prebuilt = builder in (install_moltenvk, build_hdr_cli)
 
         def install(work, stage):
             if prebuilt:
@@ -498,7 +484,7 @@ def build_media(ctx, versions, vapoursynth_sdk):
         recipe = recipe_digest(install, builder, *helpers)
         if name == "vsedit":
             recipe = [recipe, vapoursynth_sdk]
-        downloaded = builder in (install_7zip, install_moltenvk, install_sse2neon) or (provider and "url" in provider)
+        downloaded = builder in (install_moltenvk, install_sse2neon) or (provider and "url" in provider)
         ctx.component(name, revision, install, dependencies=dependencies, recipe=recipe,
                       scope="download" if downloaded else "native",
                       packages=packages, build_tools=build_tools)

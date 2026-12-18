@@ -8,6 +8,7 @@ from typing import Optional
 from PyQt6.QtCore import QModelIndex, QSignalBlocker, Qt
 from PyQt6.QtWidgets import QComboBox, QTableWidgetItem, QTableWidget, QToolButton
 
+from src.core import disc_files
 from src.core import REMUX_LABELS, ENCODE_LABELS, ENCODE_REMUX_LABELS, CURRENT_UI_LANGUAGE, ENCODE_SP_LABELS, \
     MPLS_INFO_LABELS
 from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_ROLE
@@ -166,7 +167,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         playlist = self._loaded_playlist(mp)
         if playlist is not None:
             return playlist.detail
-        if not mp or not os.path.isfile(mp):
+        if not mp or not disc_files.isfile(mp):
             return ''
         return BluraySubtitle.m2ts_file_detail_from_mpls_playlist(mp)
 
@@ -205,7 +206,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 {str(x) for x in (tr.get('subtitle') or []) if str(x).strip()},
             )
         mp = str(mpls_path_fallback or '').strip()
-        if mp and os.path.isfile(mp):
+        if mp and disc_files.isfile(mp):
             try:
                 pair = self._default_track_lists_for_mpls_path(mp)
                 if pair:
@@ -240,7 +241,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
     ) -> Optional[tuple[set[int], set[int]]]:
         """Resolve captured selections to audio/subtitle transport PIDs."""
         mpls_path = os.path.normpath(str(mpls_path_fallback or '').strip())
-        if not mpls_path or not os.path.isfile(mpls_path):
+        if not mpls_path or not disc_files.isfile(mpls_path):
             return None
         selected_audio, selected_subtitles = self._track_id_sets_for_config_key(
             key, mpls_path_fallback=mpls_path,
@@ -329,7 +330,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
     ) -> str:
         """Match orphan STREAM clips to a playlist ``in_out_time`` window before whole-file fallback."""
         playlist_dir = self._get_playlist_dir_for_bdmv_index(int(bdmv_index))
-        if not playlist_dir or not os.path.isdir(playlist_dir):
+        if not playlist_dir or not disc_files.isdir(playlist_dir):
             return ''
         segments: list[str] = []
         for bn in m2ts_files or []:
@@ -342,7 +343,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     if not str(mpls).lower().endswith('.mpls'):
                         continue
                     mp = os.path.normpath(os.path.join(playlist_dir, mpls))
-                    if not os.path.isfile(mp):
+                    if not disc_files.isfile(mp):
                         continue
                     full = BluraySubtitle.m2ts_file_detail_from_mpls_playlist(mp).strip()
                     if not full:
@@ -372,7 +373,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             playlist = self._loaded_playlist(mpls_path)
             if playlist is not None:
                 return filter_m2ts_file_detail_by_basenames(playlist.detail, m2ts_files) if m2ts_files else playlist.detail
-            if os.path.isfile(mpls_path):
+            if disc_files.isfile(mpls_path):
                 try:
                     detail = BluraySubtitle.m2ts_file_detail_from_mpls_playlist(mpls_path).strip()
                     if detail and m2ts_files:
@@ -604,7 +605,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         dit.setText(txt)
 
         extracted: list[str] = []
-        if sp_mpls and os.path.isfile(sp_mpls):
+        if sp_mpls and disc_files.isfile(sp_mpls):
             extracted = list(BluraySubtitle.m2ts_file_basenames_from_mpls_playlist(sp_mpls))
         elif not mpls_file:
             m2ts_text = self.table3.item(row, m2_col).text().strip() if self.table3.item(row, m2_col) else ''

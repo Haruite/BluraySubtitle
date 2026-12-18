@@ -110,13 +110,14 @@ python -m pip install PyQt6 numpy soundfile pycountry
 | 媒体检测、解码和音频转换 | `ffmpeg`、`ffprobe` |
 | FLAC 或 AAC 音轨转换 | FLAC 使用 `flac` 1.5.0 及以上版本。AAC 可选 `fdkaac`、Windows 上的 qaac 或 FFmpeg 9.1 及以上版本的原生编码器 |
 | 原盘 Remux、压制和 DIY 预检 | [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) 的 `tsMuxeR` |
-| 读取 ISO 镜像（原盘 DIY、合并字幕） | [libudfread](https://code.videolan.org/videolan/libudfread)（发布包已包含，可通过 `LIBUDFREAD_PATH` 指定路径） |
+| 读取 ISO 镜像（合并字幕、原盘 Remux、压制和 DIY） | [libudfread](https://code.videolan.org/videolan/libudfread)（发布包已包含，可通过 `LIBUDFREAD_PATH` 指定路径） |
 | 动态 HDR 元数据 | Dolby Vision 用 `dovi_tool`，HDR10+ 用 `hdr10plus_tool` |
 | ASS 字幕渲染 | `libass` 供 ASSRender 使用 |
+| Windows 打包版自动更新 | 随包提供的 7-Zip |
 
 ### 压制模式额外依赖
 
-- VapourSynth 运行时和脚本使用的插件。默认 VPy 读取原盘裸流需要 BestSource，读取 MKV 需要 L-SMASH Works。
+- VapourSynth 运行时和脚本使用的插件。默认 VPy 读取原盘裸流需要 BestSource，读取 MKV 和预览 M2TS 需要 L-SMASH Works。
 - `x264`、`x265` 或 `SvtAv1EncApp`，按所选编码器安装。
 - VPy 预览使用 `vsedit`。
 
@@ -138,11 +139,13 @@ python src/main.py
 
 ## 各模式使用说明
 
+**生成合并字幕**、**原盘 Remux** 和**原盘压制**都可以加载 BDMV 目录，点击**选择 ISO** 打开单个镜像，或[混合加载同一目录下的原盘与镜像](docs/wiki/Interface-Guide.zh-Hans.md#原盘目录与-iso-混合输入)。镜像只读打开，无需挂载或解压。预览镜像中的播放列表需要支持蓝光的 mpv。
+
 ## 1）生成合并字幕
 
 典型流程：
 
-1. 加载原盘目录；
+1. 加载原盘来源。
 2. 加载字幕目录；
 3. 检查路径/时长/章节映射；
 4. 必要时调整顺序或映射；
@@ -150,13 +153,12 @@ python src/main.py
 
 注意事项：
 
-- 可点击**选择 ISO** 打开单个镜像。扫描目录时也会列出大于 5 GiB 的 ISO。程序只将播放列表复制到临时目录，合并字幕以同名文件保存在镜像旁。ISO 仍不支持预览、Remux 和压制。
 - 对不上时先检查 main MPLS；
 - 路径顺序错乱时先排序或拖动行；
 - 个别字幕时长异常时先修字幕再执行。
 - 支持 SRT、ASS、SSA 和 SUP；同一个合并输出不能混用不同字幕格式。
-- 结果保存在原盘目录旁和主播放列表旁；输出已存在时会报错，不覆盖文件。
-- 同一原盘选择多个主播放列表时分别合并；原盘目录旁的文件会附加 MPLS 文件名以避免重名。
+- 每个主播放列表单独合并，字幕保存在原盘目录或 ISO 旁。同一张盘选中多个主播放列表时，文件名会附加播放列表编号。目录来源还会在播放列表旁保存一份。
+- 输出路径重名或已有文件时，程序会在写入前停止合并。
 
 ## 2）给 MKV 添加章节
 
@@ -178,7 +180,7 @@ python src/main.py
 
 典型流程：
 
-1. 加载原盘目录；
+1. 加载原盘来源。
 2. （可选）加载字幕目录；
 3. 校验主播放列表与章节区间；
 4. 在**调整时间**中核对每行的输出范围。
@@ -222,7 +224,7 @@ python src/main.py
 
 ## 仓库辅助脚本
 
-- [批量 Remux 电影原盘](src/scripts/batch_remux_movie.py)可处理电影库、单张原盘根目录或 `BDMV` 目录。脚本按电影模式默认选择主播放列表和轨道，并读取 `config.json` 中的工具路径、音频和 Remux 设置，包括是否默认保留 SP。
+- [批量 Remux 电影原盘](src/scripts/batch_remux_movie.py)可处理电影库、单张原盘根目录、`BDMV` 目录或 ISO 镜像。脚本按电影模式默认选择主播放列表和轨道，并读取 `config.json` 中的工具路径、音频和 Remux 设置，包括是否默认保留 SP。
   - 在仓库根目录运行 `python src/scripts/batch_remux_movie.py "E:\Movies"`。输出目录优先使用 `paths.remux_output`，未设置时使用脚本中的 `output_folder`。配置中的相对路径以配置文件所在目录为准。
   - 如需覆盖输出目录，运行 `python src/scripts/batch_remux_movie.py "E:\Movies" "D:\Remux"`。命令行路径优先，相对路径以启动时的工作目录为准。批处理保留电影库的目录层级。
   - 已有输出不会被覆盖。单张盘失败后继续处理其余原盘，结束时汇总成功和失败数量。未找到原盘或有任务失败时返回非零退出码。

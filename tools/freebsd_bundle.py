@@ -22,7 +22,7 @@ from tools.mpv import install as mpv_config
 from tools.update_third_party_notices import render_notices
 
 
-PORT_PROGRAMS = ("7zz", "ffmpeg", "ffprobe", "mkvmerge", "mkvinfo", "mkvextract", "mkvpropedit",
+PORT_PROGRAMS = ("ffmpeg", "ffprobe", "mkvmerge", "mkvinfo", "mkvextract", "mkvpropedit",
                  "x264", "x265", "SvtAv1EncApp", "flac", "dovi_tool", "xclip")
 SOURCE_PROGRAMS = ("mpv", "tsMuxeR", "vsedit", "hdr10plus_tool", "fdkaac", "vspipe")
 QT_MODULES = ("QtCore", "QtDBus", "QtGui", "QtNetwork", "QtWidgets", "sip")
@@ -39,7 +39,6 @@ BASE_COMPAT = frozenset("""libasn1.so.11 libcom_err.so.5 libcrypto.so.30 libdevi
 # The base libc++ version can differ between release branches without a SONAME change.
 BASE_CXX = frozenset({"libc++.so.1", "libcxxrt.so.1"})
 NOTICE_PORTS = {
-    "archivers/7-zip": "SEVEN_ZIP",
     "multimedia/ffmpeg": "FFMPEG",
     "audio/flac": "FLAC",
     "audio/fdk-aac": "FDK_AAC",

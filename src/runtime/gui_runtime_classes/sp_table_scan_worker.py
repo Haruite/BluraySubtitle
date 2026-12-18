@@ -5,6 +5,8 @@ import traceback
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+from src.core import disc_files
+from src.core.disc_stream import media_input
 from src.core.tool_paths import tool_path
 from src.bdmv import M2TS
 from src.exports.utils import print_tb_string_terminal, run_command
@@ -131,13 +133,14 @@ class SpTableScanWorker(QObject):
                     # Only a source with at most 12 compressed access units reaches
                     # the decoder. Zero-threshold mpdecimate emits a second checksum
                     # as soon as any decoded frame differs from the first one.
-                    result = run_command([
-                        tool_path("FFMPEG_PATH"), '-v', 'error', '-nostdin', '-i', key,
-                        '-map', '0:v:0', '-an', '-sn', '-dn',
-                        '-vf', 'trim=end_frame=12,mpdecimate=hi=0:lo=0:frac=1',
-                        '-frames:v', '2', '-f', 'framemd5', '-',
-                    ], capture_output=True, text=True, encoding='utf-8', errors='ignore', timeout=15,
-                        cancel_event=self._cancel_event)
+                    with media_input(key) as media_url:
+                        result = run_command([
+                            tool_path("FFMPEG_PATH"), '-v', 'error', '-nostdin', '-i', media_url,
+                            '-map', '0:v:0', '-an', '-sn', '-dn',
+                            '-vf', 'trim=end_frame=12,mpdecimate=hi=0:lo=0:frac=1',
+                            '-frames:v', '2', '-f', 'framemd5', '-',
+                        ], capture_output=True, text=True, encoding='utf-8', errors='ignore', timeout=15,
+                            cancel_event=self._cancel_event)
                     decoded_images = [
                         line
                         for line in (result.stdout or '').splitlines()
@@ -171,11 +174,11 @@ class SpTableScanWorker(QObject):
                 unavailable_reason = ''
                 if not force_disabled:
                     if mpls_path:
-                        if not os.path.isfile(mpls_path):
+                        if not disc_files.isfile(mpls_path):
                             unavailable_reason = 'The playlist file is missing.'
                         elif not _streams(mpls_path):
                             unavailable_reason = 'The playlist has no readable tracks.'
-                    elif not m2ts_paths or not os.path.exists(m2ts_paths[0]):
+                    elif not m2ts_paths or not disc_files.isfile(m2ts_paths[0]):
                         unavailable_reason = 'No source M2TS file was found.'
                     elif not _streams(m2ts_paths[0]):
                         unavailable_reason = 'The M2TS file has no readable tracks.'
@@ -210,7 +213,7 @@ class SpTableScanWorker(QObject):
                                 )
                                 selection_default = (False, reason)
                                 allow_tracks_when_disabled = True
-                        if mpls_path and os.path.exists(mpls_path):
+                        if mpls_path and disc_files.isfile(mpls_path):
                             try:
                                 streams = _streams(mpls_path)
                             except Exception:
@@ -256,8 +259,8 @@ class SpTableScanWorker(QObject):
                         if (
                             selection_default is None
                             and uniq_m2ts_paths
-                            and all(os.path.exists(p) for p in uniq_m2ts_paths)
-                            and (len(uniq_m2ts_paths) > 1 or os.path.getsize(uniq_m2ts_paths[0]) <= 10 * 1024 * 1024)
+                            and all(disc_files.isfile(p) for p in uniq_m2ts_paths)
+                            and (len(uniq_m2ts_paths) > 1 or disc_files.getsize(uniq_m2ts_paths[0]) <= 10 * 1024 * 1024)
                             and all(not _is_audio_only(p) and _is_still_image(p) for p in uniq_m2ts_paths)
                         ):
                             if len(uniq_m2ts_paths) == 1:

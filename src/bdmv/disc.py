@@ -10,8 +10,8 @@ from .clpi import CLPI
 from .core import unpack_bytes
 from .m2ts import M2TS
 from .structures import MPLSHeader, STNTable, StreamEntry, SubPath
+from src.core import disc_files
 from src.core.i18n import translate_text
-from src.core.udf import UdfImage
 
 
 PMT_REPEAT = "Incomplete final PMT repeat"
@@ -155,7 +155,7 @@ def _raise_walk_error(error):
 
 
 def disc_roots(folder: Path, check_cancel):
-    if folder.is_file() and folder.suffix.lower() == ".iso":
+    if disc_files.is_image(folder):
         return (folder,)
     roots = []
     for base, dirs, files in os.walk(folder, onerror=_raise_walk_error):
@@ -463,10 +463,10 @@ def _link(disc, playlist):
                     disc.findings.append(Finding("STN and CLPI codecs differ", detail, name, number, clip, True))
 
 
-def _read_pmt(disc, name, image):
+def _read_pmt(disc, name):
     try:
         path = disc.media[name]
-        with (image.open(path) if image else path.open("rb")) as stream:
+        with disc_files.open_binary(path) as stream:
             sections = {}
             rows = M2TS.read_pmt(stream, sections=sections)
             for pid, have, need in M2TS.incomplete_final_pmt(stream, disc.sizes[name], sections):
@@ -489,18 +489,17 @@ def _read_pmt(disc, name, image):
 
 
 def read_disc(root: Path, check_cancel, progress) -> Disc:
-    if root.suffix.lower() == ".iso" and root.is_file():
-        stat = root.stat()
+    if disc_files.is_image(root):
+        root = root.absolute()
         disc = Disc(root / "BDMV", image=root)
-        disc.stamps[root] = stat.st_size, stat.st_mtime_ns
-        with UdfImage(root) as image:
+        disc.stamps[root] = disc_files.signature(root)
+        with disc_files.session(root) as image:
             return _read_inventory(disc, check_cancel, progress, image)
     return _read_inventory(Disc(root), check_cancel, progress, None)
 
 
 def _read_inventory(disc, check_cancel, progress, image):
     files = _inventory(disc, check_cancel, image)
-    read_bytes = image.read_bytes if image else Path.read_bytes
     for nav in ("index.bdmv", "MovieObject.bdmv"):
         if nav not in files:
             disc.findings.append(Finding("Missing navigation file", nav, blocking=True))
@@ -517,7 +516,7 @@ def _read_inventory(disc, check_cancel, progress, image):
         is_clpi = path.suffix.lower() == ".clpi"
         location = dict(playlist=name if is_mpls else "", clip=name if is_clpi else "")
         try:
-            raw = read_bytes(path)
+            raw = disc_files.read_bytes(path)
             if is_mpls:
                 playlist = _playlist(disc, name, raw)
                 disc.playlists[name] = playlist
@@ -537,7 +536,7 @@ def _read_inventory(disc, check_cancel, progress, image):
             continue
         backup = files.get(f"BACKUP/{relative}")
         try:
-            if backup and raw == read_bytes(backup):
+            if backup and raw == disc_files.read_bytes(backup):
                 continue
             message = "BACKUP differs" if backup else "Missing BACKUP copy"
         except OSError as exc:
@@ -562,7 +561,7 @@ def _read_inventory(disc, check_cancel, progress, image):
     for index, name in enumerate(referenced):
         check_cancel()
         progress(len(referenced) + index, 2 * len(referenced), f"PMT · {name}.m2ts")
-        _read_pmt(disc, name, image)
+        _read_pmt(disc, name)
     if not disc.playlists:
         disc.findings.append(Finding("No readable playlists", blocking=True))
     progress(1, 1, "BDMV")

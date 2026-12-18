@@ -6,16 +6,6 @@ BluraySubtitle is distributed under the [MIT License](LICENSE). File paths below
 
 ---
 
-## 7-Zip
-
-- **Files** `libexec/7zz`
-- **Version** {{SEVEN_ZIP_VERSION}}
-- **License** {{SEVEN_ZIP_LICENSE}}
-- **Source** {{SEVEN_ZIP_SOURCE}}
-- **License text** {{SEVEN_ZIP_LICENSE_FILES}}
-
----
-
 ## FFmpeg / FFprobe
 
 - **Files** `libexec/ffmpeg`, `libexec/ffprobe` and the FFmpeg shared libraries

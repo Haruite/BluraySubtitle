@@ -54,9 +54,6 @@ def verify_runtime(runtime: Path, work: Path):
     audio = work / "sample.wav"
     subtitle = work / "sample.srt"
     subtitle.write_text("1\n00:00:00,000 --> 00:00:00,500\nPackage verification\n", encoding="utf-8")
-    compressed = work / "sample.7z"
-    run("7zz", "a", compressed, subtitle.name)
-    assert "Package verification" in run("7zz", "x", "-so", compressed, subtitle.name)
     run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=128x72:rate=24",
         "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000", "-t", "0.5",
         "-c:v", "ffv1", "-c:a", "pcm_s16le", source)

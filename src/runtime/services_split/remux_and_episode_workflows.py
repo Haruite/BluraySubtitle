@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from src.bdmv.chapter import Chapter
+from src.core import disc_files
 from src.core.i18n import translate_text
 from src.core.media_language import normalize_track_language
 from src.core.tool_paths import require_tool_path, tool_path
@@ -237,7 +238,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     translate_text('Selected main playlist is duplicated: {path}').format(path=selected_path)
                 )
             selected_paths.add(selected_norm)
-            if not os.path.isfile(selected_path):
+            if not disc_files.isfile(selected_path):
                 raise FileNotFoundError(
                     translate_text('Selected main playlist does not exist: {path}').format(path=selected_path)
                 )
@@ -290,9 +291,10 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             windows = main_windows(Chapter(mpls_path).timeline, configurations, request.movie_mode)
             meta_folder = Path(mpls_path).parents[1] / 'META' / 'DL'
             cover = ''
-            if meta_folder.is_dir():
-                images = (e for e in meta_folder.iterdir() if e.suffix.lower() in ('.png', '.jpg', '.jpeg') and e.is_file())
-                cover = str(max(images, key=os.path.getsize, default=''))
+            if disc_files.isdir(meta_folder):
+                images = (meta_folder / name for name in disc_files.listdir(meta_folder)
+                          if name.lower().endswith(('.png', '.jpg', '.jpeg')) and disc_files.isfile(meta_folder / name))
+                cover = str(max(images, key=disc_files.getsize, default=''))
 
             final_outputs: list[str] = []
             for key in matching_keys:
@@ -426,7 +428,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             disc_root = os.path.abspath(os.path.normpath(entry.bdmv_root)) if entry.bdmv_root else ''
             playlist_folder = os.path.join(disc_root, 'BDMV', 'PLAYLIST') if disc_root else ''
             stream_folder = os.path.join(disc_root, 'BDMV', 'STREAM') if disc_root else ''
-            if not os.path.isdir(playlist_folder) or not os.path.isdir(stream_folder):
+            if not disc_files.isdir(playlist_folder) or not disc_files.isdir(stream_folder):
                 raise FileNotFoundError(
                     translate_text('SP row {row} has no matching Blu-ray directory').format(
                         row=entry_index
@@ -435,7 +437,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
 
             if entry.mpls_file:
                 source_path = os.path.abspath(os.path.join(playlist_folder, entry.mpls_file))
-                if not os.path.isfile(source_path):
+                if not disc_files.isfile(source_path):
                     raise FileNotFoundError(
                         translate_text('SP source does not exist in row {row}: {path}').format(
                             row=entry_index,
@@ -456,7 +458,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     for filename in entry.m2ts_files
                 ]
                 missing_source = next(
-                    (path for path in source_paths if not os.path.isfile(path)),
+                    (path for path in source_paths if not disc_files.isfile(path)),
                     '',
                 )
                 if missing_source:
@@ -468,7 +470,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     )
                 source_path = source_paths[0]
                 first_m2ts_path = source_path
-            if not first_m2ts_path or not os.path.isfile(first_m2ts_path):
+            if not first_m2ts_path or not disc_files.isfile(first_m2ts_path):
                 raise FileNotFoundError(
                     translate_text('SP source does not exist in row {row}: {path}').format(
                         row=entry_index,

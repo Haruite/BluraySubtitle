@@ -20,6 +20,7 @@ def _bundled_path(relative_path: str, system_path: str) -> str:
     return os.path.join(_BUNDLE_ROOT, relative_path) if _BUNDLE_ROOT else system_path
 
 
+# The Windows installer edits this top-level assignment for the built-in updater.
 SEVEN_ZIP_PATH = _bundled_path("7z.exe", r"C:\Program Files\7-Zip\7z.exe")
 FLAC_PATH = _bundled_path("flac.exe", r"C:\Software\flac.exe")
 FFMPEG_PATH = _bundled_path("ffmpeg.exe", r"C:\Software\ffmpeg.exe")
@@ -49,7 +50,6 @@ MPV_PATH = ""
 MPV_CONFIG_PATH = ""
 
 if sys.platform != "win32":
-    SEVEN_ZIP_PATH = _bundled_path("linux/bin/7zz", "/usr/local/bin/7zz")
     FLAC_PATH = _bundled_path("linux/bin/flac", "/usr/bin/flac")
     FFMPEG_PATH = _bundled_path("linux/bin/ffmpeg", "/usr/local/bin/ffmpeg")
     FFPROBE_PATH = _bundled_path("linux/bin/ffprobe", "/usr/local/bin/ffprobe")

@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from src.core import disc_files
 from src.core.i18n import translate_text
 from src.core.project_documentation import ENCODE_GUIDES
 from src.core.settings import MPLS_INFO_LABELS
@@ -1296,7 +1297,7 @@ class EncodeAssistant(QObject):
                     clip, start, end = max(segments, key=lambda segment: segment[2] - segment[1])
                     source = str(Path(source).with_name(clip))
                     media_range = start, end
-            if not source or not Path(source).is_file():
+            if not source or not disc_files.isfile(source):
                 raise FileNotFoundError(gui.t('Video source unavailable for {name}.').format(name=view['name']))
             choice = row['choice']
             resolution = gui._encode_row_resolution(table, index) or gui.encode_resolution_row.selected_resolution()

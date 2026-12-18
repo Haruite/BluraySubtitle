@@ -6,16 +6,6 @@ Versioned fields are refreshed from the selected bundled artifacts when `tools/b
 
 ---
 
-## 7-Zip
-
-- **Files:** `linux/libexec/7zz`
-- **Version:** {{SEVEN_ZIP_VERSION}}
-- **License:** GNU LGPL, with BSD-3-Clause portions and the unRAR restriction
-- **Source:** https://github.com/ip7z/7zip/tree/{{SEVEN_ZIP_VERSION}}
-- **License text:** https://www.7-zip.org/license.txt
-
----
-
 ## FFmpeg / FFprobe
 
 - **Files:** `linux/libexec/ffmpeg`, `linux/libexec/ffprobe`

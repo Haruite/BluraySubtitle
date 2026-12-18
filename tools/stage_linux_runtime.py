@@ -36,7 +36,6 @@ from tools.mpv.vapoursynth.rife_assets import RIFE_LIBRARY
 
 MULTIARCH = sysconfig.get_config_var("MULTIARCH")
 TOOL_SETTINGS = {
-    "7zz": "SEVEN_ZIP_PATH",
     "flac": "FLAC_PATH",
     "ffmpeg": "FFMPEG_PATH",
     "ffprobe": "FFPROBE_PATH",

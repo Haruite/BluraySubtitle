@@ -8,6 +8,7 @@ from pathlib import Path
 from threading import Event
 from typing import BinaryIO
 
+from src.core import disc_files
 from .chapter import Chapter
 from .clpi import CLPI
 from .m2ts import M2TS
@@ -28,7 +29,7 @@ def clip_video(playlist: str, stem: str) -> ClipVideo:
     disc = Path(playlist).parent.parent
     filename = Path("CLIPINF") / f"{stem}.clpi"
     path = disc / filename
-    info = CLPI(path if path.is_file() else disc / "BACKUP" / filename)
+    info = CLPI(path if disc_files.isfile(path) else disc / "BACKUP" / filename)
     streams = info.data["ProgramInfo"]["Programs"][0]["StreamsInPS"]
     video = next((s for s in streams if s["StreamCodingInfo"]["StreamCodingType"] in (1, 2, 0x1b, 0x24, 0xea)), None)
     if video is None:
@@ -112,7 +113,7 @@ def search_access_points(
                 return [], []
             video = videos[item.stem]
             if item.stem not in streams:
-                streams[item.stem] = stack.enter_context(open(video.path, "rb", buffering=0))
+                streams[item.stem] = stack.enter_context(disc_files.open_binary(video.path, buffering=0))
             key = (item.stem, packet)
             if key not in headers:
                 headers[key] = _picture_header(streams[item.stem], video, packet)

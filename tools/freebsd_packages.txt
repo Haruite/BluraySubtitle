@@ -71,6 +71,5 @@ multimedia/svt-av1
 audio/flac
 audio/fdk-aac
 multimedia/dovi_tool
-archivers/7-zip
 devel/xdg-utils
 x11-fonts/noto-sans-sc

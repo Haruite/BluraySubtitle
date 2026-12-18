@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from src.bdmv.chapter import Chapter, PTS_HZ
+from src.core import disc_files
 from src.core.i18n import translate_text
 from src.core.media_language import normalize_track_language
 from src.core.tool_paths import require_tool_path
@@ -213,7 +214,13 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
     enhancement = next((t.pieces[0].path for t in tracks if t.enhancement), '')
     tracks = [t for t in tracks if not t.enhancement]
     tracks.sort(key=lambda t: (('video', 'audio', 'subtitles').index(t.kind), t.order))
-    media = DiscMedia(tuple(tracks), duration, job.chapters, job.cover, fps, enhancement,
+    cover = job.cover
+    if cover and disc_files.image_path(cover):
+        local_cover = work / ('cover' + Path(cover).suffix)
+        with disc_files.open_binary(cover) as artwork, local_cover.open('xb') as file:
+            shutil.copyfileobj(artwork, file)
+        cover = str(local_cover)
+    media = DiscMedia(tuple(tracks), duration, job.chapters, cover, fps, enhancement,
                       work_folder=str(work), warnings=tuple(warnings), video_clips=video_clips)
     if enhancement and not encode:
         profile, layer = inspect_dolby_vision(enhancement, str(work / 'original.rpu'), check_cancel=reader.service._progress)

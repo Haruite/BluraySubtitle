@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from src.bdmv.chapter import PlaylistTimeline
+from src.core import disc_files
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.runtime.audio_conversion import AudioEncodingSettings, validate_audio_cleanup_tools
@@ -15,7 +16,10 @@ from src.runtime.sp import SpEntry
 
 
 def remux_output_directory(output_folder: str, source_root: str) -> str:
-    return os.path.join(os.path.normpath(output_folder), os.path.basename(os.path.normpath(source_root)))
+    name = os.path.basename(os.path.normpath(source_root))
+    if disc_files.is_image(source_root):
+        name = os.path.splitext(name)[0]
+    return os.path.join(os.path.normpath(output_folder), name)
 
 
 def movie_output_names(

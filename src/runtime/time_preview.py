@@ -3,6 +3,7 @@ from threading import Event
 
 from src.bdmv.access_points import clip_video
 from src.bdmv.chapter import Chapter, PTS_HZ
+from src.core.disc_stream import media_input
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.exports.utils import run_command
@@ -41,14 +42,15 @@ def preview_strip(
         # for 45 kHz chapter marks, which can fall a tick either side of the video PTS.
         start = (item.source_in - source.origin + times[positions[0]] - item.start) / PTS_HZ
         seek = max(0, start - 2)
-        command = [
-            ffmpeg, '-nostdin', '-v', 'error', '-ss', f'{seek:.6f}', '-i', source.path,
-            '-ss', f'{max(0, start - seek - 0.001):.6f}', '-map', f'0:i:{source.pid}',
-            '-frames:v', str(len(positions)), '-fps_mode', 'passthrough',
-            '-vf', f'scale={WIDTH}:{HEIGHT}:flags=fast_bilinear', '-pix_fmt', 'rgb24',
-            '-f', 'rawvideo', 'pipe:1',
-        ]
-        result = run_command(command, capture_output=True, cancel_event=cancel)
+        with media_input(source.path) as media_url:
+            command = [
+                ffmpeg, '-nostdin', '-v', 'error', '-ss', f'{seek:.6f}', '-i', media_url,
+                '-ss', f'{max(0, start - seek - 0.001):.6f}', '-map', f'0:i:{source.pid}',
+                '-frames:v', str(len(positions)), '-fps_mode', 'passthrough',
+                '-vf', f'scale={WIDTH}:{HEIGHT}:flags=fast_bilinear', '-pix_fmt', 'rgb24',
+                '-f', 'rawvideo', 'pipe:1',
+            ]
+            result = run_command(command, capture_output=True, cancel_event=cancel)
         if result.returncode or len(result.stdout) != len(positions) * FRAME_BYTES:
             reason = result.stderr.decode('utf-8', 'replace').strip()[-250:]
             raise RuntimeError(translate_text("Could not preview {file}").format(file=source.path) + ' ' + reason)

@@ -15,7 +15,6 @@ from tools.macos_python_runtime import PYLIB, SITE
 
 SYSTEM = ("/usr/lib/", "/System/Library/")
 PROGRAMS = (
-    "7zz",
     "ffmpeg",
     "ffprobe",
     "bluraysub-gpu-capabilities",
@@ -170,7 +169,7 @@ def macos_notices(ctx, root):
                                      "import soundfile; print(soundfile.__libsndfile_version__)"),
         "LIBASS_VERSION": next(row["version"] for row in conda if row["name"] == "libass"),
     }
-    media_fields = {"libudfread": "LIBUDFREAD", "7zip": "SEVEN_ZIP", "ffmpeg": "FFMPEG", "flac": "FLAC", "fdkaac": "FDKAAC",
+    media_fields = {"libudfread": "LIBUDFREAD", "ffmpeg": "FFMPEG", "flac": "FLAC", "fdkaac": "FDKAAC",
                     "fdk-aac": "FDK_AAC", "x264": "X264", "x265": "X265", "svt-av1": "SVT_AV1",
                     "tsmuxer": "TSMUXER", "dovi": "DOVI_TOOL", "hdr10plus": "HDR10PLUS_TOOL",
                     "mkvtoolnix": "MKVTOOLNIX", "vsedit": "VSEDIT"}

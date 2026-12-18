@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPlainTextEdit, QTextB
     QDoubleSpinBox, QGridLayout, QDialogButtonBox
 
 from src.bdmv import Chapter, chapter_play_item_file_ranges
+from src.core import disc_files
 from src.core import MKV_LABELS, REMUX_LABELS, ENCODE_LABELS, SUBTITLE_LABELS, ENCODE_REMUX_LABELS, \
     ENCODE_REMUX_SP_LABELS, CURRENT_UI_LANGUAGE, MPLS_INFO_LABELS, \
     MPLS_INFO_TRACKS_LABELS
@@ -41,6 +42,7 @@ from src.exports.utils import (
 from src.runtime.encode_source import probe_svt_av1_bit_depths
 from src.runtime.encode_codex import encode_mcp_supported
 from src.runtime.encode_command import default_cpu_encode_command, format_encoder_command
+from src.runtime.remux import remux_output_directory
 from src.runtime.sp import SpEntry, media_track_key
 from src.runtime.gui_runtime_classes.encode_assistant import EncodeAssistant
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
@@ -527,7 +529,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             selected_mpls_paths = []
             for _, selected_mpls_no_ext in selected_mpls:
                 mpls_path = selected_mpls_no_ext + '.mpls'
-                if not os.path.isfile(mpls_path):
+                if not disc_files.isfile(mpls_path):
                     raise FileNotFoundError(
                         self.t('Selected main playlist does not exist: {path}').format(path=mpls_path)
                     )
@@ -985,10 +987,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 ]
                 if len(ordered_configuration) != self.table2.rowCount():
                     raise ValueError(self.t('Task configuration does not match the visible encode rows'))
-                output_folder = os.path.join(
-                    output_base,
-                    os.path.basename(source_root.rstrip(os.sep)),
-                )
+                output_folder = remux_output_directory(output_base, source_root)
                 output_names = self._get_episode_output_names_from_table2()
                 subtitle_languages = self._get_episode_subtitle_languages_from_table2()
                 for row_index, (configuration_key, row_configuration) in enumerate(
@@ -1189,7 +1188,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 raise ValueError(self.t('Subtitle suffix cannot contain path separators'))
             for _folder, selected_mpls_no_ext in selected_mpls:
                 mpls_path = selected_mpls_no_ext + '.mpls'
-                if not os.path.isfile(mpls_path):
+                if not disc_files.isfile(mpls_path):
                     raise FileNotFoundError(
                         self.t('Selected main playlist does not exist: {path}').format(path=mpls_path)
                     )
@@ -2038,74 +2037,55 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self._resync_episode_tables_from_main_mpls_selection()
 
     def on_button_play(self, mpls_path: str, btn: QToolButton):
-        def _select_subtitle_file_for_mpls(mpls_path: str) -> Optional[str]:
-            try:
-                mpls_name = mpls_path[:-5]
-                folder = os.path.dirname(mpls_name)
-                base = os.path.basename(mpls_name)
-                if not folder or not os.path.isdir(folder):
-                    return None
-                candidates = [path for path in list_subtitle_files(folder) if os.path.basename(path).startswith(base)]
-                if not candidates:
-                    return None
-                if len(candidates) == 1:
-                    return candidates[0]
-                display = [os.path.basename(p) for p in candidates]
-                item, ok = AnimatedInputDialog.getItem(
-                    self,
-                    self.t("Select subtitle file"),
-                    self.t("Multiple subtitle files detected, choose one for preview:"),
-                    display,
-                )
-                if not ok or not item:
-                    return None
-                try:
-                    idx = display.index(str(item))
-                except Exception:
-                    return None
-                return candidates[idx]
-            except Exception:
-                return None
+        image = disc_files.image_path(mpls_path)
 
-        action = btn.property('action') or ''
-        is_preview = (action == 'preview') or (btn.text() in ('preview', self.t('preview')))
-        if is_preview and self.altered:
-            # Generate subtitles only when no subtitle file exists.
-            mpls_name = mpls_path[:-5]
-            has_subtitle = (os.path.exists(mpls_name + '.ass') or
-                            os.path.exists(mpls_name + '.srt') or
-                            os.path.exists(mpls_name + '.ssa') or
-                            os.path.exists(mpls_name + '.sup'))
-            if not has_subtitle:
-                success = self.generate_subtitle(silent_mode=True)
-                if bool(getattr(self, '_close_pending', False)):
-                    return
-                if success:
-                    # Re-check subtitle existence after generation.
-                    has_subtitle = (os.path.exists(mpls_name + '.ass') or
-                                    os.path.exists(mpls_name + '.srt') or
-                                    os.path.exists(mpls_name + '.ssa') or
-                                    os.path.exists(mpls_name + '.sup'))
-            if not has_subtitle:
-                # Still allow playback even if subtitle generation failed.
-                AnimatedMessageBox.information(self, self.t('Prompt'), self.t('Subtitle file does not exist; playback will continue without subtitles'))
-        elif is_preview:
-            # Check whether subtitle file exists.
-            mpls_name = mpls_path[:-5]
-            has_subtitle = (os.path.exists(mpls_name + '.ass') or
-                            os.path.exists(mpls_name + '.srt') or
-                            os.path.exists(mpls_name + '.ssa') or
-                            os.path.exists(mpls_name + '.sup'))
-            if not has_subtitle:
-                AnimatedMessageBox.information(self, self.t('Prompt'), self.t('Subtitle file does not exist; playback will continue without subtitles'))
-        executable = self._mpv_playback_executable("x-content/video-bluray")
+        def subtitle_files():
+            if image:
+                # A single selected playlist uses the image stem. Multiple
+                # selections have a playlist suffix to avoid name collisions.
+                folder = str(image.parent)
+                base = image.stem
+                tag = base + '_' + os.path.splitext(os.path.basename(mpls_path))[0]
+                paths = list_subtitle_files(folder)
+                suffix = self._get_subtitle_suffix()
+                for prefix in (tag, base):
+                    matches = [path for path in paths if os.path.basename(path).startswith(
+                        (prefix + '.', prefix + suffix + '.')
+                    )]
+                    if matches:
+                        return matches
+                return []
+            folder, base = os.path.split(mpls_path[:-5])
+            if not folder or not os.path.isdir(folder):
+                return []
+            return [path for path in list_subtitle_files(folder) if os.path.basename(path).startswith(base)]
+
+        is_preview = btn.property('action') == 'preview' or btn.text() in ('preview', self.t('preview'))
+        executable = tool_path("MPV_PATH") if image else self._mpv_playback_executable("x-content/video-bluray")
+        if image and not executable:
+            self._show_error_dialog(self.t("Configure mpv to preview an ISO image."))
+            return
+        candidates = subtitle_files()
+        if is_preview and not candidates and self.altered:
+            self.generate_subtitle(silent_mode=True)
+            if self._close_pending:
+                return
+            candidates = subtitle_files()
+        if is_preview and not candidates:
+            AnimatedMessageBox.information(self, self.t('Prompt'), self.t('Subtitle file does not exist; playback will continue without subtitles'))
         if not executable:
             self.open_file_path(mpls_path)
             return
-
         arguments = []
-        if sub_file := _select_subtitle_file_for_mpls(mpls_path):
-            arguments.append(f'--sub-file={sub_file}')
+        if len(candidates) > 1:
+            display = [os.path.basename(p) for p in candidates]
+            item, ok = AnimatedInputDialog.getItem(
+                self, self.t("Select subtitle file"), self.t("Multiple subtitle files detected, choose one for preview:"),
+                display,
+            )
+            candidates = [candidates[display.index(item)]] if ok and item else []
+        if candidates:
+            arguments.append(f'--sub-file={candidates[0]}')
         self._start_mpv_playback(executable, arguments, mpls_path, bluray_playlist=True)
 
     def _subtitle_durations_from_table(self) -> dict[str, float]:
