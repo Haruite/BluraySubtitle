@@ -15,6 +15,10 @@ class STNTable(InfoDict):
         "DVStreamEntries",
     ]
 
+    # The counts put PiP PG after secondary video. Its entries follow primary PG.
+    entry_order = (stream_names[0], stream_names[1], stream_names[2], stream_names[6],
+                   stream_names[3], stream_names[4], stream_names[5], stream_names[7])
+
     @classmethod
     def from_bytes(cls, data, **kwargs):
         self = cls()
@@ -28,7 +32,9 @@ class STNTable(InfoDict):
             read_index += 1
         self["reserved2"] = unpack_bytes(data, 12, 4)
         read_index = 16
-        for name in self.stream_names:
+        data = data[:self["Length"] + 2]
+        references = {"SecondaryAudioStreamEntries": 1, "SecondaryVideoStreamEntries": 2}
+        for name in self.entry_order:
             self[name] = []
             for _ in range(self[f"NumberOf{name}"]):
                 info_pair = InfoDict()
@@ -38,6 +44,16 @@ class STNTable(InfoDict):
                 stream_attr_length = unpack_bytes(data, read_index, 1)
                 info_pair["StreamAttributes"] = StreamAttributes.from_bytes(data[read_index: read_index + stream_attr_length + 1])
                 read_index += stream_attr_length + 1
+                # Secondary audio refers to primary audio. Secondary video has
+                # separate reference lists for secondary audio and PiP subtitles.
+                start = read_index
+                for _ in range(references.get(name, 0)):
+                    count = unpack_bytes(data, read_index, 1)
+                    read_index += 2 + count + count % 2
+                    if read_index > len(data):
+                        raise ValueError("Truncated secondary stream reference list")
+                if read_index != start:
+                    info_pair["References"] = data[start:read_index]
                 self[name].append(info_pair)
         return self
 
@@ -48,6 +64,7 @@ class STNTable(InfoDict):
         for name in self.stream_names:
             for i in self[name]:
                 real_length += i["StreamEntry"].calculate_display_size() + 1 + i["StreamAttributes"].calculate_display_size() + 1
+                real_length += len(i.get("References", b""))
         return real_length - 2
 
     def update_counts(self):
@@ -64,10 +81,11 @@ class STNTable(InfoDict):
         for name in self.stream_names:
             data += pack_bytes(self[f"NumberOf{name}"], 1)
         data += pack_bytes(self["reserved2"], 4)
-        for name in self.stream_names:
+        for name in self.entry_order:
             for i in self[name]:
                 data += i["StreamEntry"].to_bytes()
                 data += i["StreamAttributes"].to_bytes()
+                data += i.get("References", b"")
         return data
 
 

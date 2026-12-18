@@ -11,7 +11,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
-from tools.verify_application_assets import verify_application_assets, verify_tsmuxer
+from tools.verify_application_assets import verify_application_assets, verify_tsmuxer, verify_udfread
 from tools.windows_native_tools import (
     PE_ARM64, VSEDIT_PROGRAMS, VSEDIT_QT_LIBRARIES, clean_tool_environment, has_pe_machine,
     WIN7_QT_VERSION, WIN7_QT_SDK_VERSION, runtime_dependencies, verify_mkv_runtime, windows_machine,
@@ -54,6 +54,7 @@ def verify(bundle: Path, work: Path) -> None:
         raise RuntimeError(f"Expected the {package_name} package and executable")
     internal = bundle / "_internal"
     verify_application_assets(internal)
+    verify_udfread(internal / "libudfread.dll")
     qt = internal / "PyQt6/Qt6"
     if len(list(internal.glob("_bluraysubtitle_ass*.pyd"))) != 1:
         raise RuntimeError("Expected one bundled ASS extension")

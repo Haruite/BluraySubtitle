@@ -7,6 +7,10 @@ from src.core.i18n import translate_text
 
 DOCS_DIRECTORY = Path('docs')
 README_PAGES = (Path('README.md'), Path('README.zh-Hans.md'))
+DIY_GUIDES = {
+    'en': DOCS_DIRECTORY / 'wiki/Blu-ray-DIY.md',
+    'zh': DOCS_DIRECTORY / 'wiki/Blu-ray-DIY.zh-Hans.md',
+}
 ENCODE_GUIDES = {
     'en': DOCS_DIRECTORY / 'wiki/AI-Encode-Assistant.md',
     'zh': DOCS_DIRECTORY / 'wiki/AI-Encode-Assistant.zh-Hans.md',

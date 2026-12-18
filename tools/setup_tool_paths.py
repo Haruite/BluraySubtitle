@@ -20,7 +20,7 @@ def _optional_tool_paths() -> set[str]:
     if sys.platform == "win32":
         optional.add("PLUGIN_PATH")
     elif sys.platform != "darwin":
-        optional.add("LIBASS_PATH")
+        optional.update(("LIBASS_PATH", "LIBUDFREAD_PATH"))
     return optional
 
 

@@ -167,6 +167,7 @@ def generate_third_party_notices(
         "FDK_AAC_VERSION": "2.0.3",
         "X264_OPTIMIZATIONS": "NEON" if arm64 else "PGO + LTO",
         "X265_VERSION": _marker(software_root / "x265-version.txt"),
+        "LIBUDFREAD_VERSION": _marker(Path(settings["LIBUDFREAD_PATH"]).with_name("libudfread-version.txt")),
         "LIBASS_VERSION": _marker(software_root / "libass-version.txt"),
         "LIBASS_ASSEMBLY": "AArch64" if arm64 else "x86-64",
         "LIBASS_COMPILER_RUNTIME": (
@@ -219,6 +220,9 @@ def generate_linux_third_party_notices(
         "PYTHON_ARCHITECTURE": python_architecture,
         "FDK_AAC_VERSION": _command_version(
             "/usr/bin/pkg-config", ("--modversion", "fdk-aac"), rf"^({VERSION})$"
+        ),
+        "LIBUDFREAD_VERSION": _command_version(
+            "/usr/bin/pkg-config", ("--modversion", "libudfread"), rf"^({VERSION})$"
         ),
         "LIBASS_VERSION": _command_version(
             "/usr/bin/pkg-config", ("--modversion", "libass"), rf"^({VERSION})$"

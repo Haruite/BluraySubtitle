@@ -1,0 +1,569 @@
+"""Read-only BDMV inventory and bounded PMT probes for referenced clips."""
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+import os
+import struct
+
+from .clpi import CLPI
+from .core import unpack_bytes
+from .m2ts import M2TS
+from .structures import MPLSHeader, STNTable, StreamEntry, SubPath
+from src.core.i18n import translate_text
+from src.core.udf import UdfImage
+
+
+PMT_REPEAT = "Incomplete final PMT repeat"
+PG_MASK = (1 << 37) | (1 << 36)
+STN_GROUPS = ("V", "A", "PG", "IG", "SA", "SV", "SPG", "DV")
+
+
+@dataclass(frozen=True)
+class Finding:
+    message: str
+    detail: str = ""
+    playlist: str = ""
+    item: int | None = None
+    clip: str = ""
+    blocking: bool = False
+
+    @property
+    def level(self):
+        if self.blocking:
+            return "Blocker"
+        return "Warning" if self.message in (PMT_REPEAT, "tsMuxeR warning") else "Review"
+
+    @classmethod
+    def pmt_repeat(cls, clip, pid, received, total):
+        return cls(PMT_REPEAT, f"PMT · PID 0x{pid:04X} · {received}/{total} B", clip=clip)
+
+
+@dataclass(frozen=True)
+class Stream:
+    coding: int
+    language: str = ""
+
+
+@dataclass(frozen=True)
+class Track:
+    slot: str
+    pid: int
+    stream: Stream
+    sources: tuple[str, ...]
+    subpath: int | None
+
+
+@dataclass(frozen=True)
+class PlayItem:
+    clip: str
+    start: int
+    end: int
+    stc: int
+    connection: int
+    mask: int
+    tracks: tuple[Track, ...]
+    angles: tuple[str, ...]
+    still: int
+    angle_stcs: tuple[int, ...] = ()
+
+    @property
+    def pg_count(self):
+        return sum(track.slot.startswith("PG") for track in self.tracks)
+
+
+@dataclass(frozen=True)
+class Playlist:
+    name: str
+    items: tuple[PlayItem, ...]
+    subpaths: tuple[tuple[int, tuple], ...]
+    chapters: int
+    features: frozenset[str]
+    mask: int
+
+    @property
+    def clips(self):
+        return {clip for item in self.items for clip in (item.clip, *item.angles)}
+
+    @property
+    def duration(self):
+        return sum(item.end - item.start for item in self.items)
+
+    @property
+    def next_pg_slots(self):
+        return sorted({item.pg_count + 1 for item in self.items})
+
+    @property
+    def timeline(self):
+        return tuple((i.clip, i.start, i.end) for i in self.items)
+
+    def sort_key(self):
+        # Discount replayed windows, including menu loops.
+        windows = set(self.timeline)
+        unique_duration = sum(end - start for _, start, end in windows)
+        # Sub-second differences in authored endpoints should not favor a stripped STN.
+        return (-round(unique_duration / 45000), -sum(len(i.tracks) for i in self.items), -self.chapters, self.name)
+
+
+@dataclass(frozen=True)
+class Clip:
+    streams: dict[int, Stream]
+    windows: dict[int, tuple[int, int]]
+    packets: int
+    uhd: bool
+    mvc_index: bytes = b""
+    text_only: bool = False
+
+
+@dataclass
+class Disc:
+    root: Path
+    image: Path | None = None
+    playlists: dict[str, Playlist] = field(default_factory=dict)
+    clips: dict[str, Clip] = field(default_factory=dict)
+    media: dict[str, Path] = field(default_factory=dict)
+    transport: dict[str, dict[int, Stream]] = field(default_factory=dict)
+    references: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    reserved: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
+    features: set[str] = field(default_factory=set)
+    findings: list[Finding] = field(default_factory=list)
+    stamps: dict[Path, tuple[int, int]] = field(default_factory=dict)
+    sizes: dict[str, int] = field(default_factory=dict)
+    ssif_sizes: dict[str, int] = field(default_factory=dict)
+    size: int = 0
+    titles: int = 0
+    objects: int = 0
+    backup_changes: int = 0
+    incomplete_references: bool = False
+
+    @property
+    def clip_names(self):
+        return sorted(self.references.keys() | self.clips.keys() | self.media.keys())
+
+    def hidden(self, item):
+        clip = self.clips.get(item.clip)
+        physical = set(clip.streams if clip else ())
+        physical.update(self.transport.get(item.clip, ()))
+        return physical - {t.pid for t in item.tracks if item.clip in t.sources}
+
+    def size_of(self, clips):
+        return sum(self.sizes.get(name, 0) for name in set(clips))
+
+
+def _raise_walk_error(error):
+    raise error
+
+
+def disc_roots(folder: Path, check_cancel):
+    if folder.is_file() and folder.suffix.lower() == ".iso":
+        return (folder,)
+    roots = []
+    for base, dirs, files in os.walk(folder, onerror=_raise_walk_error):
+        check_cancel()
+        dirs[:] = [d for d in dirs if d.upper() != "BACKUP"]
+        if ("PLAYLIST" in dirs and ("STREAM" in dirs or "CLIPINF" in dirs)
+                or Path(base).name.upper() == "BDMV" and "index.bdmv" in files):
+            roots.append(Path(base))
+            dirs.clear()
+        else:
+            roots.extend(Path(base) / name for name in files if name.lower().endswith(".iso"))
+    return tuple(sorted(roots))
+
+
+def _directory_files(disc, root, check_cancel):
+    for folder, _, names in os.walk(root, onerror=_raise_walk_error):
+        check_cancel()
+        directory = Path(folder)
+        info = directory.stat()
+        disc.stamps[directory] = info.st_size, info.st_mtime_ns
+        for name in names:
+            check_cancel()
+            path = directory / name
+            info = path.stat()
+            disc.stamps[path] = info.st_size, info.st_mtime_ns
+            yield path, info.st_size
+
+
+def _inventory(disc, check_cancel, image):
+    files = {}
+    roots = [disc.root]
+    certificate = disc.root.parent / "CERTIFICATE"
+    if image:
+        directories = {path for path, is_dir in image.entries(image.path) if is_dir}
+        if disc.root not in directories:
+            raise ValueError("No BDMV directory found.")
+        has_certificate = certificate in directories
+    else:
+        has_certificate = certificate.is_dir()
+    if has_certificate:
+        roots.append(certificate)
+    for root in roots:
+        entries = image.walk(root, check_cancel) if image else _directory_files(disc, root, check_cancel)
+        for path, size in entries:
+            disc.size += size
+            if root != disc.root:
+                continue
+            relative = path.relative_to(root).as_posix()
+            if relative.startswith("STREAM/SSIF/") and path.suffix.lower() == ".ssif":
+                disc.features.add("3D")
+                disc.ssif_sizes[path.stem] = size
+            elif path.parent == root / "STREAM" and path.suffix.lower() == ".m2ts":
+                disc.media[path.stem] = path
+                disc.sizes[path.stem] = size
+            elif (relative.removeprefix("BACKUP/") in ("index.bdmv", "MovieObject.bdmv")
+                  or path.parent.name in ("PLAYLIST", "CLIPINF", "BDJO")
+                  and path.suffix.lower() in (".mpls", ".clpi", ".bdjo")):
+                files[relative] = path
+    return files
+
+
+def _parse_index(disc, raw, files):
+    if raw[:4] != b"INDX":
+        raise ValueError("INDX")
+    if raw[4:8] == b"0300":
+        disc.features.add("UHD")
+    if raw[44] & 0x20:
+        disc.features.add("3D")
+    start = unpack_bytes(raw, 8, 4)
+    disc.titles = unpack_bytes(raw, start + 28, 2)
+    entries = [start + 4, start + 16] + [start + 30 + 12 * i for i in range(disc.titles)]
+    for offset in entries:
+        kind = raw[offset] >> 6
+        if kind == 1 and unpack_bytes(raw, offset + 6, 2) != 0xffff:
+            disc.features.add("HDMV")
+        elif kind == 2:
+            disc.features.add("BD-J")
+            bdjo = raw[offset + 6:offset + 11].decode("ascii")
+            if bdjo != "65535" and f"BDJO/{bdjo}.bdjo" not in files:
+                disc.findings.append(Finding("Missing BD-J object", bdjo))
+
+
+def _features(attrs):
+    if attrs.get("VideoFormat") == 8:
+        yield "UHD"
+    if attrs.get("DynamicRangeType") == 1:
+        yield "HDR10"
+    if attrs.get("DynamicRangeType") == 2:
+        yield "DV"
+    if attrs.get("HDRPlusFlag"):
+        yield "HDR10+"
+    if attrs["StreamCodingType"] == 0x20:
+        yield "3D"
+    if attrs["StreamCodingType"] == 0x92:
+        yield "TextST"
+
+
+def _extensions(raw, offset):
+    if not offset:
+        return
+    size = unpack_bytes(raw, offset, 4)
+    if not size:
+        return
+    if size < 8 or offset + 4 + size > len(raw):
+        raise ValueError("ExtensionData")
+    count = raw[offset + 11]
+    if 8 + 12 * count > size:
+        raise ValueError("ExtensionData")
+    for i in range(count):
+        group, kind, location, length = struct.unpack_from(">HHII", raw, offset + 12 + 12 * i)
+        if location + length > size + 4:
+            raise ValueError("ExtensionData")
+        yield group, kind, raw[offset + location:offset + location + length]
+
+
+def _clip(disc, name, raw):
+    if raw[:4] != b"HDMV":
+        raise ValueError("HDMV")
+    uhd = raw[4:8] == b"0300"
+    if uhd:
+        disc.features.add("UHD")
+    dependent = []
+    mvc_index = b""
+    for group, kind, data in _extensions(raw, unpack_bytes(raw, 24, 4)):
+        # Extent_Start_Point, ProgramInfo_SS and CPI_SS are normal on 3D discs.
+        if group == 2 and kind in (4, 5, 6):
+            disc.features.add("3D")
+            if kind == 5:
+                dependent = CLPI.parse_program_info(data)["Programs"]
+            elif kind == 6:
+                mvc_index = data[6:]
+        elif (group, kind) != (1, 2):
+            disc.findings.append(Finding("CLPI extension cannot be relocated", f"{group}.{kind}",
+                                         clip=name, blocking=True))
+    clpi = CLPI()
+    clpi.parse(raw)
+    atcs = clpi.data["SequenceInfo"]["ATCSequences"]
+    programs = clpi.data["ProgramInfo"]["Programs"]
+    if len(atcs) != 1 or len(atcs[0]["STCSequences"]) != 1 or len(programs) != 1:
+        disc.findings.append(Finding("Expected one ATC, STC and program", clip=name, blocking=True))
+    windows = {stc["STCID"]: (stc["PresentationStartTime"], stc["PresentationEndTime"])
+               for atc in atcs for stc in atc["STCSequences"]}
+    disc.reserved[name].update(stc["PCRPID"] for atc in atcs for stc in atc["STCSequences"])
+    streams = {}
+    for program in (*programs, *dependent):
+        disc.reserved[name].add(program["ProgramMapPID"])
+        for entry in program["StreamsInPS"]:
+            attrs = entry["StreamCodingInfo"]
+            disc.features.update(_features(attrs))
+            streams[entry["StreamPID"]] = Stream(attrs["StreamCodingType"], attrs.get("Language", ""))
+    disc.reserved[name].update(streams)
+    return Clip(streams, windows, clpi.data["NumberOfSourcePackets"], uhd, mvc_index, raw[47] == 6)
+
+
+def _stereo_paths(data):
+    pos = 6
+    for _ in range(unpack_bytes(data, 4, 2)):
+        path = SubPath.from_bytes(data[pos:])
+        pos += 4 + path["Length"]
+        if pos > len(data):
+            raise ValueError("SubPath_extension")
+        yield path["raw"][1], tuple(path.clip_windows())
+
+
+def _stereo_tracks(data, items, paths):
+    # Each STN_table_SS starts with a length and flags, then one dependent
+    # stream entry per primary video. The remaining bytes describe 3D graphics.
+    pos = 0
+    for number, pi in enumerate(items):
+        end = pos + 2 + unpack_bytes(data, pos, 2)
+        if end > len(data):
+            raise ValueError("STN_table_SS")
+        pos += 4
+        for index, _ in enumerate(pi["STNTable"].get("PrimaryVideoStreamEntries", ()), 1):
+            entry = StreamEntry.from_bytes(data[pos:end])
+            pos += 1 + entry["Length"]
+            if not entry["Length"]:
+                continue
+            length = data[pos]
+            coding = data[pos + 1]
+            pos += 1 + length
+            if not length or pos > end:
+                raise ValueError("STN_table_SS")
+            ref = entry["RefToSubPathID"]
+            sources = tuple(w[0] for w in paths[ref][1] if w[3] == number)
+            yield number, Track(f"MVC{index}", entry["RefToStreamPID"], Stream(coding), sources, ref)
+        pos = end
+
+
+def _playlist(disc, name, raw):
+    if raw[:4] != b"MPLS":
+        raise ValueError("MPLS")
+    header = MPLSHeader.from_bytes(raw)
+    main = header["PlayList"]
+    mask = header["AppInfoPlayList"]["UOMaskTable"]["raw"]
+    subpaths = tuple((s["raw"][1], tuple(s.clip_windows())) for s in main["SubPaths"])
+    features = set()
+    if header["VersionNumber"] == "0300":
+        features.add("UHD")
+    stereo = defaultdict(list)
+    extensions = {(group, kind): data for group, kind, data in
+                  _extensions(raw, header["ExtensionDataStartAddress"])}
+    if (2, 2) in extensions:
+        features.add("3D")
+        subpaths += tuple(_stereo_paths(extensions[2, 2]))
+    if (2, 1) in extensions:
+        features.add("3D")
+        for index, track in _stereo_tracks(extensions[2, 1], main["PlayItems"], subpaths):
+            stereo[index].append(track)
+    if any(kind not in (3, 4, 7, 8, 10) for kind, _ in subpaths):
+        features.add("SubPath")
+    items = []
+    slots = defaultdict(list)
+    for number, pi in enumerate(main["PlayItems"]):
+        clip = pi["ClipInformationFileName"]
+        angles = tuple(angle["ClipInformationFileName"] for angle in pi["Angles"])
+        if pi["IsMultiAngle"]:
+            features.add("Multi-angle")
+        tracks = []
+        for group, bucket in zip(STN_GROUPS, STNTable.stream_names):
+            for ordinal, pair in enumerate(pi["STNTable"].get(bucket, ()), 1):
+                entry, attrs = pair["StreamEntry"], pair["StreamAttributes"]
+                features.update(_features(attrs))
+                if group == "DV":
+                    features.add("DV")
+                if group in ("SA", "SV", "SPG"):
+                    features.add("PiP")
+                slot = f"{group}{ordinal}"
+                pid = entry["RefToStreamPID"]
+                subpath = entry.get("RefToSubPathID")
+                sources = (clip, *angles)
+                if subpath is not None:
+                    kind, windows = subpaths[subpath]
+                    # One asynchronous IG clip can serve every PlayItem.
+                    sources = tuple(w[0] for w in windows if w[3] == number or len(windows) == 1)
+                    if kind == 10 and sources == (clip,):
+                        sources += angles
+                    if not sources or entry.get("RefToSubClipID", 0):
+                        features.add("SubPath")
+                stream = Stream(attrs["StreamCodingType"], attrs.get("LanguageCode", ""))
+                tracks.append(Track(slot, pid, stream, sources, subpath))
+                slots[slot].append(pid)
+        tracks.extend(stereo[number])
+        items.append(PlayItem(clip, pi["INTime"], pi["OUTTime"], pi["RefToSTCID"],
+                              pi["ConnectionCondition"], mask | pi["UOMaskTable"]["raw"],
+                              tuple(tracks), angles, pi["StillMode"],
+                              tuple(angle["RefToSTCID"] for angle in pi["Angles"])))
+    if not items:
+        disc.findings.append(Finding("Empty playlist", playlist=name, blocking=True))
+    if any(len(pids) != len(items) for pids in slots.values()):
+        features.add("Partial STN")
+    if any(len(set(pids)) > 1 for pids in slots.values()):
+        features.add("PID changes")
+    if len({i.clip for i in items}) < len(items):
+        features.add("Repeated clips")
+    if any(item.still for item in items):
+        features.add("Still")
+    if any(item.mask & PG_MASK for item in items):
+        features.add("PG UO")
+    marks = header["PlayListMark"]["PlayListMarks"]
+    for mark in marks:
+        index = mark["RefToPlayItemID"]
+        if index >= len(items) or not items[index].start <= mark["MarkTimeStamp"] <= items[index].end:
+            disc.findings.append(Finding("Mark outside PlayItem", playlist=name, item=index, blocking=True))
+    if header.to_bytes() != raw:
+        disc.findings.append(Finding("MPLS cannot be reproduced byte for byte", playlist=name, blocking=True))
+    return Playlist(name, tuple(items), subpaths, sum(m["MarkType"] == 1 for m in marks),
+                    frozenset(features), mask)
+
+
+def _link(disc, playlist):
+    name = playlist.name
+    for _, windows in playlist.subpaths:
+        for clip, *_ in windows:
+            disc.references[clip].add(name)
+    for number, item in enumerate(playlist.items):
+        for clip, stc in zip((item.clip, *item.angles), (item.stc, *item.angle_stcs)):
+            disc.references[clip].add(name)
+            source = disc.clips.get(clip)
+            window = source.windows.get(stc) if source else None
+            if source and (not window or not window[0] <= item.start < item.end <= window[1]):
+                detail = f"STC {stc}"
+                if window:
+                    detail += f" · IN {item.start - window[0]:+d} · OUT {item.end - window[1]:+d} (45 kHz)"
+                disc.findings.append(Finding("PlayItem outside CLPI time range", detail, name, number, clip, True))
+        for track in item.tracks:
+            if track.stream.coding == 0x20:
+                if len(track.sources) != 1:
+                    disc.findings.append(Finding("Cannot resolve MVC view", track.slot, name, number, item.clip, True))
+                elif disc.ssif_sizes:
+                    dependent = track.sources[0]
+                    size = disc.sizes.get(item.clip, 0) + disc.sizes.get(dependent, 0)
+                    if disc.ssif_sizes.get(item.clip) != size:
+                        disc.findings.append(Finding("SSIF size differs from the combined views",
+                                                     f"{item.clip} + {dependent}", name, number, item.clip, True))
+            for clip in track.sources:
+                disc.reserved[clip].add(track.pid)
+                if clip not in disc.clips:
+                    continue
+                physical = disc.clips[clip].streams.get(track.pid)
+                detail = f"{track.slot} · 0x{track.pid:04X}"
+                if physical is None:
+                    disc.findings.append(Finding("STN PID absent from CLPI", detail, name, number, clip, True))
+                elif physical.coding != track.stream.coding:
+                    disc.findings.append(Finding("STN and CLPI codecs differ", detail, name, number, clip, True))
+
+
+def _read_pmt(disc, name, image):
+    try:
+        path = disc.media[name]
+        with (image.open(path) if image else path.open("rb")) as stream:
+            sections = {}
+            rows = M2TS.read_pmt(stream, sections=sections)
+            for pid, have, need in M2TS.incomplete_final_pmt(stream, disc.sizes[name], sections):
+                disc.findings.append(Finding.pmt_repeat(name, pid, have, need))
+    except (OSError, ValueError, struct.error) as exc:
+        disc.findings.append(Finding("Cannot confirm PMT streams", str(exc), clip=name, blocking=True))
+        return
+    if not rows:
+        disc.findings.append(Finding("Cannot confirm PMT streams", clip=name, blocking=True))
+        return
+    streams = {t["pid"]: Stream(t["stream_type_id"], t.get("language_from_pmt_descriptor") or "") for t in rows}
+    disc.transport[name] = streams
+    disc.reserved[name].update(streams)
+    disc.reserved[name].update(pid for t in rows for pid in (t["pmt_pid"], t["pcr_pid"]))
+    if name in disc.clips:
+        expected = disc.clips[name].streams
+        for pid in sorted(expected.keys() | streams.keys()):
+            if pid not in expected or pid not in streams or streams[pid].coding != expected[pid].coding:
+                disc.findings.append(Finding("PMT and CLPI disagree", f"0x{pid:04X}", clip=name, blocking=True))
+
+
+def read_disc(root: Path, check_cancel, progress) -> Disc:
+    if root.suffix.lower() == ".iso" and root.is_file():
+        stat = root.stat()
+        disc = Disc(root / "BDMV", image=root)
+        disc.stamps[root] = stat.st_size, stat.st_mtime_ns
+        with UdfImage(root) as image:
+            return _read_inventory(disc, check_cancel, progress, image)
+    return _read_inventory(Disc(root), check_cancel, progress, None)
+
+
+def _read_inventory(disc, check_cancel, progress, image):
+    files = _inventory(disc, check_cancel, image)
+    read_bytes = image.read_bytes if image else Path.read_bytes
+    for nav in ("index.bdmv", "MovieObject.bdmv"):
+        if nav not in files:
+            disc.findings.append(Finding("Missing navigation file", nav, blocking=True))
+    primary = {k: v for k, v in files.items() if not k.startswith("BACKUP/")}
+    for relative in sorted(files.keys() - primary.keys()):
+        if relative[7:] not in primary:
+            disc.findings.append(Finding("Only present in BACKUP", relative))
+            disc.backup_changes += 1
+    for index, (relative, path) in enumerate(sorted(primary.items())):
+        check_cancel()
+        progress(index, 2 * len(primary), relative)
+        name = path.stem
+        is_mpls = path.suffix.lower() == ".mpls"
+        is_clpi = path.suffix.lower() == ".clpi"
+        location = dict(playlist=name if is_mpls else "", clip=name if is_clpi else "")
+        try:
+            raw = read_bytes(path)
+            if is_mpls:
+                playlist = _playlist(disc, name, raw)
+                disc.playlists[name] = playlist
+                disc.features.update(playlist.features & {"3D", "UHD", "HDR10", "HDR10+", "DV"})
+            elif is_clpi:
+                disc.clips[name] = _clip(disc, name, raw)
+            elif relative == "index.bdmv":
+                _parse_index(disc, raw, files)
+            elif relative == "MovieObject.bdmv":
+                if raw[:4] != b"MOBJ":
+                    raise ValueError("MOBJ")
+                disc.objects = unpack_bytes(raw, 48, 2)
+        except (OSError, ValueError, IndexError, KeyError, struct.error, AssertionError) as exc:
+            disc.findings.append(Finding("Cannot read disc metadata", f"{relative} · {translate_text(str(exc))}",
+                                         **location, blocking=True))
+            disc.incomplete_references |= is_mpls
+            continue
+        backup = files.get(f"BACKUP/{relative}")
+        try:
+            if backup and raw == read_bytes(backup):
+                continue
+            message = "BACKUP differs" if backup else "Missing BACKUP copy"
+        except OSError as exc:
+            message = "Cannot read BACKUP"
+            relative = f"{relative} · {exc}"
+        disc.backup_changes += 1
+        disc.findings.append(Finding(message, relative, **location))
+    for playlist in disc.playlists.values():
+        check_cancel()
+        _link(disc, playlist)
+    for name in disc.clip_names:
+        if name not in disc.clips:
+            disc.findings.append(Finding("Missing or unreadable CLPI", clip=name, blocking=True))
+        if name not in disc.media:
+            disc.findings.append(Finding("Missing M2TS", clip=name, blocking=True))
+        elif name in disc.clips:
+            size = disc.size_of([name])
+            if not size or size % 6144 or size != disc.clips[name].packets * 192:
+                disc.findings.append(Finding("M2TS size or CLPI packet count mismatch", clip=name, blocking=True))
+    # Probe each physical source once, including menu SubPaths and alternate angles.
+    referenced = sorted(disc.references.keys() & disc.media.keys())
+    for index, name in enumerate(referenced):
+        check_cancel()
+        progress(len(referenced) + index, 2 * len(referenced), f"PMT · {name}.m2ts")
+        _read_pmt(disc, name, image)
+    if not disc.playlists:
+        disc.findings.append(Finding("No readable playlists", blocking=True))
+    progress(1, 1, "BDMV")
+    return disc

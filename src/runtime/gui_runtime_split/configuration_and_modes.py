@@ -28,10 +28,15 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
     def _apply_encode_input_mode_ui(self):
         if getattr(self, '_language_updating', False):
             return
+        allow_iso = self.get_selected_function_id() in (1, 5)
+        if hasattr(self, 'iso_button'):
+            self.iso_button.setVisible(allow_iso)
         if self.get_selected_function_id() != 4:
             try:
                 if hasattr(self, 'bdmv_path_label') and self.bdmv_path_label:
-                    self.bdmv_path_label.setText(self.t('Select the BDMV folder'))
+                    self.bdmv_path_label.setText(
+                        self.t('BDMV folder or ISO') if allow_iso else self.t('Select the BDMV folder')
+                    )
                 if hasattr(self, 'remux_path_box') and self.remux_path_box:
                     self.remux_path_box.setVisible(False)
                 if hasattr(self, 'bluray_path_box') and self.bluray_path_box:
@@ -39,7 +44,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 if hasattr(self, 'table1') and self.table1:
                     self.table1.setVisible(True)
                 if hasattr(self, 'label1_container') and self.label1_container:
-                    self.label1_container.setVisible(True)
+                    self.label1_container.setVisible(self.get_selected_function_id() != 5)
                 if hasattr(self, 'series_mode_radio') and self.series_mode_radio:
                     self.series_mode_radio.setEnabled(True)
                 if hasattr(self, 'movie_mode_radio') and self.movie_mode_radio:
@@ -1201,6 +1206,18 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         if function_changed:
             self._refresh_function_page_colors()
         self._restore_output_folder_for_function(function_id)
+        self.diy_tabs.setVisible(function_id == 5)
+        if last_function_id == 5 and function_changed and getattr(self, "_current_cancel_event", None) is None:
+            self.exe_button.setEnabled(True)
+        self.label2_container.setVisible(function_id != 5)
+        if function_id == 5:
+            self.label1_container.hide()
+            self.merge_options_row.hide()
+            self.encode_box.hide()
+            if getattr(self, "_current_cancel_event", None) is None:
+                self._reset_exe_button()
+            if keep_state:
+                self.diy_page.refresh()
 
         if hasattr(self, 'output_folder_row') and self.output_folder_row:
             self.output_folder_row.setVisible(function_id in (3, 4))
@@ -1366,7 +1383,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         if function_changed:
             if function_id != 4:
                 self.on_bdmv_folder_path_change()
-            if function_id != 4 or self._encode_input_mode != 'remux':
+            if function_id != 5 and (function_id != 4 or self._encode_input_mode != 'remux'):
                 self.subtitle_folder_path.textChanged.emit(self.subtitle_folder_path.text())
         self._reposition_subtitle_path_box()
         self._refresh_table_descriptions()

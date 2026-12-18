@@ -34,7 +34,7 @@ Keep both language versions of these standards synchronized, and record confirme
 
 ## 4. GUI Is the Execution Contract
 
-- Keep only the main window's top language/theme/font/settings bar and bottom execution button fixed. Scroll all other content vertically and preserve readable default table heights that users can adjust.
+- Keep only the main window's top language/theme/font/settings bar and bottom execution button fixed. Reserve the bottom button for the main task. Scroll all other content vertically and preserve readable default table heights that users can adjust.
 - Subject to the exceptions in section 10, execution must apply the visible GUI values captured at launch: selected rows, paths, names, languages, modes, commands, chapter bounds, codecs, and other options.
 - Use the captured visible table order unless the GUI explicitly documents another ordering rule.
 - Do not silently skip a selection or replace an explicit value with stale state, a global value, a default, a regenerated value, or an inference. Report an error if a selected row or option cannot execute. Infer values only when the user has not supplied them.
@@ -87,7 +87,7 @@ Keep both language versions of these standards synchronized, and record confirme
 
 Keep this section limited to confirmed exceptions and product semantics that would otherwise be ambiguous. Ordinary implementation improvements need no new entry; explain algorithms and workflows in the relevant wiki or development document.
 
-- **ISO subtitle merging:** ISO input is limited to reading BDMV playlists for subtitle merging, not preview, Remux, or Encode.
+- **ISO input:** Use libudfread for Blu-ray ISO playlist access in subtitle merging and for read-only DIY inspection. Preview, Remux and Encode require other supported inputs.
 - **Dolby Vision enhancement layers.** Identify MEL/FEL before Remux or Encode that preserves Dolby Vision. Treat identification failure as FEL. Remux converts to P8.1 only when it can preserve the image residuals, otherwise retaining P7. Encode may use the base layer and must report discarded FEL residuals in the completion summary.
 - **HDR compatibility during Encode.** When the chosen output or VapourSynth colors prevent retention of Dolby Vision, HDR10+, or static HDR, continue with the chosen encoder settings and report the omissions in the row warnings. Retain compatible metadata. Report optional metadata-processing failures and keep the usable video.
 - **Blu-ray Remux and Encode selection.** Use the video, audio and subtitle choices in **Edit Tracks**. Disable unsupported types. Extract only the lossless stream for TrueHD and preserve native TextST. Cut by stream copy at the selected boundaries, with chapters and PlayItem boundaries available by default.

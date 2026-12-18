@@ -11,11 +11,12 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
-from tools.verify_application_assets import verify_application_assets, verify_tsmuxer
+from tools.verify_application_assets import verify_application_assets, verify_tsmuxer, verify_udfread
 
 
 def verify_runtime(runtime: Path, work: Path):
     tools = runtime / "bin"
+    verify_udfread(runtime / "lib/libudfread.so")
     home = work / "home"
     home.mkdir()
     configuration = work / "config"

@@ -114,6 +114,16 @@ BluraySubtitle is distributed under the [MIT License](LICENSE). File paths below
 
 ---
 
+## libudfread
+
+- **Files** Shared libudfread in `lib/`
+- **Version** {{LIBUDFREAD_VERSION}}
+- **License** {{LIBUDFREAD_LICENSE}}
+- **Source** {{LIBUDFREAD_SOURCE}}
+- **License text** {{LIBUDFREAD_LICENSE_FILES}}
+
+---
+
 ## libass
 
 - **Files** Shared libass in `lib/`

@@ -1,6 +1,8 @@
 """Check shared assets and playlist extraction support in an assembled application."""
 
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 from src.core.project_documentation import DOCS_DIRECTORY, ENCODE_GUIDES, README_PAGES
@@ -20,9 +22,23 @@ def verify_application_assets(support: Path) -> None:
         compile((support / relative).read_bytes(), str(relative), "exec")
 
 
+def verify_udfread(library: Path) -> None:
+    # Release the DLL before Windows removes the unpacked test directory.
+    script = (
+        "from src.core.udf import load_udfread\n"
+        "import sys\n"
+        "lib = load_udfread(sys.argv[1])\n"
+        "volume = lib.udfread_init()\n"
+        "assert volume\n"
+        "lib.udfread_close(volume)"
+    )
+    subprocess.run([sys.executable, "-B", "-S", "-c", script, library.resolve(strict=True)],
+                   cwd=Path(__file__).resolve().parents[1], check=True)
+
+
 def verify_tsmuxer(help_text: str, expected_commit: str | None = None) -> None:
     revision = re.search(r"\(git-([0-9a-f]{40})\)", help_text)
-    required = ("--playlist-ranges=", "--demux-result=", "--check-pmt", "stn=audio:")
+    required = ("--playlist-ranges=", "--demux-result=", "--check-pmt", "--check-bdmv-clip", "stn=audio:")
     if not revision or not all(option in help_text for option in required):
         raise RuntimeError("The packaged tsMuxeR lacks the Haruite/tsMuxer playlist interface or build revision")
     if expected_commit is not None and revision[1] != expected_commit:

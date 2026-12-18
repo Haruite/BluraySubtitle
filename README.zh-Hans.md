@@ -11,12 +11,13 @@
 
 [选择下载文件](docs/wiki/Packages-and-System-Requirements.zh-Hans.md#选择下载文件)
 
-BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下四项功能。
+BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功能。
 
 1. **原盘 Remux**
 2. **原盘压制**
-3. **生成合并字幕**
-4. **给 MKV 添加章节**
+3. **原盘 DIY（只读分析与预检）**
+4. **生成合并字幕**
+5. **给 MKV 添加章节**
 
 ---
 
@@ -101,14 +102,15 @@ python -m pip install PyQt6 numpy soundfile pycountry
 
 ### 外部工具
 
-使用 BDMV 目录合并字幕只需上述界面依赖。读取 ISO 镜像中的播放列表时，还需 7-Zip（`7zz` 或 `7z`）。
+使用 BDMV 目录合并字幕只需上述界面依赖。
 
 | 功能 | 工具 |
 | --- | --- |
 | Remux、压制封装和添加 MKV 章节 | MKVToolNix（`mkvmerge`、`mkvinfo`、`mkvextract`、`mkvpropedit`） |
 | 媒体检测、解码和音频转换 | `ffmpeg`、`ffprobe` |
 | FLAC 或 AAC 音轨转换 | FLAC 使用 `flac` 1.5.0 及以上版本。AAC 可选 `fdkaac`、Windows 上的 qaac 或 FFmpeg 9.1 及以上版本的原生编码器 |
-| 原盘 Remux 和压制 | [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) 的 `tsMuxeR` |
+| 原盘 Remux、压制和 DIY 预检 | [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) 的 `tsMuxeR` |
+| 读取 ISO 镜像（原盘 DIY、合并字幕） | [libudfread](https://code.videolan.org/videolan/libudfread)（发布包已包含，可通过 `LIBUDFREAD_PATH` 指定路径） |
 | 动态 HDR 元数据 | Dolby Vision 用 `dovi_tool`，HDR10+ 用 `hdr10plus_tool` |
 | ASS 字幕渲染 | `libass` 供 ASSRender 使用 |
 
@@ -148,7 +150,7 @@ python src/main.py
 
 注意事项：
 
-- 加载目录时支持大于 5 GiB 的 ISO，合并字幕以同名文件保存在镜像旁。ISO 输入仅用于合并字幕。
+- 可点击**选择 ISO** 打开单个镜像。扫描目录时也会列出大于 5 GiB 的 ISO。程序只将播放列表复制到临时目录，合并字幕以同名文件保存在镜像旁。ISO 仍不支持预览、Remux 和压制。
 - 对不上时先检查 main MPLS；
 - 路径顺序错乱时先排序或拖动行；
 - 个别字幕时长异常时先修字幕再执行。
@@ -195,6 +197,18 @@ python src/main.py
 5. 执行压制。
 
 原盘输入遇到已有输出时会报错；Remux 输入会跳过已完成的正片／SP、外挂字幕和附带文件，继续剩余任务，可用于中断后恢复压制。空的正片／SP 文件会报错，需先处理。
+
+---
+
+## 5）原盘 DIY
+
+原盘 DIY 以只读方式模拟新增一条 PGS 字幕，不会修改原盘或生成新盘。
+
+1. 选择 BDMV 目录、上级目录或 ISO 镜像。多盘目录可在**原盘预检**页签中切换原盘。
+2. 勾选目标播放列表，核对轨道和共享片段。新增字幕的 PID 可留空让程序自动选择，也可填写十六进制值。
+3. 点击**运行 DIY 预检**，在**预检结果**中查看阻断项和警告。再次点击预检条可取消检查。
+
+各列含义与 PID 示例见[原盘 DIY 使用说明](docs/wiki/Blu-ray-DIY.zh-Hans.md)。
 
 ---
 

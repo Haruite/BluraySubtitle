@@ -109,6 +109,16 @@ Versioned fields are refreshed from the selected bundled artifacts when `tools/b
 
 ---
 
+## libudfread
+
+- **Files:** `libudfread.so`
+- **Version:** {{LIBUDFREAD_VERSION}}
+- **License:** LGPL-2.1-or-later
+- **Source:** https://code.videolan.org/videolan/libudfread/-/tree/{{LIBUDFREAD_VERSION}}
+- **License text:** `legal/libudfread-COPYING.txt`
+
+---
+
 ## libass
 
 - **Files:** `libass.so.9`

@@ -196,6 +196,7 @@ $script:Msys2Packages = @(
     "diffutils",
     "patch",
     "tar",
+    "xz",
     "unzip",
     "wget",
     "curl",
@@ -1563,6 +1564,7 @@ function Get-ComponentBuildCache {
             $sourceInputs += (Get-FdkAacLibraryBuildKey (Get-FdkAacLibraryRelease).Version)
             $acceptLegacy = $false
         }
+        "libudfread" { $files = @($script:ToolPaths.Libudfread, $script:ToolPaths.LibudfreadVersion, $script:ToolPaths.LibudfreadLicense) }
         "libass" { $files = @($script:ToolPaths.Libass, $script:ToolPaths.LibassVersion) }
         "libsndfile" {
             $files = @($script:ToolPaths.PackagedLibsndfile, (Join-Path $script:LibsndfileDirectory "COPYING"))
@@ -1881,6 +1883,7 @@ function Initialize-ConfiguredToolPaths {
         VsPipe = "VSPIPE_PATH"
         VapourSynthPlugins = "PLUGIN_PATH"
         Libass = "LIBASS_PATH"
+        Libudfread = "LIBUDFREAD_PATH"
         TsMuxer = "TS_MUXER_PATH"
         MkvToolNixRoot = "MKVTOOLNIX_PATH"
     }
@@ -1915,6 +1918,8 @@ function Initialize-ConfiguredToolPaths {
     $script:ToolPaths["X264Version"] = Join-Path (Split-Path -Parent $script:ToolPaths.X264) "x264-version.txt"
     $script:ToolPaths["X265Version"] = Join-Path (Split-Path -Parent $script:ToolPaths.X265) "x265-version.txt"
     $script:ToolPaths["FdkAacBuildRecord"] = "$($script:ToolPaths.FdkAac).build.txt"
+    $script:ToolPaths["LibudfreadVersion"] = Join-Path (Split-Path -Parent $script:ToolPaths.Libudfread) "libudfread-version.txt"
+    $script:ToolPaths["LibudfreadLicense"] = Join-Path (Split-Path -Parent $script:ToolPaths.Libudfread) "libudfread-COPYING.txt"
     $script:ToolPaths["LibassVersion"] = Join-Path (Split-Path -Parent $script:ToolPaths.Libass) "libass-version.txt"
     $script:ToolPaths["VapourSynthRoot"] = Split-Path -Parent $script:ToolPaths.VsPipe
     $script:ToolPaths["VapourSynthSitePackages"] = Join-Path $script:ToolPaths.VapourSynthRoot "Lib\site-packages"
@@ -4439,6 +4444,72 @@ function Install-PackagedLibsndfile {
     Copy-Item -LiteralPath (Join-Path $build "libsndfile.dll") -Destination $script:ToolPaths.PackagedLibsndfile -Force
 }
 
+function Get-LibudfreadVersion {
+    $index = Get-SetupTextFromUri "https://download.videolan.org/pub/videolan/libudfread/" "libudfread-index.html"
+    $version = [regex]::Matches($index, 'href="libudfread-(\d+\.\d+\.\d+)\.tar\.xz"') |
+        ForEach-Object { [version]$_.Groups[1].Value } | Sort-Object -Descending | Select-Object -First 1
+    if (-not $version) {
+        throw (Get-SetupText "No stable libudfread release found." "未找到 libudfread 稳定版。")
+    }
+    return $version.ToString()
+}
+
+function Get-InstalledLibudfreadVersion {
+    if (-not (Test-SetupBinary $script:ToolPaths.Libudfread) -or
+        -not (Test-Path -LiteralPath $script:ToolPaths.LibudfreadLicense -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $script:ToolPaths.LibudfreadVersion -PathType Leaf)) {
+        return ""
+    }
+    return ([IO.File]::ReadAllText($script:ToolPaths.LibudfreadVersion)).Trim()
+}
+
+function Install-Libudfread {
+    param([string]$Version)
+
+    $name = "libudfread-$Version.tar.xz"
+    $uri = "https://download.videolan.org/pub/videolan/libudfread/$name"
+    $archive = Join-Path $script:TempRoot $name
+    $checksum = Get-SetupTextFromUri "$uri.sha512" "$name.sha512"
+    Invoke-SetupDownload -Uri $uri -Destination $archive | Out-Null
+    $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA512).Hash
+    if ($hash -ne ($checksum -split '\s+')[0]) {
+        throw (Get-SetupText "libudfread SHA-512 mismatch." "libudfread 的 SHA-512 校验失败。")
+    }
+
+    $source = Join-Path $script:TempRoot "libudfread-source"
+    $build = Join-Path $script:TempRoot "libudfread-build"
+    $buildScript = Write-SetupTempScript -Name "build-libudfread.sh" -Content (@(
+        'set -euo pipefail',
+        'mkdir -p "$2"',
+        'tar -xJf "$1" --strip-components=1 -C "$2"',
+        'meson setup "$3" "$2" --buildtype=release --default-library=shared --strip -Dc_link_args=-static',
+        'meson compile -C "$3" -j "$4"'
+    ) -join "`n")
+    Invoke-SetupBuildCommand -DisplayName "libudfread" -FilePath $script:ToolPaths.Msys2Bash -Arguments @(
+        (ConvertTo-Msys2Path $buildScript), (ConvertTo-Msys2Path $archive),
+        (ConvertTo-Msys2Path $source), (ConvertTo-Msys2Path $build), [string]$script:BuildJobs
+    )
+    $dll = Get-ChildItem -LiteralPath (Join-Path $build "src") -Filter "*udfread*.dll" -File | Select-Object -First 1
+    if (-not $dll -or -not (Test-SetupBinary $dll.FullName)) {
+        throw (Get-SetupText "Invalid libudfread DLL." "编译所得的 libudfread DLL 无效。")
+    }
+    Install-ConfiguredFile -Source $dll.FullName -Destination $script:ToolPaths.Libudfread
+    Install-ConfiguredFile -Source (Join-Path $source "COPYING") -Destination $script:ToolPaths.LibudfreadLicense
+    [IO.File]::WriteAllText($script:ToolPaths.LibudfreadVersion, $Version, $script:Utf8Encoding)
+}
+
+function Test-Libudfread {
+    if (-not (Get-InstalledLibudfreadVersion)) { return $false }
+    try {
+        $code = 'import ctypes,sys; lib=ctypes.CDLL(sys.argv[1]); lib.udfread_file_read; lib.udfread_readdir'
+        Invoke-SetupCommand -FilePath $script:ToolPaths.Python -Arguments @("-c", $code, $script:ToolPaths.Libudfread) | Out-Null
+        return $true
+    }
+    catch {
+        return $false
+    }
+}
+
 function Get-LibassRelease {
     return Get-GitHubLatestTaggedSource `
         -Repository "libass/libass" `
@@ -5134,6 +5205,16 @@ function Register-StageFourComponents {
             -Install { Install-Qaac } `
             -Verify { [bool](Get-QaacVersion) }
     }
+
+    Register-SetupComponent `
+        -Name "libudfread" `
+        -EnglishName "libudfread for Blu-ray images" `
+        -ChineseName "蓝光镜像读取库 libudfread" `
+        -GetInstalledVersion { Get-InstalledLibudfreadVersion } `
+        -GetAvailableVersion { Get-LibudfreadVersion } `
+        -Install { param($Version) Install-Libudfread $Version } `
+        -Verify { Test-Libudfread } `
+        -BuildToolchain "msys2"
 
     Register-SetupComponent `
         -Name "libass" `

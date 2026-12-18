@@ -1037,7 +1037,7 @@ class SettingsDialog(AnimatedDialog):
                 self._resolved_tools["FFMPEG_PATH"], self._resolved_tools["FFPROBE_PATH"],
             )
         missing = []
-        optional = {"MPV_CONFIG_PATH", "MPV_PATH", "LIBASS_PATH", "QAAC_PATH"}
+        optional = {"MPV_CONFIG_PATH", "MPV_PATH", "LIBASS_PATH", "LIBUDFREAD_PATH", "QAAC_PATH"}
         if sys.platform == "win32" or bundle_directory() is None:
             optional.add("PLUGIN_PATH")
         for row, name in enumerate(self._tool_path_edits):

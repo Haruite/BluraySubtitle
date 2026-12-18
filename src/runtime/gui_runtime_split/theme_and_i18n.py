@@ -66,7 +66,7 @@ def execution_button_stylesheet(palette: QPalette, mode: str, progress: float | 
     text = '#e6e6e6' if dark else '#20262e'
     edge = _blend_color(surface, accent, 0.55 if dark else 0.32)
     focus = _DARK_FOCUS if dark else accent.name()
-    button = 'QPushButton#primaryAction'
+    button = 'QPushButton[executionButton="true"]'
     if progress is None:
         background = _blend_color(surface, accent, 0.28 if dark else 0.16)
         hover = _blend_color(surface, accent, 0.36 if dark else 0.22)

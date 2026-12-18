@@ -1021,7 +1021,7 @@ class M2TS:
         tracks_by_pid: dict[int, dict[str, object]],
         pmt_pids: dict[int, int],
         pmt_pid_set: set[int],
-        parsed_pmts: set[int],
+        parsed_pmts: dict[int, bytes],
     ) -> None:
         if len(sec) < 12:
             return
@@ -1045,7 +1045,7 @@ class M2TS:
         if table_id == 0x02 and stream_pid in pmt_pid_set:
             if stream_pid in parsed_pmts:
                 return
-            parsed_pmts.add(stream_pid)
+            parsed_pmts[stream_pid] = sec
             program_number = (sec[3] << 8) | sec[4]
             if body_end < 12:
                 return
@@ -1080,6 +1080,7 @@ class M2TS:
                     "pid": es_pid,
                     "program_number": program_number,
                     "pmt_pid": stream_pid,
+                    "pcr_pid": pcr_pid,
                     "is_pcr_pid": es_pid == pcr_pid,
                     "stream_type_id": stream_type,
                     "stream_type": M2TS._stream_type_text(stream_type),
@@ -1096,7 +1097,7 @@ class M2TS:
         tracks_by_pid: dict[int, dict[str, object]],
         pmt_pids: dict[int, int],
         pmt_pid_set: set[int],
-        parsed_pmts: set[int],
+        parsed_pmts: dict[int, bytes],
     ) -> None:
         """Extract every complete PSI section from the front of the assembly buffer (ISO 13818-1)."""
         buf: bytearray = col["buf"]  # type: ignore[assignment]
@@ -1163,35 +1164,64 @@ class M2TS:
         if cached is not None:
             return [dict(item) for item in cached]
 
+        with open(self.filename, 'rb') as stream:
+            layout = self._choose_transport_layout_cached(stream, m2ts)
+            tracks = self.read_pmt(stream, layout, max_scan_bytes)
+        self._tracks_info_cache[cache_key] = [dict(item) for item in tracks]
+        return tracks
+
+    @staticmethod
+    def read_pmt(stream, layout=(0, 192, 4), max_scan_bytes=8 * 1024 * 1024, *, sections=None):
+        """Read program maps from a seekable transport source, including UDF files."""
         tracks_by_pid: dict[int, dict[str, object]] = {}
         pmt_pids: dict[int, int] = {}
-        parsed_pmts: set[int] = set()
+        parsed_pmts: dict[int, bytes] = {} if sections is None else sections
         pmt_pid_set: set[int] = set()
         psi_cols: dict[int, dict[str, object]] = {0: M2TS._psi_collector()}
         max_psi = M2TS._PSI_ASSEMBLY_MAX
 
-        with open(self.filename, 'rb') as stream:
-            layout = self._choose_transport_layout_cached(stream, m2ts)
-            for packet in M2TS._iter_transport_packets(stream, max_bytes=max_scan_bytes, layout=layout):
-                payload, pid, pusi = M2TS._ts_payload(packet)
-                if payload is None or not payload:
-                    continue
-                if pid != 0x0000 and pid not in pmt_pid_set:
-                    continue
+        for packet in M2TS._iter_transport_packets(stream, max_bytes=max_scan_bytes, layout=layout):
+            payload, pid, pusi = M2TS._ts_payload(packet)
+            if payload is None or not payload:
+                continue
+            if pid != 0x0000 and pid not in pmt_pid_set:
+                continue
 
-                col = psi_cols.setdefault(pid, M2TS._psi_collector())
-                M2TS._psi_feed(col, payload, pusi, max_psi)
-                M2TS._psi_drain(col, pid, tracks_by_pid, pmt_pids, pmt_pid_set, parsed_pmts)
-                for new_pmt in list(pmt_pid_set):
-                    psi_cols.setdefault(new_pmt, M2TS._psi_collector())
+            col = psi_cols.setdefault(pid, M2TS._psi_collector())
+            M2TS._psi_feed(col, payload, pusi, max_psi)
+            M2TS._psi_drain(col, pid, tracks_by_pid, pmt_pids, pmt_pid_set, parsed_pmts)
+            for new_pmt in list(pmt_pid_set):
+                psi_cols.setdefault(new_pmt, M2TS._psi_collector())
 
-                if pmt_pids and len(parsed_pmts) >= len(set(pmt_pids.values())):
-                    break
+            if pmt_pids and len(parsed_pmts) >= len(set(pmt_pids.values())):
+                break
 
-        tracks = [tracks_by_pid[k] for k in sorted(tracks_by_pid)]
-        self._tracks_info_cache[cache_key] = [dict(item) for item in tracks]
-        return tracks
+        return [tracks_by_pid[k] for k in sorted(tracks_by_pid)]
 
+    @staticmethod
+    def incomplete_final_pmt(stream, size, sections):
+        """Recognize a last repeat cut short at the end of a Blu-ray clip."""
+        # Only multi-packet PMTs require a second read. A tail without a
+        # section start is inconclusive and is left to the full check.
+        long_tables = {pid: data for pid, data in sections.items() if len(data) > 183}
+        if not long_tables:
+            return
+        start = max(0, size - 352 * 192)
+        partial = {pid: M2TS._psi_collector() for pid in long_tables}
+        for packet in M2TS._iter_transport_packets(stream, start_pos=start, layout=(0, 192, 4),
+                                                   max_bytes=size - start):
+            payload, pid, pusi = M2TS._ts_payload(packet)
+            if pid in partial and payload:
+                M2TS._psi_feed(partial[pid], payload, pusi, M2TS._PSI_ASSEMBLY_MAX)
+        for pid, col in partial.items():
+            buf = col["buf"]
+            if buf:
+                tail = buf[1 + buf[0]:]
+                full = long_tables[pid]
+                # Require the fixed PMT header. The full check also validates
+                # the reference map's CRC and every preceding repetition.
+                if 12 <= len(tail) < len(full) and full.startswith(tail):
+                    yield pid, len(tail), len(full)
 
     def get_m2ts_type(
         self,

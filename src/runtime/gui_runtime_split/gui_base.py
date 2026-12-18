@@ -138,6 +138,8 @@ class BluraySubtitleGuiBase(QWidget):
         self.episode_mode_row = None
         self.exe_button = None
         self.function_tabbar = None
+        self.diy_tabs = None
+        self.diy_page = None
         self.label1 = None
         self.label1_container = None
         self.label2 = None
@@ -1140,7 +1142,7 @@ class BluraySubtitleGuiBase(QWidget):
     def remux_episodes(self):
         raise NotImplementedError
 
-    def select_bdmv_folder(self):
+    def select_bdmv_folder(self, *, iso=False):
         raise NotImplementedError
 
     def select_output_folder(self):

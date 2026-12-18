@@ -21,7 +21,7 @@ class CLPI:
         info["Length"] = ln
         info["StreamCodingType"] = unpack_bytes(block, 1, 1)
         t = info["StreamCodingType"]
-        if t in [0x01, 0x02, 0x1B, 0xEA]:
+        if t in [0x01, 0x02, 0x1B, 0x20, 0xEA]:
             info["VideoFormat"], info["FrameRate"] = divmod(unpack_bytes(block, 2, 1), 16)
         elif t == 0x24:
             info["VideoFormat"], info["FrameRate"] = divmod(unpack_bytes(block, 2, 1), 16)
@@ -40,7 +40,9 @@ class CLPI:
 
     def load(self, filename, strict):
         with open(filename, "rb") as f:
-            data = f.read()
+            self.parse(f.read())
+
+    def parse(self, data: bytes) -> None:
         cpi_start = int.from_bytes(data[16:20], "big")
         if cpi_start:
             length = int.from_bytes(data[cpi_start:cpi_start + 4], "big")
@@ -66,6 +68,8 @@ class CLPI:
             atc["STCSequences"] = []
             for _j in range(stc_cnt):
                 stc = InfoDict()
+                stc["STCID"] = seq_data[pos + 5] + _j
+                stc["PCRPID"] = unpack_bytes(seq_data, stc_pos, 2)
                 stc["PresentationStartTime"] = unpack_bytes(seq_data, stc_pos + 6, 4)
                 stc["PresentationEndTime"] = unpack_bytes(seq_data, stc_pos + 10, 4)
                 atc["STCSequences"].append(stc)
@@ -73,6 +77,15 @@ class CLPI:
             sequence_info["ATCSequences"].append(atc)
             pos = stc_pos
 
+        self.data = {
+            "NumberOfSourcePackets": unpack_bytes(data, 56, 4),
+            "SequenceInfo": sequence_info,
+            "ProgramInfo": self.parse_program_info(prog_data),
+        }
+
+    @classmethod
+    def parse_program_info(cls, prog_data):
+        """Parse either the base ProgramInfo or the MVC ProgramInfo_SS extension."""
         program_info = InfoDict()
         prog_cnt = unpack_bytes(prog_data, 5, 1)
         programs = []
@@ -90,20 +103,19 @@ class CLPI:
                 s = InfoDict()
                 s["StreamPID"] = unpack_bytes(prog_data, pos, 2)
                 pos += 2
-                sc, pos = self._parse_stream_coding_info(prog_data, pos)
+                sc, pos = cls._parse_stream_coding_info(prog_data, pos)
                 s["StreamCodingInfo"] = sc
                 p["StreamsInPS"].append(s)
             programs.append(p)
         program_info["Programs"] = programs
-
-        self.data = {
-            "SequenceInfo": sequence_info,
-            "ProgramInfo": program_info,
-        }
+        return program_info
 
     def access_points(self, pid: int) -> list[tuple[int, int]]:
         """Return approximate 90 kHz presentation times and source packet numbers for one PID."""
-        table = self._cpi
+        return self.parse_access_points(self._cpi, pid)
+
+    @staticmethod
+    def parse_access_points(table: bytes, pid: int) -> list[tuple[int, int]]:
         if len(table) < 2:
             return []
         for index in range(table[1]):

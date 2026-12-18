@@ -19,7 +19,7 @@ from typing import Optional
 
 from PyQt6.QtCore import QSize, Qt, QTimer, QCoreApplication, QThread
 from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget, QHBoxLayout, QLabel, QGroupBox, \
-    QLineEdit, QTabBar, QRadioButton, QButtonGroup, QPushButton, QCheckBox, QSizePolicy, QScrollArea, \
+    QLineEdit, QTabBar, QTabWidget, QRadioButton, QButtonGroup, QPushButton, QCheckBox, QSizePolicy, QScrollArea, \
     QFrame, QMenu, QStyle, QSystemTrayIcon
 
 from src.core import APP_TITLE, BDMV_LABELS, SUBTITLE_LABELS, ENCODE_SP_LABELS
@@ -38,6 +38,7 @@ from src.runtime.gui_runtime_classes.application_log_dialog import ApplicationLo
 from src.runtime.gui_runtime_classes.custom_box import CustomBox
 from src.runtime.gui_runtime_classes.custom_table_widget import CustomTableWidget, SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_table_widget import DiscTableWidget
+from src.runtime.gui_runtime_classes.diy_page import DiyPage
 from src.runtime.gui_runtime_classes.documentation_dialog import DocumentationDialog
 from src.runtime.gui_runtime_classes.encode_devices import EncodeDeviceControls, GPU_PROBE_THREAD_TYPES
 from src.runtime.gui_runtime_classes.execution_button import ExecutionButton
@@ -396,10 +397,13 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.bdmv_folder_path.setAcceptDrops(False)
         button1 = QPushButton('Select')
         button1.clicked.connect(self.select_bdmv_folder)
+        self.iso_button = QPushButton(self.t("Select ISO"))
+        self.iso_button.clicked.connect(lambda: self.select_bdmv_folder(iso=True))
         button1_open = QPushButton('Open')
         button1_open.clicked.connect(lambda _=None: self.open_folder_path(self.bdmv_folder_path.text()))
         h_layout.addWidget(self.bdmv_folder_path)
         h_layout.addWidget(button1)
+        h_layout.addWidget(self.iso_button)
         h_layout.addWidget(button1_open)
         bdmv_path_outer.addWidget(bluray_path_box, 1)
         self.layout.addWidget(self.bdmv_path_row)
@@ -717,6 +721,12 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.exe_button.setObjectName('primaryAction')
         self.exe_button.clicked.connect(self.main)
         outer_layout.addWidget(self.exe_button)
+        self.diy_tabs = QTabWidget(self)
+        self.diy_tabs.setDocumentMode(True)
+        self.diy_tabs.tabBar().setExpanding(False)
+        self.diy_page = DiyPage(self)
+        self.diy_tabs.addTab(self.diy_page, self.t("Disc preflight"))
+        self.layout.insertWidget(self.layout.indexOf(self.bdmv_path_row) + 1, self.diy_tabs)
         self.bottom_message_label = QLabel('', self)
         self.bottom_message_label.setStyleSheet('color: #007BFF;')
         self.bottom_message_label.setVisible(False)
@@ -839,6 +849,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             for controls in self.findChildren(EncodeDeviceControls):
                 controls.cancel_probe()
             self._bdmv_load_timer.stop()
+            self.diy_page.cancel()
             if self._bdmv_load_cancel_event is not None:
                 self._bdmv_load_cancel_event.set()
             if self._bdmv_load_dialog is not None:

@@ -17,7 +17,7 @@ STATUS = Path("/var/lib/dpkg/status")
 REPLACED_APT_PACKAGES = {"ffmpeg"}
 # Packaging commands and the pkg-config probes used for the artifact keys.
 PACKAGING_PACKAGES = {
-    "binutils", "gcc", "libc6-dev", "libass-dev", "libavcodec-dev", "libavformat-dev",
+    "binutils", "gcc", "libc6-dev", "libass-dev", "libudfread-dev", "libavcodec-dev", "libavformat-dev",
     "libavutil-dev", "libplacebo-dev", "libswresample-dev", "libswscale-dev", "libvulkan1", "python3-pip",
     "libarchive-tools", "libdouble-conversion3", "libxkbcommon-x11-0", "patchelf",
     "python3-venv", "python3-pip-whl", "xz-utils",

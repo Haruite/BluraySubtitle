@@ -14,13 +14,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
 from tools.macos_build_support import digest, message, run
 from tools.macos_macho import inspect_macho
-from tools.verify_application_assets import verify_application_assets, verify_tsmuxer
+from tools.verify_application_assets import verify_application_assets, verify_tsmuxer, verify_udfread
 
 from tools.vapoursynth_plugin_releases import R79_PLUGIN_NAMESPACES
 
 
 def verify_runtime(runtime):
     runtime = runtime.resolve(strict=True)
+    verify_udfread(runtime / "lib/libudfread.dylib")
     manifest = json.loads((runtime / "runtime.json").read_text())
     arch = platform.machine()
     if manifest["architecture"] != arch:

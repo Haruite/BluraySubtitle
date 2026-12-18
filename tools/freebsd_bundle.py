@@ -48,6 +48,7 @@ NOTICE_PORTS = {
     "multimedia/svt-av1": "SVT_AV1",
     "multimedia/dovi_tool": "DOVI_TOOL",
     "multimedia/libass": "LIBASS",
+    "multimedia/libudfread": "LIBUDFREAD",
     "multimedia/mkvtoolnix": "MKVTOOLNIX",
     f"lang/python{PYTHON_VERSION.replace('.', '')}": "PYTHON",
     "math/py-numpy": "NUMPY",
@@ -169,7 +170,7 @@ def copy_native(ctx, runtime, owners):
     for name in SOURCE_PROGRAMS:
         if name != "vspipe":
             copy(ctx.prefix / "bin" / name, programs / name)
-    for name in ("libass.so", "libsndfile.so", "libsndfile.so.1"):
+    for name in ("libass.so", "libudfread.so", "libsndfile.so", "libsndfile.so.1"):
         path = LOCAL / "lib" / name
         owners.add(path.resolve())
         copy(path.resolve(), runtime / "lib" / name)

@@ -109,6 +109,16 @@ BluraySubtitle 版权所有 © 2024 Haruite，以 [MIT 许可证](BluraySubtitle
 
 ---
 
+## libudfread
+
+- **文件：** `lib/libudfread.dylib`
+- **版本：** {{LIBUDFREAD_VERSION}}
+- **许可证：** LGPL-2.1-or-later
+- **源码：** https://code.videolan.org/videolan/libudfread/-/tree/{{LIBUDFREAD_VERSION}}
+- **许可原文：** `legal/libudfread/`
+
+---
+
 ## libass
 
 - **文件：** `lib/libass.9.dylib`

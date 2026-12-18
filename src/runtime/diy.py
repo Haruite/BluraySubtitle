@@ -1,0 +1,314 @@
+"""Preflight one additional primary PGS track without modifying the source."""
+
+from collections import Counter
+from contextlib import nullcontext
+from dataclasses import dataclass, field, replace
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import time
+
+from src.bdmv.auxiliary import auxiliary_type, check_auxiliary
+from src.bdmv.disc import PMT_REPEAT, Disc, Finding
+from src.core.i18n import translate_text
+from src.core.udf import UdfImage
+from src.exports.utils import run_command
+from src.runtime import TaskCancelled
+
+
+@dataclass
+class Preflight:
+    disc: Disc
+    playlists: tuple[str, ...]
+    clips: tuple[str, ...]
+    check_clips: tuple[str, ...]
+    related: tuple[str, ...]
+    findings: list[Finding] = field(default_factory=list)
+    passed_clips: list[str] = field(default_factory=list)
+    candidate: int | None = None
+    deep_reports: dict[str, dict] | None = None
+    verified: int = 0
+
+    @property
+    def counts(self):
+        return Counter(f.level for f in self.findings)
+
+    @property
+    def blocked(self):
+        return any(f.blocking for f in self.findings)
+
+
+@dataclass(frozen=True)
+class DiyRequest:
+    scope: Preflight
+    tool: str
+
+
+def _pg_range(disc, clips):
+    standard = tuple(range(0x1200, 0x1220))
+    # A UHD disc may also contain ordinary HD clips.
+    uhd = all(disc.clips[name].uhd for name in clips if name in disc.clips)
+    return tuple(range(0x12A0, 0x12C0)) + standard if uhd else standard
+
+
+def prepare_preflight(disc: Disc, playlists: tuple[str, ...], pid_text: str) -> Preflight:
+    """Evaluate the visible selection using only the inventory collected at load time."""
+    if not disc or not playlists or not all(name in disc.playlists for name in playlists):
+        raise ValueError("Check at least one available playlist.")
+    clips = tuple(dict.fromkeys(clip for name in playlists for item in disc.playlists[name].items
+                                for clip in (item.clip, *item.angles)))
+    available_range = _pg_range(disc, clips)
+    pid = None
+    if pid_text.strip():
+        try:
+            pid = int(pid_text, 16)
+        except ValueError:
+            raise ValueError("Enter a valid hexadecimal PGS PID or leave it blank.") from None
+        if pid not in available_range:
+            raise ValueError("PGS PID outside the range for this disc.")
+    # Every main angle needs the same PGS PID. SubPaths are read-only dependencies.
+    selected = set(playlists)
+    dependencies = sorted(name for name, refs in disc.references.items() if not refs.isdisjoint(selected))
+    check_clips = tuple(dict.fromkeys((*clips, *dependencies)))
+    shared = set().union(*(disc.references.get(name, set()) for name in clips))
+    result = Preflight(disc, playlists, clips, check_clips, tuple(sorted(shared - selected)))
+    _inspect_scope(result)
+    blocked = {issue.clip for issue in result.findings if issue.blocking}
+    result.passed_clips = [name for name in check_clips if name in disc.transport and name not in blocked]
+    conflicts = [name for name in clips if pid in disc.reserved.get(name, ())]
+    if conflicts:
+        result.findings.append(Finding("Requested PID already in use", f"0x{pid:04X} · " + ", ".join(conflicts),
+                                       clip=conflicts[0], blocking=True))
+    elif clips:
+        used = set().union(*(disc.reserved.get(name, ()) for name in clips))
+        candidate = pid or next((p for p in available_range if p not in used), None)
+        if candidate is None:
+            ranges = "0x1200–0x121F"
+            if 0x12A0 in available_range:
+                ranges += ", 0x12A0–0x12BF"
+            result.findings.append(Finding("No common free PGS PID", ranges, blocking=True))
+        elif not result.blocked:
+            result.candidate = candidate
+    return result
+
+
+def _inspect_scope(result):
+    disc = result.disc
+    main_clips = set(result.clips)
+    check_clips = set(result.check_clips)
+    findings = result.findings
+    if disc.incomplete_references:
+        findings.append(Finding("Unreadable playlists prevent a complete PID check", blocking=True))
+    if "3D" in disc.features:
+        findings.append(Finding("Writing interleaved 3D views is unsupported", blocking=True))
+    if "BD-J" in disc.features:
+        findings.append(Finding("BD-J menu behavior requires playback verification"))
+    if result.related:
+        findings.append(Finding("Other playlists reference the selected clips", ", ".join(result.related)))
+        affected = {f.playlist for f in disc.findings if f.blocking and f.clip in main_clips}
+        affected.intersection_update(result.related)
+        if affected:
+            findings.append(Finding("Shared clips have existing issues in other playlists", ", ".join(sorted(affected))))
+    # A broken STN on another playlist is source evidence, not a failure of the target STN.
+    for issue in disc.findings:
+        if issue.playlist:
+            relevant = issue.playlist in result.playlists
+        elif issue.clip:
+            relevant = issue.clip in check_clips
+        else:
+            relevant = True
+        if relevant:
+            findings.append(issue)
+    for name in result.playlists:
+        playlist = disc.playlists[name]
+        if "Multi-angle" in playlist.features:
+            findings.append(Finding("Preserve subtitle timing across all angles", playlist=name))
+        unsupported = playlist.features.intersection({"PiP", "TextST", "SubPath", "Still"})
+        if unsupported:
+            findings.append(Finding("Additional timeline handling required", ", ".join(sorted(unsupported)),
+                                    name, blocking=True))
+        if "PG UO" in playlist.features:
+            findings.append(Finding("UO mask restricts subtitle controls", playlist=name))
+        if "Repeated clips" in playlist.features:
+            findings.append(Finding("Repeated clips must reuse the same subtitle data", playlist=name))
+        if "DV" in playlist.features:
+            findings.append(Finding("Preserve the Dolby Vision layer and SubPath", playlist=name))
+        if any(disc.hidden(i) for i in playlist.items):
+            findings.append(Finding("Preserve tracks hidden by this STN", playlist=name))
+        if any((clip := disc.clips.get(i.clip)) and clip.windows.get(i.stc) != (i.start, i.end)
+               for i in playlist.items):
+            findings.append(Finding("Trim subtitles to PlayItem windows", playlist=name))
+        # Logical numbers belong to an MPLS. Different playlists may expose different slots.
+        slots = playlist.next_pg_slots
+        if len(slots) > 1:
+            findings.append(Finding("Appending would give different PG numbers", ", ".join(map(str, slots)),
+                                    name, blocking=True))
+        # TextST uses logical PG slots too, but does not consume a PGS PID.
+        if slots and max(slots) > 255:
+            findings.append(Finding("No free primary PG slot", playlist=name, blocking=True))
+
+
+def _read_position(process, source):
+    """The standalone checker emits only final JSON. Observe the child's sequential read."""
+    try:
+        if sys.platform.startswith("linux"):
+            base = Path("/proc") / str(process.pid)
+            if source is None:
+                # ISO seeks visit unrelated UDF sectors. Use bytes read, not the image offset.
+                for line in (base / "io").read_text().splitlines():
+                    if line.startswith("rchar:"):
+                        return int(line[6:])
+                return None
+            for fd in (base / "fd").iterdir():
+                if os.readlink(fd) == source:
+                    for line in (base / "fdinfo" / fd.name).read_text().splitlines():
+                        if line.startswith("pos:"):
+                            return int(line[4:])
+        elif sys.platform == "win32":
+            import ctypes
+            # IO_COUNTERS.ReadTransferCount includes the short initial probe and CLPI.
+            counters = (ctypes.c_ulonglong * 6)()
+            if ctypes.windll.kernel32.GetProcessIoCounters(ctypes.c_void_p(int(process._handle)), counters):
+                return counters[3]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _deep_check(tool, path, cancel_event, result, on_poll):
+    completed = run_command([tool, "--check-bdmv-clip=deep", str(path)], log_template="tsMuxer command: {command}",
+                            cancel_event=cancel_event, on_poll=on_poll, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    try:
+        report = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        raise ValueError((completed.stderr or completed.stdout or str(completed.returncode))[:1000]) from None
+    if not isinstance(report, dict):
+        raise ValueError("tsMuxeR JSON")
+    result.deep_reports[path.stem] = report
+    if (completed.returncode or report.get("status") not in ("success", "warning") or report.get("error")
+            or report.get("deep") is not True or report.get("format") != 1):
+        if report.get("error") == "Incomplete program table at end of clip":
+            # Older checkers stopped before validating final PES and EP_map data.
+            raise ValueError("tsMuxeR stopped at the final program table. Update tsMuxeR and repeat the deep check.")
+        raise ValueError(report.get("error") or completed.stderr or f"tsMuxeR ({completed.returncode})")
+    if completed.stderr:
+        print(completed.stderr.strip(), flush=True)
+    warnings = report.get("warnings") or (["warning"] if report["status"] == "warning" else [])
+    for warning in warnings:
+        if warning == PMT_REPEAT:
+            repeat = report["incompletePmtRepeat"]
+            result.findings.append(Finding.pmt_repeat(path.stem, report["pmtPid"], repeat["receivedBytes"],
+                                                      repeat["sectionBytes"]))
+        else:
+            result.findings.append(Finding("tsMuxeR warning", str(warning), clip=path.stem))
+    tracks = {track["pid"]: track["codingType"] for track in report["tracks"]}
+    expected = result.disc.transport.get(path.stem, {})
+    if not tracks or tracks != {pid: stream.coding for pid, stream in expected.items()}:
+        raise ValueError("Deep check and initial PMT disagree")
+    if path.stem in result.clips and result.candidate in (report["pmtPid"], report["pcrPid"]):
+        raise ValueError("Requested PID already in use")
+
+
+def _verify_snapshot(disc, cancel_event):
+    for path, stamp in disc.stamps.items():
+        if cancel_event.is_set():
+            raise TaskCancelled()
+        info = path.stat()
+        if (info.st_size, info.st_mtime_ns) != stamp:
+            raise ValueError("Disc contents changed. Reload the folder before checking again.")
+
+
+def preflight(request: DiyRequest, cancel_event, progress) -> Preflight:
+    """Recheck each physical clip once and retain the PMT preview throughout the run."""
+    # Replace the bounded PMT tail probe with the full checker's verdict.
+    findings = [f for f in request.scope.findings if f.message != PMT_REPEAT]
+    result = replace(request.scope, findings=findings, passed_clips=[], deep_reports={})
+    disc = result.disc
+    count = len(result.check_clips)
+    total = max(1, disc.size_of(result.check_clips))
+    print(translate_text("DIY deep check · {root} · MPLS {lists} · {count} clips").format(
+        root=disc.root, lists=", ".join(result.playlists), count=count), flush=True)
+    _verify_snapshot(disc, cancel_event)
+    auxiliary = {name: auxiliary_type(disc.clips.get(name)) for name in result.check_clips}
+    with UdfImage(disc.image) if disc.image and any(auxiliary.values()) else nullcontext() as image:
+        _check_clips(request, result, auxiliary, image, cancel_event, progress, total)
+    _verify_snapshot(disc, cancel_event)
+    if result.blocked:
+        result.candidate = None
+    counts = result.counts
+    print(translate_text(
+        "DIY finished · {verified}/{count} clips verified · Blockers {errors} · Warnings {warnings} · For review {notes}"
+    ).format(verified=result.verified, count=count, errors=counts["Blocker"], warnings=counts["Warning"],
+             notes=counts["Review"]), flush=True)
+    return result
+
+
+def _check_clips(request, result, auxiliary, image, cancel_event, progress, total):
+    disc = result.disc
+    count = len(result.check_clips)
+    done = 0
+    for number, name in enumerate(result.check_clips, 1):
+        if cancel_event.is_set():
+            raise TaskCancelled()
+        path = disc.media.get(name)
+        if path is None:
+            # The missing source is already a blocker in the inventory.
+            print(translate_text("Missing M2TS"), name, flush=True)
+            continue
+        size = disc.sizes[name]
+        source = None if disc.image else os.path.realpath(path)
+        method = auxiliary[name] or "tsMuxeR"
+        label = f"{method} · {number}/{count} · {path.name}"
+        progress(done, total, label)
+        print(label, flush=True)
+        start = last_log = time.monotonic()
+        position = 0
+
+        def update(offset):
+            nonlocal position, last_log
+            if auxiliary[name] and cancel_event.is_set():
+                raise TaskCancelled()
+            now = time.monotonic()
+            if size and (offset is not None or position):
+                # The header probe can reopen the file. Wait for validation before reporting completion.
+                position = max(position, min(offset or 0, size - 1))
+                detail = translate_text("Clip {percent:.1f}%").format(percent=min(99.9, 100 * position / size))
+            else:
+                detail = f"{now - start:.1f} s"
+            progress(done + position, total, f"{label} · {detail}")
+            if now - last_log >= 1:
+                print(f"\r{label} · {detail}", end="", flush=True)
+                last_log = now
+
+        previous = len(result.findings)
+        verified = False
+        try:
+            if auxiliary[name]:
+                with (image.open(path) if image else path.open("rb")) as stream:
+                    result.deep_reports[name] = check_auxiliary(stream, disc.clips[name], update)
+            else:
+                _deep_check(request.tool, path, cancel_event, result,
+                            lambda process: update(_read_position(process, source)))
+        except (OSError, KeyError, TypeError, ValueError, struct.error) as exc:
+            result.findings.append(Finding("Transport check failed", translate_text(str(exc)),
+                                           clip=name, blocking=True))
+        else:
+            verified = True
+            result.verified += 1
+            if len(result.findings) == previous and not any(
+                    issue.blocking and issue.clip == name for issue in result.findings):
+                result.passed_clips.append(name)
+        finally:
+            if last_log != start:
+                print(flush=True)
+        for issue in result.findings[previous:]:
+            print(path.name, translate_text(issue.message), issue.detail, flush=True)
+        if verified:
+            print(translate_text("Verified {clip} in {seconds:.1f} s").format(
+                clip=path.name, seconds=time.monotonic() - start), flush=True)
+        done += size
+        progress(done, total, label)

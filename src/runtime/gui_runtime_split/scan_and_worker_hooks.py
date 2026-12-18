@@ -13,7 +13,7 @@ import threading
 from typing import Optional
 
 from PyQt6.QtCore import QSignalBlocker, QTimer, QThread, Qt
-from PyQt6.QtWidgets import QApplication, QTableWidget, QTableWidgetItem, QToolButton
+from PyQt6.QtWidgets import QTableWidget, QTableWidgetItem, QToolButton
 
 from src.core import ENCODE_SP_LABELS
 from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_ROLE, StyledComboBox
@@ -22,7 +22,6 @@ from src.runtime.gui_runtime_classes.sp_table_items import SP_STANDALONE_TRACKS_
 from src.runtime.gui_runtime_classes.sp_table_scan_worker import SpTableScanWorker
 from src.runtime.sp import SpEntry
 from .gui_base import BluraySubtitleGuiBase
-from .theme_and_i18n import execution_button_stylesheet
 
 
 class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
@@ -122,17 +121,8 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
 
         v = int(getattr(self, '_exe_button_progress_value', 0) or 0)
         t = str(getattr(self, '_exe_button_progress_text', '') or '').strip()
-        ratio = max(0.0, min(1.0, v / 1000.0))
-        percent = ratio * 100
-
-        cancel_suffix = f" {self.t('(click to cancel)')}" if getattr(
-            self, '_current_cancel_event', None
-        ) is not None and t != self.t('Canceling...') else ""
-        if t:
-            self.exe_button.setText(f"{t}{cancel_suffix} {percent:.1f}%")
-        else:
-            self.exe_button.setText(f"{percent:.1f}%")
-        self.exe_button.setStyleSheet(execution_button_stylesheet(QApplication.palette(), self._theme_mode, ratio))
+        cancellable = getattr(self, '_current_cancel_event', None) is not None and t != self.t('Canceling...')
+        self.exe_button.show_progress(v, t, self._theme_mode, self.t('(click to cancel)') if cancellable else '')
 
     def _on_exe_button_progress_value(self, value: int):
         self._update_exe_button_progress(value=value)
@@ -143,11 +133,13 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
     def _reset_exe_button(self):
         if not hasattr(self, 'exe_button') or not self.exe_button:
             return
-        default_text = getattr(self, '_exe_button_default_text', None)
+        # The read-only DIY page has its own preflight control and no authoring task yet.
+        diy = self.get_selected_function_id() == 5
+        default_text = self.t("Start Blu-ray DIY") if diy else getattr(self, '_exe_button_default_text', None)
         if default_text:
             self.exe_button.setText(default_text)
         self.exe_button.setStyleSheet('')
-        self.exe_button.setEnabled(True)
+        self.exe_button.setEnabled(not diy)
 
     def _show_bottom_message(self, text: str, duration_ms: int = 10000):
         if not hasattr(self, 'bottom_message_label') or not self.bottom_message_label:

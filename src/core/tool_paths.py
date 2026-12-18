@@ -27,15 +27,16 @@ MKVTOOLNIX_TOOLS = {
     "MKV_EXTRACT_PATH": "mkvextract",
 }
 TOOL_DIRECTORY_NAMES = frozenset({"PLUGIN_PATH", "MKVTOOLNIX_PATH", "MPV_CONFIG_PATH"})
+TOOL_LIBRARY_NAMES = frozenset({"LIBASS_PATH", "LIBUDFREAD_PATH"})
 TOOL_PATH_NAMES = (
     "SEVEN_ZIP_PATH", "FLAC_PATH", "FFMPEG_PATH", "FFPROBE_PATH",
     *ENCODER_PATH_NAMES.values(), "FDK_AAC_PATH", *(("QAAC_PATH",) if sys.platform == "win32" else ()),
     "DOVI_TOOL_PATH", "HDR10PLUS_TOOL_PATH",
-    "VSEDIT_PATH", "VSPIPE_PATH", "PLUGIN_PATH", "LIBASS_PATH", "TS_MUXER_PATH",
+    "VSEDIT_PATH", "VSPIPE_PATH", "PLUGIN_PATH", "LIBASS_PATH", "LIBUDFREAD_PATH", "TS_MUXER_PATH",
     "MKVTOOLNIX_PATH", "MPV_PATH", "MPV_CONFIG_PATH",
 )
 TOOL_EXECUTABLE_NAMES = tuple(
-    name for name in (*TOOL_PATH_NAMES, *MKVTOOLNIX_TOOLS) if name not in TOOL_DIRECTORY_NAMES and name != "LIBASS_PATH"
+    name for name in (*TOOL_PATH_NAMES, *MKVTOOLNIX_TOOLS) if name not in TOOL_DIRECTORY_NAMES and name not in TOOL_LIBRARY_NAMES
 )
 
 _EXECUTABLE_CANDIDATES = {
@@ -219,9 +220,9 @@ def default_mpv_config_directory() -> Path:
     return (Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "mpv").absolute()
 
 
-def _find_libass_path() -> str:
+def _find_library_path(stem: str, entry: str, versions: tuple[int, ...]) -> str:
     if sys.platform == "win32":
-        for name in ("libass-9.dll", "libass.dll", "ass.dll"):
+        for name in (*(f"lib{stem}-{v}.dll" for v in versions), f"lib{stem}.dll", f"{stem}.dll"):
             if path := ctypes.util.find_library(name):
                 return os.path.abspath(path)
         return ""
@@ -243,14 +244,14 @@ def _find_libass_path() -> str:
     dladdr.argtypes = (ctypes.c_void_p, ctypes.POINTER(DlInfo))
     dladdr.restype = ctypes.c_int
     defaults = (
-        ("libass.dylib", "/opt/homebrew/lib/libass.dylib", "/usr/local/lib/libass.dylib")
-        if sys.platform == "darwin" else ("libass.so.9", "libass.so")
+        (f"lib{stem}.dylib", f"/opt/homebrew/lib/lib{stem}.dylib", f"/usr/local/lib/lib{stem}.dylib")
+        if sys.platform == "darwin" else (*(f"lib{stem}.so.{v}" for v in versions), f"lib{stem}.so")
     )
-    candidates = dict.fromkeys((ctypes.util.find_library("ass"), *defaults))
+    candidates = dict.fromkeys((ctypes.util.find_library(stem), *defaults))
     for name in filter(None, candidates):
         try:
             library = ctypes.CDLL(name)
-            symbol = library.ass_library_init
+            symbol = getattr(library, entry)
         except (OSError, AttributeError):
             continue
         info = DlInfo()
@@ -301,6 +302,7 @@ def portable_runtime_paths(runtime: Path) -> dict[str, Path]:
         paths.update(LIBASS_PATH=runtime / "lib/libass.so", MPV_PATH=runtime / "bin/mpv", MPV_CONFIG_PATH=runtime / "mpv")
     else:
         paths["LIBASS_PATH"] = runtime / "lib/libass.dylib"
+    paths["LIBUDFREAD_PATH"] = runtime / "lib" / ("libudfread.dylib" if sys.platform == "darwin" else "libudfread.so")
     return paths
 
 
@@ -340,7 +342,9 @@ def _discover_tool_paths(paths: dict[str, str]) -> None:
             if found:
                 paths[name] = candidate
     if not paths.get("LIBASS_PATH"):
-        paths["LIBASS_PATH"] = _find_libass_path()
+        paths["LIBASS_PATH"] = _find_library_path("ass", "ass_library_init", (9,))
+    if not paths.get("LIBUDFREAD_PATH"):
+        paths["LIBUDFREAD_PATH"] = _find_library_path("udfread", "udfread_init", (3, 0))
     if not paths.get("MPV_PATH"):
         if sys.platform == "win32":
             paths["MPV_PATH"] = _find_associated_windows_mpv()
@@ -388,7 +392,7 @@ def tool_path_exists(name: str, path: str) -> bool:
         return False
     if name in TOOL_DIRECTORY_NAMES:
         return os.path.isdir(path)
-    return os.path.isfile(path) and (name == "LIBASS_PATH" or os.access(path, os.X_OK))
+    return os.path.isfile(path) and (name in TOOL_LIBRARY_NAMES or os.access(path, os.X_OK))
 
 
 def require_tool_path(name: str) -> str:

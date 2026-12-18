@@ -34,6 +34,7 @@ UI_SCALE_PERCENTAGES = (0, 62.5, 75, 87.5, 100, 125, 150, 175, 200)
 FUNCTION_PAGES = (
     ("bluray_remux", 3, "Blu-ray Remux"),
     ("bluray_encode", 4, "Blu-ray Encode"),
+    ("bluray_diy", 5, "Blu-ray DIY"),
     ("merge_subtitles", 1, "Merge Subtitles"),
     ("add_chapters", 2, "Add Chapters To MKV"),
 )
@@ -460,8 +461,6 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
     if log_theme not in ("follow", "light", "dark", "colorful"):
         raise ValueError(f"Unsupported log window theme {log_theme!r}")
     function_page = _string_value(startup, "function_page", StartupPreferences.function_page)
-    if function_page == "bluray_diy":
-        function_page = StartupPreferences.function_page
     if function_page not in FUNCTION_PAGE_IDS:
         raise ValueError(f"Unsupported startup function page: {function_page}")
     episode_mode = _string_value(startup, "episode_mode", "series")

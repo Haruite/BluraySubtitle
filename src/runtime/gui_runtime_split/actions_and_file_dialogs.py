@@ -1137,7 +1137,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         def cleanup():
             self._current_cancel_event = None
             self._reset_exe_button()
-            self.exe_button.setEnabled(True)
             self._encode_thread = None
             self._encode_worker = None
 
@@ -2380,10 +2379,16 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 self, self.t('Open Folder Failed'), self.t('Cannot open folder:\n{path}').format(path=normalized)
             )
 
-    def select_bdmv_folder(self):
-        folder = choose_path(self, self.t("Select folder"), self.bdmv_folder_path.text().strip())
-        if folder:
-            self.bdmv_folder_path.setText(os.path.normpath(folder))
+    def select_bdmv_folder(self, *, iso=False):
+        start = self.bdmv_folder_path.text().strip()
+        if os.path.isfile(start):
+            start = os.path.dirname(start)
+        if iso:
+            path = choose_path(self, self.t("Select ISO"), start, directory=False, name_filter="ISO (*.iso *.ISO)")
+        else:
+            path = choose_path(self, self.t("Select folder"), start)
+        if path:
+            self.bdmv_folder_path.setText(os.path.normpath(path))
 
     def select_output_folder(self):
         start = self.output_folder_path.text().strip() if hasattr(self, 'output_folder_path') else ''

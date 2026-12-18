@@ -200,14 +200,16 @@ def stage(support: Path, uosc_bundle: Path) -> None:
     vs_binaries = sorted(vs_wheel.glob("*.so*"))
     stdlib = Path(sysconfig.get_path("stdlib"))
     shutil.copy2(stdlib / "LICENSE.txt", support / "legal/CPython-LICENSE.txt")
+    shutil.copy2("/usr/share/common-licenses/LGPL-2.1", support / "legal/libudfread-COPYING.txt")
     extensions = [
         path for path in sorted((stdlib / "lib-dynload").glob("*.so"))
         if not path.name.startswith(("_test", "_tkinter", "_ctypes_test", "_xxtest"))
     ]
     libass = Path("/usr/lib") / MULTIARCH / "libass.so.9"
+    udfread = Path("/usr/lib") / MULTIARCH / "libudfread.so"
     pipewire = pipewire_client_files()
     binaries = [
-        *(path for name, path in tools.items() if name not in qt_tools), *plugins, libass, *extensions,
+        *(path for name, path in tools.items() if name not in qt_tools), *plugins, libass, udfread, *extensions,
         vs_wheel / "vspipe", *vs_binaries, *(file for file in pipewire if file.suffix == ".so"),
     ]
     used_paths = set(binaries).union(pipewire)
@@ -272,6 +274,9 @@ def stage(support: Path, uosc_bundle: Path) -> None:
             alias.symlink_to(filters.relative_to(support))
     remove_build_rpaths(sample / "vspipe")
     dependencies.setdefault("libass.so.9", libass.resolve())
+    # libbluray may have already pulled in the versioned SONAME.
+    udf_name = next((name for name, path in dependencies.items() if path.resolve() == udfread.resolve()), udfread.name)
+    dependencies.setdefault(udf_name, udfread.resolve())
     shared = 0
     private = native / "lib"
     for name, source in dependencies.items():
@@ -286,6 +291,9 @@ def stage(support: Path, uosc_bundle: Path) -> None:
             private.mkdir(exist_ok=True)
             target = private / name
         shutil.copy2(source, target)
+
+    if udf_name != udfread.name:
+        (support / udfread.name).symlink_to(udf_name)
 
     stage_python(support, native, stdlib, extensions)
     stage_glibc(support, Path("/usr/lib") / MULTIARCH, used_paths)

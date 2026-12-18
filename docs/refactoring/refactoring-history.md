@@ -1635,3 +1635,30 @@ Windows tests on the *Zootopia 2* UHD disc distinguished a short DTS ending from
 Disc and Remux-source Encode share an AAC encoder setting and channel-based rate selection. Auto now uses a target bitrate in place of FDK-AAC VBR 5. Explicit rates from existing configurations carry over. Windows desktop setup prepares qaac and CoreAudioToolbox separately from release builds. The bilingual settings and [comparison](../development/media-pipeline-and-tool-selection.md#aac-lc-speed-and-quality) explain encoder availability and the measured differences.
 
 Windows checks covered desktop installation in an isolated folder, the FFmpeg 9.1 gate, M4A and Matroska output from *Zootopia 2*, and Matroska input with lossless audio. A four-interval test verified the AAC start positions after compensating for encoder priming. Full release builds and native Windows on Arm execution remain untested.
+
+## Read-only Blu-ray DIY analysis and preflight
+
+2026-12-17 to 2026-12-18 · Based on `7d6b105`
+
+**Changes**
+
+- Blu-ray DIY moved between Encode and Merge Subtitles while retaining its saved startup page identifier. The Disc preflight tab has its own progress bar and cancellation control. The bottom button continues to control the main task. Users can inspect tracks and locate findings during verification. The session log records commands, elapsed time and diagnostics. Copied reports include per-track hashes.
+- Loading checks navigation files, playlists, CLPI and BACKUP copies. It indexes clip references from PlayItems, alternate angles and SubPaths, then probes each referenced M2TS once for its PMT. External IG menus use their own clip's PMT. The interface separates disc-wide source findings from the preflight results for the selected playlists.
+- The PGS simulation distinguishes STN ordinals from physical PIDs. It finds a common PID across all main clips and alternate angles, excluding hidden streams, clock and program table PIDs, and assignments from other playlists that share those clips. Selection and PID changes update the preview immediately. The deep check reads each dependent clip once.
+- The parser now preserves PiP stream references, reads 3D SubPaths, MVC streams and seek indexes, and compares SSIF sizes with the combined view sizes. Standard clips use tsMuxeR. Dedicated checks verify dialogue counts and PES lengths for standalone TextST subtitles and presentation times at indexed entry points for dependent MVC views. With [tsMuxer commit `a568fcc5`](https://github.com/Haruite/tsMuxer/commit/a568fcc5e91b5f0b53a74791a04ca98a28965a23), a partial final PMT is a warning only if it contains the fixed header and matches the start of an earlier CRC-checked map byte for byte. A replacement PMT must still be complete.
+- DIY and Merge Subtitles share a libudfread reader for ISO input without mounting or extracting the disc. Subtitle merging copies only playlists to temporary storage and no longer invokes 7-Zip. All four platform builds include the library, license notices and a load check. The interface, README and [Blu-ray DIY guide](../wiki/Blu-ray-DIY.md) were updated in both languages.
+
+**Linux disc tests**
+
+| Disc | Scope | Result |
+| --- | --- | --- |
+| *Avatar*, *Avatar: The Way of Water* and *Zootopia* on UHD | Initial preflight of `00800` on each disc | The playlists contained 39, 41 and 38 main clips respectively, with no blockers. The first two discs had candidate PID `0x12A8` and the third had `0x12A7`. |
+| *Zootopia 2* UHD | Joint selection of `00800`, `00801`, `00803` and `00804` | The 200 PlayItems resolved to 113 distinct clips. Preflight rejected `0x12A6`, declared only by other playlists sharing these clips, and suggested `0x12A7`. |
+| *Frieren: Beyond Journey’s End*, volume 1 | Checking `00002` after switching discs | All 18 referenced clips supplied PMTs. Entering `0x1200` identified clips `00002` through `00005` as already using that PID. |
+| *Medalist*, volume 1 | Deep check of `00001` | All five main clips and the external menu `00015.m2ts` passed. The menu's PMT confirmed IG PID `0x1400`. |
+| *The Mummy* (1999), UK Blu-ray | Checking `00000` from both the ISO and extracted folder | Both inputs yielded identical inventories of 104 playlists, 133 CLPIs and 133 PMTs. The main clip and 36 standalone TextST clips passed. Adding a subtitle remained blocked because all 32 standard PGS PIDs were occupied and the PiP and TextST timelines required separate handling. |
+| *The Boy and the Heron*, US UHD | Multiple angles and the Dolby Vision SubPath in `00200` | All three primary-angle clips and both alternate-angle clips passed. PID `0x12A7` was available in all five. |
+| *Alita: Battle Angel*, 3D ISO | Deep check of both views in `00800` | All four base-view and four dependent MVC clips passed. Clips `00000`, `00004` and `00008` each produced one warning for a final PMT with 183 of 232 bytes present. Rebuilding the interleaved 3D output remained blocked. |
+| *Billy Lynn’s Long Halftime Walk* UHD | Deep check of `00001` and a separate tsMuxeR write test | Preflight accepted a final PMT repeat containing 183 of 227 bytes and suggested `0x12AD`. Adding PGS at that PID to a temporary copy produced a complete 232-byte PMT. Read-back matched the elementary stream and PES header hashes, first and last timestamps and packet counts for all 21 original tracks. All 7,591 entry points passed verification. |
+
+Automated checks covered matching ISO and folder inventories, source changes, alternate-angle PID conflicts, PiP references, TextST dialog counts and multi-packet PMTs. tsMuxeR regression tests confirmed that a conflicting map, an incomplete final PAT or insufficient room for the new PMT still causes failure. Linux Qt checks covered disc switching, live progress, independent cancellation and report copying. A frozen Linux reader opened the ISOs of *The Mummy* and *Alita*. Native Windows, macOS and FreeBSD package tests remain outstanding. The BluraySubtitle DIY page remains read-only. Full disc writing and SSIF reconstruction are deferred.

@@ -200,6 +200,7 @@ for setting_name, description in (
     ("DOVI_TOOL_PATH", "dovi_tool"),
     ("HDR10PLUS_TOOL_PATH", "hdr10plus_tool"),
     ("LIBASS_PATH", "libass DLL"),
+    ("LIBUDFREAD_PATH", "libudfread DLL"),
     ("TS_MUXER_PATH", "tsMuxeR"),
 ):
     add_binary(binaries, SETTINGS[setting_name], description)
@@ -215,6 +216,8 @@ add_binary(binaries, flac_dir / "libFLAC.dll", "FLAC runtime library")
 
 
 datas = [
+    (str(required_path(Path(SETTINGS["LIBUDFREAD_PATH"]).with_name("libudfread-COPYING.txt"),
+                       "libudfread license")), "legal"),
     (str(required_path(Path(SETTINGS["SEVEN_ZIP_PATH"]).parent / "License.txt", "7-Zip license")), "legal/7zip"),
     (str(default_config), "."),
     (str(app_icon), "resource"),

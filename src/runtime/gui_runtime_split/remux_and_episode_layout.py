@@ -748,6 +748,10 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
 
         function_id = self.get_selected_function_id()
         self._retire_sp_table_scan()
+        if function_id == 5:
+            self._bdmv_load_pending = False
+            self.diy_page.load_folder(path)
+            return
         if function_id == 4 and self._encode_input_mode == 'remux':
             self._bdmv_load_pending = False
             return
@@ -1222,7 +1226,6 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         def cleanup():
             self._current_cancel_event = None
             self._reset_exe_button()
-            self.exe_button.setEnabled(True)
             self._remux_thread = None
             self._remux_worker = None
 

@@ -132,6 +132,16 @@ Windows 打包脚本按所选的随附组件更新版本字段。
 
 ---
 
+## libudfread
+
+- **文件：** `libudfread.dll`
+- **版本：** {{LIBUDFREAD_VERSION}}
+- **许可证：** LGPL-2.1-or-later
+- **源码：** https://download.videolan.org/pub/videolan/libudfread/libudfread-{{LIBUDFREAD_VERSION}}.tar.xz
+- **许可原文：** `legal/libudfread-COPYING.txt`
+
+---
+
 ## libass
 
 - **文件：** `libass-9.dll`

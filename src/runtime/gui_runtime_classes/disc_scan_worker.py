@@ -84,6 +84,8 @@ class DiscScanWorker(QThread):
         try:
             sources: list[tuple[str, bool]] = []
             include_iso = self.function_id == 1
+            if include_iso and self.source_folder.lower().endswith('.iso') and os.path.isfile(self.source_folder):
+                sources.append((self.source_folder, True))
             for root, dirs, files in os.walk(self.source_folder):
                 self.check_canceled()
                 dirs.sort()

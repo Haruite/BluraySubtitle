@@ -136,6 +136,8 @@ PLAYLIST/xxxxx.mpls
 
 MPLS 通常不嵌入视频或音频；M2TS 本身也不会说明某个标题应播放其中哪一部分；CLPI 则提供正确导航 M2TS 所需的时钟和流描述。
 
+[原盘 DIY 使用说明](Blu-ray-DIY.zh-Hans.md)介绍如何对照片段码流核实这些信息，并反查共享片段。
+
 ## MPLS 二进制结构
 
 MPLS 以一个头部开始，包含：

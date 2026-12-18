@@ -4,7 +4,9 @@ from math import ceil
 
 from PyQt6.QtCore import QPointF, QRect, Qt
 from PyQt6.QtGui import QPalette, QTextLayout, QTextOption
-from PyQt6.QtWidgets import QPushButton, QSizePolicy, QStyle, QStyleOptionButton, QStylePainter, QWidget
+from PyQt6.QtWidgets import QApplication, QPushButton, QSizePolicy, QStyle, QStyleOptionButton, QStylePainter, QWidget
+
+from ..gui_runtime_split.theme_and_i18n import execution_button_stylesheet
 
 
 class ExecutionButton(QPushButton):
@@ -14,6 +16,13 @@ class ExecutionButton(QPushButton):
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
         self.setMinimumHeight(42)
+        self.setProperty("executionButton", True)
+
+    def show_progress(self, value: int, text: str, theme: str, cancel_hint: str = "") -> None:
+        ratio = max(0.0, min(1.0, value / 1000.0))
+        label = " ".join(part for part in (text.strip(), cancel_hint if text else "", f"{ratio:.1%}") if part)
+        self.setText(label)
+        self.setStyleSheet(execution_button_stylesheet(QApplication.palette(), theme, ratio))
 
     def _label_layout(self, width: int) -> tuple[QTextLayout, float]:
         layout = QTextLayout(self.text().replace('\n', '\u2028'), self.font())

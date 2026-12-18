@@ -114,6 +114,16 @@ BluraySubtitle 按 [MIT 许可证](LICENSE) 分发。下文文件路径均相对
 
 ---
 
+## libudfread
+
+- **文件** `lib/` 中的 libudfread 共享库
+- **版本** {{LIBUDFREAD_VERSION}}
+- **许可证** {{LIBUDFREAD_LICENSE}}
+- **源码** {{LIBUDFREAD_SOURCE}}
+- **许可原文** {{LIBUDFREAD_LICENSE_FILES}}
+
+---
+
 ## libass
 
 - **文件** `lib/` 中的 libass 共享库

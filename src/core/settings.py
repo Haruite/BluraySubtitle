@@ -41,6 +41,7 @@ VSEDIT_PATH = _bundled_path(
 VSPIPE_PATH = r"C:\Software\vapoursynth\vspipe.exe"
 PLUGIN_PATH = ""
 LIBASS_PATH = _bundled_path("libass-9.dll", r"C:\Software\libass-9.dll")
+LIBUDFREAD_PATH = _bundled_path("libudfread.dll", r"C:\Software\libudfread.dll")
 TS_MUXER_PATH = _bundled_path("tsMuxeR.exe", r"C:\Software\tsMuxeR.exe")
 MKVTOOLNIX_PATH = _bundled_path("mkvtoolnix", r"C:\Software\mkvtoolnix")
 
@@ -62,6 +63,7 @@ if sys.platform != "win32":
     VSEDIT_PATH = _bundled_path("linux/bin/vsedit", "/usr/local/bin/vsedit")
     VSPIPE_PATH = "/usr/local/bin/vspipe"
     LIBASS_PATH = _bundled_path("libass.so.9", "")
+    LIBUDFREAD_PATH = _bundled_path("libudfread.so", "")
     TS_MUXER_PATH = _bundled_path("linux/bin/tsMuxeR", "/usr/bin/tsMuxeR")
     MKVTOOLNIX_PATH = _bundled_path("linux/bin", "/usr/bin")
     MPV_PATH = _bundled_path("linux/bin/mpv", "")

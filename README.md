@@ -11,12 +11,13 @@ Development: [mandatory code modification standards](docs/development/code-stand
 
 [Choose a download](docs/wiki/Packages-and-System-Requirements.md#choose-a-download)
 
-BluraySubtitle is a cross-platform GUI for four Blu-ray workflows.
+BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 
 1. **Blu-ray Remux**
 2. **Blu-ray Encode**
-3. **Merge Subtitles**
-4. **Add Chapters To MKV**
+3. **Blu-ray DIY (read-only analysis and preflight)**
+4. **Merge Subtitles**
+5. **Add Chapters To MKV**
 
 ---
 
@@ -101,14 +102,15 @@ Additional packages depend on the features you use.
 
 ### External tools
 
-Merging subtitles with a BDMV folder requires only the GUI's Python packages above. To read playlists from ISO images, install 7-Zip (`7zz` or `7z`).
+Merging subtitles with a BDMV folder requires only the GUI's Python packages above.
 
 | Feature | Tools |
 | --- | --- |
 | Remux, muxing encoded output, and adding MKV chapters | MKVToolNix (`mkvmerge`, `mkvinfo`, `mkvextract`, `mkvpropedit`) |
 | Media inspection, decoding, and audio conversion | `ffmpeg`, `ffprobe` |
 | FLAC or AAC audio conversion | `flac` 1.5.0 or later for FLAC. AAC supports `fdkaac`, qaac on Windows or native FFmpeg 9.1+ |
-| Blu-ray Remux and Encode | `tsMuxeR` from [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) |
+| Blu-ray Remux, Encode and DIY preflight | `tsMuxeR` from [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) |
+| ISO input for Blu-ray DIY and Merge Subtitles | [libudfread](https://code.videolan.org/videolan/libudfread) (bundled, configurable via `LIBUDFREAD_PATH`) |
 | Dynamic HDR metadata | `dovi_tool` for Dolby Vision, `hdr10plus_tool` for HDR10+ |
 | ASS subtitle rendering | `libass` for ASSRender |
 
@@ -148,7 +150,7 @@ Typical flow:
 
 Notes:
 
-- Folders can include ISO files larger than 5 GiB; merged subtitles are saved beside each image with the same base name. ISO input is limited to subtitle merging.
+- Use **Select ISO** for a single image. Folder scans also include ISO files larger than 5 GiB. Only playlists are copied to temporary storage. Merged subtitles are saved beside each image with the same base name. Preview, Remux and Encode still require other inputs.
 - If mapping fails, check **main MPLS** first.
 - If subtitle order is wrong, **click the filename column header** to sort, or drag rows to reorder.
 - If a subtitle duration looks impossible, fix the subtitle file first (right-click **edit** prioritizes lines with the latest end times; fix ends or delete bad lines).
@@ -195,6 +197,18 @@ Typical flow:
 5. Run encode.
 
 Blu-ray input rejects existing outputs. Remux input skips completed main/SP, external-subtitle, and companion outputs and continues the remaining work, allowing interrupted encodes to resume. Empty main/SP files cause an error and must be addressed first.
+
+---
+
+## 5) Blu-ray DIY
+
+Blu-ray DIY simulates adding one PGS subtitle track without changing the source or creating a new disc.
+
+1. Select a BDMV folder, its parent or an ISO image. For folders with several discs, switch discs on the **Disc preflight** tab.
+2. Check the target playlists and review their tracks and shared clips. Leave the new subtitle PID blank for automatic selection or enter a hexadecimal value.
+3. Click **Run DIY preflight** and review blockers and warnings under **Preflight**. Click the progress bar again to cancel the check.
+
+See the [Blu-ray DIY guide](docs/wiki/Blu-ray-DIY.md) for column definitions and PID examples.
 
 ---
 

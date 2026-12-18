@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from pathlib import Path
-from threading import RLock
+from threading import Event, RLock
 from typing import Callable, Optional
 
 import numpy as np
@@ -430,11 +430,11 @@ def _spawn_command(command, kwargs, system_dll_search):
 
 def run_command(
         command, *, wait: bool = True, log_template: str = '', cancel_event=None,
-        system_dll_search: bool = False, **kwargs,
+        system_dll_search: bool = False, on_poll: Callable[[subprocess.Popen], None] | None = None, **kwargs,
 ):
-    """Run every external command through one process boundary."""
-    if not wait and cancel_event is not None:
-        raise ValueError('Cancellation requires waiting for the command.')
+    """Run a command and optionally observe a running child between cancellation checks."""
+    if not wait and (cancel_event is not None or on_poll is not None):
+        raise ValueError('Cancellation and polling require waiting for the command.')
     kwargs.setdefault('shell', isinstance(command, str))
     if bundle_directory():
         if isinstance(command, str):
@@ -477,6 +477,8 @@ def run_command(
         mux_cancel_event = _MKVMERGE_CANCEL_EVENT.get()
         if mux_cancel_event is not None and _is_mkvmerge_mux_command(command):
             cancel_event = mux_cancel_event
+    if on_poll is not None and cancel_event is None:
+        cancel_event = Event()
     if sys.platform == 'win32':
         flags = kwargs.get('creationflags', subprocess.CREATE_NEW_PROCESS_GROUP if cancel_event is not None else 0)
         if getattr(sys, 'frozen', False) and not flags & subprocess.CREATE_NEW_CONSOLE:
@@ -547,6 +549,8 @@ def run_command(
                 break
             except subprocess.TimeoutExpired:
                 input_data = None
+                if on_poll is not None:
+                    on_poll(process)
         if cancel_event.is_set():
             from src.runtime import TaskCancelled
             raise TaskCancelled()

@@ -53,7 +53,7 @@ def relocation(ctx, root):
         sources[target] = src
         return target
 
-    for lib in ("libass.dylib", "libvulkan.1.dylib", "libMoltenVK.dylib"):
+    for lib in ("libass.dylib", "libudfread.dylib", "libvulkan.1.dylib", "libMoltenVK.dylib"):
         target = vendor(aliases[lib])
         if target.name != lib:
             (root / "lib" / lib).symlink_to(target.name)
@@ -170,7 +170,7 @@ def macos_notices(ctx, root):
                                      "import soundfile; print(soundfile.__libsndfile_version__)"),
         "LIBASS_VERSION": next(row["version"] for row in conda if row["name"] == "libass"),
     }
-    media_fields = {"7zip": "SEVEN_ZIP", "ffmpeg": "FFMPEG", "flac": "FLAC", "fdkaac": "FDKAAC",
+    media_fields = {"libudfread": "LIBUDFREAD", "7zip": "SEVEN_ZIP", "ffmpeg": "FFMPEG", "flac": "FLAC", "fdkaac": "FDKAAC",
                     "fdk-aac": "FDK_AAC", "x264": "X264", "x265": "X265", "svt-av1": "SVT_AV1",
                     "tsmuxer": "TSMUXER", "dovi": "DOVI_TOOL", "hdr10plus": "HDR10PLUS_TOOL",
                     "mkvtoolnix": "MKVTOOLNIX", "vsedit": "VSEDIT"}

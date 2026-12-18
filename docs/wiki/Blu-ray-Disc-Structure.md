@@ -136,6 +136,8 @@ PLAYLIST/xxxxx.mpls
 
 The MPLS does not normally embed the video or audio. The M2TS does not by itself say which portion the title should play. The CLPI provides the timing and stream description needed to navigate the M2TS correctly.
 
+The [Blu-ray DIY guide](Blu-ray-DIY.md) explains how to compare these tables with actual transport streams and trace shared clips.
+
 ## MPLS binary layout
 
 An MPLS begins with a header containing:

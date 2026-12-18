@@ -132,6 +132,16 @@ These are **two separate upstreams**: the `fdkaac` program links against or ship
 
 ---
 
+## libudfread
+
+- **Files:** `libudfread.dll`
+- **Version:** {{LIBUDFREAD_VERSION}}
+- **License:** LGPL-2.1-or-later
+- **Source:** https://download.videolan.org/pub/videolan/libudfread/libudfread-{{LIBUDFREAD_VERSION}}.tar.xz
+- **License text:** `legal/libudfread-COPYING.txt`
+
+---
+
 ## libass
 
 - **Files:** `libass-9.dll`

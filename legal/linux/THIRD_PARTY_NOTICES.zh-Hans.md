@@ -109,6 +109,16 @@
 
 ---
 
+## libudfread
+
+- **文件：** `libudfread.so`
+- **版本：** {{LIBUDFREAD_VERSION}}
+- **许可证：** LGPL-2.1-or-later
+- **源码：** https://code.videolan.org/videolan/libudfread/-/tree/{{LIBUDFREAD_VERSION}}
+- **许可原文：** `legal/libudfread-COPYING.txt`
+
+---
+
 ## libass
 
 - **文件：** `libass.so.9`

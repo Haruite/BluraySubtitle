@@ -109,6 +109,16 @@ BluraySubtitle is copyright © 2024 Haruite and distributed under the [MIT Licen
 
 ---
 
+## libudfread
+
+- **Files:** `lib/libudfread.dylib`
+- **Version:** {{LIBUDFREAD_VERSION}}
+- **License:** LGPL-2.1-or-later
+- **Source:** https://code.videolan.org/videolan/libudfread/-/tree/{{LIBUDFREAD_VERSION}}
+- **License text:** `legal/libudfread/`
+
+---
+
 ## libass
 
 - **Files:** `lib/libass.9.dylib`

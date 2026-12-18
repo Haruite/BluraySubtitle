@@ -38,6 +38,7 @@ multimedia/l-smash
 multimedia/libbluray
 multimedia/libdvdnav
 multimedia/libass
+multimedia/libudfread
 graphics/sekrit-twc-zimg
 graphics/libplacebo
 graphics/vulkan-headers
