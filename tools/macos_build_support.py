@@ -281,12 +281,11 @@ class Build:
                   packages=(), build_tools=(), python_abi=False, previous_recipe=None):
         tool_versions = {p: version(p) for p in build_tools}
 
-        def component_key(recipe, keys, *, include_fonts=False):
-            inputs = self.conda_inputs(packages, include_fonts=include_fonts)
+        def component_key(recipe, keys, inputs):
             return fingerprint([self.arch, self.identities[scope], name, revision, recipe, inputs, tool_versions,
                                 self.python_abi if python_abi else None, [keys[n] for n in dependencies]])
 
-        key = component_key(recipe, self.built)
+        key = component_key(recipe, self.built, self.conda_inputs(packages))
         if self.expected is not None and self.expected.get(name) != key:
             raise ValueError(f"The build inputs for {name} changed after resolving its cache key")
         if self.planning:
@@ -298,7 +297,8 @@ class Build:
         if self.previous_keys is not None:
             # Match the old recipe, full Conda inputs and all transitive component keys.
             previous_key = component_key(
-                recipe if previous_recipe is None else previous_recipe, self.previous_keys, include_fonts=True
+                recipe if previous_recipe is None else previous_recipe, self.previous_keys,
+                self.conda_inputs(packages, include_fonts=True),
             )
             self.previous_keys[name] = previous_key
             if not artifact.exists():
