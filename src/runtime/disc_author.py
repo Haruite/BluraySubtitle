@@ -1,11 +1,14 @@
 """Plan subtitle edits once per timeline and publish a verified Blu-ray folder."""
 
+from contextlib import suppress
 from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
 import shutil
+import struct
 from tempfile import TemporaryDirectory
+import time
 
 from src.bdmv.auxiliary import check_auxiliary
 from src.bdmv.disc import Disc, Finding, read_disc
@@ -16,9 +19,11 @@ from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.domain.subtitles import SUBTITLE_EXTENSIONS
 from src.domain.subtitles.disc_subtitles import clip_sup, pictures, srt_dialogues
-from src.exports.utils import run_command
+from src.exports.utils import run_command_with_progress
 from src.runtime import TaskCancelled
-from .diy import DiyRequest, Preflight, _verify_snapshot, preflight, prepare_preflight, video_groups, video_timeline
+from .diy import (
+    DiyRequest, Preflight, _read_position, _verify_snapshot, preflight, prepare_preflight, video_groups, video_timeline,
+)
 
 
 @dataclass(frozen=True)
@@ -98,6 +103,18 @@ def subtitle_scope(disc: Disc, edits: tuple[SubtitleEdit, ...], pid_text: str, c
     return result
 
 
+def _check_output_location(disc, target):
+    if not target.parent.is_dir() or (not disc.image and target.resolve().is_relative_to(disc.root.parent.resolve())):
+        raise ValueError(translate_text("Choose a new folder outside the source disc under an existing directory."))
+
+
+def _check_blockers(scope):
+    issues = [f for f in scope.findings if f.blocking]
+    if issues:
+        raise ValueError("\n".join(" · ".join(filter(None, (f.playlist, f.clip, translate_text(f.message), f.detail)))
+                                   for f in issues))
+
+
 def plan_authoring(disc, edits, destination, *, pid_text="", font="", font_directory="", animation_step=1,
                    checked=None, compatible=True):
     if not destination or not str(destination).strip():
@@ -105,15 +122,11 @@ def plan_authoring(disc, edits, destination, *, pid_text="", font="", font_direc
     target = Path(destination).expanduser().absolute()
     if os.path.lexists(target):
         raise FileExistsError(translate_text("Output file already exists: {path}").format(path=target))
-    if not target.parent.is_dir() or (not disc.image and target.resolve().is_relative_to(disc.root.parent.resolve())):
-        raise ValueError(translate_text("Choose a new folder outside the source disc under an existing directory."))
+    _check_output_location(disc, target)
     if shutil.disk_usage(target.parent).free < disc.size:
         raise ValueError(translate_text("Not enough space for a full disc copy."))
     scope = subtitle_scope(disc, edits, pid_text, compatible)
-    issues = [f for f in scope.findings if f.blocking]
-    if issues:
-        raise ValueError("\n".join(" · ".join(filter(None, (f.playlist, f.clip, translate_text(f.message), f.detail)))
-                                   for f in issues))
+    _check_blockers(scope)
     if not 1 <= animation_step <= 12:
         raise ValueError(translate_text("The ASS animation step must be between 1 and 12 frames."))
     inputs = {}
@@ -188,7 +201,18 @@ def _map_parts(edit, geometry, work, font_dir, animation_step, cancel, report):
         path = Path(part.path)
         report(index, len(edit.parts), path.name)
         offset = part.start + part.delay_ms * 90
-        data = srt_dialogues(path) if edit.text else pictures(path, *geometry, work, font_dir, cancel, animation_step)
+        last_update = time.monotonic()
+
+        def rendering(done, total, jobs):
+            nonlocal last_update
+            if not done:
+                print(translate_text("Rendering PGS with {jobs} workers").format(jobs=jobs), flush=True)
+            elif done == total or time.monotonic() - last_update >= 0.1:
+                report(index, len(edit.parts), path.name, done / total)
+                last_update = time.monotonic()
+
+        data = srt_dialogues(path) if edit.text else pictures(
+            path, *geometry, work, font_dir, cancel, animation_step, rendering)
         kept = 0
         clipped = 0
         try:
@@ -224,9 +248,56 @@ def _split_pictures(disc, playlist, events):
         cursor = end
 
 
+def _run_clip_mux(tool, meta, media, pid, size, sup_size, cancel_event, progress):
+    # --bdmv-clip writes the M2TS, closes it, writes its CLPI, then reads the entire M2TS back.
+    # It only prints a percentage at the end, so count each pass as half the clip's work.
+    label = f"tsMuxeR · {media.name} · 0x{pid:04X}"
+    clpi = media.with_suffix(".clpi")
+    source = os.path.realpath(media)
+    phase = f"{label} · " + translate_text("Muxing")
+    print(phase, flush=True)
+    progress(0, phase)
+    started = last_log = time.monotonic()
+    verifying = False
+    value = 0
+
+    def poll(process):
+        nonlocal verifying, phase, value, last_log
+        now = time.monotonic()
+        if not verifying and clpi.is_file():
+            verifying = True
+            phase = f"{label} · " + translate_text("Verifying written clip")
+            value = 500
+            last_log = 0
+        try:
+            written = media.stat().st_size
+        except OSError:
+            # The child may still be opening the file or removing it after an error.
+            written = None
+        if verifying:
+            offset = _read_position(process, source, prior_bytes=size + sup_size)
+            base, length = 500, written
+        else:
+            offset, base, length = written, 0, size
+        if offset is not None and length:
+            value = max(value, base + min(499, offset * 500 // length))
+            detail = translate_text("Clip {percent:.1f}%").format(percent=value / 10)
+        else:
+            detail = f"{now - started:.1f} s"
+        message = f"{phase} · {detail}"
+        progress(value, message)
+        if now - last_log >= 1:
+            print(message, flush=True)
+            last_log = now
+
+    return run_command_with_progress(
+        [tool, str(meta), str(media.parent)], progress_pattern=r'(\d{1,3}(?:\.\d+)?)% complete',
+        progress=None, cancel_event=cancel_event, on_poll=poll, log_template='tsMuxer command: {command}',
+    )
+
+
 def _write_clip(tool, path, pid, language, replacing, sup, work, before, cancel_event, progress, compatible=True):
     out = work / path.stem
-    out.mkdir()
     options = "MUXOPT --bdmv-clip --preserve-es --keep-source-pids"
     if not compatible:
         options += " --clip-profile=software"
@@ -237,24 +308,22 @@ def _write_clip(tool, path, pid, language, replacing, sup, work, before, cancel_
     else:
         lines = [f'{options} --source-clip="{path}"']
     lines.append(f'S_HDMV/PGS, "{sup}", lang={language}, output-pid=0x{pid:04x}')
-    meta = out / "clip.meta"
+    # An existing destination makes tsMuxeR write to a hidden subdirectory until it commits.
+    # Keep the meta file beside the fresh destination so the actual output is visible while writing.
+    meta = work / (path.stem + ".meta")
     meta.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    media = out / path.name
-
-    def poll(_process):
-        if media.exists():
-            progress(media.stat().st_size)
-
-    result = run_command([tool, str(meta), str(out)], capture_output=True, text=True, errors='replace',
-                         cancel_event=cancel_event, on_poll=poll, log_template='tsMuxer command: {command}')
+    media = out / (path.stem + ".m2ts")
+    result = _run_clip_mux(tool, meta, media, pid, before["packetCount"] * 192, sup.stat().st_size,
+                           cancel_event, progress)
     if result.returncode:
-        if not compatible and "Unknown clip profile" in (result.stderr + result.stdout):
+        detail = result.stderr or result.stdout or str(result.returncode)
+        if not compatible and "Unknown clip profile" in detail:
             raise ValueError(translate_text("Update tsMuxeR to use the software playback profile."))
-        if "Insufficient bandwidth" in (result.stderr + result.stdout):
+        if "Insufficient bandwidth" in detail:
             raise RuntimeError(translate_text(
                 "Insufficient subtitle bandwidth in {clip}. For animated ASS, increase the animation step in DIY settings."
             ).format(clip=path.name))
-        raise RuntimeError(f"{path.name} · {result.stderr or result.stdout or result.returncode}")
+        raise RuntimeError(f"{path.name} · {detail.strip()}")
     after = json.loads(media.with_suffix('.json').read_text(encoding='utf-8-sig'))
     tracks = {t["pid"]: t for t in after["tracks"]}
     if (after["status"] not in ("success", "warning") or not after["deep"] or after.get("error")
@@ -351,7 +420,7 @@ def _verify_disc(scope, edits, output, assignments, cancel):
                 check_auxiliary(stream, new.clips[clip], lambda _: cancel())
 
 
-def author_disc(request: AuthorRequest, cancel_event, progress, checked=None, *, staged=False):
+def author_disc(request: AuthorRequest, cancel_event, progress, checked=None):
     """Only publish the sibling work tree after successful read-back and snapshot checks."""
     scope = request.scope
     disc = scope.disc
@@ -368,12 +437,16 @@ def author_disc(request: AuthorRequest, cancel_event, progress, checked=None, *,
     _check_inputs(request, cancel_event)
     if not scope.compatible:
         print(translate_text("Software playback · transport ceiling 256 Mbit/s"), flush=True)
-    if not scope.deep_reports:
+    if scope.deep_reports:
+        print(translate_text("Reusing DIY deep check · {root} · {count} clips").format(
+            root=disc.root, count=scope.verified), flush=True)
+    else:
         scope = preflight(DiyRequest(scope, request.tool), cancel_event,
                           lambda n, total, name: progress(n * 350 // total, 1000, name))
         if checked:
             checked(scope)
-    if scope.blocked or not scope.deep_reports or scope.verified != len(scope.check_clips):
+    _check_blockers(scope)
+    if not scope.deep_reports or scope.verified != len(scope.check_clips):
         raise ValueError(translate_text("DIY preflight failed. Check the source report."))
     target = request.destination
     with TemporaryDirectory(dir=target.parent, prefix=".bluraysub-diy-") as scratch, \
@@ -401,9 +474,13 @@ def author_disc(request: AuthorRequest, cancel_event, progress, checked=None, *,
             assignments[edit.names] = pid, clip
             geometry = None if edit.text else _geometry(MPLS(mpls))
 
-            def render_status(index, count, filename):
-                stage(350 + int(100 * (number + (index - 1) / count) / len(request.edits)),
-                      f"MPLS {first} · {index}/{count} · {filename}")
+            def render_status(index, count, filename, fraction=0):
+                value = 350 + int(100 * (number + (index - 1 + fraction) / count) / len(request.edits))
+                label = f"MPLS {first} · {index}/{count} · {filename}"
+                if fraction:
+                    progress(value, 1000, f"{label} · PGS {fraction:.1%}")
+                else:
+                    stage(value, label)
 
             for name in edit.names:
                 src = disc.root / 'PLAYLIST' / (name + '.mpls')
@@ -426,16 +503,16 @@ def author_disc(request: AuthorRequest, cancel_event, progress, checked=None, *,
         total = max(disc.size, 1)
         done = 0
 
-        def transfer(amount):
+        def transfer(amount, label):
             cancel()
             progress(450 + min(535, (done + amount) * 535 // total), 1000, label)
 
         for stem, pid, edit, sup in jobs:
-            label = f"tsMuxeR · {stem}.m2ts · 0x{pid:04X}"
-            stage(450 + done * 535 // total, label)
+            def mux_progress(value, label):
+                transfer(disc.sizes[stem] * value // 1000, label)
+
             m2ts, clpi = _write_clip(request.tool, disc.media[stem], pid, edit.language, edit.replace_slot,
-                                     sup, work, scope.deep_reports[stem], cancel_event,
-                                     lambda count: transfer(min(count, disc.sizes[stem])), scope.compatible)
+                                     sup, work, scope.deep_reports[stem], cancel_event, mux_progress, scope.compatible)
             m2ts.rename(media / m2ts.name)
             _put(folder, f"CLIPINF/{stem}.clpi", clpi.read_bytes(), True)
             done += disc.sizes[stem]
@@ -454,7 +531,7 @@ def author_disc(request: AuthorRequest, cancel_event, progress, checked=None, *,
                         cancel()
                         dst.write(block)
                         done += len(block)
-                        transfer(0)
+                        transfer(0, label)
                     if dst.tell() != size:
                         raise OSError(str(path))
         stage(990, translate_text("Verifying output playlists, stream maps and subtitles"))
@@ -462,8 +539,6 @@ def author_disc(request: AuthorRequest, cancel_event, progress, checked=None, *,
         _check_inputs(request, cancel_event)
         cancel()
         folder.parent.rename(target)
-    if staged:
-        return target
     message = translate_text("Blu-ray DIY completed: {path}").format(path=target)
     print(message, flush=True)
     progress(1000, 1000, message)
@@ -471,54 +546,104 @@ def author_disc(request: AuthorRequest, cancel_event, progress, checked=None, *,
 
 
 @dataclass(frozen=True)
+class RejectedDisc:
+    disc: Disc
+    reason: str
+
+
+@dataclass(frozen=True)
 class DiscBatch:
     destination: Path
-    volumes: tuple[tuple[str, AuthorRequest], ...]
+    volumes: tuple[tuple[str, AuthorRequest | RejectedDisc], ...]
+
+
+@dataclass(frozen=True)
+class DiscBatchResult:
+    destination: Path | None
+    completed: int
+    failures: tuple[str, ...]
+
+    def summary(self):
+        message = translate_text("Blu-ray DIY finished. {completed} discs completed, {failed} failed.").format(
+            completed=self.completed, failed=len(self.failures))
+        return f"{message}\n{self.destination}" if self.destination else message
+
+    def report(self):
+        return "\n\n".join((self.summary(), *self.failures))
 
 
 def plan_batch(requests):
-    """Publish a single folder, with one uniquely numbered child per disc for a set."""
+    """Keep input order and disc numbers, including discs rejected before the worker starts."""
     if not requests:
         raise ValueError(translate_text("Check at least one available playlist."))
-    target = requests[0].destination
-    if any(r.destination != target for r in requests):
-        raise ValueError(translate_text("Choose a new destination folder."))
-    if len(requests) == 1:
-        return requests[0]
-    if shutil.disk_usage(target.parent).free < sum(r.scope.disc.size for r in requests):
-        raise ValueError(translate_text("Not enough space for a full disc copy."))
+    ready = [r for r in requests if isinstance(r, AuthorRequest)]
+    if len(requests) == 1 and ready:
+        return ready[0]
     volumes = []
     for index, request in enumerate(requests, 1):
-        disc = request.scope.disc
+        disc = request.disc if isinstance(request, RejectedDisc) else request.scope.disc
         root = disc.image or disc.root.parent
         name = root.stem if disc.image else root.parent.name if root.name.upper() == "BDROM" else root.name
         volumes.append((f"{index:02d} - {name}", request))
+    if not ready:
+        failures = tuple(f"{name} · {r.reason}" for name, r in volumes)
+        raise ValueError(DiscBatchResult(None, 0, failures).report())
+    target = ready[0].destination
+    if any(r.destination != target for r in ready):
+        raise ValueError(translate_text("Choose a new destination folder."))
+    for request in requests:
+        if isinstance(request, RejectedDisc):
+            _check_output_location(request.disc, target)
+    if shutil.disk_usage(target.parent).free < sum(r.scope.disc.size for r in ready):
+        raise ValueError(translate_text("Not enough space for a full disc copy."))
     return DiscBatch(target, tuple(volumes))
 
 
 def author_batch(batch, cancel_event, progress, checked=None):
-    """Stage all volumes beside the destination and expose them together after verification."""
+    """Publish verified volumes independently. Only the current volume owns temporary files."""
     target = batch.destination
-    total = sum(max(1, r.scope.disc.size) for _, r in batch.volumes)
-    done = 0
-    with TemporaryDirectory(dir=target.parent, prefix=".bluraysub-set-") as temp:
-        folder = Path(temp) / "output"
-        folder.mkdir()
+    total = sum(max(1, r.scope.disc.size) for _, r in batch.volumes if isinstance(r, AuthorRequest))
+    done = completed = 0
+    failures = []
+    if cancel_event.is_set():
+        raise TaskCancelled()
+    target.mkdir()
+    try:
         for index, (name, request) in enumerate(batch.volumes, 1):
-            size = max(1, request.scope.disc.size)
+            if cancel_event.is_set():
+                raise TaskCancelled()
+            prefix = f"{index}/{len(batch.volumes)} · "
+            print(prefix + name, flush=True)
+            if isinstance(request, RejectedDisc):
+                reason = request.reason
+            else:
+                size = max(1, request.scope.disc.size)
 
-            def report(value, count, label):
-                progress(done + size * value // count, total, f"{index}/{len(batch.volumes)} · {label}")
+                def report(value, count, label):
+                    progress(done + size * value // count, total, prefix + label)
 
-            print(f"{index}/{len(batch.volumes)} · {name}", flush=True)
-            author_disc(replace(request, destination=folder / name), cancel_event, report, checked, staged=True)
-            done += size
-        for _, request in batch.volumes:
-            _check_inputs(request, cancel_event)
+                try:
+                    author_disc(replace(request, destination=target / name), cancel_event, report, checked)
+                except (OSError, ValueError, RuntimeError, LookupError, OverflowError, struct.error) as error:
+                    reason = str(error) or type(error).__name__
+                else:
+                    completed += 1
+                    reason = ""
+                done += size
+            if reason:
+                failure = f"{name} · {reason}"
+                failures.append(failure)
+                print(failure, flush=True)
+                progress(done, total, prefix + translate_text("Disc failed"))
         if cancel_event.is_set():
             raise TaskCancelled()
-        folder.rename(target)
-    message = translate_text("Blu-ray DIY completed: {path}").format(path=target)
-    print(message, flush=True)
-    progress(total, total, message)
-    return target
+    finally:
+        if not completed:
+            # Never remove files added by another process.
+            with suppress(OSError):
+                target.rmdir()
+
+    result = DiscBatchResult(target if completed else None, completed, tuple(failures))
+    print(result.report(), flush=True)
+    progress(total, total, result.summary())
+    return result

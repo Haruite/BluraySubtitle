@@ -185,13 +185,13 @@ class DiyTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 author_disc(request, Event(), lambda *_: None)
 
-    def test_batch_isolates_identical_playlist_numbers_and_rolls_back_the_set(self):
+    def test_batch_keeps_verified_discs_and_continues_after_a_volume_failure(self):
         (self.root / "PLAYLIST/00001.mpls").write_bytes(_playlist([0x1201]))
         with TemporaryDirectory() as folder, patch("src.runtime.disc_author.require_tool_path", return_value="tsMuxeR"):
             base = Path(folder)
             target = base / "output"
             requests = []
-            for n, language in enumerate(("eng", "jpn")):
+            for n, language in enumerate(("eng", "fra", "jpn")):
                 root = copytree(self.root, base / str(n) / "BDROM/BDMV")
                 disc = read_disc(root, lambda: None, lambda *_: None)
                 sub = base / f"{n}.srt"
@@ -205,18 +205,28 @@ class DiyTests(unittest.TestCase):
                 requests.append(request)
                 relaxed = plan_authoring(disc, (edit,), target, checked=scope, font=request.font, compatible=False)
                 self.assertIsNone(relaxed.scope.deep_reports)
-            batch = plan_batch(requests)
             stop = Event()
+            canceled = base / "canceled"
+            batch = plan_batch([replace(r, destination=canceled) for r in requests])
 
             def cancel_second(value, total, _):
-                if value * 2 > total:
+                if value * 3 > total:
                     stop.set()
 
             with self.assertRaises(TaskCancelled):
                 author_batch(batch, stop, cancel_second)
-            self.assertFalse(target.exists())
-            self.assertFalse(list(base.glob(".bluraysub-*")))
-            author_batch(batch, Event(), lambda *_: None)
+            self.assertEqual(list(canceled.iterdir()), [canceled / "01 - 0"])
+            self.assertTrue((canceled / "01 - 0/BDMV/index.bdmv").is_file())
+
+            (base / "1.srt").write_text("Changed since planning", encoding="utf8")
+            result = author_batch(plan_batch(requests), Event(), lambda *_: None)
+            self.assertEqual(result.completed, 2)
+            self.assertEqual(len(result.failures), 1)
+            self.assertIn("02 - 1", result.failures[0])
+            self.assertIn("1.srt", result.failures[0])
+            self.assertEqual(sorted(p.name for p in target.iterdir()), ["01 - 0", "03 - 2"])
+            with self.assertRaises(FileExistsError):
+                author_batch(plan_batch(requests), Event(), lambda *_: None)
             languages = []
             for volume in sorted(target.iterdir()):
                 disc = read_disc(volume / "BDMV", lambda: None, lambda *_: None)

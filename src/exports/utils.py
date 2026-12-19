@@ -566,19 +566,20 @@ def run_command(
 def run_command_with_progress(
         command: list[str], *, progress_pattern: str, progress: Callable[[int], None] | None,
         cancel_event=None, log_template: str = '', progress_template: str = '',
+        on_poll: Callable[[subprocess.Popen], None] | None = None,
 ) -> subprocess.CompletedProcess:
     """Mirror both tool streams to the session log and report percentages in thousandths."""
     if progress is not None:
         progress(0)
-    # run_command watches for cancellation even while the tool is silent. Keep
-    # callbacks on the calling worker and preserve its configured tool paths.
+    # Poll the child on the launch thread even while the tool is silent.
+    # Parsed progress lines are handled on the calling worker.
     read_fd, write_fd = os.pipe()
 
     def launch():
         with os.fdopen(write_fd, 'wb') as output:
             return run_command(
                 command, stdout=output, stderr=subprocess.STDOUT,
-                cancel_event=cancel_event, log_template=log_template,
+                cancel_event=cancel_event, log_template=log_template, on_poll=on_poll,
             )
 
     messages = []

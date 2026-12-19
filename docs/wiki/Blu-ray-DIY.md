@@ -10,7 +10,7 @@ Blu-ray DIY inspects a BDMV folder or UDF ISO without changing it. You can also 
 2. Under **Disc preflight**, select a row to inspect it. Check the playlists to verify together. Changing the selection or subtitle PID immediately updates the candidate PID, shared references and findings using the loaded information.
 3. Click **Run DIY preflight** below the target playlists. The application reads the full main clips, alternate angles and SubPaths referenced by the checked playlists. Each file is checked once. You can browse the lower tables, view the log or click the preflight button again to cancel. The bottom button is reserved for the main task.
 4. Open **Preflight** and use **Copy report** to keep the summary, table data and track mappings for the checked playlists. After a deep check the report includes the hashes and diagnostics returned by each checker. Reload the disc if its contents have changed.
-5. To add subtitles, review the chapter ranges under **Disc episodes** if needed. Assign files and a new folder under **Subtitle DIY**. Click **Start Blu-ray DIY** at the bottom. The main task runs the deep check if needed.
+5. To add subtitles, review the chapter ranges under **Disc episodes** if needed. Assign files and a new folder under **Subtitle DIY**. Click **Start Blu-ray DIY** at the bottom. During the same session, the task reuses a successful deep check for a loaded disc if the clip set, compatibility mode and tsMuxeR path still match. Otherwise it runs a new deep check.
 
 ## Disc episodes
 
@@ -44,7 +44,7 @@ Use **By playlist** for one subtitle file per distinct video timeline on each di
 
 - **SRT** defaults to Blu-ray TextST where possible. It keeps the text and line breaks with a common style. Select a system font under **Settings → Blu-ray DIY → TextST font**. Choose a font covering the required characters that you can copy with the disc. The application embeds that face in AUXDATA and writes UTF-8 dialogues in a separate clip on PID `0x1800`. A SubPath connects this clip to the playlist. Opening only the main M2TS omits the subtitle.
 - SRT uses PGS when the video clock jumps between clips, a track mixes file formats or an existing PGS track is replaced. Clear **Prefer TextST for SRT subtitles** to use graphics subtitles on players with limited text support.
-- **ASS and SSA** are rendered to PGS with libass. Set an extra font folder under Blu-ray DIY settings if needed. The animation step defaults to 1 frame. If animated effects exceed the clip's available bandwidth, try 4 frames. This reduces the animation update rate.
+- **ASS and SSA** are rendered to PGS in parallel with libass. The application assigns workers according to the available CPU cores and logs the worker count. Set an extra font folder under Blu-ray DIY settings if needed. The animation step defaults to 1 frame. If animated effects exceed the clip's available bandwidth, try 4 frames. This reduces the animation update rate.
 - **SUP** uses existing graphics. Its canvas must match the target subtitle canvas. Pictures crossing a clip boundary reappear at the start of the next clip. UHD uses a 1920×1080 subtitle canvas.
 
 Each timeline gets one new track by default. Replacement is offered for a single group of equivalent playlists when every PlayItem has the same in-mux PGS slot and PID and no unchecked playlist references those main clips. Keeping the existing slot can make the track accessible through the original menu. Writing is unavailable for PiP, still frames, unsupported SubPaths and interleaved 3D discs. PGS writing also excludes multi-angle playlists and repeated main clips.
@@ -55,7 +55,9 @@ Each timeline gets one new track by default. Replacement is offered for a single
 
 ### Output and playback checks
 
-Choose **Select parent folder** and edit the proposed folder name if needed. Use a new folder outside the source disc. Allow enough space for the disc copy, subtitles and temporary files. The application keeps BDMV and CERTIFICATE, updates affected playlists, clip information and backups, then verifies the result before publishing the folder. Cancellation or failure removes the task's temporary files. For one volume the output folder contains BDMV directly. For multiple volumes it contains a numbered subfolder for each disc in processing order. The set is published only after every volume passes verification. The application does not create an ISO.
+Choose **Select parent folder** and edit the proposed folder name if needed. Use a new folder outside the source disc. Allow space for the full copy and temporary files. The output keeps BDMV and CERTIFICATE, with updated playlists, clip information and backups. For one disc, the folder contains BDMV directly. The application does not create an ISO.
+
+For multiple discs, the application numbers the selected discs in order and saves each verified disc in its own subfolder immediately. If a disc fails, processing continues without renumbering later discs. The final summary shows success and failure counts and identifies each failed disc and the reason. Canceling stops further work and keeps completed discs. To retry, select only failed or unprocessed discs and choose a new output folder.
 
 Reload the output and use **Play disc in mpv** under **Disc preflight** for each volume, or open a disc in a Blu-ray capable build of [mpv](https://mpv.io/manual/master/#disc-devices) and substitute the actual playlist number. Check early and late cues, episode changes, seeking and menu selection. Menu playback requires support for `bd://menu`. BD-J menus also need Java and the matching libbluray BD-J component.
 

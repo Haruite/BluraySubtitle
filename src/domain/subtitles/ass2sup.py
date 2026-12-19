@@ -8,10 +8,10 @@ import struct
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from contextlib import ExitStack
 from dataclasses import dataclass
-from multiprocessing import get_context
-from concurrent.futures import ProcessPoolExecutor
-from itertools import repeat
+from functools import partial
 from typing import List, Optional, Tuple
 import numpy as np
 from PIL import Image
@@ -26,6 +26,7 @@ except ModuleNotFoundError:
     from src.core.tool_paths import active_tool_paths, resolve_tool_paths, tool_path
 
 from src.domain.subtitles.ass_model import ass_native
+from src.runtime import worker_process_context
 
 
 _native = ass_native if hasattr(ass_native, 'composite_ass_images') else None
@@ -84,6 +85,7 @@ G_FPS_NUM = 0
 G_FPS_DEN = 1
 G_OUT_DIR: Optional[str] = None
 G_ASS_LOG_CB = None
+G_RENDER_STOP = None
 
 
 VIDEO_FORMATS = {
@@ -348,9 +350,11 @@ def worker_cleanup():
 
 def init_worker(
         in_path: str, out_dir: Optional[str], width: int, height: int, fps_num: int, fps_den: int,
-        font_dir: Optional[str], libass_path: str,
+        font_dir: Optional[str], libass_path: str, stop=None,
 ):
     global G_LIB, G_ASS_LIB, G_RENDERER, G_TRACK, G_WIDTH, G_HEIGHT, G_FPS_NUM, G_FPS_DEN, G_OUT_DIR, G_ASS_LOG_CB
+    global G_RENDER_STOP
+    G_RENDER_STOP = stop
     G_LIB = load_libass(libass_path)
     G_ASS_LIB = G_LIB.ass_library_init()
     callback_type = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)
@@ -403,6 +407,8 @@ def render_range(frame_range: Tuple[int, int]) -> List[Segment]:
         segments.append(Segment(segment_start, end_frame, previous_crop, previous_hash, graphics))
 
     for frame_number in range(start, end):
+        if G_RENDER_STOP is not None and G_RENDER_STOP.is_set():
+            return []
         timestamp_ms = int(frame_number * G_FPS_DEN * 1000 / G_FPS_NUM)
         image_chain = G_LIB.ass_render_frame(G_RENDERER, G_TRACK, timestamp_ms, ctypes.byref(changed_flag))
         # Each task starts its own segment even when libass reused the previous task's masks.
@@ -441,12 +447,60 @@ def merge_segments(chunks: List[List[Segment]]) -> List[Event]:
                 merged.append(segment)
     return [Event(segment.start_frame, segment.end_frame, segment.crop, segment.graphics) for segment in merged]
 
-def _render_events(in_path, out_dir, width, height, fps_num, fps_den, font_dir, total_frames, jobs, check_cancel=None):
+
+def _parallel_graphics(function, tasks, jobs, *, render_args=None, check_cancel=None, progress=None):
+    context = worker_process_context()
+    stop = context.Event() if check_cancel else None
+    # Windows reserves three of its 64 wait handles for each ProcessPoolExecutor.
+    pool_count = (jobs + 60) // 61 if sys.platform == "win32" else 1
+    per_pool, extra = divmod(jobs, pool_count)
+    with ExitStack() as stack:
+        pools = [
+            stack.enter_context(ProcessPoolExecutor(
+                max_workers=per_pool + (index < extra), mp_context=context,
+                initializer=init_worker if render_args else None, initargs=(*render_args, stop) if render_args else (),
+            ))
+            for index in range(pool_count)
+        ]
+        # Bound queued work and reassemble out-of-order results on the original timeline.
+        results = [None] * len(tasks)
+        pending = {}
+        submitted = 0
+        try:
+            while pending or submitted < len(tasks):
+                while submitted < len(tasks) and len(pending) < 2 * jobs:
+                    if check_cancel:
+                        check_cancel()
+                    future = pools[submitted % pool_count].submit(function, tasks[submitted])
+                    pending[future] = submitted
+                    submitted += 1
+                done, _ = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                if check_cancel:
+                    check_cancel()
+                for future in done:
+                    results[pending.pop(future)] = future.result()
+                if progress and done:
+                    progress(submitted - len(pending), len(tasks), jobs)
+        finally:
+            if pending and stop is not None:
+                stop.set()
+            for future in pending:
+                future.cancel()
+        return results
+
+
+def _render_events(in_path, out_dir, width, height, fps_num, fps_den, font_dir, total_frames, jobs,
+                   check_cancel=None, progress=None):
     # Keep frame ranges small so animated sections do not leave one worker with a long tail.
     chunk_size = max(24, int(round(fps_num / fps_den * 1.5)))
     tasks = [(start, min(total_frames, start + chunk_size)) for start in range(0, total_frames, chunk_size)]
+    jobs = min(jobs, len(tasks))
     worker_args = (in_path, out_dir, width, height, fps_num, fps_den, font_dir, tool_path("LIBASS_PATH"))
-    if jobs == 1 or len(tasks) == 1:
+    if check_cancel:
+        check_cancel()
+    if progress:
+        progress(0, len(tasks), jobs)
+    if jobs <= 1:
         try:
             init_worker(*worker_args)
             chunks = []
@@ -454,13 +508,13 @@ def _render_events(in_path, out_dir, width, height, fps_num, fps_den, font_dir, 
                 if check_cancel:
                     check_cancel()
                 chunks.append(render_range(task))
+                if progress:
+                    progress(len(chunks), len(tasks), jobs)
         finally:
             worker_cleanup()
     else:
-        with ProcessPoolExecutor(
-            max_workers=jobs, mp_context=get_context("spawn"), initializer=init_worker, initargs=worker_args,
-        ) as executor:
-            chunks = list(executor.map(render_range, tasks, chunksize=1))
+        chunks = _parallel_graphics(render_range, tasks, jobs, render_args=worker_args,
+                                    check_cancel=check_cancel, progress=progress)
     return merge_segments(chunks), len(tasks)
 
 
@@ -824,11 +878,8 @@ def bdnxml_to_sup(xml_path: str, out_sup: str, jobs: int, bd_compat: str = 'off'
     if jobs > 1:
         if debug:
             print(translate_text('Precomputing graphics payloads with jobs={jobs}').format(jobs=jobs), file=sys.stderr)
-        context = get_context('spawn')
-        with ProcessPoolExecutor(max_workers=jobs, mp_context=context) as executor:
-            graphics_payloads = list(executor.map(
-                _build_graphics_payload, document.events, repeat(document.width), repeat(document.height), chunksize=2
-            ))
+        build = partial(_build_graphics_payload, video_width=document.width, video_height=document.height)
+        graphics_payloads = _parallel_graphics(build, document.events, jobs)
     else:
         graphics_payloads = [
             _build_graphics_payload(event, document.width, document.height) for event in document.events

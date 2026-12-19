@@ -18,7 +18,7 @@ from src.core.tool_paths import require_tool_path
 from src.domain.subtitles import list_subtitle_files
 from src.exports.utils import get_time_str
 from src.runtime.disc_author import (
-    SubtitleEdit, SubtitlePart, continuous_clock, plan_authoring, plan_batch, replacement_slots, subtitle_scope,
+    RejectedDisc, SubtitleEdit, SubtitlePart, continuous_clock, plan_authoring, plan_batch, replacement_slots, subtitle_scope,
 )
 from src.runtime.diy import video_groups, video_timeline
 from .custom_table_widget import SelectionTableWidget, StyledComboBox
@@ -612,7 +612,7 @@ class DiyAuthor(QWidget):
 
     def show_plan(self, active):
         parts, notes = [], []
-        self.ready = bool(self.groups)
+        self.ready = False
         if not self.groups:
             notes.append(self.t("Check at least one available playlist."))
         for root, number in self.numbers.items():
@@ -622,18 +622,16 @@ class DiyAuthor(QWidget):
                 scope = active if volume.disc is self.page.disc else self.scope(root)
             except ValueError as exc:
                 notes.append(prefix + self.t(str(exc)))
-                self.ready = False
                 continue
             if not scope:
                 notes.append(prefix + self.page.status.text())
-                self.ready = False
                 continue
             if scope.blocked:
                 notes.extend(prefix + self.t(f.message) + " " + f.detail for f in scope.findings if f.blocking)
-                self.ready = False
             elif scope.related:
                 notes.append(prefix + self.t("Other playlists reference the selected clips") + " · " +
                              ", ".join(scope.related))
+            assigned = True
             for edit in self.edits(root):
                 p = volume.disc.playlists[edit.names[0]]
                 slots = [edit.replace_slot or volume.disc.playlists[name].next_pg_slots[0] for name in edit.names
@@ -643,13 +641,17 @@ class DiyAuthor(QWidget):
                 ids = ", ".join(f"{name} → PG{n}" for name, n in zip(edit.names, slots))
                 parts.append(f"{prefix}{ids} · {target}")
                 if not any(part.path for part in edit.parts) or any(part.path == "" for part in edit.parts):
-                    self.ready = False
+                    assigned = False
                 if edit.text:
                     notes.append(self.t("TextST uses an independent clip. Select a font in DIY settings. Player support varies."))
                 elif edit.replace_slot:
                     notes.append(self.t("The output disc will replace the selected PGS track. Menu labels stay unchanged."))
                 elif self.text.isChecked() and any(Path(part.path).suffix.lower() == '.srt' for part in edit.parts if part.path):
                     notes.append(self.t("SRT uses PGS on playlists with clock jumps or mixed subtitle formats."))
+            if assigned and not scope.blocked:
+                self.ready = True
+            elif not assigned and len(self.numbers) > 1:
+                notes.append(prefix + self.t("Subtitle file is not selected"))
         if not self.compatible.isChecked():
             notes.append(self.t("Software playback · transport ceiling 256 Mbit/s"))
         if self.groups:
@@ -688,15 +690,22 @@ class DiyAuthor(QWidget):
             settings = self.gui._app_config.diy
             requests = []
             font = b""
+            destination = self.output.text().strip()
+            compatible = self.compatible.isChecked()
             for root in self.numbers:
                 volume = self.page.volumes[root]
-                edits = self.edits(root)
-                if not font and any(edit.text for edit in edits):
-                    font = self._font(settings.text_font)
-                requests.append(plan_authoring(
-                    volume.disc, edits, self.output.text().strip(), pid_text=volume.pid, checked=volume.checked,
-                    font=font, font_directory=settings.font_directory, animation_step=settings.animation_step,
-                    compatible=self.compatible.isChecked()))
+                try:
+                    edits = self.edits(root)
+                    if not font and any(edit.text for edit in edits):
+                        font = self._font(settings.text_font)
+                    requests.append(plan_authoring(
+                        volume.disc, edits, destination, pid_text=volume.pid, checked=volume.checked,
+                        font=font, font_directory=settings.font_directory, animation_step=settings.animation_step,
+                        compatible=compatible))
+                except (OSError, ValueError, RuntimeError) as error:
+                    if len(self.numbers) == 1 or isinstance(error, FileExistsError):
+                        raise
+                    requests.append(RejectedDisc(volume.disc, str(error) or type(error).__name__))
             request = plan_batch(requests)
         except (OSError, ValueError, RuntimeError) as error:
             self.page._error(str(error))

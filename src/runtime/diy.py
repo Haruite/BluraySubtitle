@@ -184,8 +184,8 @@ def _inspect_scope(result, replacements):
             findings.append(Finding("No free primary PG slot", playlist=name, blocking=True))
 
 
-def _read_position(process, source):
-    """The standalone checker emits only final JSON. Observe the child's sequential read."""
+def _read_position(process, source, *, prior_bytes=0):
+    """Observe a sequential read, discounting earlier passes on platforms with process-wide counters."""
     try:
         if sys.platform.startswith("linux"):
             base = Path("/proc") / str(process.pid)
@@ -205,7 +205,7 @@ def _read_position(process, source):
             # IO_COUNTERS.ReadTransferCount includes the short initial probe and CLPI.
             counters = (ctypes.c_ulonglong * 6)()
             if ctypes.windll.kernel32.GetProcessIoCounters(ctypes.c_void_p(int(process._handle)), counters):
-                return counters[3]
+                return max(0, counters[3] - prior_bytes)
     except (OSError, ValueError):
         pass
     return None

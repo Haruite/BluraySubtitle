@@ -137,12 +137,17 @@ class AssToSupTests(unittest.TestCase):
                 '<BDN><Description><Format VideoFormat="1080p" FrameRate="30"/>'
                 '</Description><Events><Event InTC="00:00:01:00" OutTC="00:00:02:00">'
                 '<Graphic Width="16" Height="8" X="100" Y="900">subtitle.png</Graphic>'
+                '</Event><Event InTC="00:00:03:00" OutTC="00:00:04:00">'
+                '<Graphic Width="16" Height="8" X="200" Y="900">subtitle.png</Graphic>'
                 '</Event></Events></BDN>',
                 encoding='utf-8',
             )
             output_path = root / 'subtitle.sup'
             self.assertEqual(bdnxml_to_sup(str(xml_path), str(output_path), 1, 'on'), 0)
             data = output_path.read_bytes()
+            parallel = root / 'parallel.sup'
+            self.assertEqual(bdnxml_to_sup(str(xml_path), str(parallel), 2, 'on'), 0)
+            self.assertEqual(parallel.read_bytes(), data)
 
         presentation_frame_rate_ids = []
         offset = 0

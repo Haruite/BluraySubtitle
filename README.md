@@ -225,10 +225,7 @@ See the [Blu-ray DIY guide](docs/wiki/Blu-ray-DIY.md) for supported formats, rep
 
 ## Repository helper scripts
 
-- [Batch movie Remux](src/scripts/batch_remux_movie.py) accepts a movie library, a disc root, a `BDMV` directory or an ISO image. It selects main playlists and tracks using movie-mode defaults and reads tool paths, audio settings and Remux preferences from `config.json`, including the default SP selection.
-  - From the repository root, run `python src/scripts/batch_remux_movie.py "E:\Movies"`. The output root defaults to `paths.remux_output`, falling back to the script’s `output_folder` if unset. Relative configuration paths start at the configuration directory.
-  - To override the output root, run `python src/scripts/batch_remux_movie.py "E:\Movies" "D:\Remux"`. Command-line paths take precedence and resolve from the starting working directory. Batch output preserves the library hierarchy.
-  - Existing files are protected. The script continues after a disc fails and reports success and failure counts. It returns a nonzero exit code if it finds no discs or any disc fails.
+- [`src/scripts/batch_remux_movie.py`](src/scripts/batch_remux_movie.py) uses the settings in `config.json` to remux all movie discs under the specified folder. An output directory supplied on the command line overrides the default Remux output directory.
 - Pass a video path to [`src/scripts/getnative_file.py`](src/scripts/getnative_file.py) to print its getnative result and elapsed time in seconds.
 
 ---

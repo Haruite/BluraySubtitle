@@ -1,6 +1,7 @@
 """Convert a playlist or episode subtitle to complete, clip-local display sets."""
 
 from dataclasses import dataclass, replace
+import os
 from pathlib import Path
 from struct import pack, unpack_from
 
@@ -136,7 +137,7 @@ def _ass_time(pts):
     return f"{hours}:{minutes:02}:{seconds:02}.{fraction:02}"
 
 
-def pictures(path: Path, width, height, rate, work, font_dir, cancel, animation_step=1):
+def pictures(path: Path, width, height, rate, work, font_dir, cancel, animation_step=1, progress=None):
     fps = rate[0] / rate[1]
     if path.suffix.lower() == '.sup':
         yield from _pictures(path.read_bytes(), width, height, cancel)
@@ -153,7 +154,8 @@ def pictures(path: Path, width, height, rate, work, font_dir, cancel, animation_
     count = ass2sup.estimate_total_frames(str(path), *rate)
     if not count:
         raise ValueError(translate_text("No dialogue events found"))
-    events, _ = ass2sup._render_events(str(path), None, width, height, *rate, font_dir, count, 1, cancel)
+    jobs = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    events, _ = ass2sup._render_events(str(path), None, width, height, *rate, font_dir, count, jobs, cancel, progress)
     for event in _sample_animation(events, animation_step):
         cancel()
         packets, *_ = ass2sup._build_event_packets(

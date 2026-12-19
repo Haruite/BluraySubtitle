@@ -22,7 +22,7 @@ from src.core.tool_paths import require_tool_path
 from src.exports.utils import get_time_str
 from src.runtime import TaskCancelled
 from src.runtime.diy import DiyRequest, Preflight, preflight, video_timeline
-from src.runtime.disc_author import AuthorRequest, DiscBatch, author_batch, author_disc
+from src.runtime.disc_author import AuthorRequest, DiscBatch, DiscBatchResult, author_batch, author_disc
 from .diy_author import DiyAuthor
 from .custom_table_widget import SelectionTableWidget, StyledComboBox
 from .execution_button import ExecutionButton
@@ -406,7 +406,7 @@ class DiyPage(QWidget):
         key = str(result.disc.root.parent)
         if key in self.volumes:
             self.volumes[key].checked = result
-        if result.blocked and result.disc is not self.disc:
+        if result.blocked and result.disc is not self.disc and not isinstance(getattr(self.worker, "request", None), DiscBatch):
             self.roots.setCurrentIndex(self.roots.findData(key))
         if result.disc is self.disc:
             self.result = self.checked = result
@@ -438,13 +438,22 @@ class DiyPage(QWidget):
         if worker.cancel_event.is_set():
             print(self.t("Canceled."), flush=True)
             self.status.setText(self.t("Canceled.") + " " + self.status.text())
-            if writing:
+            if isinstance(worker.request, DiscBatch):
+                self.author.status.setText(self.t("Canceled. Any completed discs have been kept."))
+            elif writing:
                 self.author.status.setText(self.t("Canceled."))
         elif worker.error:
             if writing and self.result and self.result.blocked:
                 self.gui.diy_tabs.setCurrentWidget(self)
                 self.tabs.setCurrentIndex(1)
             self._error(worker.error)
+        elif isinstance(worker.result, DiscBatchResult):
+            message = worker.result.summary()
+            self.author.status.setText(message)
+            if worker.result.failures:
+                self.gui._show_task_summary(self.t("Blu-ray DIY"), worker.result.report())
+            else:
+                self.gui._show_bottom_message(message)
         elif writing:
             message = self.t("Blu-ray DIY completed: {path}").format(path=worker.result)
             self.author.status.setText(message)

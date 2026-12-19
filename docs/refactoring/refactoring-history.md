@@ -1696,3 +1696,11 @@ Removed the whole-STN rebuild from CLPI. The new writer appends or replaces only
 - Selecting `00320` and `00322` in Qt produced a complete folder directly from the UK ISO of *The Mummy*. A second run combined the extracted folder and ISO as two volumes. Their `00322` playlists received TextST and SUP graphics respectively. libbluray rendered the first cue of each. Additional checks covered existing PGS replacement, retaining assignments after timing edits and cancellation during deep checks and copying without leaving a partial disc.
 
 Automated checks cover timeline groups, clipping across boundaries, PG replacement, TextST read-back, output collisions and multi-volume rollback on cancellation. Full BD-J menu interaction, hardware players and other operating systems remain unverified. Menu redesign and interleaved 3D output remain out of scope.
+
+## Parallel subtitle rendering and independent disc outputs
+
+2026-12-19 · Based on `a453e6f`
+
+Blu-ray DIY renders ASS to SUP across available CPU cores and merges frame ranges in timeline order. The execution button tracks rendering, tsMuxeR muxing and read-back. The log identifies reused deep checks. Each verified disc is saved immediately. A failed disc leaves later discs in the queue, and a final summary lists the reasons by disc number. Canceling keeps completed discs.
+
+On Linux, rendering an animated ASS file with 20 workers produced byte-identical SUP output to the single-worker run. An offscreen Qt test used three volumes assembled from original clips of *Billy Lynn’s Long Halftime Walk* and *The Mummy*. The second volume had an ASS file without dialogue. The first and third passed subtitle track and timeline checks, and the UI displayed one failure summary. A separate test with *The Mummy* ISO verified muxing and read-back progress.

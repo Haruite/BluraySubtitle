@@ -225,10 +225,7 @@ python src/main.py
 
 ## 仓库辅助脚本
 
-- [批量 Remux 电影原盘](src/scripts/batch_remux_movie.py)可处理电影库、单张原盘根目录、`BDMV` 目录或 ISO 镜像。脚本按电影模式默认选择主播放列表和轨道，并读取 `config.json` 中的工具路径、音频和 Remux 设置，包括是否默认保留 SP。
-  - 在仓库根目录运行 `python src/scripts/batch_remux_movie.py "E:\Movies"`。输出目录优先使用 `paths.remux_output`，未设置时使用脚本中的 `output_folder`。配置中的相对路径以配置文件所在目录为准。
-  - 如需覆盖输出目录，运行 `python src/scripts/batch_remux_movie.py "E:\Movies" "D:\Remux"`。命令行路径优先，相对路径以启动时的工作目录为准。批处理保留电影库的目录层级。
-  - 已有输出不会被覆盖。单张盘失败后继续处理其余原盘，结束时汇总成功和失败数量。未找到原盘或有任务失败时返回非零退出码。
+- [`src/scripts/batch_remux_movie.py`](src/scripts/batch_remux_movie.py)：读取 `config.json` 中的设置，批量 Remux 目标文件夹下所有电影原盘。命令中指定的输出目录会覆盖默认的 Remux 输出目录。
 - [`src/scripts/batch_getnative_file.py`](src/scripts/getnative_file.py)：运行时传入视频路径，可输出单个视频的 getnative 结果与耗时秒数。
 
 ---
