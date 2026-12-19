@@ -53,6 +53,7 @@ analysis = Analysis(
         (str(root / "LICENSE"), "legal"),
         (str(root / "src/core/settings.py"), "src/core"),
         *pycountry_data,
+        *copy_metadata("cryptography"),
         *copy_metadata("mcp", recursive=True),
     ],
     hiddenimports=["muvsfunc", "mvsfunc", "vapoursynth", "bluraysubtitle_mcp", "PIL.ImageChops", "PIL.ImageStat"],

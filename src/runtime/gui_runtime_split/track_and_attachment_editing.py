@@ -14,6 +14,7 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QPlainTextEdit, QWidget, QHBoxLayout, QPushButton, \
     QLabel, QTableWidget, QLineEdit, QTableWidgetItem, QToolButton, QHeaderView, QComboBox
 
+from src.bdmv.structures import STNTable
 from src.core import disc_files
 from src.core import get_mkvtoolnix_ui_language, ENCODE_SP_LABELS
 from src.core.tool_paths import tool_path
@@ -79,7 +80,7 @@ _MPLS_TRACK_LABELS = {
 }
 
 
-def _mpls_logical_track_presentation(stream: dict[str, object], translate) -> dict[str, str]:
+def _mpls_logical_track_presentation(stream: dict[str, object], translate, *, read_only=False) -> dict[str, str]:
     """Build the MPLS-only labels shown by Edit Tracks without changing track identity."""
     bucket = str(stream.get('_mpls_bucket') or '')
     try:
@@ -117,7 +118,10 @@ def _mpls_logical_track_presentation(stream: dict[str, object], translate) -> di
             distinct_pids.append(int(stream.get('pid')))
         except (TypeError, ValueError):
             pass
-    pid_label = ' / '.join(str(pid) for pid in distinct_pids)
+    def pid_text(pid):
+        return f"0x{pid:04X}" if read_only and isinstance(pid, int) else str(pid)
+
+    pid_label = ' / '.join(pid_text(pid) for pid in distinct_pids)
 
     status_parts: list[str] = []
     if occurrences and any(occurrence is None for occurrence in occurrences):
@@ -131,10 +135,10 @@ def _mpls_logical_track_presentation(stream: dict[str, object], translate) -> di
             )
         )
     unsupported_reason = str(stream.get('_mpls_unsupported_reason') or '').strip()
-    if unsupported_reason:
+    if unsupported_reason and not read_only:
         status_parts.append(translate('Unsupported in Matroska') if stream.get('codec_name') == 'igs'
                             else translate('Unsupported by tsMuxer'))
-    elif stream.get('_mpls_append_compatible') is False:
+    elif stream.get('_mpls_append_compatible') is False and not unsupported_reason:
         status_parts.append(translate('Incompatible parameters'))
     status_label = translate('; ').join(status_parts) if status_parts else translate('Complete')
 
@@ -164,7 +168,7 @@ def _mpls_logical_track_presentation(stream: dict[str, object], translate) -> di
             detail_lines.append(
                 translate('PlayItem {items}: PID {pid}, language {language}').format(
                     items=item_range,
-                    pid=pid_value,
+                    pid=pid_text(pid_value),
                     language=language_value,
                 )
             )
@@ -184,7 +188,7 @@ def _mpls_logical_track_presentation(stream: dict[str, object], translate) -> di
     incompatible_fields = ', '.join(map(
         str, stream.get('_mpls_incompatible_fields') or ()
     ))
-    if stream.get('_mpls_append_compatible') is False:
+    if not read_only and stream.get('_mpls_append_compatible') is False:
         if unsupported_reason:
             detail_lines.extend(['', translate(unsupported_reason)])
         else:
@@ -1039,6 +1043,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             source_mkv: Optional[str] = None,
             language_map: Optional[dict[str, str]] = None,
             lossless_audio_map: Optional[dict[str, str]] = None,
+            *, read_only: bool = False,
     ) -> Optional[set[str]]:
         dlg = MediaDetailsDialog(self)
         dlg.setWindowTitle(title)
@@ -1049,12 +1054,12 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         dark = self._theme_mode == 'dark'
         disabled_background = QColor('#30343b' if dark else '#e5e7eb')
         disabled_text = QColor('#9aa0b3' if dark else '#6b7280')
-        is_mpls_pid_rows = any(bool((s or {}).get('_mpls_pid_row')) for s in (streams or []))
+        is_mpls_pid_rows = read_only or any(bool((s or {}).get('_mpls_pid_row')) for s in (streams or []))
         is_mkvinfo = (
             not is_mpls_pid_rows
             and (bool(source_mkv) or any(('codec_id' in (s or {})) or ('track_id' in (s or {})) for s in (streams or [])))
         )
-        show_audio_convert_col = self.get_selected_function_id() == 4
+        show_audio_convert_col = not read_only and self.get_selected_function_id() == 4
         la_in = lossless_audio_map if isinstance(lossless_audio_map, dict) else {}
         if is_mkvinfo:
             cols = ['track_number', 'select', 'track_uid', 'track_type', 'language', 'codec_id']
@@ -1076,6 +1081,9 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             if show_audio_convert_col:
                 cols.append('audio_convert')
             cols.append('language_from_pmt_descriptor')
+        if read_only:
+            cols.remove('select')
+            table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table.setColumnCount(len(cols))
         self._set_table_headers(table, cols)
         if not is_mkvinfo:
@@ -1094,21 +1102,22 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             codec_type = str(s.get('codec_type') or '')
             append_compatible = s.get('_mpls_append_compatible') is not False
             mpls_presentation = (
-                _mpls_logical_track_presentation(s, self.t)
+                _mpls_logical_track_presentation(s, self.t, read_only=read_only)
                 if is_mpls_pid_rows else {}
             )
-            select_btn = QToolButton(table)
-            select_btn.setCheckable(True)
-            is_selected = append_compatible and (
-                (codec_type == 'video') or (idx_text in selected)
-            )
-            select_btn.setChecked(is_selected)
-            if codec_type == 'video' or not append_compatible:
-                select_btn.setEnabled(False)
-            # Standalone M2TS rows have no status column for the disabled selection reason.
-            if not is_mpls_pid_rows and s.get('_mpls_unsupported_reason'):
-                select_btn.setToolTip(self.t(s['_mpls_unsupported_reason']))
-            table.setCellWidget(r, cols.index('select'), select_btn)
+            if not read_only:
+                select_btn = QToolButton(table)
+                select_btn.setCheckable(True)
+                is_selected = append_compatible and (
+                    (codec_type == 'video') or (idx_text in selected)
+                )
+                select_btn.setChecked(is_selected)
+                if codec_type == 'video' or not append_compatible:
+                    select_btn.setEnabled(False)
+                # Standalone M2TS rows have no status column for the disabled selection reason.
+                if not is_mpls_pid_rows and s.get('_mpls_unsupported_reason'):
+                    select_btn.setToolTip(self.t(s['_mpls_unsupported_reason']))
+                table.setCellWidget(r, cols.index('select'), select_btn)
             for c, key in enumerate(cols):
                 if key == 'select':
                     continue
@@ -1184,13 +1193,13 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 else:
                     v = s.get(key, '')
                 item = QTableWidgetItem('' if v is None else str(v))
-                if not append_compatible:
+                if not read_only and not append_compatible:
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
                     item.setBackground(disabled_background)
                     item.setForeground(disabled_text)
                 if key == 'track_status':
                     item.setToolTip(mpls_presentation['tooltip'])
-                table.setItem(r, c, item, editable=append_compatible and key == 'language')
+                table.setItem(r, c, item, editable=not read_only and append_compatible and key == 'language')
         alternate_mpls_color = QColor('#28323d' if dark else '#edf6ff')
         for row in range(table.rowCount()):
             if streams[row].get('_mpls_append_compatible') is False:
@@ -1215,6 +1224,14 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             except Exception:
                 pass
         layout.addWidget(table)
+        if read_only:
+            close = QPushButton(self.t('Close'), dlg)
+            close.clicked.connect(dlg.reject)
+            layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+            dlg.resize(max(760, min(1060, table.horizontalHeader().length() + 80)), 460)
+            self._apply_window_opacity(dlg)
+            dlg.exec()
+            return None
         btn_row = QWidget(dlg)
         btn_layout = QHBoxLayout()
         btn_layout.setContentsMargins(0, 0, 0, 0)
@@ -1635,6 +1652,12 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
 
     def on_edit_tracks_from_mpls(self, mpls_path: str):
         try:
+            if self.get_selected_function_id() == 5:
+                # Inspect only this source playlist, in original STN order.
+                streams = sorted(self._read_mpls_track_info(mpls_path), key=lambda row: (
+                    STNTable.stream_names.index(row['_mpls_bucket']), row['_mpls_slot_index']))
+                self._show_tracks_dialog(f"{self.t('view tracks')} · {mpls_path}", streams, read_only=True)
+                return
             self._ensure_default_track_config_for_main(mpls_path)
             streams = self._main_mpls_track_rows(mpls_path)
             # Only an alternate MPLS whose complete m2ts_detail equals this selected main may expose

@@ -178,6 +178,7 @@ $script:PythonPackages = @(
     [pscustomobject]@{ Distribution = "Cython"; Import = "import Cython" },
     [pscustomobject]@{ Distribution = "numpy"; Import = "import numpy" },
     [pscustomobject]@{ Distribution = "pycountry"; Import = "import pycountry" },
+    [pscustomobject]@{ Distribution = "cryptography"; Import = "from cryptography.hazmat.primitives.serialization import pkcs7" },
     [pscustomobject]@{ Distribution = "PyQt6"; Import = "from PyQt6 import QtCore" },
     [pscustomobject]@{ Distribution = "mcp"; Import = "from mcp.server import MCPServer" },
     [pscustomobject]@{ Distribution = "soundfile"; Import = "import soundfile" },

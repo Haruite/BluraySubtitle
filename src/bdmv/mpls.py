@@ -182,18 +182,57 @@ class MPLS:
         return tracks
 
     @staticmethod
+    def with_subtitle_order(original: bytes, order: tuple[int, ...]) -> bytes:
+        """Permute whole primary PG entries, leaving their PIDs and SubPath references intact."""
+        header = MPLSHeader.from_bytes(original)
+        items = header["PlayList"]["PlayItems"]
+        if not items or sorted(order) != list(range(1, len(order) + 1)):
+            raise ValueError(translate_text("Invalid subtitle order."))
+        for item in items:
+            stn = item["STNTable"]
+            entries = stn["PrimaryPGStreamEntries"]
+            if len(entries) != len(order):
+                raise ValueError(translate_text("Inconsistent PG slot"))
+            stn["PrimaryPGStreamEntries"] = [entries[slot - 1] for slot in order]
+        # The permutation changes no lengths. Undo it on a fresh parse to
+        # protect opaque extensions and all other STN categories byte for byte.
+        result = header.to_bytes()
+        check = MPLSHeader.from_bytes(result)
+        inverse = [order.index(i + 1) for i in range(len(order))]
+        for item in check["PlayList"]["PlayItems"]:
+            stn = item["STNTable"]
+            stn["PrimaryPGStreamEntries"] = [stn["PrimaryPGStreamEntries"][i] for i in inverse]
+        if check.to_bytes() != original:
+            raise ValueError(translate_text("Unexpected playlist changes"))
+        return result
+
+    @staticmethod
+    def valid_pgs_pid(pid: int) -> bool:
+        return 0x1200 <= pid < 0x1220 or 0x12a0 <= pid < 0x12c0
+
+    @staticmethod
     def with_subtitle(original: bytes, pid: int, language: str, *, text_clip: str = '',
-                      replace_slot: int = 0) -> bytes:
+                      replace_slot: int = 0, delete_slot: int = 0) -> bytes:
         """Change only the specified PG slot and, for TextST, append its subpath."""
         header = MPLSHeader.from_bytes(original)
         playlist = header["PlayList"]
         items = playlist["PlayItems"]
         if not items or header.to_bytes() != original or len(language) != 3 or not language.isascii() or not language.isalpha():
             raise ValueError(translate_text("Invalid playlist or subtitle language"))
+        if delete_slot and (text_clip or replace_slot):
+            raise ValueError(translate_text("Inconsistent PGS replacement"))
         paths = playlist["SubPaths"]
         path_id = len(paths)
+        original_path = None
+        if pid == 0x1800 and (replace_slot or delete_slot):
+            if not paths or (replace_slot and not text_clip):
+                raise ValueError(translate_text("Invalid TextST subpath"))
+            path_id -= 1
+            original_path = paths.pop()
+            if original_path["raw"][1] != 4:
+                raise ValueError(translate_text("Invalid TextST subpath"))
         if text_clip:
-            if (pid != 0x1800 or replace_slot or path_id >= 255 or len(text_clip) != 5
+            if (pid != 0x1800 or path_id >= 255 or len(text_clip) != 5
                     or not text_clip.isascii() or not text_clip.isdigit()):
                 raise ValueError(translate_text("Invalid TextST subpath"))
             start = items[0]["INTime"]
@@ -201,10 +240,10 @@ class MPLS:
             raw = pack(">xB3xBH5s4sIBIIHI", 4, 1, 28, text_clip.encode("ascii"), b"M2TS",
                        2, 0, start, end, 0, start)
             paths.append(SubPath(Length=len(raw), raw=raw))
-        elif not (0x1200 <= pid < 0x1220 or 0x12a0 <= pid < 0x12c0):
+        elif original_path is None and not MPLS.valid_pgs_pid(pid):
             raise ValueError(translate_text("Invalid PGS PID"))
         removed = []
-        ordinal = replace_slot or len(items[0]["STNTable"]["PrimaryPGStreamEntries"]) + 1
+        ordinal = replace_slot or delete_slot or len(items[0]["STNTable"]["PrimaryPGStreamEntries"]) + 1
         for item in items:
             entries = item["STNTable"]["PrimaryPGStreamEntries"]
             entry = StreamEntry(Length=9, StreamType=1, RefToStreamPID=pid)
@@ -213,15 +252,20 @@ class MPLS:
                 entry.update(StreamType=2, RefToSubPathID=path_id, RefToSubClipID=0)
                 attributes.update(StreamCodingType=0x92, CharacterCode=1)
             pair = InfoDict(StreamEntry=entry, StreamAttributes=attributes)
-            if replace_slot:
+            if replace_slot or delete_slot:
                 if not 1 <= ordinal <= len(entries):
                     raise ValueError(translate_text("Unknown PG slot"))
                 old = entries[ordinal - 1]
-                if (old["StreamEntry"]["StreamType"] != 1 or old["StreamEntry"]["RefToStreamPID"] != pid
-                        or old["StreamAttributes"]["StreamCodingType"] != 0x90):
+                source = old["StreamEntry"]
+                if (source["RefToStreamPID"] != pid or source["StreamType"] != (2 if original_path else 1)
+                        or original_path and source["RefToSubPathID"] != path_id
+                        or old["StreamAttributes"]["StreamCodingType"] != (0x92 if original_path else 0x90)):
                     raise ValueError(translate_text("Inconsistent PGS replacement"))
                 removed.append(old)
-                entries[ordinal - 1] = pair
+                if delete_slot:
+                    entries.pop(ordinal - 1)
+                else:
+                    entries[ordinal - 1] = pair
             else:
                 if len(entries) + 1 != ordinal or ordinal > 255:
                     raise ValueError(translate_text("Inconsistent PG slot"))
@@ -238,6 +282,9 @@ class MPLS:
         check = MPLSHeader.from_bytes(result)
         for n, item in enumerate(check["PlayList"]["PlayItems"]):
             entries = item["STNTable"]["PrimaryPGStreamEntries"]
+            if delete_slot:
+                entries.insert(ordinal - 1, removed[n])
+                continue
             actual = entries.pop(ordinal - 1)
             if (actual["StreamEntry"].to_bytes() != entry.to_bytes()
                     or actual["StreamAttributes"].to_bytes() != attributes.to_bytes()):
@@ -246,6 +293,8 @@ class MPLS:
                 entries.insert(ordinal - 1, removed[n])
         if text_clip and check["PlayList"]["SubPaths"].pop()["raw"] != raw:
             raise ValueError(translate_text("Invalid output TextST subpath"))
+        if original_path:
+            check["PlayList"]["SubPaths"].append(original_path)
         if encode(check) != original:
             raise ValueError(translate_text("Unexpected playlist changes"))
         return result

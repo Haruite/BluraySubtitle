@@ -251,7 +251,14 @@ ZNEDI3 随附[插件本身及 GraphEngine、VSXX 的许可原文](vapoursynth/co
 
 ---
 
-## Pillow 与 pycountry
+## Python 库
+
+### cryptography
+
+- **用途** BD-J 输出应用签名
+- **版本** {{CRYPTOGRAPHY_VERSION}}
+- **许可证** Apache-2.0 OR BSD-3-Clause
+- **源码** https://pypi.org/project/cryptography/{{CRYPTOGRAPHY_VERSION}}/
 
 ### Pillow
 

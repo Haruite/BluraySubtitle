@@ -96,6 +96,7 @@ Additional packages depend on the features you use.
 
 - The AI encode assistant requires `mcp>=2`. [AI encode assistant setup](docs/wiki/AI-Encode-Assistant.md#connect-an-mcp-client)
 - `Pillow` is used for automatic getnative and other image processing.
+- Repairing supported BD-J subtitle tables requires `cryptography`.
 - Optionally install `psutil` so automatic getnative can use the available memory when the system cannot report it directly.
 - `matplotlib` is needed for plots when a custom VPy uses `muvsfunc.getnative()`.
 - Windows and Linux packages use `PyInstaller`.
@@ -204,14 +205,14 @@ Blu-ray input rejects existing outputs. Remux input skips completed main/SP, ext
 
 ## 5) Blu-ray DIY
 
-Blu-ray DIY adds subtitles to a new disc folder and keeps the source unchanged. Allow space for a full copy of every selected volume and temporary files.
+Blu-ray DIY lets you add, replace and delete subtitles in a new disc folder. The source stays unchanged. Allow space for a full copy of every selected volume and temporary files.
 
 1. Open a BDMV folder, its parent or an ISO. Use **Disc preflight** to inspect each volume and play it in mpv. Identical video timelines share subtitles. Playlists that share only part of the video cannot be processed together.
-2. Check and reorder volumes under **Disc episodes**. All volumes are included by default. Under **Subtitle DIY**, match a folder or choose individual files by playlist or episode.
+2. Select volumes and view tracks under **Disc episodes**. In **Subtitle DIY**, add, replace or delete subtitles and match files by playlist or episode. Drag subtitle rows to set the output order.
 3. For SRT, select a TextST font from the list under **Settings → Blu-ray DIY**. Keep **Blu-ray player compatibility** enabled for hardware playback.
 4. Choose a new folder outside the source disc and click **Start Blu-ray DIY**. You can also **Run DIY preflight** separately.
 
-See the [Blu-ray DIY guide](docs/wiki/Blu-ray-DIY.md) for supported formats, replacement limits and playback checks.
+See the [Blu-ray DIY guide](docs/wiki/Blu-ray-DIY.md) for supported formats, shared tracks and BD-J subtitle selection.
 
 ---
 

@@ -177,7 +177,7 @@ def resolved_wheels(requirements, platform_tag):
 
 
 def python_releases(arch):
-    projects = ("numpy", "soundfile", "pycountry", "pillow", "psutil")
+    projects = ("numpy", "soundfile", "pycountry", "pillow", "psutil", "cryptography")
     archive = next(a for a in pypi("VapourSynth/79")["urls"] if a["packagetype"] == "sdist")
     sip = "PyQt6-sip==" + pypi("PyQt6-sip")["info"]["version"]
     branches = {

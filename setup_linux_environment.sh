@@ -3683,7 +3683,7 @@ for path in ("third_party/glslang", "third_party/spirv-tools", "third_party/spir
 
 __bluray_python_imports_ok() {
   local dependency failed=0
-  local dependencies=(numpy:numpy pycountry:pycountry PyQt6:PyQt6.QtWidgets soundfile:soundfile pillow:PIL.Image 'mcp>=2:mcp.server.mcpserver')
+  local dependencies=(numpy:numpy pycountry:pycountry cryptography:cryptography PyQt6:PyQt6.QtWidgets soundfile:soundfile pillow:PIL.Image 'mcp>=2:mcp.server.mcpserver')
   if "$package_build"; then
     dependencies+=(PyInstaller:PyInstaller)
   else
@@ -3700,7 +3700,7 @@ __bluray_python_imports_ok() {
 
 install_bluray_python_deps() {
   log "$(msg 'Installing application Python dependencies' '正在安装应用 Python 依赖')"
-  local -a python_packages=(numpy pycountry soundfile pillow PyQt6 'mcp>=2' setuptools)
+  local -a python_packages=(numpy pycountry cryptography soundfile pillow PyQt6 'mcp>=2' setuptools)
   local -a pip_extra=(--only-binary=PyQt6,PyQt6-Qt6,PyQt6-sip)
   if "$package_build"; then
     python_packages+=(PyInstaller PyQt6-Qt6 PyQt6-sip)

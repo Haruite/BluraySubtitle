@@ -9,6 +9,7 @@ py-qt6-pyqt
 py-numpy
 py-pillow
 py-pycountry
+py-cryptography
 py-soundfile
 audio/libsndfile
 git-lite

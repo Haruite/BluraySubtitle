@@ -246,6 +246,7 @@ The license files for these packages are included in their respective `.dist-inf
 | typing_extensions | Python typing helpers used by SoundFile | {{TYPING_EXTENSIONS_VERSION}} | `{{TYPING_EXTENSIONS_LICENSE}}` | [Release files](https://pypi.org/project/typing-extensions/{{TYPING_EXTENSIONS_VERSION}}/#files) |
 | Pillow | `PIL/` image library | {{PILLOW_VERSION}} | `{{PILLOW_LICENSE}}` | [Release files](https://pypi.org/project/pillow/{{PILLOW_VERSION}}/#files) |
 | pycountry | Python module and ISO datasets in `pycountry/databases/` | {{PYCOUNTRY_VERSION}} | `{{PYCOUNTRY_LICENSE}}` | [Release files](https://pypi.org/project/pycountry/{{PYCOUNTRY_VERSION}}/#files) |
+| cryptography | BD-J application signing | {{CRYPTOGRAPHY_VERSION}} | `{{CRYPTOGRAPHY_LICENSE}}` | [Release files](https://pypi.org/project/cryptography/{{CRYPTOGRAPHY_VERSION}}/#files) |
 
 ---
 

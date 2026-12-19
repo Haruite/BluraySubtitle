@@ -2,7 +2,7 @@
 
 from html import escape
 
-from PyQt6.QtCore import QEvent, QPersistentModelIndex, QPoint, QRect, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QPersistentModelIndex, QPoint, QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QCursor, QPainter, QPalette, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QAbstractItemView, QLabel, QStyleOptionViewItem, QTableWidgetItem, QToolTip, QWidget,
@@ -12,50 +12,25 @@ from src.core.i18n import translate_text
 from .custom_table_widget import CustomTableWidget, PathCellDelegate
 
 
-class DiscTableWidget(CustomTableWidget):
-    discsChanged = pyqtSignal()
+class RowDragTable(CustomTableWidget):
+    """Drag a row by its number or a cell without losing embedded controls."""
 
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent, self._disc_moved)
-        self._checked_paths: dict[str, bool] = {}
-        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
-        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    def __init__(self, parent=None, on_drop=None):
+        super().__init__(parent, on_drop)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.setItemDelegateForColumn(0, PathCellDelegate(self))
         self._header_press_position: QPoint | None = None
         self._header_press_row = -1
-        self._dragged_disc = QPersistentModelIndex()
+        self._dragged_row = QPersistentModelIndex()
         self._row_drag_preview: QLabel | None = None
+        self._drag_scroll = QTimer(self)
+        self._drag_scroll.setInterval(40)
+        self._drag_scroll.timeout.connect(self._scroll_while_dragging)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         header = self.verticalHeader()
-        header.sectionPressed.connect(self._on_disc_header_pressed)
-        self._disc_header_viewport = header.viewport()
-        self._disc_header_viewport.installEventFilter(self)
+        header.sectionPressed.connect(self._on_row_header_pressed)
+        self._row_header_viewport = header.viewport()
+        self._row_header_viewport.installEventFilter(self)
         self.horizontalHeader().setSectionsClickable(False)
-        self.horizontalHeader().sectionResized.connect(self._fit_disc_path_heights)
-        self.itemChanged.connect(self._disc_checked)
-
-    def _fit_disc_path_heights(self, column: int, _old_width: int, width: int) -> None:
-        if column != 0 or width <= 0:
-            return
-        option = QStyleOptionViewItem()
-        self.initViewItemOption(option)
-        option.rect = QRect(0, 0, width, self.verticalHeader().defaultSectionSize())
-        delegate = self.itemDelegateForColumn(0)
-        for row in range(self.rowCount()):
-            item = self.item(row, 0)
-            if item is None:
-                continue
-            # Restore the user's row height once the complete path fits again.
-            current = self.rowHeight(row)
-            preferred, previous = getattr(item, '_path_heights', (current, current))
-            if current != previous:
-                preferred = current
-            height = max(preferred, delegate.sizeHint(option, self.indexFromItem(item)).height())
-            if height != current:
-                self.setRowHeight(row, height)
-                item._path_heights = preferred, height
 
     def currentChanged(self, current, previous):
         cell = self.indexWidget(current)
@@ -72,11 +47,11 @@ class DiscTableWidget(CustomTableWidget):
             return
         super().currentChanged(current, previous)
 
-    def _on_disc_header_pressed(self, row: int) -> None:
+    def _on_row_header_pressed(self, row: int) -> None:
         # Qt emits sectionPressed on the row body and handles its resize grip separately.
         self._header_press_row = row if self.item(row, 0) is not None else -1
 
-    def _filter_disc_header_event(self, event) -> bool:
+    def _filter_row_header_event(self, event) -> bool:
         event_type = event.type()
         if event_type == QEvent.Type.MouseButtonPress:
             self._header_press_row = -1
@@ -102,7 +77,7 @@ class DiscTableWidget(CustomTableWidget):
         preview = getattr(self, '_row_drag_preview', None)
         if preview is not None and self._filter_row_drag(preview, watched, event):
             return True
-        if watched is getattr(self, '_disc_header_viewport', None) and self._filter_disc_header_event(event):
+        if watched is getattr(self, '_row_header_viewport', None) and self._filter_row_header_event(event):
             return True
         return super().eventFilter(watched, event)
 
@@ -112,13 +87,13 @@ class DiscTableWidget(CustomTableWidget):
 
         # This reorder stays in the table. Native XWayland drags can show a
         # compositor rejection cursor even when Qt accepts the move.
-        pixmap = self._disc_drag_preview(row)
+        pixmap = self._drag_preview(row)
         preview = QLabel(self.window())
         preview.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         preview.setPixmap(pixmap)
         preview.resize(pixmap.deviceIndependentSize().toSize())
 
-        self._dragged_disc = QPersistentModelIndex(self.model().index(row, 0))
+        self._dragged_row = QPersistentModelIndex(self.model().index(row, 0))
         self._row_drag_preview = preview
         # Qt's implicit mouse grab continues sending the drag to the pressed widget.
         QApplication.instance().installEventFilter(self)
@@ -129,18 +104,40 @@ class DiscTableWidget(CustomTableWidget):
 
     def _row_drop_target(self, position: QPoint) -> int | None:
         viewport = self.viewport()
-        header = self._disc_header_viewport
+        header = self._row_header_viewport
         window = self.window()
         hovered = window.childAt(window.mapFromGlobal(position))
         if hovered is None or not (
             hovered in (viewport, header) or viewport.isAncestorOf(hovered) or header.isAncestorOf(hovered)
         ):
             return None
-        source = self._dragged_disc.row()
+        source = self._dragged_row.row()
         target = self._insertion_row_at(viewport.mapFromGlobal(position).y())
-        return target if source >= 0 and target not in (source, source + 1) else None
+        return target if self._can_drop(source, target) else None
+
+    def _can_drop(self, source: int, target: int) -> bool:
+        return source >= 0 and target not in (source, source + 1)
+
+    def _scroll_while_dragging(self):
+        point = self.viewport().mapFromGlobal(self._drag_position)
+        bar = self.verticalScrollBar()
+        previous = bar.value()
+        bar.setValue(previous + (12 if point.y() > self.viewport().height() // 2 else -12))
+        if bar.value() == previous:
+            self._drag_scroll.stop()
+        elif self._row_drag_preview is not None:
+            self._update_row_drag(self._row_drag_preview, self._drag_position)
 
     def _update_row_drag(self, preview: QLabel, position: QPoint) -> None:
+        self._drag_position = position
+        point = self.viewport().mapFromGlobal(position)
+        height = self.viewport().height()
+        if (-self.verticalHeader().width() <= point.x() < self.viewport().width()
+                and 0 <= point.y() < height and min(point.y(), height - point.y()) < 18):
+            if not self._drag_scroll.isActive():
+                self._drag_scroll.start()
+        else:
+            self._drag_scroll.stop()
         preview.move(preview.parentWidget().mapFromGlobal(position))
         target = self._row_drop_target(position)
         if target is None:
@@ -151,8 +148,9 @@ class DiscTableWidget(CustomTableWidget):
             QApplication.changeOverrideCursor(Qt.CursorShape.ClosedHandCursor)
 
     def _finish_row_drag(self, preview: QLabel) -> None:
+        self._drag_scroll.stop()
         self._row_drag_preview = None
-        self._dragged_disc = QPersistentModelIndex()
+        self._dragged_row = QPersistentModelIndex()
         QApplication.instance().removeEventFilter(self)
         QApplication.restoreOverrideCursor()
         self._drop_indicator.hide()
@@ -167,11 +165,11 @@ class DiscTableWidget(CustomTableWidget):
                 return True
             self._finish_row_drag(preview)
         elif event_type == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
-            source = self._dragged_disc.row()
+            source = self._dragged_row.row()
             target = self._row_drop_target(event.globalPosition().toPoint())
             self._finish_row_drag(preview)
-            if target is not None and self._move_row(source, target):
-                self._disc_moved()
+            if target is not None and self._move_row(source, target) and self.on_drop is not None:
+                self.on_drop()
         elif event_type in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and event.key() == Qt.Key.Key_Escape:
             if event_type == QEvent.Type.KeyPress:
                 self._finish_row_drag(preview)
@@ -184,7 +182,46 @@ class DiscTableWidget(CustomTableWidget):
             self._finish_row_drag(preview)
         return False
 
-    def _disc_drag_preview(self, row: int) -> QPixmap:
+    def _drag_preview(self, row: int) -> QPixmap:
+        return self.viewport().grab(QRect(0, self.rowViewportPosition(row),
+                                         min(self.viewport().width(), 500), self.rowHeight(row)))
+
+
+class DiscTableWidget(RowDragTable):
+    discsChanged = pyqtSignal()
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent, self._disc_moved)
+        self._checked_paths: dict[str, bool] = {}
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setItemDelegateForColumn(0, PathCellDelegate(self))
+        self.horizontalHeader().sectionResized.connect(self._fit_disc_path_heights)
+        self.itemChanged.connect(self._disc_checked)
+
+    def _fit_disc_path_heights(self, column: int, _old_width: int, width: int) -> None:
+        if column != 0 or width <= 0:
+            return
+        option = QStyleOptionViewItem()
+        self.initViewItemOption(option)
+        option.rect = QRect(0, 0, width, self.verticalHeader().defaultSectionSize())
+        delegate = self.itemDelegateForColumn(0)
+        for row in range(self.rowCount()):
+            item = self.item(row, 0)
+            if item is None:
+                continue
+            # Restore the user's row height once the complete path fits again.
+            current = self.rowHeight(row)
+            preferred, previous = getattr(item, '_path_heights', (current, current))
+            if current != previous:
+                preferred = current
+            height = max(preferred, delegate.sizeHint(option, self.indexFromItem(item)).height())
+            if height != current:
+                self.setRowHeight(row, height)
+                item._path_heights = preferred, height
+
+    def _drag_preview(self, row: int) -> QPixmap:
         item = self.item(row, 0)
         path = item.text() if item is not None else ''
         margin = 8

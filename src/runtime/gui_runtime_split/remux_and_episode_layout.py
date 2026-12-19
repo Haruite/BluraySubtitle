@@ -999,12 +999,12 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self.altered = True
 
     def _build_disc_row(self, row: int, disc: DiscPlaylists, function_id: int) -> Generator[None, None, None]:
-        info_headers = list(MPLS_INFO_TRACKS_LABELS if function_id in (3, 4) else MPLS_INFO_LABELS)
+        info_headers = list(MPLS_INFO_TRACKS_LABELS if function_id in (3, 4, 5) else MPLS_INFO_LABELS)
         chapter_label = self.t('view chapters')
         timing_label = self.t('view timing')
         main_label = self.t('main')
         play_label = self.t('play')
-        track_label = self.t('edit tracks')
+        track_label = self.t('view tracks') if function_id == 5 else self.t('edit tracks')
         source_path = disc.source_path
         table_widget = SelectionTableWidget()
         table_widget.setObjectName('playlistTable')
@@ -1048,7 +1048,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             btn3.setProperty('action', 'play')
             btn3.clicked.connect(partial(self.on_button_play, mpls_path, btn3))
             table_widget.setCellWidget(mpls_n, info_headers.index('play'), btn3)
-            if function_id in (3, 4):
+            if 'tracks' in info_headers:
                 btn4 = QToolButton()
                 btn4.setText(track_label)
                 btn4.clicked.connect(partial(self.on_edit_tracks_from_mpls, mpls_path))

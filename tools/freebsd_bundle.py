@@ -27,7 +27,7 @@ PORT_PROGRAMS = ("ffmpeg", "ffprobe", "mkvmerge", "mkvinfo", "mkvextract", "mkvp
 SOURCE_PROGRAMS = ("mpv", "tsMuxeR", "vsedit", "hdr10plus_tool", "fdkaac", "vspipe")
 QT_MODULES = ("QtCore", "QtDBus", "QtGui", "QtNetwork", "QtWidgets", "sip")
 PYTHON_MODULES = ("PyQt6", "numpy", "PIL", "olefile", "pycountry", "cffi", "_cffi_backend", "pycparser",
-                  "soundfile", "_soundfile", "typing_extensions")
+                  "soundfile", "_soundfile", "typing_extensions", "cryptography")
 EXCLUDED_PYTHON = ("__pycache__", "*.py[co]", ".pkgtemp.*", "tests", "test", "idlelib", "tkinter", "ensurepip")
 # These FreeBSD 14 SONAMEs are no longer supplied by the 15 base system.
 # Match misc/compat14x from Ports, and copy only files reached by the bundle.

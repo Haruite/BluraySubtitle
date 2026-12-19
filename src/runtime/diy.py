@@ -18,6 +18,14 @@ from src.exports.utils import run_command
 from src.runtime import TaskCancelled
 
 
+@dataclass(frozen=True)
+class SubtitleTarget:
+    pid: int
+    # Ordinals in each selected MPLS. Zero denotes an added or removed slot.
+    original: tuple[int, ...]
+    output: tuple[int, ...]
+
+
 @dataclass
 class Preflight:
     disc: Disc
@@ -30,7 +38,11 @@ class Preflight:
     candidate: int | None = None
     deep_reports: dict[str, dict] | None = None
     verified: int = 0
-    clip_pids: dict[str, int] = field(default_factory=dict)
+    clip_pids: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    targets: tuple[SubtitleTarget, ...] = ()
+    # Output PG index -> one-based slot after replacements, removals and additions.
+    pg_orders: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    menu_fields: tuple[str, ...] | None = None
     tool: str = ""
     compatible: bool = True
 
@@ -56,29 +68,37 @@ def _pg_range(disc, clips):
     return tuple(range(0x12A0, 0x12C0)) + standard if uhd else standard
 
 
+def free_pg_pids(disc, clips):
+    used = set().union(*(disc.reserved.get(c, ()) for c in clips))
+    return [pid for pid in _pg_range(disc, clips) if pid not in used]
+
+
 def video_timeline(playlist):
     return tuple((i.clip, i.stc, i.start, i.end, i.angles, i.angle_stcs) for i in playlist.items)
 
 
 def video_groups(disc, playlists):
-    """Only identical ordered main paths can share a subtitle timeline."""
+    """Keep verified alternate cuts separate from ordinary identical timelines."""
     grouped = {}
     for name in playlists:
-        key = video_timeline(disc.playlists[name])
+        key = disc.linked_subtitles if name in disc.linked_subtitles else video_timeline(disc.playlists[name])
         grouped.setdefault(key, []).append(name)
     return tuple(tuple(names) for names in grouped.values())
 
 
 def prepare_preflight(disc: Disc, playlists: tuple[str, ...], pid_text: str, *,
-                      text_lists=(), replacements=None, compatible=True) -> Preflight:
+                      additions=None, slot_changes=None, compatible=True) -> Preflight:
     """Evaluate the visible selection using only the inventory collected at load time."""
     if not disc or not playlists or not all(name in disc.playlists for name in playlists):
         raise ValueError("Check at least one available playlist.")
     clips = tuple(dict.fromkeys(clip for name in playlists for item in disc.playlists[name].items
                                 for clip in (item.clip, *item.angles)))
-    replacements = replacements or {}
+    if additions is None:
+        additions = dict.fromkeys(playlists, 1)
+    if slot_changes is None:
+        slot_changes = additions
     pid = None
-    if pid_text.strip() and any(n not in text_lists and n not in replacements for n in playlists):
+    if pid_text.strip() and any(additions.values()):
         try:
             pid = int(pid_text, 16)
         except ValueError:
@@ -88,45 +108,46 @@ def prepare_preflight(disc: Disc, playlists: tuple[str, ...], pid_text: str, *,
     check_clips = tuple(dict.fromkeys((*clips, *dependencies)))
     shared = set().union(*(disc.references.get(name, set()) for name in clips))
     result = Preflight(disc, playlists, clips, check_clips, tuple(sorted(shared - selected)), compatible=compatible)
-    _inspect_scope(result, replacements)
+    _inspect_scope(result, slot_changes)
     blocked = {issue.clip for issue in result.findings if issue.blocking}
     result.passed_clips = [name for name in check_clips if name in disc.transport and name not in blocked]
     seen = set()
     for group in video_groups(disc, playlists):
         name = group[0]
-        targets = disc.playlists[name].clips
+        targets = set().union(*(disc.playlists[n].clips for n in group))
         common = seen.intersection(targets)
         if common:
             result.findings.append(Finding("Partially overlapping playlists are unsupported",
                                            ", ".join(sorted(common)), name, blocking=True))
         seen.update(targets)
-        if name in text_lists:
-            continue
-        if name in replacements:
-            result.clip_pids.update(dict.fromkeys(targets, replacements[name]))
+        count = additions.get(name, 0)
+        if not count:
             continue
         available = _pg_range(disc, targets)
         if pid is not None and pid not in available:
             raise ValueError("PGS PID outside the range for this disc.")
-        used = set().union(*(disc.reserved.get(c, ()) for c in targets))
         conflicts = sorted(c for c in targets if pid in disc.reserved.get(c, ()))
         if conflicts:
             result.findings.append(Finding("Requested PID already in use", f"0x{pid:04X} · " + ", ".join(conflicts),
                                            clip=conflicts[0], blocking=True))
         elif targets:
-            candidate = pid or next((p for p in available if p not in used), None)
-            if candidate is None:
+            free = free_pg_pids(disc, targets)
+            if pid is not None:
+                free.remove(pid)
+                free.insert(0, pid)
+            candidates = tuple(free[:count])
+            if len(candidates) < count:
                 ranges = "0x1200–0x121F" + (", 0x12A0–0x12BF" if 0x12A0 in available else "")
                 result.findings.append(Finding("No common free PGS PID", ranges, name, blocking=True))
             else:
-                result.clip_pids.update(dict.fromkeys(targets, candidate))
-    candidates = set(result.clip_pids.values())
+                result.clip_pids.update(dict.fromkeys(targets, candidates))
+    candidates = {p for pids in result.clip_pids.values() for p in pids}
     if len(candidates) == 1 and not result.blocked:
         result.candidate = candidates.pop()
     return result
 
 
-def _inspect_scope(result, replacements):
+def _inspect_scope(result, slot_changes):
     disc = result.disc
     main_clips = set(result.clips)
     check_clips = set(result.check_clips)
@@ -174,13 +195,13 @@ def _inspect_scope(result, replacements):
             findings.append(Finding("Trim subtitles to PlayItem windows", playlist=name))
         # Logical numbers belong to an MPLS. Different playlists may expose different slots.
         slots = playlist.next_pg_slots
-        if name in replacements:
+        if name not in slot_changes:
             continue
         if len(slots) > 1:
             findings.append(Finding("Appending would give different PG numbers", ", ".join(map(str, slots)),
                                     name, blocking=True))
         # TextST uses logical PG slots too, but does not consume a PGS PID.
-        if slots and max(slots) > 255:
+        if slots and max(slots) - 1 + slot_changes[name] > 255:
             findings.append(Finding("No free primary PG slot", playlist=name, blocking=True))
 
 
@@ -247,7 +268,7 @@ def _deep_check(tool, path, cancel_event, result, on_poll):
     expected = result.disc.transport.get(path.stem, {})
     if not tracks or tracks != {pid: stream.coding for pid, stream in expected.items()}:
         raise ValueError("Deep check and initial PMT disagree")
-    if result.clip_pids.get(path.stem) in (report["pmtPid"], report["pcrPid"]):
+    if set(result.clip_pids.get(path.stem, ())).intersection((report["pmtPid"], report["pcrPid"])):
         raise ValueError("Requested PID already in use")
 
 

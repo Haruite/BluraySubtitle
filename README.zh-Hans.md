@@ -96,6 +96,7 @@ python -m pip install PyQt6 numpy soundfile pycountry
 
 - AI 压制助手需要 `mcp>=2`。[AI 压制助手配置](docs/wiki/AI-Encode-Assistant.zh-Hans.md#连接-mcp-客户端)
 - `Pillow` 用于自动 getnative 等图像处理。
+- 修复受支持的 BD-J 字幕选轨表需要 `cryptography`。
 - 系统无法直接报告可用内存时，可以安装 `psutil`，让自动 getnative 按可用内存设置并发数。
 - 自定义 VPy 调用 `muvsfunc.getnative()` 绘图时需要 `matplotlib`。
 - Windows 和 Linux 打包使用 `PyInstaller`。
@@ -204,14 +205,14 @@ python src/main.py
 
 ## 5）原盘 DIY
 
-原盘 DIY 将字幕写入新目录，源盘保持不变。请为选中的各卷预留完整复制和临时文件所需的空间。
+原盘 DIY 可批量新增、替换和删除字幕，输出到新目录，源盘保持不变。请为选中的各卷预留完整复制和临时文件所需的空间。
 
 1. 选择 BDMV 目录、上级目录或 ISO。**原盘预检**可逐卷查看播放列表并用 mpv 播放原盘。视频时间线相同的列表共用字幕，部分重叠的列表暂不能一起处理。
-2. **原盘分集**默认列出全部卷，可勾选和排序。在**字幕 DIY** 中按播放列表或分集匹配字幕文件夹，也可逐行选文件。
+2. 在**原盘分集**中勾选各卷、查看轨道。在**字幕 DIY** 中可新增、替换或删除字幕，按播放列表或分集匹配文件。拖动字幕行可调整输出顺序。
 3. SRT 优先使用 TextST 文本字幕，在**设置 → 原盘 DIY** 中下拉选择字体。计划用蓝光机播放时，请保持勾选**兼容蓝光机**。
 4. 选择源盘以外的新目录，点击**开始原盘 DIY**。也可以先单独**运行 DIY 预检**。
 
-格式选择、替换限制与播放验证见[原盘 DIY 使用说明](docs/wiki/Blu-ray-DIY.zh-Hans.md)。
+格式选择、共享轨道限制与 BD-J 选轨说明见[原盘 DIY 使用说明](docs/wiki/Blu-ray-DIY.zh-Hans.md)。
 
 ---
 

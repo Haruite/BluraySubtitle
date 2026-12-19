@@ -20,7 +20,7 @@ from src.bdmv.structures import STNTable
 from src.domain.subtitles.disc_subtitles import Picture
 from src.runtime.disc_author import (
     SubtitleEdit, SubtitlePart, _split_pictures, author_batch, author_disc, plan_authoring, plan_batch,
-    replacement_slots, subtitle_scope,
+    replacement_slots, subtitle_scope, subtitle_sources,
 )
 from src.core.tool_paths import tool_path
 from src.runtime.gui_runtime_classes.disc_scan_worker import DiscScanWorker
@@ -139,7 +139,14 @@ class DiyTests(unittest.TestCase):
         disc = read_disc(self.root, lambda: None, lambda *_: None)
         names = ("00800", "00001")
         self.assertEqual(video_groups(disc, names), (names,))
-        self.assertEqual(replacement_slots(disc, names[:1]), {})
+        # The second playlist exposes PID 0x1201 but hides 0x1203.
+        self.assertEqual(set(replacement_slots(disc, names[:1])), {1})
+        available, shared = subtitle_sources(disc, names[:1])
+        self.assertFalse(available.restriction)
+        self.assertTrue(shared.restriction)
+        self.assertEqual(shared.shared, ("00001",))
+        with self.assertRaises(ValueError):
+            subtitle_scope(disc, (SubtitleEdit(names[:1], (), delete_slot=2),), "")
         sub = self.root.parent / "test.srt"
         sub.write_text("1\n00:00:00,100 --> 00:00:00,400\nFirst\nSecond\n\n"
                        "2\n00:00:00,300 --> 00:00:00,800\n" + "A" * 300 + "\n", encoding="utf8")
@@ -182,8 +189,73 @@ class DiyTests(unittest.TestCase):
             self.assertEqual(report["tracks"][0]["pesCount"], 4)  # Style and three distinct overlap states.
             self.assertEqual((out / "AUXDATA/00000.otf").read_bytes(), font.read_bytes())
             self.assertEqual(source.read_bytes(), _playlist([0x1203, 0x1201]))
+            deletion = SubtitleEdit(names, (), delete_slot=3)
+            cleanup = subtitle_scope(new, (deletion,), "")
+            self.assertEqual(cleanup.targets[0].original, (3, 2))
+            cleanup.deep_reports = {clip: {} for clip in cleanup.check_clips}
+            cleanup.verified = len(cleanup.deep_reports)
+            cleanup.tool = "tsMuxeR"
+            corrected = Path(folder) / "corrected"
+            author_disc(plan_authoring(new, (deletion,), corrected, checked=cleanup), Event(), lambda *_: None)
+            restored = read_disc(corrected / "BDMV", lambda: None, lambda *_: None)
+            self.assertEqual(restored.playlists, disc.playlists)
+            self.assertEqual(restored.media.keys(), disc.media.keys())
+            self.assertEqual(restored.clips.keys(), disc.clips.keys())
             with self.assertRaises(FileExistsError):
                 author_disc(request, Event(), lambda *_: None)
+
+    def test_multiple_edits_keep_source_ordinals_and_allocate_distinct_free_pids(self):
+        names = ("00800", "00001")
+        for name, order in zip(names, ([0x1203, 0x1201], [0x1201, 0x1203])):
+            (self.root / f"PLAYLIST/{name}.mpls").write_bytes(_playlist(order))
+        disc = read_disc(self.root, lambda: None, lambda *_: None)
+        self.assertEqual([(row.slots, row.pids) for row in subtitle_sources(disc, names)],
+                         [((1, 2), (0x1203,)), ((2, 1), (0x1201,))])
+        add = SubtitleEdit(names, (SubtitlePart(0, 90000, "example.ass"),))
+        change = replace(add, replace_slot=2)
+        remove = SubtitleEdit(names, (), delete_slot=1)
+        edits = (add, remove, change, replace(add, language="jpn"))
+        plan = subtitle_scope(disc, edits, "1205")
+        self.assertFalse(plan.blocked, plan.findings)
+        self.assertEqual(plan.clip_pids, {"00001": (0x1205, 0x1202)})
+        self.assertEqual([(t.pid, t.original, t.output) for t in plan.targets], [
+            (0x1205, (0, 0), (2, 2)), (0x1203, (1, 2), (0, 0)),
+            (0x1201, (2, 1), (1, 1)), (0x1202, (0, 0), (3, 3)),
+        ])
+        ordered = subtitle_scope(disc, edits, "1205", pg_orders={name: (2, 3, 1) for name in names})
+        self.assertEqual([t.output for t in ordered.targets], [(1, 1), (0, 0), (3, 3), (2, 2)])
+        with self.assertRaises(ValueError):
+            subtitle_scope(disc, edits, "", pg_orders={names[0]: (1, 1, 2)})
+        with self.assertRaises(ValueError):
+            subtitle_scope(disc, edits + (replace(add, replace_slot=1),), "")
+        # Even if supplied in the opposite order, both slots refer to the original STN.
+        raw = _playlist([0x1203, 0x1201])
+        raw = MPLS.with_subtitle(raw, 0x1201, "eng", delete_slot=2)
+        raw = MPLS.with_subtitle(raw, 0x1203, "eng", delete_slot=1)
+        self.assertEqual(raw, _playlist([]))
+        disc.reserved["00001"].update(set(range(0x1200, 0x1220)) - {0x1205})
+        self.assertTrue(subtitle_scope(disc, edits, "").blocked)
+
+    def test_pg_reorder_only_changes_selected_stn_and_backup(self):
+        raw = _playlist([0x1203, 0x1201])
+        for name in ("00800", "00001"):
+            (self.root / f"PLAYLIST/{name}.mpls").write_bytes(raw)
+        disc = read_disc(self.root, lambda: None, lambda *_: None)
+        orders = {"00800": (2, 1)}
+        scope = subtitle_scope(disc, (), "", pg_orders=orders)
+        self.assertFalse(scope.clip_pids)
+        self.assertEqual(scope.related, ("00001",))
+        scope.deep_reports = {clip: {} for clip in scope.check_clips}
+        scope.verified = len(scope.deep_reports)
+        scope.tool = "tsMuxeR"
+        with TemporaryDirectory() as folder, patch("src.runtime.disc_author.require_tool_path", return_value="tsMuxeR"):
+            request = plan_authoring(disc, (), Path(folder) / "output", pg_orders=orders, checked=scope)
+            out = author_disc(request, Event(), lambda *_: None) / "BDMV"
+            for base in (out, out / "BACKUP"):
+                self.assertEqual((base / "PLAYLIST/00800.mpls").read_bytes(), _playlist([0x1201, 0x1203]))
+            self.assertEqual((out / "PLAYLIST/00001.mpls").read_bytes(), raw)
+            for relative in ("STREAM/00001.m2ts", "CLIPINF/00001.clpi", "STREAM/00015.m2ts"):
+                self.assertEqual((out / relative).read_bytes(), (self.root / relative).read_bytes())
 
     def test_batch_keeps_verified_discs_and_continues_after_a_volume_failure(self):
         (self.root / "PLAYLIST/00001.mpls").write_bytes(_playlist([0x1201]))

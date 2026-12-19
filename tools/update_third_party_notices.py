@@ -24,6 +24,7 @@ WINDOWS_PYTHON_PACKAGES = {
     "TYPING_EXTENSIONS": ("typing-extensions", "PSF-2.0"),
     "PILLOW": ("pillow", "HPND"),
     "PYCOUNTRY": ("pycountry", "LGPL-2.1-only"),
+    "CRYPTOGRAPHY": ("cryptography", "Apache-2.0 OR BSD-3-Clause"),
 }
 
 
@@ -244,6 +245,7 @@ def generate_linux_third_party_notices(
         "SOUNDFILE_VERSION": version("soundfile"),
         "PILLOW_VERSION": version("pillow"),
         "PYCOUNTRY_VERSION": version("pycountry"),
+        "CRYPTOGRAPHY_VERSION": version("cryptography"),
     }
     render_notices(template_outputs, versions)
 

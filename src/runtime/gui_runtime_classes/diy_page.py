@@ -86,7 +86,10 @@ class DiyWorker(QThread):
                         self.check_cancel()
                         chapters[p.name] = Chapter(str(disc.root / "PLAYLIST" / (p.name + ".mpls")))
                 key = str(disc.root.parent)
-                self.volumes[key] = Volume(disc, chapters, tuple(chapters)[:1])
+                selected = tuple(chapters)[:1]
+                if selected and selected[0] in disc.linked_subtitles:
+                    selected = tuple(n for n in chapters if n in disc.linked_subtitles)
+                self.volumes[key] = Volume(disc, chapters, selected)
                 print(translate_text("Disc loaded · {root} · PMT read for {read}/{count} referenced clips").format(
                     root=disc.root, read=len(disc.transport), count=len(disc.references)), flush=True)
         elif isinstance(self.request, DiscBatch):
@@ -185,7 +188,7 @@ class DiyPage(QWidget):
         self.pid.textChanged.connect(self._invalidate)
         options.addWidget(self.pid)
         hint = _label()
-        hint.setText(self.t("The PID identifies the new PGS track in each main clip. Leave blank to find a free PID."))
+        hint.setText(self.t("Optional PID for the first new PGS per timeline. Additional PIDs are assigned automatically."))
         options.addWidget(hint, 1)
         layout.addLayout(options)
         self.status = _label()
@@ -196,7 +199,7 @@ class DiyPage(QWidget):
             ("MPLS", "Duration", "Chapters", "PlayItems", "Clips", "Shared", "Hidden PIDs", "Size",
              "New slot", "Same timeline", "Features"), 240,
         )
-        self.playlists.itemChanged.connect(self._invalidate)
+        self.playlists.itemChanged.connect(self._select_playlist)
         self.playlists.currentCellChanged.connect(self._show_playlist)
         self.preflight_button = ExecutionButton(self.t("Run DIY preflight"))
         self.preflight_button.setObjectName("diyPreflightAction")
@@ -274,6 +277,14 @@ class DiyPage(QWidget):
             table.resizeColumnsToContents()
             for col in range(table.columnCount()):
                 table.setColumnWidth(col, min(430, table.columnWidth(col) + 12))
+
+    def _select_playlist(self, item):
+        if item.column() == 0 and item.text() in self.disc.linked_subtitles:
+            with QSignalBlocker(self.playlists):
+                for row, playlist in enumerate(self.rows):
+                    if playlist.name in self.disc.linked_subtitles:
+                        self.playlists.item(row, 0).setCheckState(item.checkState())
+        self._invalidate()
 
     def _selected(self):
         return tuple(p.name for row, p in enumerate(self.rows)
@@ -630,11 +641,15 @@ class DiyPage(QWidget):
             volume.selected = self._selected()
             volume.pid = self.pid.text()
             self.author.sync()
-            self.pid.setEnabled(any(not e.text and not e.replace_slot for e in self.author.edits(key)))
+            edits = self.author.edits(key)
+            self.pid.setEnabled((not edits and not self.author.pg_orders(key))
+                                or any(not (e.text or e.replace_slot or e.delete_slot) for e in edits))
             scope = self.author.scope()
             if (self.checked and not self.checked.blocked and not scope.blocked
                     and self.checked.disc is scope.disc and self.checked.compatible == scope.compatible
                     and self.checked.playlists == scope.playlists
+                    and self.checked.targets == scope.targets and self.checked.menu_fields == scope.menu_fields
+                    and self.checked.pg_orders == scope.pg_orders
                     and self.checked.clip_pids == scope.clip_pids):
                 scope = self.checked
             self.result = scope
@@ -666,7 +681,7 @@ class DiyPage(QWidget):
             "{mode} · Blockers {errors} · Warnings {warnings} · For review {notes} · "
             "{related} other playlists affected · Candidate PGS PID {pid}"
         ).format(mode=mode, errors=counts["Blocker"], warnings=counts["Warning"], notes=counts["Review"],
-                 related=len(result.related), pid=", ".join(f"0x{pid:04X}" for pid in sorted(set(result.clip_pids.values())))
+                 related=len(result.related), pid=", ".join(f"0x{pid:04X}" for pid in sorted({p for ids in result.clip_pids.values() for p in ids}))
             if not result.blocked and result.clip_pids else "—")
         self.status.setText(text)
         rows = self._finding_rows(result.findings)

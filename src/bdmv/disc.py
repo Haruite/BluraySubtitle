@@ -6,6 +6,7 @@ from pathlib import Path
 import os
 import struct
 
+from . import bdj
 from .clpi import CLPI
 from .core import unpack_bytes
 from .m2ts import M2TS
@@ -135,6 +136,7 @@ class Disc:
     objects: int = 0
     backup_changes: int = 0
     incomplete_references: bool = False
+    linked_subtitles: tuple[str, ...] = ()
 
     @property
     def clip_names(self):
@@ -204,6 +206,8 @@ def _inventory(disc, check_cancel, image):
             if root != disc.root:
                 continue
             relative = path.relative_to(root).as_posix()
+            if relative == bdj.JAR and size == bdj.JAR_SIZE and bdj.recognized(disc_files.read_bytes(path)):
+                disc.linked_subtitles = bdj.PLAYLISTS
             if relative.startswith("STREAM/SSIF/") and path.suffix.lower() == ".ssif":
                 disc.features.add("3D")
                 disc.ssif_sizes[path.stem] = size

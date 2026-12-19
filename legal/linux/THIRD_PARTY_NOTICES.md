@@ -251,7 +251,14 @@ ZNEDI3 includes the [plugin, GraphEngine, and VSXX licenses](vapoursynth/compone
 
 ---
 
-## Pillow and pycountry
+## Python libraries
+
+### cryptography
+
+- **Use** BD-J application signing
+- **Version** {{CRYPTOGRAPHY_VERSION}}
+- **License** Apache-2.0 OR BSD-3-Clause
+- **Source** https://pypi.org/project/cryptography/{{CRYPTOGRAPHY_VERSION}}/
 
 ### Pillow
 
