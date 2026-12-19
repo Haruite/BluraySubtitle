@@ -177,7 +177,9 @@ def resolved_wheels(requirements, platform_tag):
 
 
 def python_releases(arch):
-    projects = ("numpy", "soundfile", "pycountry", "pillow", "psutil", "cryptography")
+    projects = ("numpy", "soundfile", "pycountry", "pillow", "psutil")
+    # macOS wheels from cryptography 49 onward are arm64-only.
+    crypto = "cryptography<49" if arch == "x86_64" else "cryptography"
     archive = next(a for a in pypi("VapourSynth/79")["urls"] if a["packagetype"] == "sdist")
     sip = "PyQt6-sip==" + pypi("PyQt6-sip")["info"]["version"]
     branches = {
@@ -186,7 +188,7 @@ def python_releases(arch):
     }
     return {
         "requirements": resolved_wheels(
-            [*(f"{p}=={pypi(p)['info']['version']}" for p in projects), "mcp>=2"], f"macosx_11_0_{arch}"
+            [*(f"{p}=={pypi(p)['info']['version']}" for p in projects), crypto, "mcp>=2"], f"macosx_11_0_{arch}"
         ),
         "vapoursynth": {"url": archive["url"], "digests": {"sha256": archive["digests"]["sha256"]}},
         "qt": {
