@@ -103,17 +103,36 @@ jobs:
           fi
           python3 -B tools/macos_actions_cache.py
       - name: Save macOS Build Cache
-        if: ${{ !cancelled() && steps.snapshot.outputs.key != '' && steps.snapshot.outputs.key != steps.cache.outputs.cache-matched-key }}
+        if: &cache-changed ${{ !cancelled() && steps.snapshot.outputs.key != '' && steps.snapshot.outputs.key != steps.cache.outputs.cache-matched-key }}
+        continue-on-error: true
         uses: actions/cache/save@v6
         with:
           path: *cache-paths
           key: ${{ steps.snapshot.outputs.key }}
+      # A failed reservation can produce only a warning from the save action.
+      - name: Check that the new macOS cache is available
+        id: verify_cache
+        if: *cache-changed
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: *cache-paths
+          key: ${{ steps.snapshot.outputs.key }}
+          lookup-only: true
+      - name: Retry macOS cache upload with a fresh key
+        id: retry_cache
+        if: ${{ !cancelled() && steps.verify_cache.outcome == 'success' && steps.verify_cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: *cache-paths
+          key: ${{ steps.snapshot.outputs.key }}-retry
       - name: Prune Superseded macOS Caches
         if: ${{ !cancelled() && steps.snapshot.outputs.key != '' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          SAVED_CACHE: ${{ steps.snapshot.outputs.key }}
+          SAVED_CACHE: ${{ steps.snapshot.outputs.key }}${{ steps.retry_cache.outcome == 'success' && '-retry' || '' }}
         run: |
           python3 -B tools/actions_cache.py "$PACKAGE_CACHE_PREFIX" "$SAVED_CACHE" "$LEGACY_CACHE_PREFIX"
       - name: Upload package and build record

@@ -315,6 +315,10 @@ def build_ffmpeg(name, ctx, src, work, stage):
         src,
         work,
         stage,
+        # FFmpeg defaults to gcc even with CC set. Use the Clang wrappers
+        # on PATH so a component miss can still reuse compiled objects.
+        "--cc=clang",
+        "--cxx=clang++",
         "--enable-shared",
         "--disable-static",
         "--disable-doc",
@@ -481,11 +485,17 @@ def build_media(ctx, versions, vapoursynth_sdk):
         helpers = (Build.cmake,) if cmake else ()
         provider = ctx.hdr.get(name)
         revision = [release, provider] if provider else release
-        recipe = recipe_digest(install, builder, *helpers)
-        if name == "vsedit":
-            recipe = [recipe, vapoursynth_sdk]
+
+        # Older keys also followed the identity comparison with build_tsmuxer
+        # in install(). Recompute them to migrate existing archives.
+        def recipe(*extra):
+            value = recipe_digest(install, builder, *helpers, *extra)
+            return [value, vapoursynth_sdk] if name == "vsedit" else value
+
+        previous = recipe(build_tsmuxer) if ctx.previous_keys is not None else None
         downloaded = builder in (install_moltenvk, install_sse2neon) or (provider and "url" in provider)
-        ctx.component(name, revision, install, dependencies=dependencies, recipe=recipe,
+        ctx.component(name, revision, install, dependencies=dependencies,
+                      recipe=recipe(), previous_recipe=previous,
                       scope="download" if downloaded else "native",
                       packages=packages, build_tools=build_tools)
 

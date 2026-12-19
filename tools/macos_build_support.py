@@ -59,14 +59,16 @@ def recipe_digest(*functions):
         if name in sources:
             continue
         tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
-        # Module placement does not change the compiled product.
+        references = inspect.getclosurevars(fn).globals
         for node in ast.walk(tree):
+            # Module placement does not change the compiled product.
             if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("tools.macos_"):
                 node.module = node.module.removeprefix("tools.macos_")
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                helper = references.get(node.func.id)
+                if inspect.isfunction(helper) and helper.__module__.startswith("tools.macos_"):
+                    pending.append(helper)
         sources[name] = ast.dump(tree)
-        for value in inspect.getclosurevars(fn).globals.values():
-            if inspect.isfunction(value) and value.__module__.startswith("tools.macos_"):
-                pending.append(value)
     return fingerprint(sources)
 
 
@@ -114,6 +116,9 @@ def copy(source: Path, destination: Path):
 
 
 class Build:
+    # Track the prior key format only when the cache contains unrecognized archives.
+    previous_keys: dict[str, str] | None = None
+
     def __init__(self, cache: Path, restore: bool, *, planning=False, expected=None):
         self.cache = cache
         self.restore = restore
@@ -127,6 +132,10 @@ class Build:
         self.prefix.mkdir(parents=True, exist_ok=True)
         self.components = cache / "components"
         self.components.mkdir(exist_ok=True)
+        if not planning:
+            current = {f"{name}-{key}.tar.gz" for name, key in (expected or {}).items()}
+            if any(path.name not in current for path in self.components.glob("*.tar.gz")):
+                self.previous_keys = {}
         self.compiler = output("xcrun", "clang", "--version").splitlines()[0]
         self.sdk = output("xcrun", "--sdk", "macosx", "--show-sdk-version")
         self.flags = "-mmacosx-version-min=11.0 " + (
@@ -209,7 +218,7 @@ class Build:
             "download": (),
         }
 
-    def conda_inputs(self, packages):
+    def conda_inputs(self, packages, *, include_fonts=False):
         pending = list(packages)
         selected = {}
         while pending:
@@ -218,7 +227,12 @@ class Build:
                 build, requires = self.conda.get(name, (None, ()))
                 selected[name] = build
                 pending.extend(requires)
-        return selected
+        if include_fonts:
+            return selected
+        # libass and Cairo also pull in runtime font data. Walk through the
+        # metapackages so any actual libraries they require still count.
+        return {name: build for name, build in selected.items()
+                if not name.startswith(("font-ttf-", "fonts-conda-"))}
 
     def start_install(self):
         # Each run restores the exact selected components into a fresh prefix.
@@ -264,10 +278,15 @@ class Build:
         )
 
     def component(self, name, revision, build, *, dependencies=(), recipe="", scope="native",
-                  packages=(), build_tools=(), python_abi=False):
-        key = fingerprint([self.arch, self.identities[scope], name, revision, recipe,
-                           self.conda_inputs(packages), {p: version(p) for p in build_tools},
-                           self.python_abi if python_abi else None, [self.built[n] for n in dependencies]])
+                  packages=(), build_tools=(), python_abi=False, previous_recipe=None):
+        tool_versions = {p: version(p) for p in build_tools}
+
+        def component_key(recipe, keys, *, include_fonts=False):
+            inputs = self.conda_inputs(packages, include_fonts=include_fonts)
+            return fingerprint([self.arch, self.identities[scope], name, revision, recipe, inputs, tool_versions,
+                                self.python_abi if python_abi else None, [keys[n] for n in dependencies]])
+
+        key = component_key(recipe, self.built)
         if self.expected is not None and self.expected.get(name) != key:
             raise ValueError(f"The build inputs for {name} changed after resolving its cache key")
         if self.planning:
@@ -275,20 +294,33 @@ class Build:
             return
         artifact = self.components / f"{name}-{key}.tar.gz"
         receipt = artifact.with_suffix(".sha256")
+        candidate = artifact
+        if self.previous_keys is not None:
+            # Match the old recipe, full Conda inputs and all transitive component keys.
+            previous_key = component_key(
+                recipe if previous_recipe is None else previous_recipe, self.previous_keys, include_fonts=True
+            )
+            self.previous_keys[name] = previous_key
+            if not artifact.exists():
+                candidate = self.components / f"{name}-{previous_key}.tar.gz"
         with tempfile.TemporaryDirectory(dir=self.cache, prefix=f".{name}-") as temp:
             work = Path(temp)
             stage = work / "stage"
             restored = False
-            if artifact.is_file():
+            if candidate.is_file():
                 try:
-                    if not receipt.is_file() or receipt.read_text().strip() != digest(artifact):
-                        raise ValueError(f"Invalid checksum for {artifact}")
-                    with tarfile.open(artifact) as tar:
+                    checksum = candidate.with_suffix(".sha256")
+                    if not checksum.is_file() or checksum.read_text().strip() != digest(candidate):
+                        raise ValueError(f"Invalid checksum for {candidate}")
+                    with tarfile.open(candidate) as tar:
                         tar.extractall(stage, filter="data")
+                    if candidate != artifact and not self.restore:
+                        candidate.replace(artifact)
+                        checksum.replace(receipt)
                     restored = True
                 except (ValueError, tarfile.TarError, gzip.BadGzipFile, EOFError, zlib.error):
                     if self.restore:
-                        raise ValueError(message("Invalid component cache {path}.", path=artifact))
+                        raise ValueError(message("Invalid component cache {path}.", path=candidate))
                     if stage.exists():
                         shutil.rmtree(stage)
             if not restored:
