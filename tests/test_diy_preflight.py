@@ -19,13 +19,14 @@ from src.bdmv.mpls import MPLS
 from src.bdmv.structures import STNTable
 from src.domain.subtitles.disc_subtitles import Picture
 from src.runtime.disc_author import (
-    SubtitleEdit, SubtitlePart, _split_pictures, author_batch, author_disc, plan_authoring, plan_batch,
-    replacement_slots, subtitle_scope, subtitle_sources,
+    SubtitleEdit, SubtitlePart, _split_pictures, author_batch, author_disc, authoring_scope, plan_authoring, plan_batch,
+    replacement_slots, track_sources,
 )
 from src.core.tool_paths import tool_path
 from src.runtime.gui_runtime_classes.disc_scan_worker import DiscScanWorker
 from src.runtime import TaskCancelled
 from src.runtime.diy import DiyRequest, preflight, prepare_preflight, video_groups
+from src.runtime.diy_audio import AudioEdit, AudioPart, AudioTrack, audio_error, prepare_audio
 
 
 def _playlist(pids, repeats=1, angle=False):
@@ -141,12 +142,12 @@ class DiyTests(unittest.TestCase):
         self.assertEqual(video_groups(disc, names), (names,))
         # The second playlist exposes PID 0x1201 but hides 0x1203.
         self.assertEqual(set(replacement_slots(disc, names[:1])), {1})
-        available, shared = subtitle_sources(disc, names[:1])
+        available, shared = track_sources(disc, names[:1])
         self.assertFalse(available.restriction)
         self.assertTrue(shared.restriction)
         self.assertEqual(shared.shared, ("00001",))
         with self.assertRaises(ValueError):
-            subtitle_scope(disc, (SubtitleEdit(names[:1], (), delete_slot=2),), "")
+            authoring_scope(disc, (SubtitleEdit(names[:1], (), delete_slot=2),), "")
         sub = self.root.parent / "test.srt"
         sub.write_text("1\n00:00:00,100 --> 00:00:00,400\nFirst\nSecond\n\n"
                        "2\n00:00:00,300 --> 00:00:00,800\n" + "A" * 300 + "\n", encoding="utf8")
@@ -154,8 +155,8 @@ class DiyTests(unittest.TestCase):
         font.write_bytes(b"OTTO" + bytes(32))
         edit = SubtitleEdit(names, (SubtitlePart(0, 90000, str(sub), -50),), text=True)
         with self.assertRaises(ValueError):
-            subtitle_scope(disc, tuple(replace(edit, names=(n,)) for n in names), "")
-        scope = subtitle_scope(disc, (edit,), "")
+            authoring_scope(disc, tuple(replace(edit, names=(n,)) for n in names), "")
+        scope = authoring_scope(disc, (edit,), "")
         self.assertFalse(scope.blocked, scope.findings)
         self.assertFalse(scope.clip_pids)
         # Stub the input deep report only. Read back actual newly written structures.
@@ -190,7 +191,7 @@ class DiyTests(unittest.TestCase):
             self.assertEqual((out / "AUXDATA/00000.otf").read_bytes(), font.read_bytes())
             self.assertEqual(source.read_bytes(), _playlist([0x1203, 0x1201]))
             deletion = SubtitleEdit(names, (), delete_slot=3)
-            cleanup = subtitle_scope(new, (deletion,), "")
+            cleanup = authoring_scope(new, (deletion,), "")
             self.assertEqual(cleanup.targets[0].original, (3, 2))
             cleanup.deep_reports = {clip: {} for clip in cleanup.check_clips}
             cleanup.verified = len(cleanup.deep_reports)
@@ -209,32 +210,83 @@ class DiyTests(unittest.TestCase):
         for name, order in zip(names, ([0x1203, 0x1201], [0x1201, 0x1203])):
             (self.root / f"PLAYLIST/{name}.mpls").write_bytes(_playlist(order))
         disc = read_disc(self.root, lambda: None, lambda *_: None)
-        self.assertEqual([(row.slots, row.pids) for row in subtitle_sources(disc, names)],
+        self.assertEqual([(row.slots, row.pids) for row in track_sources(disc, names)],
                          [((1, 2), (0x1203,)), ((2, 1), (0x1201,))])
         add = SubtitleEdit(names, (SubtitlePart(0, 90000, "example.ass"),))
         change = replace(add, replace_slot=2)
         remove = SubtitleEdit(names, (), delete_slot=1)
         edits = (add, remove, change, replace(add, language="jpn"))
-        plan = subtitle_scope(disc, edits, "1205")
+        plan = authoring_scope(disc, edits, "1205")
         self.assertFalse(plan.blocked, plan.findings)
         self.assertEqual(plan.clip_pids, {"00001": (0x1205, 0x1202)})
         self.assertEqual([(t.pid, t.original, t.output) for t in plan.targets], [
             (0x1205, (0, 0), (2, 2)), (0x1203, (1, 2), (0, 0)),
             (0x1201, (2, 1), (1, 1)), (0x1202, (0, 0), (3, 3)),
         ])
-        ordered = subtitle_scope(disc, edits, "1205", pg_orders={name: (2, 3, 1) for name in names})
+        ordered = authoring_scope(disc, edits, "1205", pg_orders={name: (2, 3, 1) for name in names})
         self.assertEqual([t.output for t in ordered.targets], [(1, 1), (0, 0), (3, 3), (2, 2)])
         with self.assertRaises(ValueError):
-            subtitle_scope(disc, edits, "", pg_orders={names[0]: (1, 1, 2)})
+            authoring_scope(disc, edits, "", pg_orders={names[0]: (1, 1, 2)})
         with self.assertRaises(ValueError):
-            subtitle_scope(disc, edits + (replace(add, replace_slot=1),), "")
+            authoring_scope(disc, edits + (replace(add, replace_slot=1),), "")
         # Even if supplied in the opposite order, both slots refer to the original STN.
         raw = _playlist([0x1203, 0x1201])
         raw = MPLS.with_subtitle(raw, 0x1201, "eng", delete_slot=2)
         raw = MPLS.with_subtitle(raw, 0x1203, "eng", delete_slot=1)
         self.assertEqual(raw, _playlist([]))
         disc.reserved["00001"].update(set(range(0x1200, 0x1220)) - {0x1205})
-        self.assertTrue(subtitle_scope(disc, edits, "").blocked)
+        self.assertTrue(authoring_scope(disc, edits, "").blocked)
+
+    def test_joint_plan_maps_audio_by_pid_and_keeps_unselected_tracks_and_hidden_pids(self):
+        first, other = names = ("00800", "00001")
+        clip, media = _clip_pair({0x1011: b"\x1b\x61", 0x1200: b"\x90eng", 0x1100: b"\x81\x31eng",
+                                  0x1101: b"\x81\x31eng", 0x1102: b"\x81\x31eng"})
+        (self.root / "CLIPINF/00001.clpi").write_bytes(clip)
+        (self.root / "STREAM/00001.m2ts").write_bytes(media)
+        raw = _playlist([0x1200])
+        audio = Stream(0x81, "eng", 3, 1)
+        main = MPLS.with_audio(raw, [(0, 0x1100, audio), (0, 0x1101, audio)], ())
+        (self.root / f"PLAYLIST/{first}.mpls").write_bytes(main)
+        (self.root / f"PLAYLIST/{other}.mpls").write_bytes(MPLS.with_audio(main, [(1, 0x1100, None)], ()))
+        disc = read_disc(self.root, lambda: None, lambda *_: None)
+        sources = list(track_sources(disc, names, audio=True))
+        self.assertEqual([s.slots for s in sources], [(1, 0), (2, 1)])
+        self.assertTrue(sources[0].restriction)
+        with self.assertRaises(ValueError):
+            authoring_scope(disc, (), "", audio_edits=(AudioEdit((first,), (), delete_slot=2),))
+        delete = AudioEdit(names, (), delete_slot=2)
+        with self.assertRaises(ValueError):
+            authoring_scope(disc, (), "", audio_edits=(delete,))
+        add = AudioEdit(names, ())
+        sub = SubtitleEdit(names, (SubtitlePart(0, 90000, "new.sup"),))
+        scope = authoring_scope(disc, (sub,), "", audio_edits=(delete, add, add),
+                                audio_orders={first: (3, 1, 2), other: (2, 1)})
+        self.assertFalse(scope.blocked, scope.findings)
+        self.assertEqual(scope.clip_pids, {"00001": (0x1201,)})
+        self.assertEqual([(t.pid, t.output) for t in scope.audio_targets],
+                         [(0x1101, (0, 0)), (0x1103, (3, 2)), (0x1104, (1, 1))])
+        self.assertEqual(MPLS.with_audio(MPLS.with_audio(main, [], (2, 1)), [], (2, 1)), main)
+        disc.linked_subtitles = names
+        with self.assertRaises(ValueError):
+            authoring_scope(disc, (), "", audio_orders={first: (2, 1)})
+
+    def test_audio_frame_boundaries_use_clip_origin_and_never_mutate_the_source(self):
+        path = self.root.parent / "track.ac3"
+        frames = [bytes.fromhex("0b770000004040") + bytes([n]) * 121 for n in range(5)]
+        path.write_bytes(b"".join(frames))
+        track = AudioTrack(0, "ac3", 48000, 2, "stereo", "", "", 0, 14400, (640, 1))
+        part = AudioPart(90000, 90000 + 5760, str(path), track, -34)
+        prepared = prepare_audio(part, "chi", 90000 - 900, self.root / "audio", "", Event(), lambda: None)
+        # Two complete frames precede the window. The first retained frame starts at +30 ms.
+        self.assertEqual((prepared.shift_ms, prepared.frames), (40, 2))
+        self.assertEqual(prepared.path.read_bytes(), frames[2] + frames[3])
+        self.assertEqual(path.read_bytes(), b"".join(frames))
+        disc = read_disc(self.root, lambda: None, lambda *_: None)
+        playlist = disc.playlists["00800"]
+        self.assertTrue(audio_error(AudioEdit(("00800",), (part,)), playlist))
+        first = replace(part, start=0, end=90000, delay_ms=0)
+        self.assertFalse(audio_error(AudioEdit(("00800",), (first, part)), playlist))
+        self.assertTrue(audio_error(AudioEdit(("00800",), (first, replace(part, start=89999))), playlist))
 
     def test_pg_reorder_only_changes_selected_stn_and_backup(self):
         raw = _playlist([0x1203, 0x1201])
@@ -242,7 +294,7 @@ class DiyTests(unittest.TestCase):
             (self.root / f"PLAYLIST/{name}.mpls").write_bytes(raw)
         disc = read_disc(self.root, lambda: None, lambda *_: None)
         orders = {"00800": (2, 1)}
-        scope = subtitle_scope(disc, (), "", pg_orders=orders)
+        scope = authoring_scope(disc, (), "", pg_orders=orders)
         self.assertFalse(scope.clip_pids)
         self.assertEqual(scope.related, ("00001",))
         scope.deep_reports = {clip: {} for clip in scope.check_clips}
@@ -269,7 +321,7 @@ class DiyTests(unittest.TestCase):
                 sub = base / f"{n}.srt"
                 sub.write_text(f"1\n00:00:00,100 --> 00:00:00,400\nVolume {n}\n", encoding="utf8")
                 edit = SubtitleEdit(("00001",), (SubtitlePart(0, 90000, str(sub)),), language, text=True)
-                scope = subtitle_scope(disc, (edit,), "")
+                scope = authoring_scope(disc, (edit,), "")
                 scope.deep_reports = {clip: {} for clip in scope.check_clips}
                 scope.verified = len(scope.check_clips)
                 scope.tool = "tsMuxeR"
@@ -312,7 +364,7 @@ class DiyTests(unittest.TestCase):
         self.assertTrue(any(f.blocking and "overlapping" in f.message for f in result.findings))
         playlist = disc.playlists["00800"]
         with self.assertRaises(ValueError):
-            subtitle_scope(disc, (SubtitleEdit(("00800",), (), text=True),), "")
+            authoring_scope(disc, (SubtitleEdit(("00800",), (), text=True),), "")
         left, right = playlist.items
         playlist = replace(playlist, items=(replace(left, start=4500), replace(right, clip="00002", start=20000)))
         disc.clips["00002"] = replace(disc.clips["00001"], windows={0: (19000, 45000)})

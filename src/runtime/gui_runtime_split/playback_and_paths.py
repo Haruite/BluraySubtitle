@@ -214,7 +214,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             process.finished.connect(lambda *_: streams.close())
             process.errorOccurred.connect(lambda *_: streams.close())
         process.setProcessEnvironment(environment)
-        if self._app_config.ui.suppress_mpv_output and not iina:
+        if not iina and self._app_config.ui.suppress_mpv_output:
             process.setStandardOutputFile(QProcess.nullDevice())
             process.setStandardErrorFile(QProcess.nullDevice())
         else:
@@ -244,13 +244,14 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
         process.errorOccurred.connect(start_failed)
         process.finished.connect(finished)
         if iina:
-            # IINA sets libmpv properties. The standalone mpv CLI's sub-file
-            # alias is unavailable there. sub-files accepts a colon-delimited list.
-            prefix = "--sub-file="
-            subtitles = [arg[len(prefix):].replace(":", r"\:") for arg in arguments if arg.startswith(prefix)]
-            player_args = [arg for arg in arguments if not arg.startswith(prefix)]
-            if subtitles:
-                player_args.insert(0, "--sub-files=" + ":".join(subtitles))
+            # IINA sets libmpv properties, which lack the single-file CLI aliases.
+            player_args = list(arguments)
+            for key, prop in (("sub-file", "sub-files"), ("audio-file", "audio-files"), ("script", "scripts")):
+                prefix = f"--{key}="
+                paths = [a[len(prefix):].replace(":", r"\:") for a in player_args if a.startswith(prefix)]
+                if paths:
+                    player_args = [a for a in player_args if not a.startswith(prefix)]
+                    player_args.insert(0, f"--{prop}=" + ":".join(paths))
             process.start(executable, ["--no-stdin", "--", *player_args])
         else:
             process.start(executable, [*options, *arguments])

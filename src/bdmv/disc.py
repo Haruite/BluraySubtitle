@@ -44,6 +44,8 @@ class Finding:
 class Stream:
     coding: int
     language: str = ""
+    audio_format: int = 0
+    sample_rate: int = 0
 
 
 @dataclass(frozen=True)
@@ -114,6 +116,7 @@ class Clip:
     uhd: bool
     mvc_index: bytes = b""
     text_only: bool = False
+    pcr_pid: int = 0
 
 
 @dataclass
@@ -309,9 +312,12 @@ def _clip(disc, name, raw):
         for entry in program["StreamsInPS"]:
             attrs = entry["StreamCodingInfo"]
             disc.features.update(_features(attrs))
-            streams[entry["StreamPID"]] = Stream(attrs["StreamCodingType"], attrs.get("Language", ""))
+            streams[entry["StreamPID"]] = Stream(
+                attrs["StreamCodingType"], attrs.get("Language", ""),
+                attrs.get("AudioFormat", 0), attrs.get("SampleRate", 0))
     disc.reserved[name].update(streams)
-    return Clip(streams, windows, clpi.data["NumberOfSourcePackets"], uhd, mvc_index, raw[47] == 6)
+    pcr = next((stc["PCRPID"] for atc in atcs for stc in atc["STCSequences"]), 0)
+    return Clip(streams, windows, clpi.data["NumberOfSourcePackets"], uhd, mvc_index, raw[47] == 6, pcr)
 
 
 def _stereo_paths(data):
@@ -399,7 +405,8 @@ def _playlist(disc, name, raw):
                         sources += angles
                     if not sources or entry.get("RefToSubClipID", 0):
                         features.add("SubPath")
-                stream = Stream(attrs["StreamCodingType"], attrs.get("LanguageCode", ""))
+                stream = Stream(attrs["StreamCodingType"], attrs.get("LanguageCode", ""),
+                                attrs.get("AudioFormat", 0), attrs.get("SampleRate", 0))
                 tracks.append(Track(slot, pid, stream, sources, subpath))
                 slots[slot].append(pid)
         tracks.extend(stereo[number])

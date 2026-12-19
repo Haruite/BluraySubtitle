@@ -224,6 +224,7 @@ datas = [
     (str(log_icon), "resource"),
     (str(PROJECT_ROOT / "resource" / "bluraysubtitle_mcp.py"), "resource"),
     (str(PROJECT_ROOT / "resource" / "vpy" / "default.vpy"), "resource/vpy"),
+    (str(PROJECT_ROOT / "resource" / "mpv" / "diy_audio.lua"), "resource/mpv"),
     (str(PROJECT_ROOT / DOCS_DIRECTORY), str(DOCS_DIRECTORY)),
     *((str(PROJECT_ROOT / readme), ".") for readme in README_PAGES),
     (str(SETTINGS_PATH), "src/core"),

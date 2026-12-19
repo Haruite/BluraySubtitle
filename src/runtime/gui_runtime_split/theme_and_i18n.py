@@ -36,10 +36,13 @@ _COLORFUL_TAB_SURFACE = '#fffdf3'
 _LOG_THEME_ACCENTS = {'light': '#356dcc', 'dark': _DARK_ACCENT, 'colorful': _COLORFUL_ACCENT}
 _COLORFUL_FUNCTION_COLORS = {1: '#0ea5e9', 2: '#14b8a6', 3: '#f59e0b', 4: '#ef4444'}
 _COLORFUL_TABLE_COLORS = (
-    (('table1', 'playlistTable', 'chapterTable', 'timingTable', 'subtitleEditorTable'),
+    (('table1', 'playlistTable', 'chapterTable', 'timingTable', 'subtitleEditorTable',
+      'diyPlaylistTable', 'diyTrackTable'),
      '#f1f7ff', '#e6f0ff', '#e4edfc', '#cdddf1', '#60a5fa', '#2563eb'),
-    (('table2', 'trackTable'), '#f0fff6', '#e3f8eb', '#e4f3ea', '#cfe4d8', '#34d399', '#059669'),
-    (('table3', 'attachmentTable'), '#fff8ee', '#fff0df', '#fceede', '#ead8c3', '#fb923c', '#ea580c'),
+    (('table2', 'trackTable', 'diyPlayItemTable', 'diyFileTable', 'diyCheckTable', 'diyReferenceTable'),
+     '#f0fff6', '#e3f8eb', '#e4f3ea', '#cfe4d8', '#34d399', '#059669'),
+    (('table3', 'attachmentTable', 'diyStreamTable', 'diyFindingTable'),
+     '#fff8ee', '#fff0df', '#fceede', '#ead8c3', '#fb923c', '#ea580c'),
 )
 
 
@@ -127,8 +130,12 @@ def _table_control_colors(selectors: tuple[str, ...], surface: str, edge: str, a
     )
     if 'QTableWidget#table2' in selectors:
         controls += ('QTableWidget#table2 QComboBox[chapterRange="true"]:enabled',)
-    if 'QTableWidget#trackTable' in selectors:
-        controls += ('QTableWidget#trackTable QComboBox:enabled',)
+    controls += tuple(
+        f'{table} QComboBox:enabled' for table in selectors
+        if table in ('QTableWidget#trackTable', 'QTableWidget#diyTrackTable', 'QTableWidget#diyFileTable')
+    )
+    if 'QTableWidget#diyFileTable' in selectors:
+        controls += ('QTableWidget#diyFileTable QLineEdit:enabled', 'QTableWidget#diyFileTable QSpinBox:enabled')
     controls += tuple(
         f'{table} QComboBox[encodeDeviceName="true"]:enabled'
         for table in selectors if table in ('QTableWidget#table2', 'QTableWidget#table3')
@@ -410,6 +417,17 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
             f'QPushButton:enabled:pressed,QToolButton:enabled:pressed{{background:{tint};}}'
         ))
     if colorful:
+        # Both DIY tab bars sit on the gradient, where native tab edges are nearly invisible.
+        diy_bar = 'QTabWidget#diyTabs QTabBar'
+        styles.append(
+            f'{diy_bar}{{background:{pane};border-bottom:1px solid {tab_edge};}}'
+            f'{diy_bar}::tab{{color:{text};background:transparent;border:1px solid {tab_edge};'
+            'border-left:0;border-bottom:2px solid transparent;padding:6px 12px;}'
+            f'{diy_bar}::tab:first{{border-left:1px solid {tab_edge};}}'
+            f'{diy_bar}::tab:disabled{{color:{muted_text};}}'
+            f'{diy_bar}::tab:enabled:hover:!selected{{background:{tab_hover};}}'
+            f'{diy_bar}::tab:selected{{background:{tab_selected};border-bottom-color:{focus};}}'
+        )
         styles.append(_colorful_table_popup_colors())
         for names, base, stripe, heading, border, scrollbar, scrollbar_hover in _COLORFUL_TABLE_COLORS:
             selectors = tuple(f'QTableWidget#{name}' for name in names)
@@ -858,12 +876,20 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
 
     def _refresh_function_page_colors(self) -> None:
         tab_style = ''
+        diy_style = ''
         popup_style = ''
         if self._theme_mode == 'colorful':
             color = _COLORFUL_FUNCTION_COLORS.get(self.get_selected_function_id(), _COLORFUL_ACCENT)
             background = _blend_color(_COLORFUL_TAB_SURFACE, QColor(color), 0.18)
             tab_style = f'QTabBar#functionTabbar::tab:selected{{background:{background};border-bottom-color:{color};}}'
             popup_style = _combo_popup_colors(('StyledComboBox',), background, color)
+            # Follow the blue, green and orange table accents, then the purple DIY accent.
+            index = self.diy_tabs.currentIndex()
+            accent = _COLORFUL_TABLE_COLORS[index][-1] if 0 <= index < len(_COLORFUL_TABLE_COLORS) else _COLORFUL_ACCENT
+            fill = _blend_color(_COLORFUL_TAB_SURFACE, QColor(accent), 0.16)
+            diy_style = f'QTabBar::tab:selected{{background:{fill};border-bottom-color:{accent};}}'
+        if self.diy_tabs.tabBar().styleSheet() != diy_style:
+            self.diy_tabs.tabBar().setStyleSheet(diy_style)
         if self.function_tabbar.styleSheet() != tab_style:
             self.function_tabbar.setStyleSheet(tab_style)
         toolbar = self.language_combo.parentWidget()

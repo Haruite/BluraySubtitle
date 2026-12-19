@@ -2,7 +2,7 @@
 
 English | [简体中文](Blu-ray-DIY.zh-Hans.md)
 
-Blu-ray DIY reads a BDMV folder or UDF ISO without changing it. You can add, replace and delete subtitles across several volumes and save the results in a new folder. Menu buttons, graphics and language labels stay as authored. Use the player’s subtitle controls to select new tracks.
+Blu-ray DIY reads a BDMV folder or UDF ISO without changing it. You can add, replace, delete and reorder subtitles and primary audio tracks across several volumes and save the results in a new folder. Menu buttons, graphics and language labels stay as authored. Use the player’s track controls to select new tracks.
 
 ## Using the page
 
@@ -10,18 +10,18 @@ Blu-ray DIY reads a BDMV folder or UDF ISO without changing it. You can add, rep
 2. Under **Disc preflight**, select a row to inspect it. Check the playlists to verify together. Changing the selection or subtitle PID immediately updates the candidate PID, shared references and findings using the loaded information.
 3. Click **Run DIY preflight** below the target playlists. The application reads the full main clips, alternate angles and SubPaths referenced by the checked playlists. Each file is checked once. You can browse the lower tables, view the log or click the preflight button again to cancel. The bottom button is reserved for the main task.
 4. Open **Preflight** and use **Copy report** to keep the summary, table data and track mappings for the checked playlists. After a deep check the report includes the hashes and diagnostics returned by each checker. Reload the disc if its contents have changed.
-5. To edit subtitles, review the chapter ranges under **Disc episodes** if needed. Select actions, any required files and a new folder under **Subtitle DIY**. Click **Start Blu-ray DIY** at the bottom. During the same session, the task reuses a successful deep check for a loaded disc if the clip set, compatibility mode and tsMuxeR path still match. Otherwise it runs a new deep check.
+5. Review chapter ranges under **Disc episodes** and select actions and files in **Subtitle DIY** and **Audio DIY**. Both tabs share the output folder and compatibility setting. Click **Start Blu-ray DIY** from either editor to write audio and subtitles together. During the same session, the task reuses a successful deep check for a loaded disc if the clip set, compatibility mode and tsMuxeR path still match. Otherwise it runs a new deep check.
 
 ## Disc episodes
 
-The upper table uses the disc and playlist controls from Blu-ray Remux. All volumes start checked. Drag a row number or disc path to reorder the volumes, or uncheck a volume to exclude it. The lower table and **Subtitle DIY** follow the checked volumes in this order. MPLS and M2TS numbers are local to each disc. The main playlist buttons and preflight checkboxes stay in sync. Playlists share an episode layout and subtitle assignment when their ordered video clip IDs, STC clock IDs, angles and IN/OUT times match. Each retains its own track order. Independent playlists can be processed together. Except for the linked BD-J playlists described below, if different timelines share a main clip, such as a full movie and a shorter cut, process them separately.
+The upper table uses the disc and playlist controls from Blu-ray Remux. All volumes start checked. Drag a row number or disc path to reorder the volumes, or uncheck a volume to exclude it. The lower table and both editors follow the checked volumes in this order. MPLS and M2TS numbers are local to each disc. The main playlist buttons and preflight checkboxes stay in sync. Playlists share an episode layout, subtitles and external audio when their ordered video clip IDs, STC clock IDs, angles and IN/OUT times match. Each retains its own track order. Independent playlists can be processed together. Except for the linked BD-J playlists described below, if different timelines share a main clip, such as a full movie and a shorter cut, process them separately.
 
 Click **view tracks** on a playlist to inspect the original track order, PIDs, languages, codecs and availability across clips. The window shows the source tracks in read-only mode.
 
 **Series mode** uses the Blu-ray Remux episode rules. Select or enter the approximate episode length in minutes and confirm it to regroup chapters.
 
 - The start chapter is inclusive and the end chapter is exclusive. For example, `chapter 01` through `chapter 07` covers chapters 1 through 6. Select `ending` for the end of the playlist. Editing a boundary recalculates later episodes in that playlist. Use **View chapters** to restore skipped chapters.
-- **Automatically trim extra content** excludes short leading and trailing clips using the [Remux trimming rules](Blu-ray-Disc-Structure.md#automatic-episode-trimming). Manual cuts in **Adjust time** take priority. Episode subtitle assignments use these intervals. The original chapters and video remain unchanged.
+- **Automatically trim extra content** excludes short leading and trailing clips using the [Remux trimming rules](Blu-ray-Disc-Structure.md#automatic-episode-trimming). Manual cuts in **Adjust time** take priority. Episode file assignments use these intervals. The original chapters and video remain unchanged.
 - The M2TS column lists clips covered by the current interval. **Play** opens a single file directly or prompts you to choose among multiple files. Use **Preview** under **Subtitle DIY** to check external subtitles and offsets.
 
 **Movie mode** uses a fixed chapter range for the entire playlist and disables automatic trimming. **Play** opens the playlist. Switching back to series mode restores the previous trim preference.
@@ -76,11 +76,34 @@ The application identifies a specific US UHD edition of *Zootopia* by its menu f
 
 In-place replacement retains the original menu selection. When the table needs to change, the application updates the BD-J program in the output copy, signs it with a newly issued certificate and updates the backups. Private keys stay in memory. Other menu versions are copied unchanged. Check subtitles, pop-up menus and audio switching on the intended player, especially for hardware playback.
 
-### Blu-ray player compatibility
+## Audio DIY
+
+**Disc audio track** shows primary audio slots in the playlist. A1 and A2 describe playback order. A PID identifies a physical stream in a clip, including hidden streams. A track can occupy different slots in playlists sharing a clip. TrueHD and its companion AC-3 on the same PID appear as one track. AC-3 on a separate PID has its own row. The multichannel designation alone cannot distinguish 5.1 from 7.1.
+
+- **Add audio track** assigns a PID available in every target clip. Use **Add to all timelines** to match files across volumes. **Copy as new track** copies the files, offsets and language for independent editing.
+- **Replace** keeps the PID. **Delete** removes the stream from the output clips. Keep at least one primary audio track. Replacement and deletion are unavailable when an unchecked playlist uses the PID, when the PID changes between clips, when multiple slots share the PID or when it carries the program clock.
+- Drag a row or its number to change the **Output track** order. Order-only edits preserve the media files byte for byte. Player and menu preferences can override the first track.
+- Audio editing is unavailable for recognized BD-J audio links, primary audio selection restrictions, multiple angles, repeated clips and picture-in-picture dependencies. Check **Status** for the reason.
+
+### File matching and listening
+
+Match a single-clip movie by playlist. For independent episodes, match one file per PlayItem, with each episode inside its corresponding PlayItem. Splitting continuous audio across clips is unsupported. **Match audio folder** sorts filenames in natural numeric order and fills rows in table order. The counts must match. For multiple volumes you can also select a parent folder containing one audio subfolder per volume and no audio files at the top level. Subfolders in natural filename order correspond to volumes in table order. Check the files, tracks and timing, particularly for repeated episode numbers or different cuts.
+
+| Column | Meaning |
+| --- | --- |
+| Audio file, External audio track | Select 48 kHz AC-3 or big-endian DTS core as an elementary stream or a track in MKV or MKA. Choose the stream number for multi-track containers. All episodes on one output track must use the same codec and channel layout. |
+| Audio language | Three-letter output code shared across episodes on the same track and timeline. |
+| Offset (ms) | Positive values delay the audio. Negative values advance it. Container audio retains the offset from the source video, with the manual adjustment applied once. Hover to see both offsets. Select a row to copy its offset to all matched rows in this table. |
+| End difference | Estimated adjusted audio end minus the interval end. Positive values indicate overrun, negative values indicate an early end, and a dash indicates an unknown duration. |
+| Disc audio track, Listen | Select a reference track and a point near the beginning, middle or end. Click **Listen** and press F8 in mpv to switch between disc and external audio. Use **Listen to disc audio** to check the source alone. |
+
+The writer copies whole compressed frames whose start times fall inside the interval. An early ending leaves a gap without added silence. For example, each AC-3 frame lasts 32 ms. Advancing the track by 125 ms places four frame starts before the interval and the next one at 3 ms. Different episode delays can cause a short gap or timestamp warning during continuous playback. Check the input if the track contains timestamp jumps, format changes or damaged frames.
+
+## Blu-ray player compatibility
 
 **Blu-ray player compatibility** is enabled by default. Change the default under Blu-ray DIY settings. The active setting applies to both preflight and writing. Disc profiles limit the transport rate to 48 Mbit/s for regular Blu-ray and 109 or 127.9 Mbit/s for UHD. For software playback, if animated effects exceed the available bandwidth, try clearing the checkbox to retain per-frame animation. This requires a build of [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) with `--clip-profile=software`. It allows up to 256 Mbit/s while retaining clock, decode deadline, payload and subtitle mapping checks. The result can exceed hardware player limits.
 
-### Output and playback checks
+## Output and playback checks
 
 Choose **Select parent folder** and edit the proposed folder name if needed. Use a new folder outside the source disc. Allow space for the full copy and temporary files. The output keeps BDMV and CERTIFICATE, with updated playlists, clip information and backups. For one disc, the folder contains BDMV directly. The application does not create an ISO.
 
@@ -115,7 +138,7 @@ Playlists are initially ordered by the combined duration of distinct main clip w
 
 | Column | Meaning |
 | --- | --- |
-| MPLS | Playlist file number. Checkboxes control preflight and subtitle assignment. The highlighted row controls the details below. |
+| MPLS | Playlist file number. Checkboxes control preflight and track assignment. The highlighted row controls the details below. |
 | Duration | Sum of OUT minus IN across main PlayItems, counting each repeated interval. |
 | Chapters | Number of chapter entry marks. |
 | PlayItems | Number of playback entries. A clip can appear more than once. |
@@ -127,7 +150,7 @@ Playlists are initially ordered by the combined duration of distinct main clip w
 | Same timeline | Other playlists with identical main clip IDs, order, STC IDs, angles and IN/OUT times. They may expose different tracks. |
 | Features | Flags such as HDR, DV, alternate angles, repeated clips, PID changes, partial tracks and subtitle restrictions. |
 
-Main clip counts include alternate angles. Other clips include separate menu, subtitle and dependent-view files. The full copy estimate sums logical file lengths under BDMV and CERTIFICATE, excluding new subtitles and file system overhead. On a 3D image, SSIF and M2TS files can share sectors. This estimate can exceed the image size.
+Main clip counts include alternate angles. Other clips include separate menu, subtitle and dependent-view files. The full copy estimate sums logical file lengths under BDMV and CERTIFICATE, excluding new tracks and file system overhead. On a 3D image, SSIF and M2TS files can share sectors. This estimate can exceed the image size.
 
 ## Structure
 
@@ -192,4 +215,4 @@ Double-click a finding with location data to jump to a PlayItem or clip referenc
 | MPLS | All referencing playlists, including alternate angles and SubPaths. Unreferenced clips may still be menu resources. |
 | Reserved PIDs | Known assignments from CLPI, PMT, playlist declarations and clock information. |
 
-Deep checks do not execute HDMV menus or BD-J programs. Testing menu access to a new subtitle, synchronization, capacity and mux rates requires the actual subtitles and authored output. See [Blu-ray Disc Structure](Blu-ray-Disc-Structure.md).
+Deep checks do not execute HDMV menus or BD-J programs. Testing menu access to new tracks, audio and subtitle synchronization, capacity and mux rates requires the actual inputs and authored output. See [Blu-ray Disc Structure](Blu-ray-Disc-Structure.md).

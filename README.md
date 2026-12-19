@@ -205,12 +205,13 @@ Blu-ray input rejects existing outputs. Remux input skips completed main/SP, ext
 
 ## 5) Blu-ray DIY
 
-Blu-ray DIY lets you add, replace and delete subtitles in a new disc folder. The source stays unchanged. Allow space for a full copy of every selected volume and temporary files.
+Blu-ray DIY lets you add, replace, delete and reorder subtitles and primary audio tracks in one new disc folder. The source stays unchanged. Allow space for a full copy of every selected volume and temporary files.
 
-1. Open a BDMV folder, its parent or an ISO. Use **Disc preflight** to inspect each volume and play it in mpv. Identical video timelines share subtitles. Playlists that share only part of the video cannot be processed together.
-2. Select volumes and view tracks under **Disc episodes**. In **Subtitle DIY**, add, replace or delete subtitles and match files by playlist or episode. Drag subtitle rows to set the output order.
-3. For SRT, select a TextST font from the list under **Settings → Blu-ray DIY**. Keep **Blu-ray player compatibility** enabled for hardware playback.
-4. Choose a new folder outside the source disc and click **Start Blu-ray DIY**. You can also **Run DIY preflight** separately.
+1. Open a BDMV folder, its parent or an ISO. Use **Disc preflight** to inspect each volume and play it in mpv. Identical video timelines share external files. Playlists that share only part of the video cannot be processed together.
+2. Select volumes and view tracks under **Disc episodes**. In **Subtitle DIY** and **Audio DIY**, match files by playlist or episode. Drag track rows to set the output order.
+3. Use 48 kHz AC-3 or DTS core audio, including tracks from MKV or MKA files. Match one file per PlayItem. Press F8 in the preview to switch between disc and external audio.
+4. For SRT, select a TextST font from the list under **Settings → Blu-ray DIY**. Keep **Blu-ray player compatibility** enabled for hardware playback.
+5. Choose a new folder outside the source disc and click **Start Blu-ray DIY**. You can also **Run DIY preflight** separately.
 
 See the [Blu-ray DIY guide](docs/wiki/Blu-ray-DIY.md) for supported formats, shared tracks and BD-J subtitle selection.
 

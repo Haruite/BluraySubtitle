@@ -1,4 +1,4 @@
-"""Disc selection, preflight and subtitle authoring workers."""
+"""Disc selection, preflight and disc authoring workers."""
 
 from collections import Counter, defaultdict
 from contextvars import copy_context
@@ -132,6 +132,7 @@ class DiyTabs(QTabWidget):
 
     def __init__(self, parent):
         super().__init__(parent)
+        self.setObjectName("diyTabs")
         self.currentChanged.connect(self.updateGeometry)
 
     def minimumSizeHint(self):
@@ -194,10 +195,10 @@ class DiyPage(QWidget):
         self.status = _label()
         layout.addWidget(self.status)
         self.playlists = self._table(
-            layout, "Target playlists",
+            layout, "diyPlaylistTable", "Target playlists",
             "Select a row to inspect it. Run DIY preflight to deep-check all clips referenced by checked playlists. No files are changed.",
             ("MPLS", "Duration", "Chapters", "PlayItems", "Clips", "Shared", "Hidden PIDs", "Size",
-             "New slot", "Same timeline", "Features"), 240,
+             "New slot", "Same timeline", "Features"), 500,
         )
         self.playlists.itemChanged.connect(self._select_playlist)
         self.playlists.currentCellChanged.connect(self._show_playlist)
@@ -211,34 +212,36 @@ class DiyPage(QWidget):
         detail_layout = QVBoxLayout(detail)
         self.tabs.addTab(detail, self.t("Structure"))
         self.items = self._table(
-            detail_layout, "PlayItems",
+            detail_layout, "diyPlayItemTable", "PlayItems",
             "Times use the source clock. UO combines playlist and PlayItem restrictions. PI numbering starts at zero.",
-            ("PI", "M2TS", "IN", "OUT", "CLPI", "STC", "CC", "Uses", "UO", "Other MPLS", "Angles"), 204,
+            ("PI", "M2TS", "IN", "OUT", "CLPI", "STC", "CC", "Uses", "UO", "Other MPLS", "Angles"), 420,
         )
         self.items.currentCellChanged.connect(self._show_tracks)
         self.tracks = self._table(
-            detail_layout, "Stream mapping",
+            detail_layout, "diyStreamTable", "Stream mapping",
             "STN numbers follow playlist order. PMT comes from the M2TS on each row, including menu SubPaths.",
-            ("STN", "PID", "M2TS", "SubPath", "MPLS", "CLPI", "PMT"), 245,
+            ("STN", "PID", "M2TS", "SubPath", "MPLS", "CLPI", "PMT"), 500,
         )
-        self.checks = self._issues("Preflight", "Selected scope",
+        detail_layout.addStretch()
+        self.checks = self._issues("diyCheckTable", "Preflight", "Selected scope",
                                    "Blockers, warnings and review items appear before passed clips. Double-click a row to locate it.")
-        self.baseline = self._issues("Source findings", "Entire disc",
+        self.baseline = self._issues("diyFindingTable", "Source findings", "Entire disc",
                                      "These findings predate the proposed change. Double-click a finding to locate it.")
         links = QWidget()
         self.tabs.addTab(links, self.t("Clip references"))
         link_layout = QVBoxLayout(links)
         self.links = self._table(
-            link_layout, "M2TS and CLPI",
+            link_layout, "diyReferenceTable", "M2TS and CLPI",
             "References include alternate angles and SubPaths. Unreferenced files may be menu resources.",
-            ("Clip", "Size", "CLPI", "MPLS", "Reserved PIDs"), 495,
+            ("Clip", "Size", "CLPI", "MPLS", "Reserved PIDs"), 720,
         )
         link_layout.addStretch()
         self.links.cellDoubleClicked.connect(self._locate_clip)
         self.refresh()
 
-    def _table(self, layout, title, hint, headers, height):
+    def _table(self, layout, name, title, hint, headers, height):
         table = SelectionTableWidget(self)
+        table.setObjectName(name)
         table.setColumnCount(len(headers))
         table.verticalHeader().hide()
         table.setSelectionBehavior(table.SelectionBehavior.SelectRows)
@@ -250,11 +253,11 @@ class DiyPage(QWidget):
         layout.addWidget(section)
         return table
 
-    def _issues(self, tab, title, hint):
+    def _issues(self, name, tab, title, hint):
         page = QWidget()
         self.tabs.addTab(page, self.t(tab))
         layout = QVBoxLayout(page)
-        table = self._table(layout, title, hint, ("Level", "MPLS", "PI", "Clip", "Finding", "Details"), 495)
+        table = self._table(layout, name, title, hint, ("Level", "MPLS", "PI", "Clip", "Finding", "Details"), 720)
         layout.addStretch()
         table.cellDoubleClicked.connect(lambda row, _col: self._locate(table, row))
         return table
@@ -395,6 +398,7 @@ class DiyPage(QWidget):
         self.pid.setReadOnly(busy)
         self.author.episodes.setEnabled(not busy)
         self.author.setEnabled(not busy)
+        self.author.audio.setEnabled(not busy)
         self.gui.exe_button.setEnabled(busy and self.worker is not None and isinstance(self.worker.request, WRITING))
         if not busy:
             self.author.update_button()
@@ -642,7 +646,8 @@ class DiyPage(QWidget):
             volume.pid = self.pid.text()
             self.author.sync()
             edits = self.author.edits(key)
-            self.pid.setEnabled((not edits and not self.author.pg_orders(key))
+            self.pid.setEnabled((not edits and not self.author.orders(key)
+                                 and not self.author.audio.edits(key) and not self.author.audio.orders(key))
                                 or any(not (e.text or e.replace_slot or e.delete_slot) for e in edits))
             scope = self.author.scope()
             if (self.checked and not self.checked.blocked and not scope.blocked
@@ -650,6 +655,8 @@ class DiyPage(QWidget):
                     and self.checked.playlists == scope.playlists
                     and self.checked.targets == scope.targets and self.checked.menu_fields == scope.menu_fields
                     and self.checked.pg_orders == scope.pg_orders
+                    and self.checked.audio_targets == scope.audio_targets
+                    and self.checked.audio_orders == scope.audio_orders
                     and self.checked.clip_pids == scope.clip_pids):
                 scope = self.checked
             self.result = scope
@@ -667,7 +674,7 @@ class DiyPage(QWidget):
         result = self.result
         self.author.show_plan(result)
         text = self.t(
-            "{lists} checked · {count} main clips ({size}) · {extra} other clips · Full copy estimate {total} before adding subtitles"
+            "{lists} checked · {count} main clips ({size}) · {extra} other clips · Full copy estimate {total} before adding tracks"
         ).format(lists=len(result.playlists), count=len(result.clips), size=_size(self.disc.size_of(result.clips)),
                  extra=len(result.check_clips) - len(result.clips), total=_size(self.disc.size))
         if result.deep_reports is None:

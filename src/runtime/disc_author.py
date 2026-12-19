@@ -1,4 +1,4 @@
-"""Plan subtitle edits once per timeline and publish a verified Blu-ray folder."""
+"""Plan track edits once per timeline and publish a verified Blu-ray folder."""
 
 from collections import Counter, defaultdict
 from contextlib import suppress
@@ -24,8 +24,9 @@ from src.domain.subtitles import SUBTITLE_EXTENSIONS
 from src.domain.subtitles.disc_subtitles import clip_sup, pictures, srt_dialogues
 from src.exports.utils import run_command_with_progress
 from src.runtime import TaskCancelled
+from .diy_audio import CONTAINERS, AudioEdit, MuxInput, audio_error, prepare_audio
 from .diy import (
-    DiyRequest, Preflight, SubtitleTarget, _read_position, _verify_snapshot, preflight, prepare_preflight,
+    DiyRequest, Preflight, TrackTarget, _read_position, _verify_snapshot, preflight, prepare_preflight,
     free_pg_pids, video_groups, video_timeline,
 )
 
@@ -76,6 +77,8 @@ class AuthorRequest:
     font_directory: str
     animation_step: int
     inputs: tuple[tuple[Path, tuple[int, int]], ...]
+    audio_edits: tuple[AudioEdit, ...] = ()
+    ffmpeg: str = ""
 
 
 def continuous_clock(playlist):
@@ -108,7 +111,7 @@ def _text_source(disc, names):
 
 
 @dataclass(frozen=True)
-class SourceSubtitle:
+class SourceTrack:
     # Ordinals are local to each MPLS. Zero means this STN omits the track.
     slots: tuple[int, ...]
     pids: tuple[int, ...]
@@ -118,8 +121,19 @@ class SourceSubtitle:
     shared: tuple[str, ...] = ()
 
 
-def subtitle_sources(disc, names):
-    """Include read-only PG rows so the editor can explain each restriction."""
+def _track_format(stream):
+    labels = {0x80: "LPCM", 0x81: "AC-3", 0x82: "DTS", 0x83: "TrueHD + AC-3", 0x84: "E-AC-3",
+              0x85: "DTS-HD HRA", 0x86: "DTS-HD MA", 0x90: "PGS", 0x92: "TextST"}
+    codec = labels.get(stream.coding, f"0x{stream.coding:02X}")
+    # STN distinguishes mono/stereo/multichannel, not 5.1 from 7.1.
+    channels = {1: "1ch", 3: "2ch", 6: "Multichannel"}.get(stream.audio_format, "")
+    rate = {1: "48", 4: "96", 5: "192", 12: "48/192", 14: "48/96"}.get(stream.sample_rate, "")
+    return " · ".join(filter(None, (codec, channels, rate and f"{rate} kHz")))
+
+
+def track_sources(disc, names, *, audio=False):
+    """Group stable physical tracks while preserving each playlist's own STN ordinals."""
+    prefix = "A" if audio else "PG"
     clips = set().union(*(disc.playlists[name].clips for name in names))
     others = set().union(*(disc.references.get(c, ()) for c in clips)).difference(names)
     shared = defaultdict(set)
@@ -129,7 +143,7 @@ def subtitle_sources(disc, names):
                 if not clips.isdisjoint(track.sources):
                     shared[track.pid].add(name)
 
-    text_source = _text_source(disc, names)
+    text_source = None if audio else _text_source(disc, names)
     # Group by logical slot within a playlist, then by physical stream across
     # equivalent playlists. Never collapse two slots in one STN into one row.
     rows = {}
@@ -140,8 +154,8 @@ def subtitle_sources(disc, names):
         for item in items:
             counts = Counter(t.pid for t in item.tracks if item.clip in t.sources)
             for track in item.tracks:
-                if track.slot.startswith("PG"):
-                    slot = int(track.slot[2:])
+                if track.slot.startswith(prefix):
+                    slot = int(track.slot[len(prefix):])
                     occurrences[slot].append(track)
                     if counts[track.pid] > 1:
                         aliases.add(slot)
@@ -152,9 +166,17 @@ def subtitle_sources(disc, names):
             if len(tracks) != len(items) or any(
                     t.pid != first.pid or t.stream.coding != first.stream.coding for t in tracks):
                 key = frozenset((clip, t.pid, t.stream.coding) for t in tracks for clip in t.sources)
-                issue = "The PG slot is missing or changes PID or format between clips."
+                issue = ("The audio slot is missing or changes PID or format between clips." if audio else
+                         "The PG slot is missing or changes PID or format between clips.")
             elif slot in aliases:
                 issue = "Multiple slots use this PID."
+            elif audio:
+                if any(t.subpath is not None for t in tracks) or not 0x1100 <= first.pid < 0x1120:
+                    issue = "Only in-mux primary audio can be edited."
+                elif any(disc.clips[c].pcr_pid == first.pid for c in clips if c in disc.clips):
+                    issue = "This PID carries the program clock."
+                elif shared[first.pid]:
+                    issue = "Also used by unchecked playlists"
             elif first.stream.coding == 0x92:
                 if not text_source or any(t.sources != (text_source,) for t in tracks):
                     issue = "TextST requires an isolated clip on the last SubPath."
@@ -176,15 +198,14 @@ def subtitle_sources(disc, names):
             issues.append("Not present in every selected playlist on this timeline.")
         pids = tuple(dict.fromkeys(t.pid for t in tracks))
         languages = tuple(dict.fromkeys(t.stream.language for t in tracks if t.stream.language))
-        formats = tuple(dict.fromkeys({0x90: "PGS", 0x92: "TextST"}.get(t.stream.coding, f"0x{t.stream.coding:02X}")
-                                      for t in tracks))
+        formats = tuple(dict.fromkeys(_track_format(t.stream) for t in tracks))
         users = tuple(sorted(set().union(*(shared[pid] for pid in pids))))
-        yield SourceSubtitle(tuple(slots), pids, languages, formats, issues[0] if issues else "", users)
+        yield SourceTrack(tuple(slots), pids, languages, formats, issues[0] if issues else "", users)
 
 
 def replacement_slots(disc, names):
     """Only editable rows have a unique PID and a stable slot in every playlist."""
-    return {track.slots[0]: (track.pids[0], track.slots) for track in subtitle_sources(disc, names)
+    return {track.slots[0]: (track.pids[0], track.slots) for track in track_sources(disc, names)
             if not track.restriction}
 
 
@@ -257,19 +278,125 @@ def subtitle_limits(disc, names):
                           0 if pgs else len(free_pg_pids(disc, base.clips)))
 
 
-def subtitle_scope(disc: Disc, edits: tuple[SubtitleEdit, ...], pid_text: str, compatible=True, *, pg_orders=None):
-    orders = {name: tuple(order) for name, order in (pg_orders or {}).items()}
+@dataclass(frozen=True)
+class AudioLimits:
+    blocker: str
+    detail: str
+    free: tuple[int, ...]
+    counts: tuple[int, ...]
+
+
+def audio_limits(disc, names):
+    base = prepare_preflight(disc, names, "", additions={})
+    issue = next((f for f in base.findings if f.blocking), None)
+    reason = issue.message if issue else ""
+    detail = issue.detail if issue else ""
+    counts = []
+    for name in names:
+        playlist = disc.playlists[name]
+        slots = {sum(t.slot.startswith("A") for t in item.tracks) for item in playlist.items}
+        counts.append(max(slots, default=0))
+        if reason:
+            continue
+        if name in disc.linked_subtitles:
+            reason = "This BD-J menu links audio tracks to multiple playlist versions. Audio is read-only."
+            detail = ", ".join(disc.linked_subtitles)
+        elif any(i.mask & (1 << 42) for i in playlist.items):
+            reason = "The disc restricts primary audio selection."
+        elif playlist.features.intersection({"Multi-angle", "Repeated clips"}):
+            reason = "Audio editing requires unique, single-angle clips."
+        elif len(slots) != 1:
+            reason = "The primary audio count changes between clips."
+    used = set().union(*(disc.reserved.get(c, ()) for c in base.clips))
+    free = tuple(pid for pid in range(0x1100, 0x1120) if pid not in used)
+    return AudioLimits(reason, detail, free, tuple(counts))
+
+
+def _plan_audio(scope, groups, edits, orders):
+    disc = scope.disc
+    scope.audio_orders = {name: tuple(order) for name, order in orders.items()}
+    assignments = [None] * len(edits)
+    for names, changes in groups.items():
+        limits = audio_limits(disc, names)
+        if limits.blocker:
+            raise ValueError(translate_text(limits.blocker) + " · " + (limits.detail or names[0]))
+        sources = {t.slots[0]: t for t in track_sources(disc, names, audio=True) if not t.restriction}
+        originals = set()
+        removed = [set() for _ in names]
+        for _, edit in changes:
+            slot = edit.replace_slot or edit.delete_slot
+            if not slot:
+                continue
+            if slot not in sources or slot in originals or (edit.delete_slot and (edit.parts or edit.replace_slot)):
+                raise ValueError(translate_text("This audio slot cannot be edited safely.") + f" · A{slot}")
+            originals.add(slot)
+            if edit.delete_slot:
+                for deleted, number in zip(removed, sources[slot].slots):
+                    deleted.add(number)
+        additions = len(changes) - len(originals)
+        if additions > len(limits.free):
+            raise ValueError(translate_text("No common free audio PID."))
+        for name, count, deleted in zip(names, limits.counts, removed):
+            total = count + additions - len(deleted)
+            if total < 1:
+                raise ValueError(translate_text("Keep at least one primary audio track."))
+            if total > 32 or (name in orders and sorted(orders[name]) != list(range(1, total + 1))):
+                raise ValueError(translate_text("Invalid primary audio order or track count."))
+            if name in orders:
+                scope.findings.append(Finding("Audio order", " · ".join(f"A{i}" for i in orders[name]), name))
+        added = 0
+        pids = []
+        for index, edit in sorted(changes, key=lambda pair: pair[1].append_position):
+            slot = edit.replace_slot or edit.delete_slot
+            if slot:
+                pid = sources[slot].pids[0]
+                original = sources[slot].slots
+                output = tuple(0 if edit.delete_slot else s - sum(r < s for r in deleted)
+                               for s, deleted in zip(original, removed))
+            else:
+                pid = limits.free[added]
+                added += 1
+                original = (0,) * len(names)
+                output = tuple(n - len(deleted) + added for n, deleted in zip(limits.counts, removed))
+            output = tuple(orders[n].index(s) + 1 if s and n in orders else s for n, s in zip(names, output))
+            assignments[index] = TrackTarget(pid, original, output)
+            pids.append(pid)
+            for name, old, new in zip(names, original, output):
+                labels = " → ".join(f"A{s}" for s in (old, new) if s)
+                action = "Delete" if edit.delete_slot else "Replace" if old else "Add audio track"
+                scope.findings.append(Finding(action, f"{labels} · 0x{pid:04X}", name))
+        if pids:
+            scope.audio_pids.update(dict.fromkeys(disc.playlists[names[0]].clips, tuple(pids)))
+    scope.audio_targets = tuple(assignments)
+
+
+def _edit_groups(disc, edits, orders, *, audio):
     groups = defaultdict(list)
-    for edit in edits:
-        groups[edit.names].append(edit)
+    for index, edit in enumerate(edits):
+        groups[edit.names].append((index, edit) if audio else edit)
     edited = tuple(n for group in groups for n in group)
-    names = edited + tuple(n for n in orders if n not in edited)
-    if not names or () in groups or len(names) != len(set(names)) or any(n not in disc.playlists for n in names):
+    remaining = tuple(n for n in orders if n not in edited)
+    names = edited + remaining
+    if () in groups or len(names) != len(set(names)) or any(n not in disc.playlists for n in names):
         raise ValueError(translate_text("Check at least one available playlist."))
-    for group in video_groups(disc, names[len(edited):]):
+    for group in video_groups(disc, remaining):
         groups[group] = []
     if tuple(groups) != video_groups(disc, names):
-        raise ValueError(translate_text("Identical video timelines must share one subtitle assignment."))
+        message = ("Identical video timelines must share one audio assignment." if audio else
+                   "Identical video timelines must share one subtitle assignment.")
+        raise ValueError(translate_text(message))
+    return groups, names
+
+
+def authoring_scope(disc: Disc, edits: tuple[SubtitleEdit, ...], pid_text: str, compatible=True, *,
+                    pg_orders=None, audio_edits=(), audio_orders=None):
+    """Plan both STN categories with one set of physical clips to inspect."""
+    orders = {name: tuple(order) for name, order in (pg_orders or {}).items()}
+    groups, names = _edit_groups(disc, edits, orders, audio=False)
+    audio_orders = audio_orders or {}
+    audio_groups, audio_names = _edit_groups(disc, audio_edits, audio_orders, audio=True)
+    if not names and not audio_names:
+        raise ValueError(translate_text("Check at least one available playlist."))
     slots, removed, additions, deltas = {}, {}, {}, {}
     menu = None
     for group, changes in groups.items():
@@ -304,7 +431,10 @@ def subtitle_scope(disc: Disc, edits: tuple[SubtitleEdit, ...], pid_text: str, c
             if len({orders.get(n, ()) for n in group}) != 1:
                 raise ValueError(translate_text("Linked BD-J playlists must use the same subtitle order."))
             menu = _linked_menu(disc, group, changes, orders.get(first, ()))
-    result = prepare_preflight(disc, names, pid_text, additions=additions, slot_changes=deltas, compatible=compatible)
+    selected = tuple(dict.fromkeys((*names, *audio_names)))
+    result = prepare_preflight(disc, selected, pid_text, additions=additions, slot_changes=deltas, compatible=compatible)
+    if audio_groups:
+        _plan_audio(result, audio_groups, audio_edits, audio_orders)
     result.pg_orders = orders
     for name, order in orders.items():
         if order != tuple(sorted(order)):
@@ -338,7 +468,7 @@ def subtitle_scope(disc: Disc, edits: tuple[SubtitleEdit, ...], pid_text: str, c
             if issue:
                 result.findings.append(Finding(issue, playlist=playlist.name, blocking=True))
         output = tuple(orders[n].index(s) + 1 if s and n in orders else s for n, s in zip(group, output))
-        targets[index] = SubtitleTarget(pid, original, output)
+        targets[index] = TrackTarget(pid, original, output)
     result.targets = tuple(targets)
     if result.blocked:
         result.candidate = None
@@ -358,7 +488,7 @@ def _check_blockers(scope):
 
 
 def plan_authoring(disc, edits, destination, *, pid_text="", font="", font_directory="", animation_step=1,
-                   checked=None, compatible=True, pg_orders=None):
+                   checked=None, compatible=True, pg_orders=None, audio_edits=(), audio_orders=None):
     if not destination or not str(destination).strip():
         raise ValueError(translate_text("Choose a new destination folder."))
     target = Path(destination).expanduser().absolute()
@@ -367,14 +497,15 @@ def plan_authoring(disc, edits, destination, *, pid_text="", font="", font_direc
     _check_output_location(disc, target)
     if shutil.disk_usage(target.parent).free < disc.size:
         raise ValueError(translate_text("Not enough space for a full disc copy."))
-    scope = subtitle_scope(disc, edits, pid_text, compatible, pg_orders=pg_orders)
+    scope = authoring_scope(disc, edits, pid_text, compatible, pg_orders=pg_orders,
+                           audio_edits=audio_edits, audio_orders=audio_orders)
     _check_blockers(scope)
     if scope.menu_fields is not None and find_spec("cryptography") is None:
         raise ValueError(translate_text("Install cryptography to rebuild the BD-J subtitle table."))
     if not 1 <= animation_step <= 12:
         raise ValueError(translate_text("The ASS animation step must be between 1 and 12 frames."))
     inputs = {}
-    if any(t.pid != 0x1800 for t in scope.targets):
+    if audio_edits or any(t.pid != 0x1800 for t in scope.targets):
         if any(c in str(target.parent) + str(disc.root) for c in '"\n\r'):
             raise ValueError(translate_text("Unsupported character in the source or output path."))
     for edit in edits:
@@ -400,6 +531,17 @@ def plan_authoring(disc, edits, destination, *, pid_text="", font="", font_direc
                 if font_directory and not Path(font_directory).is_dir():
                     raise NotADirectoryError(font_directory)
             inputs[file] = disc_files.signature(file)
+    ffmpeg = ""
+    for edit in audio_edits:
+        if error := audio_error(edit, disc.playlists[edit.names[0]]):
+            raise ValueError(f"MPLS {edit.names[0]} · A #{edit.operation} · {error}")
+        for part in edit.parts:
+            file = Path(part.path)
+            if not file.is_file() or disc_files.signature(file) != part.track.stamp:
+                raise ValueError(translate_text("Input changed during DIY: {path}").format(path=file))
+            if not ffmpeg and file.suffix.lower() in CONTAINERS:
+                ffmpeg = require_tool_path("FFMPEG_PATH")
+            inputs[file] = part.track.stamp
     font_data = b""
     if any(edit.text for edit in edits):
         if isinstance(font, bytes):
@@ -414,14 +556,15 @@ def plan_authoring(disc, edits, destination, *, pid_text="", font="", font_direc
             and checked.compatible == compatible
             and checked.verified == len(scope.check_clips)
             and checked.deep_reports and set(checked.deep_reports) == set(scope.check_clips)):
-        for name, pids in scope.clip_pids.items():
+        for name, pids in (*scope.clip_pids.items(), *scope.audio_pids.items()):
             report = checked.deep_reports[name]
             if set(pids).intersection((report.get('pmtPid'), report.get('pcrPid'))):
                 raise ValueError(translate_text("Requested PID already in use"))
         scope.deep_reports = checked.deep_reports
         scope.verified = checked.verified
         scope.tool = tool
-    return AuthorRequest(scope, edits, target, tool, font_data, font_directory, animation_step, tuple(inputs.items()))
+    return AuthorRequest(scope, edits, target, tool, font_data, font_directory, animation_step, tuple(inputs.items()),
+                         audio_edits, ffmpeg)
 
 
 def _geometry(mpls):
@@ -495,7 +638,7 @@ def _split_pictures(disc, playlist, events):
         cursor = end
 
 
-def _run_clip_mux(tool, meta, media, pids, size, sup_size, cancel_event, progress):
+def _run_clip_mux(tool, meta, media, pids, size, extra_size, cancel_event, progress):
     # --bdmv-clip writes the M2TS, closes it, writes its CLPI, then reads the entire M2TS back.
     # It only prints a percentage at the end, so count each pass as half the clip's work.
     label = f"tsMuxeR · {media.name} · " + ", ".join(f"0x{pid:04X}" for pid in pids)
@@ -522,7 +665,7 @@ def _run_clip_mux(tool, meta, media, pids, size, sup_size, cancel_event, progres
             # The child may still be opening the file or removing it after an error.
             written = None
         if verifying:
-            offset = _read_position(process, source, prior_bytes=size + sup_size)
+            offset = _read_position(process, source, prior_bytes=size + extra_size)
             base, length = 500, written
         else:
             offset, base, length = written, 0, size
@@ -551,21 +694,27 @@ def _write_clip(tool, path, changes, work, before, cancel_event, progress, compa
     retained = [t for t in before["tracks"] if t["pid"] not in changes]
     lines = [options] + [f'auto, "{path}", track={t["pid"]}' for t in retained]
     additions = {pid: data for pid, data in changes.items() if data is not None}
-    sup_size = 0
-    for pid, (language, sup) in additions.items():
-        lines.append(f'S_HDMV/PGS, "{sup}", lang={language}, output-pid=0x{pid:04x}')
-        sup_size += sup.stat().st_size
+    extra_size = 0
+    for pid, track in additions.items():
+        codec = {0x90: "S_HDMV/PGS", 0x81: "A_AC3", 0x82: "A_DTS"}[track.coding]
+        shift = f", timeshift={track.shift_ms}ms" if track.shift_ms else ""
+        lines.append(f'{codec}, "{track.path}", lang={track.language}, output-pid=0x{pid:04x}{shift}')
+        extra_size += track.path.stat().st_size
     # An existing destination makes tsMuxeR write to a hidden subdirectory until it commits.
     # Keep the meta file beside the fresh destination so the actual output is visible while writing.
     meta = work / (path.stem + ".meta")
     meta.write_text("\n".join(lines) + "\n", encoding="utf-8")
     media = out / (path.stem + ".m2ts")
-    result = _run_clip_mux(tool, meta, media, changes, before["packetCount"] * 192, sup_size,
+    result = _run_clip_mux(tool, meta, media, changes, before["packetCount"] * 192, extra_size,
                            cancel_event, progress)
     if result.returncode:
         detail = result.stderr or result.stdout or str(result.returncode)
         if not compatible and "Unknown clip profile" in detail:
             raise ValueError(translate_text("Update tsMuxeR to use the software playback profile."))
+        if "Insufficient bandwidth" in detail and any(t.audio_format for t in additions.values()):
+            raise RuntimeError(translate_text(
+                "Insufficient transport capacity for the selected tracks in {clip}."
+            ).format(clip=path.name) + " · " + detail.strip())
         if "Insufficient bandwidth" in detail:
             raise RuntimeError(translate_text(
                 "Insufficient subtitle bandwidth in {clip}. For animated ASS, increase the animation step in DIY settings."
@@ -576,7 +725,11 @@ def _write_clip(tool, path, changes, work, before, cancel_event, progress, compa
     if (after["status"] not in ("success", "warning") or not after["deep"] or after.get("error")
             or any(before[k] != after[k] for k in ("startPts", "endPts", "entryPoints"))
             or set(tracks) != {t["pid"] for t in retained} | set(additions)
-            or any(tracks[pid]["codingType"] != 0x90 or not tracks[pid]["pesCount"] for pid in additions)):
+            or any(tracks[pid]["codingType"] != t.coding or not tracks[pid]["pesCount"] or (
+                t.audio_format and (tracks[pid]["pesCount"] != t.frames
+                                    or tracks[pid]["firstPts"] != before["startPts"] + t.shift_ms * 90
+                                    or tracks[pid]["latePackets"]))
+                   for pid, t in additions.items())):
         raise ValueError(translate_text("Clip verification failed: {path}").format(path=path))
     for t in retained:
         if any(t[k] != tracks[t["pid"]][k] for k in (
@@ -637,7 +790,8 @@ def _check_inputs(request, cancel_event):
         raise FileExistsError(translate_text("Output file already exists: {path}").format(path=request.destination))
 
 
-def _write_playlists(disc, folder, playlists, orders):
+def _write_playlists(scope, folder, playlists, audio):
+    disc = scope.disc
     for name, changes in playlists.items():
         relative = f"PLAYLIST/{name}.mpls"
         raw = disc_files.read_bytes(disc.root / relative)
@@ -648,12 +802,16 @@ def _write_playlists(disc, folder, playlists, orders):
             raw = MPLS.with_subtitle(raw, pid, edit.language, text_clip=clip if edit.text else "",
                                      replace_slot=slot if edit.replace_slot else 0,
                                      delete_slot=slot if edit.delete_slot else 0)
-        if name in orders:
-            raw = MPLS.with_subtitle_order(raw, orders[name])
+        if name in scope.pg_orders:
+            raw = MPLS.with_subtitle_order(raw, scope.pg_orders[name])
+        if name in audio or name in scope.audio_orders:
+            changes = audio[name]
+            changes.sort(key=lambda c: -c[0])
+            raw = MPLS.with_audio(raw, changes, scope.audio_orders.get(name, ()))
         _put(folder, relative, raw, True)
 
 
-def _verify_disc(scope, output, playlists, cancel):
+def _verify_disc(scope, output, playlists, audio, cancel):
     new = read_disc(output, cancel, lambda *_: None)
     disc = scope.disc
     if (new.playlists.keys() != disc.playlists.keys()
@@ -698,6 +856,24 @@ def _verify_disc(scope, output, playlists, cancel):
             if expected != [(t.pid, t.stream, t.sources) for t in item.tracks if t.slot.startswith("PG")]:
                 raise ValueError(f"MPLS {name} · {item.clip} · STN")
 
+            expected = [(t.pid, t.stream, t.sources) for t in old.tracks if t.slot.startswith("A")]
+            for slot, pid, stream in audio.get(name, ()):
+                physical = new.clips[item.clip].streams.get(pid)
+                transport = new.transport.get(item.clip, {}).get(pid)
+                if (physical != stream or (transport and transport.coding) != (stream and stream.coding)
+                        or (transport and transport.language and transport.language != stream.language)):
+                    raise ValueError(f"MPLS {name} · {item.clip} · CLPI/PMT 0x{pid:04X}")
+                if stream is None:
+                    expected.pop(slot - 1)
+                elif slot:
+                    expected[slot - 1] = pid, stream, (item.clip,)
+                else:
+                    expected.append((pid, stream, (item.clip,)))
+            if name in scope.audio_orders:
+                expected = [expected[slot - 1] for slot in scope.audio_orders[name]]
+            if expected != [(t.pid, t.stream, t.sources) for t in item.tracks if t.slot.startswith("A")]:
+                raise ValueError(f"MPLS {name} · {item.clip} · STN (A)")
+
 
 def author_disc(request: AuthorRequest, cancel_event, progress, checked=None):
     """Only publish the sibling work tree after successful read-back and snapshot checks."""
@@ -716,6 +892,10 @@ def author_disc(request: AuthorRequest, cancel_event, progress, checked=None):
     _check_inputs(request, cancel_event)
     for edit, assignment in zip(request.edits, scope.targets):
         print(edit.describe(assignment), flush=True)
+    for finding in scope.findings:
+        if finding.message in ("Audio order", "Add audio track", "Replace", "Delete"):
+            print(translate_text("MPLS {name} · {action} · {details}").format(
+                name=finding.playlist, action=translate_text(finding.message), details=finding.detail), flush=True)
     if not scope.compatible:
         print(translate_text("Software playback · transport ceiling 256 Mbit/s"), flush=True)
     if scope.deep_reports:
@@ -753,6 +933,10 @@ def author_disc(request: AuthorRequest, cancel_event, progress, checked=None):
             print(translate_text("MPLS {name} · Subtitle order · {order}").format(
                 name=name, order=", ".join(f"PG{i}" for i in order)), flush=True)
         jobs = defaultdict(dict)
+        audio = defaultdict(list)
+        for name in scope.audio_orders:
+            playlists[name] = []
+        edit_count = len(request.edits) + len(request.audio_edits)
         removed_files = set()
         for number, (edit, assignment) in enumerate(zip(request.edits, scope.targets)):
             cancel()
@@ -777,7 +961,7 @@ def author_disc(request: AuthorRequest, cancel_event, progress, checked=None):
             geometry = None if edit.text else _geometry(MPLS(mpls))
 
             def render_status(index, count, filename, fraction=0):
-                value = 350 + int(100 * (number + (index - 1 + fraction) / count) / len(request.edits))
+                value = 350 + int(100 * (number + (index - 1 + fraction) / count) / edit_count)
                 label = f"MPLS {first} · {index}/{count} · {filename}"
                 if fraction:
                     progress(value, 1000, f"{label} · PGS {fraction:.1%}")
@@ -799,9 +983,51 @@ def author_disc(request: AuthorRequest, cancel_event, progress, checked=None):
                         sup = work / f"{stem}-{pid:04x}.sup"
                         with sup.open("xb") as f:
                             f.write(clip_sup(frames, *geometry))
-                        jobs[stem][pid] = edit.language, sup
+                        jobs[stem][pid] = MuxInput(edit.language, sup)
             del events
-        _write_playlists(disc, folder, playlists, scope.pg_orders)
+        # The visible order is a permutation applied after deletion and insertion.
+        audio_rows = sorted(zip(request.audio_edits, scope.audio_targets),
+                            key=lambda pair: pair[0].append_position)
+        for number, (edit, assignment) in enumerate(audio_rows, len(request.edits)):
+            playlist = disc.playlists[edit.names[0]]
+            pid = assignment.pid
+            stream = None
+            cursor = 0
+            for i, item in enumerate(playlist.items):
+                cancel()
+                if edit.delete_slot:
+                    jobs[item.clip][pid] = None
+                    continue
+                part = edit.parts[i]
+                row = number + i / len(playlist.items)
+                label = f"MPLS {playlist.name} · {item.clip} · 0x{pid:04X} · {Path(part.path).name} · #{part.track.index}"
+                stage(350 + int(100 * row / edit_count), label)
+                last_log = time.monotonic()
+
+                def extraction_progress(fraction):
+                    nonlocal last_log
+                    value = 350 + int(100 * (row + fraction / len(playlist.items)) / edit_count)
+                    message = f'{label} · {translate_text("Extracting external audio")} · {fraction:.1%}'
+                    progress(value, 1000, message)
+                    if time.monotonic() - last_log >= 1:
+                        print(message, flush=True)
+                        last_log = time.monotonic()
+
+                # Convert the playlist position to a shift relative to CLPI's physical presentation start.
+                window = disc.clips[item.clip].windows[item.stc]
+                origin = cursor - 2 * (item.start - window[0])
+                prepared = prepare_audio(part, edit.language, origin, work / f"{item.clip}-{pid:04x}",
+                                         request.ffmpeg, cancel_event, cancel, extraction_progress)
+                current = Stream(prepared.coding, edit.language, prepared.audio_format, 1)
+                if stream and stream != current:
+                    raise ValueError(translate_text("All episodes of an audio track must use the same codec and channel layout."))
+                stream = current
+                jobs[item.clip][pid] = prepared
+                cursor += 2 * (item.end - item.start)
+            for name, slot in zip(edit.names, assignment.original):
+                playlists.setdefault(name, [])
+                audio[name].append((slot, pid, stream))
+        _write_playlists(scope, folder, playlists, audio)
         total = max(disc.size, 1)
         done = 0
 
@@ -836,8 +1062,8 @@ def author_disc(request: AuthorRequest, cancel_event, progress, checked=None):
                         transfer(0, label)
                     if dst.tell() != size:
                         raise OSError(str(path))
-        stage(990, translate_text("Verifying output playlists, stream maps and subtitles"))
-        _verify_disc(scope, folder, playlists, cancel)
+        stage(990, translate_text("Verifying output playlists and tracks"))
+        _verify_disc(scope, folder, playlists, audio, cancel)
         if scope.menu_fields is not None:
             for root, relative, data in ((folder, bdj.JAR, jar),
                                          (folder.parent / "CERTIFICATE", "app.discroot.crt", cert)):

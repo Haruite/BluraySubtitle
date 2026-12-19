@@ -1,4 +1,4 @@
-"""Read-only preflight of the selected disc and proposed subtitle changes."""
+"""Read-only preflight of the selected disc and proposed track changes."""
 
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -19,7 +19,7 @@ from src.runtime import TaskCancelled
 
 
 @dataclass(frozen=True)
-class SubtitleTarget:
+class TrackTarget:
     pid: int
     # Ordinals in each selected MPLS. Zero denotes an added or removed slot.
     original: tuple[int, ...]
@@ -39,7 +39,10 @@ class Preflight:
     deep_reports: dict[str, dict] | None = None
     verified: int = 0
     clip_pids: dict[str, tuple[int, ...]] = field(default_factory=dict)
-    targets: tuple[SubtitleTarget, ...] = ()
+    targets: tuple[TrackTarget, ...] = ()
+    audio_targets: tuple[TrackTarget, ...] = ()
+    audio_orders: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    audio_pids: dict[str, tuple[int, ...]] = field(default_factory=dict)
     # Output PG index -> one-based slot after replacements, removals and additions.
     pg_orders: dict[str, tuple[int, ...]] = field(default_factory=dict)
     menu_fields: tuple[str, ...] | None = None
@@ -268,7 +271,8 @@ def _deep_check(tool, path, cancel_event, result, on_poll):
     expected = result.disc.transport.get(path.stem, {})
     if not tracks or tracks != {pid: stream.coding for pid, stream in expected.items()}:
         raise ValueError("Deep check and initial PMT disagree")
-    if set(result.clip_pids.get(path.stem, ())).intersection((report["pmtPid"], report["pcrPid"])):
+    pids = (*result.clip_pids.get(path.stem, ()), *result.audio_pids.get(path.stem, ()))
+    if set(pids).intersection((report["pmtPid"], report["pcrPid"])):
         raise ValueError("Requested PID already in use")
 
 

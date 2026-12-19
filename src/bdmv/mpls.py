@@ -207,6 +207,60 @@ class MPLS:
         return result
 
     @staticmethod
+    def with_audio(original: bytes, changes, order: tuple[int, ...]) -> bytes:
+        """Apply edits to original primary audio ordinals, then order the surviving slots."""
+        header = MPLSHeader.from_bytes(original)
+        items = header["PlayList"]["PlayItems"]
+        if not items or header.to_bytes() != original:
+            raise ValueError(translate_text("Unexpected playlist changes"))
+        before, expected = [], []
+        for item in items:
+            stn = item["STNTable"]
+            entries = list(stn["PrimaryAudioStreamEntries"])
+            before.append(stn["PrimaryAudioStreamEntries"])
+            if stn["SecondaryAudioStreamEntries"]:
+                raise ValueError(translate_text("Secondary audio references the primary audio table."))
+            for slot, pid, stream in changes:
+                if slot and (not 1 <= slot <= len(entries)
+                             or entries[slot - 1]["StreamEntry"]["StreamType"] != 1
+                             or entries[slot - 1]["StreamEntry"]["RefToStreamPID"] != pid):
+                    raise ValueError(translate_text("Inconsistent primary audio slot."))
+                if stream is None:
+                    entries.pop(slot - 1)
+                    continue
+                pair = InfoDict(
+                    StreamEntry=StreamEntry(Length=9, StreamType=1, RefToStreamPID=pid),
+                    StreamAttributes=StreamAttributes(Length=5, StreamCodingType=stream.coding,
+                                                      AudioFormat=stream.audio_format, SampleRate=stream.sample_rate,
+                                                      LanguageCode=stream.language))
+                if slot:
+                    entries[slot - 1] = pair
+                else:
+                    entries.append(pair)
+            if not entries or len(entries) > 32 or (order and sorted(order) != list(range(1, len(entries) + 1))):
+                raise ValueError(translate_text("Invalid primary audio order or track count."))
+            if order:
+                entries = [entries[i - 1] for i in order]
+            stn["PrimaryAudioStreamEntries"] = entries
+            expected.append(entries)
+
+        def encode(value):
+            value.update_constants()
+            value.update_addresses()
+            return value.to_bytes()
+
+        result = encode(header)
+        check = MPLSHeader.from_bytes(result)
+        for item, old, output in zip(check["PlayList"]["PlayItems"], before, expected):
+            stn = item["STNTable"]
+            if stn["PrimaryAudioStreamEntries"] != output:
+                raise ValueError(translate_text("Inconsistent primary audio slot."))
+            stn["PrimaryAudioStreamEntries"] = old
+        if encode(check) != original:
+            raise ValueError(translate_text("Unexpected playlist changes"))
+        return result
+
+    @staticmethod
     def valid_pgs_pid(pid: int) -> bool:
         return 0x1200 <= pid < 0x1220 or 0x12a0 <= pid < 0x12c0
 
