@@ -91,7 +91,7 @@ Windows 打包脚本按所选的随附组件更新版本字段。
 - **文件：** `SvtAv1EncApp.exe`
 - **版本：** v{{SVT_AV1_VERSION}}
 - **许可证：** BSD 3-Clause
-- **源码：** https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v{{SVT_AV1_VERSION}}/SVT-AV1-v{{SVT_AV1_VERSION}}.zip
+- **源码：** https://github.com/AOMediaCodec/SVT-AV1/archive/refs/tags/v{{SVT_AV1_VERSION}}.zip
 - **构建说明：** 随附的 Windows 编码器由此标签的未修改上游源码构建。
 
 ---

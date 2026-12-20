@@ -91,7 +91,7 @@ These are **two separate upstreams**: the `fdkaac` program links against or ship
 - **Files:** `SvtAv1EncApp.exe`
 - **Version:** v{{SVT_AV1_VERSION}}
 - **License:** BSD 3-Clause
-- **Source:** https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v{{SVT_AV1_VERSION}}/SVT-AV1-v{{SVT_AV1_VERSION}}.zip
+- **Source:** https://github.com/AOMediaCodec/SVT-AV1/archive/refs/tags/v{{SVT_AV1_VERSION}}.zip
 - **Build note:** The bundled Windows encoder is built from this unmodified upstream tag.
 
 ---

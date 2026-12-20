@@ -53,6 +53,7 @@ def releases(arch):
     jobs = {
         "lsmash": lambda: github("l-smash/l-smash", r"(v?2(?:\.\d+)+)"),
         "x265": lambda: github("Multicorewareinc/x265"),
+        "svt-av1": lambda: github("AOMediaCodec/SVT-AV1", r"(v\d+(?:\.\d+)+)"),
         "fdk-aac": lambda: github("mstorsjo/fdk-aac"),
         "fdkaac": lambda: github("nu774/fdkaac"),
         "flac": lambda: github("xiph/flac"),
@@ -74,9 +75,6 @@ def releases(arch):
             "git", "ls-remote", "--exit-code", "https://github.com/mirror/x264.git", "refs/heads/master"
         ).split()[0]
         versions["x264"] = commit, f"https://codeload.github.com/mirror/x264/tar.gz/{commit}"
-    repo = "https://gitlab.com/AOMediaCodec/SVT-AV1"
-    tag, commit = tags(repo + ".git", r"(v\d+(?:\.\d+)+)")
-    versions["svt-av1"] = tag, f"{repo}/-/archive/{commit}/SVT-AV1-{commit}.tar.gz"
     for name in ("libudfread", "libbluray"):
         repo = f"https://code.videolan.org/videolan/{name}"
         tag, _ = tags(repo + ".git", r"(\d+(?:\.\d+)+)")

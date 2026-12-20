@@ -68,7 +68,7 @@ Versioned fields are refreshed from the selected bundled artifacts when `tools/b
 - **Files:** `linux/libexec/SvtAv1EncApp`
 - **Version:** v{{SVT_AV1_VERSION}}
 - **License:** BSD-3-Clause
-- **Source:** https://gitlab.com/AOMediaCodec/SVT-AV1/-/tree/v{{SVT_AV1_VERSION}}
+- **Source:** https://github.com/AOMediaCodec/SVT-AV1/tree/v{{SVT_AV1_VERSION}}
 
 ---
 

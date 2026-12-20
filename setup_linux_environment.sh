@@ -47,7 +47,7 @@ X264_SOURCE_REPOSITORY="https://code.videolan.org/videolan/x264.git"
 X264_SOURCE_MIRROR="https://github.com/mirror/x264.git"
 X265_SOURCE_REPOSITORY="https://github.com/Multicorewareinc/x265.git"
 FFMPEG_SOURCE_REPOSITORY="https://github.com/FFmpeg/FFmpeg.git"
-SVT_AV1_SOURCE_REPOSITORY="https://gitlab.com/AOMediaCodec/SVT-AV1.git"
+SVT_AV1_SOURCE_REPOSITORY="https://github.com/AOMediaCodec/SVT-AV1.git"
 FDK_AAC_SOURCE_REPOSITORY="https://github.com/mstorsjo/fdk-aac.git"
 FDKAAC_SOURCE_REPOSITORY="https://github.com/nu774/fdkaac.git"
 FLAC_SOURCE_REPOSITORY="https://github.com/xiph/flac.git"
@@ -2173,7 +2173,7 @@ install_svt_av1() {
   (
     cd "$build_dir" || exit 1
     download_source_archive "SVT-AV1 ${svt_tag}" \
-      "${SVT_AV1_SOURCE_REPOSITORY%.git}/-/archive/${svt_tag}/SVT-AV1-${svt_tag}.tar.gz" SVT-AV1 || exit 1
+      "$(github_archive_url "$SVT_AV1_SOURCE_REPOSITORY" "refs/tags/$svt_tag")" SVT-AV1 || exit 1
     cd SVT-AV1/Build/linux || exit 1
     tmux_run "$(msg 'SVT-AV1: build release static' 'SVT-AV1：release static 编译')" \
       bash ./build.sh "${build_options[@]}" || exit 1

@@ -68,7 +68,7 @@ BluraySubtitle is copyright © 2024 Haruite and distributed under the [MIT Licen
 - **Files:** `bin/SvtAv1EncApp`
 - **Version:** v{{SVT_AV1_VERSION}}
 - **License:** BSD-3-Clause
-- **Source:** https://gitlab.com/AOMediaCodec/SVT-AV1/-/tree/v{{SVT_AV1_VERSION}}
+- **Source:** https://github.com/AOMediaCodec/SVT-AV1/tree/v{{SVT_AV1_VERSION}}
 
 ---
 

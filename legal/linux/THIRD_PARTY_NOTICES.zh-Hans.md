@@ -68,7 +68,7 @@
 - **文件：** `linux/libexec/SvtAv1EncApp`
 - **版本：** v{{SVT_AV1_VERSION}}
 - **许可证：** BSD-3-Clause
-- **源码：** https://gitlab.com/AOMediaCodec/SVT-AV1/-/tree/v{{SVT_AV1_VERSION}}
+- **源码：** https://github.com/AOMediaCodec/SVT-AV1/tree/v{{SVT_AV1_VERSION}}
 
 ---
 

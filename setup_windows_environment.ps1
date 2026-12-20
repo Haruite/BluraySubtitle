@@ -953,49 +953,6 @@ function Get-GitHubLatestTaggedSource {
     return $result
 }
 
-function Get-SvtAv1SourceRelease {
-    $cacheKey = "gitlab:svt-av1:latest-stable-source"
-    if ($script:ReleaseCache.Contains($cacheKey)) {
-        return $script:ReleaseCache[$cacheKey]
-    }
-
-    $releases = @(Get-SetupJsonFromUri `
-        -Uri ([Uri]"https://gitlab.com/api/v4/projects/AOMediaCodec%2FSVT-AV1/releases?per_page=100") `
-        -CacheName "svt-av1-releases.json")
-    $candidates = @(
-        foreach ($release in $releases) {
-            $tag = [string]$release.tag_name
-            $match = [regex]::Match($tag, '^v(?<version>[0-9]+(?:\.[0-9]+){1,3})$')
-            if ($match.Success) {
-                [pscustomobject]@{
-                    Tag = $tag
-                    Version = $match.Groups["version"].Value
-                }
-            }
-        }
-    )
-    if ($candidates.Count -eq 0) {
-        throw (Get-SetupText `
-            "No stable SVT-AV1 release was found." `
-            "未找到 SVT-AV1 稳定版本。")
-    }
-
-    $selected = $candidates |
-        Sort-Object { ConvertTo-ComparableVersion $_.Version } -Descending |
-        Select-Object -First 1
-    $escapedTag = [Uri]::EscapeDataString($selected.Tag)
-    $result = [pscustomobject]@{
-        Version = $selected.Version
-        Tag = $selected.Tag
-        Name = "SVT-AV1-$($selected.Version).zip"
-        Uri = [Uri]"https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/$escapedTag/SVT-AV1-$escapedTag.zip"
-        Sha256 = ""
-        Size = 0L
-    }
-    $script:ReleaseCache[$cacheKey] = $result
-    return $result
-}
-
 function Invoke-SetupBuildCommand {
     param(
         [Parameter(Mandatory = $true)][string]$DisplayName,
@@ -1558,6 +1515,8 @@ function Get-ComponentBuildCache {
         }
         "svt-av1" {
             $files = @($script:ToolPaths.SvtAv1)
+            $sourceInputs += (Get-SvtAv1Release).Uri.AbsoluteUri
+            $acceptLegacy = $false
             if ($script:IsArm64) { $options += "arm64-lto" }
         }
         "fdkaac" {
@@ -4086,7 +4045,10 @@ function Test-X265 {
 }
 
 function Get-SvtAv1Release {
-    return Get-SvtAv1SourceRelease
+    return Get-GitHubLatestTaggedSource `
+        -Repository "AOMediaCodec/SVT-AV1" `
+        -TagPattern '^v(?<version>[0-9]+(?:\.[0-9]+){1,3})$' `
+        -ArchiveBaseName "SVT-AV1"
 }
 
 function Get-InstalledSvtAv1Version {
