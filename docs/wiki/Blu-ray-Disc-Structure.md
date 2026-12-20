@@ -407,25 +407,23 @@ The [interface examples](Interface-Guide.md) show how to inspect these cases usi
 
 ## How the automatic main-playlist estimate works
 
-BluraySubtitle uses a multi-factor estimate to choose the initially selected main MPLS. It is a convenience for opening a disc, not a claim that the selected playlist is authoritatively correct:
+The initial selection uses disc navigation when it identifies a plausible main title. For HDMV menus, the reader follows the top menu through `index.bdmv` and `MovieObject.bdmv`, reads the interactive graphics buttons and follows simple playlist and title jumps. Several buttons can start the same playlist at different chapters. Other discs use one playlist per episode and jump to the next title after playback. On BD-J discs, the reader can recognize an explicit default feature in some menu data files without running Java.
+
+The top menu itself is excluded when identified. A menu choice must cover at least 75% of the longest distinct video duration on the disc to take priority over the estimate below. If several choices qualify, their scores decide. Missing or ambiguous navigation falls back to the same estimate.
 
 ```text
-score =
-    non-repeated playlist duration
-    × (1 + playlist-mark count / 5)
-    × MPLS file size
-    × total size of distinct referenced M2TS files
+r = number of distinct (clip, INTime, OUTTime) windows / number of PlayItems
+score = distinct video duration
+        × (1 + playlist-mark count × r / 5)
+        × MPLS file size × r
+        × total size of distinct referenced M2TS files
 ```
 
-Repeated references to the same clip name contribute only once to the non-repeated duration and M2TS-size terms.
+Overlapping intervals in one clip count once toward duration. Repeating a short menu hundreds of times also duplicates its marks and stream tables, so the estimate discounts both terms. For otherwise identical timelines, a larger MPLS can indicate a more complete STN. The M2TS size factor is omitted for playlist-only sources. Ties favor the first filename.
 
-The MPLS file size matters because two playlists can have exactly the same clip list and `INTime`/`OUTTime` windows while exposing different numbers of tracks. This occurs on some large movie discs. The playlist with the fuller STN tables is usually the useful one, and it is commonly the larger MPLS file. File size is only a proxy for playlist metadata and track entries, so manual track inspection remains the definitive check.
+In **Series mode**, the reader follows the longest playback sequence containing the primary playlist. If the menu offers independent buttons only, it reads them from top to bottom, then left to right within each row. Without a usable sequence it looks for other episodes only if the primary duration is within 20% of the configured episode length. Additional playlists must be within 10% of the primary duration and share less than half the shorter distinct video timeline with each selected playlist. Check the resulting order before matching subtitles.
 
-The M2TS term sums distinct file sizes to avoid overrating menu playlists that repeatedly reference one small clip.
-
-Equal scores prefer the first playlist in filename order. Movie mode can also select an alternate cut when its score is at least half the primary score, the shorter duration is at least 75% of the longer duration, and at least 75% of the shorter cut's distinct video time overlaps the primary playlist's source clips and time windows. Repeated or overlapping references within each clip count only once for this comparison.
-
-An additional cut must differ from every already selected cut by at least 60 seconds and at least 1% of the longer duration. This keeps same-duration localized branches and playlists with alternate STNs from becoming duplicate default outputs. These conditions provide conservative defaults; inspect the intended language, tracks, and edition manually, especially for same-length edits or versions using separate video files.
+In **Movie mode**, an alternate cut needs at least half the primary score. The shorter duration must be at least 75% of the longer one, and at least 75% of the shorter distinct video timeline must overlap the primary. Each additional cut must differ from every selected runtime by at least 60 seconds and at least 1% of the longer duration. See [movie cuts and localized picture variants](Interface-Guide.md#example-two-movie-versions-on-one-disc).
 
 ## Episodic layouts and MPLS-based slicing
 

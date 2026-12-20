@@ -3,6 +3,7 @@ import copy
 import os
 import re
 import traceback
+from collections import defaultdict, deque
 from collections.abc import Generator
 from functools import partial
 from typing import Optional
@@ -22,6 +23,18 @@ from src.runtime.gui_runtime_classes.custom_table_widget import StyledComboBox
 from src.runtime.gui_runtime_classes.file_path_table_widget_item import FilePathTableWidgetItem
 from src.runtime.services import BluraySubtitle
 from .gui_base import BluraySubtitleGuiBase
+
+
+def _playlist_key(path):
+    return os.path.normcase(os.path.normpath(str(path or '').strip()))
+
+
+def _episodes_in_playlist_order(configuration, selected_mpls):
+    """Keep chapter order within each playlist and follow the visible disc and playlist sequence."""
+    order = {_playlist_key(path): i for i, (_, path) in enumerate(selected_mpls)}
+    rows = sorted(configuration, key=int)
+    rows.sort(key=lambda key: order.get(_playlist_key(configuration[key].get('selected_mpls')), len(order)))
+    return {i: configuration[key] for i, key in enumerate(rows)}
 
 
 class ConfigurationModesMixin(BluraySubtitleGuiBase):
@@ -679,24 +692,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             conf = bounded_conf
             if conf:
                 conf = BluraySubtitle._configuration_drop_invalid_episode_rows(conf)
-            if conf:
-                items = sorted(conf.items(), key=lambda kv: int(kv[0]))
-                playlist_order: dict[str, int] = {}
-                for _, selected_mpls_no_ext in selected_mpls:
-                    normalized_mpls = os.path.normcase(os.path.normpath(
-                        str(selected_mpls_no_ext or '').strip()
-                    ))
-                    if normalized_mpls:
-                        playlist_order.setdefault(normalized_mpls, len(playlist_order))
-                fallback_order = len(playlist_order)
-                items.sort(key=lambda item: playlist_order.get(
-                    os.path.normcase(os.path.normpath(
-                        str(item[1].get('selected_mpls') or '').strip()
-                    )),
-                    fallback_order,
-                ))
-                conf = {i: dict(v) for i, (_, v) in enumerate(items)}
-            return conf
+            return _episodes_in_playlist_order(conf, selected_mpls)
         finally:
             self._end_delayed_busy(busy)
 
@@ -873,13 +869,11 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             if function_id in (3, 4):
                 if bool(update_sp_table):
                     busy = self._begin_delayed_busy(self.t('Updating table rows...'))
+                selected_mpls = self.get_selected_mpls_no_ext()
+                self._selected_main_mpls_prev = {os.path.normpath(path) for _, path in selected_mpls}
+                if not self._is_movie_mode():
+                    configuration = _episodes_in_playlist_order(configuration, selected_mpls)
                 self._last_configuration_34 = configuration
-                try:
-                    self._selected_main_mpls_prev = {
-                        os.path.normpath(str(m)) for _, m in self.get_selected_mpls_no_ext()
-                    }
-                except Exception:
-                    pass
                 chapter_cache: dict[str, Chapter] = {}
 
                 def _chapter_cached(mpls_no_ext: str) -> Chapter:
@@ -1001,6 +995,16 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         self._set_episode_play_button(row_i, labels)
                         yield
                 else:
+                    # Keep edits attached to the source when a playlist is added or removed.
+                    previous_names = defaultdict(deque)
+                    for row in range(self.table2.rowCount()):
+                        source = self.table2.item(row, bdmv_col)
+                        name = self.table2.item(row, output_col)
+                        if source and (path := source.data(Qt.ItemDataRole.UserRole)):
+                            auto = name.data(Qt.ItemDataRole.UserRole) if name else None
+                            text = name.text().strip() if name else ''
+                            previous_names[_playlist_key(path)].append(
+                                text if isinstance(auto, str) and text != auto else '')
                     self.table2.setRowCount(len(configuration))
                     for sub_index, con in configuration.items():
                         if int(sub_index) % 2 == 0:
@@ -1043,13 +1047,8 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         self.table2.setItem(sub_index, language_col, None)
                         self.table2.setCellWidget(sub_index, language_col, lang_combo)
                         auto_name = auto_output_name_map.get(sub_index, '')
-                        prev_item = self.table2.item(sub_index, output_col)
-                        prev_text = prev_item.text().strip() if prev_item and prev_item.text() else ''
-                        prev_auto = prev_item.data(Qt.ItemDataRole.UserRole) if prev_item else None
-                        if prev_text and isinstance(prev_auto, str) and prev_text != prev_auto:
-                            final_text = prev_text
-                        else:
-                            final_text = auto_name
+                        names = previous_names.get(_playlist_key(con['selected_mpls']))
+                        final_text = (names.popleft() if names else '') or auto_name
                         new_item = QTableWidgetItem(final_text)
                         new_item.setData(Qt.ItemDataRole.UserRole, auto_name)
                         self.table2.setItem(sub_index, output_col, new_item, editable=True)

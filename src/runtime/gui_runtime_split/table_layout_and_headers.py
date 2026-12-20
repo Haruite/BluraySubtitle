@@ -147,6 +147,10 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                             else MPLS_INFO_LABELS
                         )
                         self._set_table_headers(info_table, info_keys)
+                        for index in range(info_table.rowCount()):
+                            note = info_table.item(index, info_keys.index('playlist_notes'))
+                            if note is not None:
+                                note.retranslate(self.t)
                         self._resize_table_columns_for_language(info_table)
         except Exception:
             pass

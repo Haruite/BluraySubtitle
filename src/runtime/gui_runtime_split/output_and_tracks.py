@@ -2,6 +2,7 @@
 
 import os
 import re
+from collections import Counter
 from collections.abc import Generator
 from typing import Optional
 
@@ -39,41 +40,20 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         return LifecycleConfigurationMixin.resolve_disc_output_title(root, mpls_no_ext)
 
     def _build_episode_output_name_map(self, configuration: dict[int, dict[str, int | str]]) -> dict[int, str]:
-        if not configuration:
-            return {}
-        total = len(configuration)
-        width = len(str(total))
-        ordered_indices = sorted(configuration.keys())
-        rows_by_volume: dict[int, list[int]] = {}
-        volume_by_row: dict[int, int] = {}
-        for sub_index in ordered_indices:
-            con = configuration[sub_index]
-            try:
-                bdmv_index = int(con.get('bdmv_index') or 0)
-            except Exception:
-                bdmv_index = 0
-            rows_by_volume.setdefault(bdmv_index, []).append(sub_index)
-            volume_by_row[sub_index] = bdmv_index
-
-        sequence_by_row: dict[int, int] = {}
-        for rows in rows_by_volume.values():
-            sequence_rows = rows
-            if not all(str(configuration[i].get('selected_mpls') or '').strip() for i in rows):
-                sequence_rows = sorted(rows, key=lambda i: int(configuration[i].get('chapter_index') or 0))
-            for sequence, sub_index in enumerate(sequence_rows, 1):
-                sequence_by_row[sub_index] = sequence
-
+        # Rows already follow the disc's playback sequence, including non-numeric MPLS order.
+        width = len(str(len(configuration)))
+        sequence = Counter()
         result: dict[int, str] = {}
-        for sub_index in ordered_indices:
+        for episode, sub_index in enumerate(sorted(configuration), 1):
             con = configuration[sub_index]
-            bdmv_index = volume_by_row[sub_index]
-            bdmv_vol = f'{bdmv_index:03d}'
-            seq_in_vol = sequence_by_row[sub_index]
+            bdmv_index = int(con.get('bdmv_index') or 0)
+            sequence[bdmv_index] += 1
             output_name = str(con.get('disc_output_name') or '').strip()
             if not output_name:
                 output_name = self._resolve_output_name_from_mpls(str(con.get('selected_mpls') or ''))
-            ep_no = f'EP{str(sub_index + 1).zfill(width)}'
-            result[sub_index] = f'{ep_no} {output_name}_BD_Vol_{bdmv_vol}-{seq_in_vol:03d}.mkv'
+            result[sub_index] = (
+                f'EP{episode:0{width}d} {output_name}_BD_Vol_{bdmv_index:03d}-{sequence[bdmv_index]:03d}.mkv'
+            )
         return result
 
     def _get_episode_output_names_from_table2(self) -> list[str]:

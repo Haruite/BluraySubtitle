@@ -44,6 +44,9 @@ class RemuxWorker(QObject):
                 if self.cancel_event.is_set():
                     raise TaskCancelled()
 
+            # Folder completion must not rediscover skipped discs. SP-only discs may have no main playlist.
+            disc_folders = [folder for folder, _ in request.selected_mpls]
+            disc_folders.extend(entry.bdmv_root for entry in request.sp_entries if entry.selected and entry.output_name)
             bs = BluraySubtitle(
                 request.bdmv_path,
                 list(request.subtitle_files),
@@ -51,6 +54,7 @@ class RemuxWorker(QObject):
                 progress_cb,
                 movie_mode=request.movie_mode,
                 mux_dolby_vision=request.mux_dolby_vision,
+                disc_folders=list(dict.fromkeys(disc_folders)),
             )
             with mkvmerge_cancellation_scope(self.cancel_event):
                 bs.episodes_remux(request, cancel_event=self.cancel_event)

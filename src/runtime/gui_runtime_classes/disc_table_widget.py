@@ -1,6 +1,8 @@
 """Disc selection and row moves that retain embedded playlist editors."""
 
+from collections import Counter, defaultdict
 from html import escape
+from pathlib import Path
 
 from PyQt6.QtCore import QEvent, QPersistentModelIndex, QPoint, QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QCursor, QPainter, QPalette, QPixmap
@@ -8,8 +10,203 @@ from PyQt6.QtWidgets import (
     QApplication, QAbstractItemView, QLabel, QStyleOptionViewItem, QTableWidgetItem, QToolTip, QWidget,
 )
 
+from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Playlist
+from src.bdmv.m2ts import M2TS
 from src.core.i18n import translate_text
+from src.runtime.diy import video_timeline
 from .custom_table_widget import CustomTableWidget, PathCellDelegate
+
+
+def _stream_codec(stream):
+    codec = M2TS._codec_from_stream_type(stream.coding)[1]
+    return {
+        'h264': 'H.264', 'vc1': 'VC-1', 'mpeg2video': 'MPEG-2', 'pcm_bluray': 'LPCM',
+        'truehd': 'TrueHD', 'ac3': 'AC-3', 'eac3': 'E-AC-3', 'dts_hd': 'DTS-HD', 'dts_hd_ma': 'DTS-HD MA',
+    }.get(codec, codec.upper())
+
+
+def audio_role_detail(role, name, t):
+    if role.play_item is not None:
+        return t('Matches the video and chapter marks of {source}.mpls PlayItem {item} '
+                 'with a different audio track in the same language.').format(source=role.source, item=role.play_item)
+    if role.source == name:
+        return t('Identified from the disc audio menu.')
+    return t('All clips and audio PIDs match the audio description in {source}.mpls.').format(source=role.source)
+
+
+class PlaylistNoteItem(QTableWidgetItem):
+    """Keep the menu evidence available for language changes without rescanning."""
+
+    def __init__(self, chapter, playlist: Playlist | None, *, menu, audio_description, language, position,
+                 same_as, related, audio_roles, commentaries):
+        super().__init__()
+        self.filename = Path(chapter.file_path).name
+        self.menu = menu
+        self.audio_description = audio_description
+        self.audio_roles = audio_roles
+        self.commentaries = commentaries
+        self.language = language
+        self.position = position
+        self.same_as = same_as
+        self.related = related
+        self.items = len(chapter.in_out_time)
+        self.marks = sum(map(len, chapter.mark_info.values()))
+        self.playlist = playlist
+
+    def _structure_details(self, t):
+        playlist = self.playlist
+        if playlist is None:
+            yield t('PlayItems {items} · Marks {marks}').format(items=self.items, marks=self.marks)
+            yield t('Detailed playlist structure unavailable.')
+            return
+
+        # A logical STN slot may change PID or be absent in some PlayItems.
+        slots = {}
+        languages = {}
+        changes = defaultdict(set)
+        masks = Counter(item.mask for item in playlist.items)
+        for item in playlist.items:
+            for track in item.tracks:
+                slots.setdefault(track.slot, track.stream)
+                language = track.stream.language.upper()
+                if language and language != 'UND':
+                    first = languages.setdefault(track.slot, language)
+                    if first != language:
+                        changes[track.slot].update((first, language))
+        groups = {slot: slot.rstrip('0123456789') for slot in slots}
+        counts = Counter(groups.values())
+        features = playlist.features
+        formats = [f for f in ('UHD', '3D', 'HDR10', 'HDR10+', 'DV', 'TextST') if f in features]
+        if 'V1' in slots:
+            formats.insert(0, _stream_codec(slots['V1']))
+        if formats:
+            yield ' · '.join(t(f) for f in formats)
+        if 'Multi-angle' in features:
+            angles = [len(item.angles) + 1 for item in playlist.items if item.angles]
+            yield t('Multi-angle · Maximum angles {angles} · PlayItems {items}').format(
+                angles=max(angles, default=1), items=len(angles))
+            if 0 < len(angles) <= 4:
+                clips = [' / '.join((item.clip, *item.angles)) for item in playlist.items if item.angles]
+                yield t('Angle clips · {clips}').format(clips=', '.join(clips))
+        if 'PiP' in features:
+            yield t('Picture-in-picture (PiP) · Secondary video {video} · Audio {audio} · Subtitles {subs}').format(
+                video=counts['SV'], audio=counts['SA'], subs=counts['SPG'])
+        special = [t(f) for f in ('SubPath', 'Repeated clips', 'Still', 'Partial STN', 'PID changes')
+                   if f in features]
+        if special:
+            yield ' · '.join(special)
+        restricted = defaultdict(list)
+        for bit, action in PLAYBACK_RESTRICTIONS:
+            count = sum(n for mask, n in masks.items() if mask & (1 << bit))
+            if count:
+                restricted[count].append(t(action))
+        for count, actions in restricted.items():
+            yield t('Disc playback restrictions (UO) · {count}/{total} PlayItems · {controls}').format(
+                count=count, total=self.items, controls=' · '.join(actions))
+        yield t('PlayItems {items} · Clips {clips} · Chapters {chapters} · Marks {marks}').format(
+            items=self.items, clips=len(playlist.clips), chapters=playlist.chapters, marks=self.marks)
+        tracks = t('Audio tracks {audio} · Subtitles {subtitles}').format(
+            audio=counts['A'] + counts['SA'], subtitles=counts['PG'] + counts['SPG'])
+        if counts['IG']:
+            tracks += ' · ' + t('Interactive graphics {count}').format(count=counts['IG'])
+        if playlist.subpaths:
+            tracks += ' · ' + t('SubPaths {count}').format(count=len(playlist.subpaths))
+        yield tracks
+        if 'A1' in slots:
+            audio = [languages.get('A1'), _stream_codec(slots['A1'])]
+            yield t('First primary audio track · {track}').format(track=' · '.join(filter(None, audio)))
+        for kinds, template in ((('A', 'SA'), 'Audio languages · {languages}'),
+                                (('PG', 'SPG'), 'Subtitle languages · {languages}')):
+            if 'A' in kinds and counts['A'] == 1 and not counts['SA']:
+                continue
+            totals = Counter(lang for slot, lang in languages.items() if groups[slot] in kinds)
+            if totals:
+                values = [f'{lang} ×{n}' if n > 1 else lang for lang, n in totals.items()]
+                yield t(template).format(languages=' · '.join(values))
+        if changes:
+            tags = [f'{slot} ({"/".join(sorted(values))})' for slot, values in changes.items()]
+            yield t('Language tags vary by PlayItem · {slots}').format(slots=', '.join(tags))
+
+    def retranslate(self, t):
+        features = self.playlist.features if self.playlist else ()
+        commentary = next((role for role in self.audio_roles.values() if role.play_item is not None), None)
+        if self.menu:
+            label = t('Top menu')
+        elif self.audio_description:
+            label = t('Audio description')
+        elif commentary:
+            label = t(commentary.label)
+        elif self.language:
+            labels = {
+                'eng': 'English text', 'fra': 'French text', 'spa': 'Spanish text',
+                'jpn': 'Japanese text', 'zho': 'Chinese text', 'deu': 'German text',
+                'ita': 'Italian text', 'rus': 'Russian text', 'pol': 'Polish text',
+            }
+            label = (t(labels[self.language]) if self.language in labels else
+                     t('On-screen text · {language}').format(language=self.language.upper()))
+        elif self.position:
+            label = t('Disc order {number}').format(number=self.position)
+        elif self.same_as:
+            label = t('Same timeline as {playlist}').format(playlist=self.same_as)
+        elif 'Multi-angle' in features:
+            label = t('Multi-angle')
+        elif 'PiP' in features:
+            label = t('PiP')
+        else:
+            label = ''
+        title = self.filename
+        if label and (self.menu or self.audio_description or self.language or self.position or commentary):
+            title += ' · ' + label
+        details = list(self._structure_details(t))
+        for slot, role in self.audio_roles.items():
+            if role.play_item is not None:
+                details.append(audio_role_detail(role, self.playlist.name, t))
+            else:
+                details.append(f'{t(role.label)} · {slot} · {role.source}.mpls')
+        if self.commentaries:
+            details.append(t('Likely audio commentary') + ' · ' + ', '.join(self.commentaries))
+        if self.related:
+            details.append(t('Matching timelines · {playlists}').format(playlists=', '.join(self.related)))
+        self.setText(label)
+        self.setToolTip('<qt><b>' + escape(title) + '</b><br>' + '<br>'.join(map(escape, details)) + '</qt>')
+
+
+def playlist_notes(disc, series, t):
+    """Compare ordered source windows, independently of the audio and subtitle slots."""
+    nav = disc.navigation
+    languages = dict(nav.picture_languages)
+    # In these localized BD-J projects the unqualified main feature is the
+    # English presentation unless English has its own explicit branch.
+    if nav.feature and languages and 'eng' not in languages.values():
+        languages.setdefault(nav.feature, 'eng')
+    timelines = defaultdict(list)
+    commentaries = defaultdict(list)
+    for name, slots in disc.audio_roles.items():
+        for role in slots.values():
+            if role.play_item is not None:
+                commentaries[role.source].append(f'{name}.mpls')
+    for playlist in disc.structures.values():
+        if playlist.items:
+            timelines[video_timeline(playlist)].append(playlist.name)
+    mains = [path for path in disc.chapters if path in disc.main_playlists]
+    main_names = {Path(path).stem for path in mains}
+    for group in timelines.values():
+        group.sort(key=lambda name: name not in main_names)
+    positions = {}
+    if series and len(mains) > 1:
+        sequence = nav.episode_sequence(Path(mains[0]).stem)
+        positions = {name: i for i, name in enumerate(sequence, 1)}
+    for path, chapter in disc.chapters.items():
+        name = Path(path).stem
+        playlist = disc.structures.get(name)
+        group = timelines[video_timeline(playlist)] if playlist and playlist.items else ()
+        match = group[0] if group and group[0] != name else ''
+        item = PlaylistNoteItem(chapter, playlist, menu=name == nav.menu, audio_description=name == nav.audio_description,
+                                language=languages.get(name), position=positions.get(name), same_as=match,
+                                related=[other for other in group if other != name],
+                                audio_roles=disc.audio_roles.get(name, {}), commentaries=commentaries[name])
+        item.retranslate(t)
+        yield path, chapter, item
 
 
 class RowDragTable(CustomTableWidget):

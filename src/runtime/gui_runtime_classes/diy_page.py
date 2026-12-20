@@ -14,15 +14,19 @@ from PyQt6.QtWidgets import (
     QTabWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from src.core import disc_files
+from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS, disc_files
 from src.bdmv import Chapter, M2TS
-from src.bdmv.disc import Disc, Playlist, disc_roots, read_disc
+from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
+from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Disc, Playlist, disc_roots, read_disc
+from src.bdmv.navigation import Navigation, read_navigation
+from src.bdmv.selection import PlaylistCandidate, select_main_playlists
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.exports.utils import get_time_str
 from src.runtime import TaskCancelled
 from src.runtime.diy import DiyRequest, Preflight, preflight, video_timeline
 from src.runtime.disc_author import AuthorRequest, DiscBatch, DiscBatchResult, author_batch, author_disc
+from .disc_scan_worker import DISC_READ_ERRORS, log_skipped_disc
 from .diy_author import DiyAuthor
 from .custom_table_widget import SelectionTableWidget, StyledComboBox
 from .execution_button import ExecutionButton
@@ -36,6 +40,8 @@ class Volume:
     disc: Disc
     chapters: dict[str, Chapter]
     selected: tuple[str, ...]
+    navigation: Navigation
+    audio_roles: dict[str, dict[str, AudioRole]]
     pid: str = ""
     checked: Preflight | None = None
 
@@ -44,13 +50,17 @@ class DiyWorker(QThread):
     progress = pyqtSignal(int, str)
     verified = pyqtSignal(object)
 
-    def __init__(self, request: Path | DiyRequest | AuthorRequest | DiscBatch, parent):
+    def __init__(self, request: Path | DiyRequest | AuthorRequest | DiscBatch, parent, *,
+                 movie_mode=False, episode_seconds=DEFAULT_APPROX_EPISODE_DURATION_SECONDS):
         super().__init__(parent)
         self.request = request
+        self.movie_mode = movie_mode
+        self.episode_seconds = episode_seconds
         self.context = copy_context()
         self.cancel_event = threading.Event()
         self.error = ""
         self.volumes: dict[str, Volume] = {}
+        self.skipped_discs = 0
         self.result = None
 
     def check_cancel(self):
@@ -79,17 +89,37 @@ class DiyWorker(QThread):
                 def progress(n, total, label):
                     self.update_progress(index * total + n, len(roots) * total, f"{index + 1}/{len(roots)} · {label}")
 
-                disc = read_disc(root, self.check_cancel, progress)
-                chapters = {}
-                with disc_files.session(disc.image):
-                    for p in sorted(disc.playlists.values(), key=Playlist.sort_key):
-                        self.check_cancel()
-                        chapters[p.name] = Chapter(str(disc.root / "PLAYLIST" / (p.name + ".mpls")))
+                try:
+                    with disc_files.session(root):
+                        disc = read_disc(root, self.check_cancel, progress)
+                        navigation = read_navigation(disc.root, self.check_cancel)
+                        chapters = {}
+                        candidates = []
+                        for p in sorted(disc.playlists.values(), key=Playlist.sort_key):
+                            self.check_cancel()
+                            path = str(disc.root / "PLAYLIST" / (p.name + ".mpls"))
+                            chapters[p.name] = Chapter(path)
+                            if p.name != navigation.menu:
+                                candidates.append(PlaylistCandidate.from_chapter(
+                                    path, chapters[p.name], disc_files.getsize(path), disc.size_of(i.clip for i in p.items),
+                                ))
+                        mains = select_main_playlists(candidates, navigation, self.movie_mode,
+                                                      self.episode_seconds, self.check_cancel)
+                        roles = playlist_audio_roles(disc.root, navigation, disc.playlists,
+                                                     {Path(p).stem for p in mains}, chapters, self.check_cancel)
+                except DISC_READ_ERRORS as exc:
+                    if root == self.request:
+                        raise
+                    self.skipped_discs += 1
+                    log_skipped_disc(root, exc)
+                    continue
                 key = str(disc.root.parent)
-                selected = tuple(chapters)[:1]
+                # DIY cannot author partially overlapping movie cuts together.
+                selected = tuple(Path(path).stem for path in (mains[:1] if self.movie_mode else mains))
                 if selected and selected[0] in disc.linked_subtitles:
                     selected = tuple(n for n in chapters if n in disc.linked_subtitles)
-                self.volumes[key] = Volume(disc, chapters, selected)
+                chapters = {name: chapters[name] for name in selected} | chapters
+                self.volumes[key] = Volume(disc, chapters, selected, navigation, roles)
                 print(translate_text("Disc loaded · {root} · PMT read for {read}/{count} referenced clips").format(
                     root=disc.root, read=len(disc.transport), count=len(disc.references)), flush=True)
         elif isinstance(self.request, DiscBatch):
@@ -404,7 +434,8 @@ class DiyPage(QWidget):
             self.author.update_button()
 
     def _run(self, request):
-        self.worker = DiyWorker(request, self)
+        self.worker = DiyWorker(request, self, movie_mode=self.gui._is_movie_mode(),
+                                episode_seconds=self.gui._get_approx_episode_duration_seconds())
         writing = isinstance(request, WRITING)
         if writing:
             self.gui._current_cancel_event = self.worker.cancel_event
@@ -474,7 +505,14 @@ class DiyPage(QWidget):
             self.author.status.setText(message)
             self.gui._show_bottom_message(message)
         elif isinstance(worker.request, Path):
-            if not worker.volumes:
+            if worker.skipped_discs:
+                message = self.t("Skipped unreadable discs ({count}). See the log for details.").format(
+                    count=worker.skipped_discs)
+                if not worker.volumes:
+                    self.summary.setText(message)
+                    return
+                self.gui._show_bottom_message(message)
+            elif not worker.volumes:
                 self.summary.setText(self.t("No BDMV directory found."))
                 return
             if self.volumes:
@@ -525,9 +563,10 @@ class DiyPage(QWidget):
             size = _size(disc.stamps[disc.image][0])
             self.summary.setText(self.t("ISO size {size} · {info}").format(size=size, info=self.summary.text()))
         checked = self._selected() if self.rows else None
-        self.rows = sorted(disc.playlists.values(), key=Playlist.sort_key)
+        volume = self.volumes[str(disc.root.parent)]
+        self.rows = [disc.playlists[name] for name in volume.chapters]
         if checked is None:
-            checked = self.volumes[str(self.disc.root.parent)].selected
+            checked = volume.selected
         data = []
         timelines = defaultdict(list)
         for playlist in self.rows:
@@ -570,8 +609,7 @@ class DiyPage(QWidget):
             source = self.disc.clips.get(item.clip)
             window = source.windows.get(item.stc) if source else None
             others = sorted(self.disc.references[item.clip] - {playlist.name})
-            restrictions = [(42, "Audio change"), (37, "PG on/off"), (36, "PG change"), (40, "Angle change")]
-            mask = [self.t(label) for bit, label in restrictions if item.mask & (1 << bit)]
+            mask = [self.t(label) for bit, label in PLAYBACK_RESTRICTIONS if item.mask & (1 << bit)]
             if item.mask:
                 mask.append(f"0x{item.mask:016X}")
             data.append((index, item.clip, _time(item.start), _time(item.end), _window(*window) if window else "—",

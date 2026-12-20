@@ -1291,6 +1291,115 @@ class M2TS:
             return "private_or_other"
         return "mixed_non_video"
 
+    @staticmethod
+    def parse_igs_buttons(body: bytes) -> Optional[dict[str, object]]:
+        """Read a complete interactive composition, including each button's HDMV commands."""
+        import struct
+
+        try:
+            width, height, flags = struct.unpack_from(">HH8xB", body)
+            # Out-of-mux compositions omit the two five-byte timeouts.
+            p = 16 if flags & 0x80 else 26
+            page_count = body[p]
+            p += 1
+            pages = []
+            for _ in range(page_count):
+                page_id = body[p]
+                p += 10  # Page id, version and user operation mask.
+                for _ in range(2):  # In and out effects, including optional crop rectangles.
+                    p += 1 + body[p] * 9
+                    effect_count = body[p]
+                    p += 1
+                    for _ in range(effect_count):
+                        object_count = body[p + 4]
+                        p += 5
+                        for _ in range(object_count):
+                            p += 16 if body[p + 3] & 0x80 else 8
+                palette, bog_count = body[p + 5], body[p + 6]
+                p += 7
+                bogs = []
+                for _ in range(bog_count):
+                    button_count = body[p + 2]
+                    p += 3
+                    buttons = []
+                    for _ in range(button_count):
+                        # Object ranges identify the normal, selected and activated graphics.
+                        button_id, x, y, n0, n1, s0, s1, a0, a1, count = struct.unpack_from(
+                            ">H3xHH8xHH2xHH2xHHH", body, p,
+                        )
+                        p += 35
+                        end = p + 12 * count
+                        if end > len(body):
+                            return None
+                        buttons.append({
+                            "id": button_id, "x": x, "y": y, "commands": body[p:end],
+                            "states": {
+                                "normal": {"start": n0, "stop": n1},
+                                "selected": {"start": s0, "stop": s1},
+                                "activated": {"start": a0, "stop": a1},
+                            },
+                        })
+                        p = end
+                    bogs.append({"buttons": buttons})
+                pages.append({"id": page_id, "palette": palette, "bogs": bogs})
+            return {"width": width, "height": height, "pages": pages}
+        except (IndexError, struct.error):
+            return None
+
+    @staticmethod
+    def iter_igs_segments(stream, igs_pids, *, m2ts, max_bytes, check_canceled=None):
+        """Share IG packet assembly between menu navigation and image export."""
+        segment_buffers: dict[int, bytearray] = {pid: bytearray() for pid in igs_pids}
+        compositions = {}
+        for packet in M2TS._iter_transport_packets(
+                stream, m2ts=m2ts, max_bytes=max_bytes, check_canceled=check_canceled):
+            payload, pid, pusi = M2TS._ts_payload(packet)
+            if payload is None or pid not in igs_pids:
+                continue
+            if pusi:
+                pes = M2TS._pes_payload_after_pointer(payload)
+                if len(pes) >= 9 and pes[0:3] == b"\x00\x00\x01":
+                    hdr_len = 9 + pes[8]
+                    es = pes[hdr_len:] if hdr_len <= len(pes) else b""
+                else:
+                    es = payload
+            else:
+                es = payload
+            if not es:
+                continue
+
+            sb = segment_buffers[pid]
+            sb.extend(es)
+            while len(sb) >= 3:
+                seg_type = sb[0]
+                seg_len = (sb[1] << 8) | sb[2]
+                if len(sb) < 3 + seg_len:
+                    break
+                body = bytes(sb[3: 3 + seg_len])
+                del sb[: 3 + seg_len]
+
+                if seg_type == 0x18:
+                    # An interactive composition can span several IG segments.
+                    if len(body) < 9:
+                        continue
+                    if body[8] & 0x80:
+                        compositions[pid] = bytearray(body)
+                    elif pid in compositions:
+                        compositions[pid].extend(body[9:])
+                    composition = compositions.get(pid)
+                    if composition is None:
+                        continue
+                    expected = 12 + int.from_bytes(composition[9:12], "big")
+                    if len(composition) > expected:
+                        del compositions[pid]
+                        continue
+                    if not body[8] & 0x40:
+                        continue
+                    body = bytes(compositions.pop(pid))
+                    if len(body) != expected:
+                        continue
+                yield pid, seg_type, body
+
     def extract_igs_menu_png(
         self,
         output_dir: str,
@@ -1304,148 +1413,8 @@ class M2TS:
         Extract IGS menu pages as PNG files (close to igstools output style).
         One image per page/state pair: normal|selected|activated x start|stop.
         """
-        import os
-        import struct
-
         os.makedirs(output_dir, exist_ok=True)
         out_files: list[str] = []
-
-        def u16(buf: bytes, off: int) -> int:
-            return (buf[off] << 8) | buf[off + 1]
-
-        def parse_button_segment(body: bytes) -> Optional[dict[str, object]]:
-            # Matches igstools/parser.py parse_button_segment (without command decoding usage).
-            if len(body) < 13:
-                return None
-            width, height, fr_id, comp_num, comp_state, seq_desc, l1, l2, l3, model_flags = struct.unpack_from(
-                ">HHBHBBBBBB", body, 0
-            )
-            _ = (fr_id, comp_num, comp_state, seq_desc, l1, l2, l3)  # parsed for alignment/compat
-            p = 13
-            if (model_flags & 0x80) == 0:
-                if p + 10 > len(body):
-                    return None
-                p += 10  # composition_timeout_pts + selection_timeout_pts (5+5)
-            if p + 3 > len(body):
-                return None
-            p += 3  # user_timeout_duration
-            if p + 1 > len(body):
-                return None
-            page_count = body[p]
-            p += 1
-
-            pages: list[dict[str, object]] = []
-            for _page_i in range(page_count):
-                if p + 10 > len(body):
-                    break
-                page_id = body[p]
-                p += 1
-                p += 1  # unknown byte
-                p += 8  # UO mask
-
-                def read_effects() -> Optional[dict[str, object]]:
-                    nonlocal p
-                    if p + 1 > len(body):
-                        return None
-                    windows: dict[int, dict[str, int]] = {}
-                    effects: list[dict[str, object]] = []
-                    wcnt = body[p]
-                    p += 1
-                    for _ in range(wcnt):
-                        if p + 9 > len(body):
-                            return None
-                        wid = body[p]
-                        x = u16(body, p + 1)
-                        y = u16(body, p + 3)
-                        w = u16(body, p + 5)
-                        h = u16(body, p + 7)
-                        p += 9
-                        windows[wid] = {"x": x, "y": y, "width": w, "height": h}
-                    if p + 1 > len(body):
-                        return None
-                    ecnt = body[p]
-                    p += 1
-                    for _ in range(ecnt):
-                        if p + 5 > len(body):
-                            return None
-                        duration = (body[p] << 16) | (body[p + 1] << 8) | body[p + 2]
-                        palette_idx = body[p + 3]
-                        num_obj = body[p + 4]
-                        p += 5
-                        objs: list[dict[str, int]] = []
-                        for _ in range(num_obj):
-                            if p + 8 > len(body):
-                                return None
-                            obj_id = u16(body, p)
-                            window_id = u16(body, p + 2)
-                            ox = u16(body, p + 4)
-                            oy = u16(body, p + 6)
-                            p += 8
-                            objs.append({"id": obj_id, "window": window_id, "x": ox, "y": oy})
-                        effects.append({"duration": duration, "palette": palette_idx, "objects": objs})
-                    return {"windows": windows, "effects": effects}
-
-                in_eff = read_effects()
-                if in_eff is None:
-                    break
-                out_eff = read_effects()
-                if out_eff is None:
-                    break
-
-                if p + 7 > len(body):
-                    break
-                fr_div = body[p]
-                def_button = u16(body, p + 1)
-                def_activated = u16(body, p + 3)
-                page_palette = body[p + 5]
-                bog_count = body[p + 6]
-                p += 7
-                _ = (fr_div, def_button, def_activated)
-
-                bogs: list[dict[str, object]] = []
-                for _ in range(bog_count):
-                    if p + 3 > len(body):
-                        break
-                    bog_def = u16(body, p)
-                    btn_count = body[p + 2]
-                    p += 3
-                    _ = bog_def
-                    buttons: list[dict[str, object]] = []
-                    for _ in range(btn_count):
-                        if p + 35 > len(body):
-                            break
-                        fields = struct.unpack_from(">HHB" + "H" * 15, body, p)
-                        p += 35
-                        button_id = fields[0]
-                        bx = fields[3]
-                        by = fields[4]
-                        picstart_normal = fields[9]
-                        picstop_normal = fields[10]
-                        picstart_selected = fields[12]
-                        picstop_selected = fields[13]
-                        picstart_activated = fields[15]
-                        picstop_activated = fields[16]
-                        cmd_count = fields[17]
-                        if p + cmd_count * 12 > len(body):
-                            break
-                        p += cmd_count * 12  # skip commands
-                        buttons.append(
-                            {
-                                "id": button_id,
-                                "x": bx,
-                                "y": by,
-                                "states": {
-                                    "normal": {"start": picstart_normal, "stop": picstop_normal},
-                                    "selected": {"start": picstart_selected, "stop": picstop_selected},
-                                    "activated": {"start": picstart_activated, "stop": picstop_activated},
-                                },
-                            }
-                        )
-                    bogs.append({"buttons": buttons})
-
-                pages.append({"id": page_id, "palette": page_palette, "bogs": bogs})
-
-            return {"width": width, "height": height, "pages": pages}
 
         def overlay_rgba(dst: bytearray, dst_w: int, dst_h: int, src: bytes, src_w: int, src_h: int, x: int, y: int) -> None:
             if src_w <= 0 or src_h <= 0:
@@ -1485,83 +1454,57 @@ class M2TS:
             return out_files
 
         with disc_files.open_binary(self.filename) as stream:
-            segment_buffers: dict[int, bytearray] = {pid: bytearray() for pid in igs_pids}
             # Per-PID state follows the igstools model while PSI/PID discovery stays shared with track parsing.
             palettes_by_pid: dict[int, list[dict[int, tuple[int, int, int, int]]]] = {pid: [] for pid in igs_pids}
             pictures_by_pid: dict[int, dict[int, dict[str, object]]] = {pid: {} for pid in igs_pids}
             pic_pending: dict[int, dict[int, dict[str, object]]] = {pid: {} for pid in igs_pids}
             menu_model_by_pid: dict[int, dict[str, object]] = {}
 
-            for packet in M2TS._iter_transport_packets(stream, m2ts=m2ts, max_bytes=max_bytes):
-                payload, pid, pusi = M2TS._ts_payload(packet)
-                if payload is None or pid not in igs_pids:
-                    continue
-                if pusi:
-                    pes = M2TS._pes_payload_after_pointer(payload)
-                    if len(pes) >= 9 and pes[0:3] == b"\x00\x00\x01":
-                        hdr_len = 9 + pes[8]
-                        es = pes[hdr_len:] if hdr_len <= len(pes) else b""
-                    else:
-                        es = payload
-                else:
-                    es = payload
-                if not es:
-                    continue
-
-                sb = segment_buffers[pid]
-                sb.extend(es)
-                while len(sb) >= 3:
-                    seg_type = sb[0]
-                    seg_len = (sb[1] << 8) | sb[2]
-                    if len(sb) < 3 + seg_len:
-                        break
-                    body = bytes(sb[3: 3 + seg_len])
-                    del sb[: 3 + seg_len]
-
-                    if seg_type == 0x14 and len(body) >= 2:
-                        # Palette segment: igstools treats first 2 bytes as unknown.
-                        pal: dict[int, tuple[int, int, int, int]] = {}
-                        i = 2
-                        while i + 5 <= len(body):
-                            idx = body[i]
-                            y = body[i + 1]
-                            cr = body[i + 2]
-                            cb = body[i + 3]
-                            a = body[i + 4]
-                            pal[idx] = M2TS._ycbcr_to_rgba(y, cb, cr, a)
-                            i += 5
-                        palettes_by_pid[pid].append(pal)
-                    elif seg_type == 0x15 and len(body) >= 4:
-                        # Picture segment (IGS object), supports continuation sequence.
-                        obj_id = (body[0] << 8) | body[1]
-                        seq = body[3]
-                        first_in_seq = (seq & 0x80) != 0
-                        st = pic_pending[pid].setdefault(obj_id, {"w": 0, "h": 0, "need": None, "data": bytearray()})
-                        off = 4
-                        if first_in_seq and len(body) >= 11:
-                            total_obj = (body[4] << 16) | (body[5] << 8) | body[6]
-                            w = (body[7] << 8) | body[8]
-                            h = (body[9] << 8) | body[10]
-                            st["w"] = w
-                            st["h"] = h
-                            st["need"] = max(total_obj - 4, 0)
-                            st["data"] = bytearray()
-                            off = 11
-                        st["data"].extend(body[off:])
-                        need = st.get("need")
-                        if isinstance(need, int) and need >= 0 and len(st["data"]) >= need:
-                            w = int(st.get("w") or 0)
-                            h = int(st.get("h") or 0)
-                            pix = M2TS._decode_pgs_rle(bytes(st["data"][:need]), w, h)
-                            if pix is not None and w > 0 and h > 0:
-                                pictures_by_pid[pid][obj_id] = {"w": w, "h": h, "pix": pix}
-                            st["data"] = bytearray()
-                            st["need"] = None
-                    elif seg_type == 0x18:
-                        # Button segment holds page/button topology/state mapping.
-                        model = parse_button_segment(body)
-                        if model:
-                            menu_model_by_pid[pid] = model
+            for pid, seg_type, body in self.iter_igs_segments(stream, igs_pids, m2ts=m2ts, max_bytes=max_bytes):
+                if seg_type == 0x14 and len(body) >= 2:
+                    # Palette segment: igstools treats first 2 bytes as unknown.
+                    pal: dict[int, tuple[int, int, int, int]] = {}
+                    i = 2
+                    while i + 5 <= len(body):
+                        idx = body[i]
+                        y = body[i + 1]
+                        cr = body[i + 2]
+                        cb = body[i + 3]
+                        a = body[i + 4]
+                        pal[idx] = M2TS._ycbcr_to_rgba(y, cb, cr, a)
+                        i += 5
+                    palettes_by_pid[pid].append(pal)
+                elif seg_type == 0x15 and len(body) >= 4:
+                    # Picture segment (IGS object), supports continuation sequence.
+                    obj_id = (body[0] << 8) | body[1]
+                    seq = body[3]
+                    first_in_seq = (seq & 0x80) != 0
+                    st = pic_pending[pid].setdefault(obj_id, {"w": 0, "h": 0, "need": None, "data": bytearray()})
+                    off = 4
+                    if first_in_seq and len(body) >= 11:
+                        total_obj = (body[4] << 16) | (body[5] << 8) | body[6]
+                        w = (body[7] << 8) | body[8]
+                        h = (body[9] << 8) | body[10]
+                        st["w"] = w
+                        st["h"] = h
+                        st["need"] = max(total_obj - 4, 0)
+                        st["data"] = bytearray()
+                        off = 11
+                    st["data"].extend(body[off:])
+                    need = st.get("need")
+                    if isinstance(need, int) and need >= 0 and len(st["data"]) >= need:
+                        w = int(st.get("w") or 0)
+                        h = int(st.get("h") or 0)
+                        pix = M2TS._decode_pgs_rle(bytes(st["data"][:need]), w, h)
+                        if pix is not None and w > 0 and h > 0:
+                            pictures_by_pid[pid][obj_id] = {"w": w, "h": h, "pix": pix}
+                        st["data"] = bytearray()
+                        st["need"] = None
+                elif seg_type == 0x18:
+                    # Button segment holds page/button topology/state mapping.
+                    model = self.parse_igs_buttons(body)
+                    if model:
+                        menu_model_by_pid[pid] = model
 
             # Compose page-state PNG files, close to igstools menu_to_png output.
             states = (("normal", "start"), ("normal", "stop"),

@@ -6,12 +6,15 @@ import os
 import threading
 import xml.etree.ElementTree as et
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
 from typing import Callable, Optional
 
 from PyQt6.QtCore import QCoreApplication, QThread
 
 from src.core import disc_files
 from src.bdmv import Chapter, MPLS
+from src.bdmv.navigation import Navigation, read_navigation
+from src.bdmv.selection import PlaylistCandidate, select_main_playlists
 from src.exports.utils import get_time_str
 from .service_base import BluraySubtitleServiceBase
 from .. import TaskCancelled, worker_process_context
@@ -152,8 +155,11 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
     def get_default_main_mpls(
             self, bluray_folder: str, checked: bool, movie_mode: bool = False, *,
             chapters: dict[str, Chapter] | None = None, check_canceled: Callable[[], None] | None = None,
+            navigation: Navigation | None = None,
     ) -> list[str]:
-        """Choose a primary playlist and conservatively recognize alternate movie cuts."""
+        """Resolve menu choices first, then score playable titles and possible alternate cuts."""
+        if navigation is None:
+            navigation = read_navigation(Path(bluray_folder) / 'BDMV', check_canceled)
         mpls_folder = os.path.join(bluray_folder, 'BDMV', 'PLAYLIST')
         stream_folder = os.path.join(bluray_folder, 'BDMV', 'STREAM')
         candidates = []
@@ -165,6 +171,8 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         for mpls_file_path in playlist_paths:
             if check_canceled is not None:
                 check_canceled()
+            if os.path.splitext(os.path.basename(mpls_file_path))[0] == navigation.menu:
+                continue
             chapter = chapters[mpls_file_path] if chapters is not None else Chapter(mpls_file_path)
             if checked:
                 total_size = 1
@@ -184,56 +192,11 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
                         total_size += size
                     else:
                         print(f'\033[31mError, m2ts file ｢{m2ts_file}｣ in ｢{mpls_file_path}｣ not found\033[0m')
-            indicator = chapter.get_total_time_no_repeat() * (1 + sum(map(len, chapter.mark_info.values())) / 5
-                                                              ) * disc_files.getsize(mpls_file_path) * total_size
-            if indicator <= 0:
-                continue
-            intervals = {}
-            for clip, start, end in chapter.in_out_time:
-                if end > start:
-                    intervals.setdefault(clip, []).append((start, end))
-            for clip, spans in intervals.items():
-                merged = []
-                for start, end in sorted(spans):
-                    if merged and start <= merged[-1][1]:
-                        merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-                    else:
-                        merged.append((start, end))
-                intervals[clip] = merged
-            unique_duration = sum(end - start for spans in intervals.values() for start, end in spans) / 45000
-            candidates.append({
-                'indicator': indicator, 'path': mpls_file_path, 'duration': chapter.get_total_time(),
-                'unique_duration': unique_duration, 'intervals': intervals,
-            })
-        candidates.sort(key=lambda entry: -entry['indicator'])
-        if not candidates:
-            return []
-        primary = candidates[0]
-        selected = [primary]
-        if movie_mode:
-            for candidate in candidates[1:]:
-                if check_canceled is not None:
-                    check_canceled()
-                if candidate['indicator'] < primary['indicator'] * 0.5:
-                    break
-                # Same-length localized branches and alternate STNs are not separate movie cuts.
-                if any(abs(candidate['duration'] - previous['duration'])
-                       < max(60.0, max(candidate['duration'], previous['duration']) * 0.01)
-                       for previous in selected):
-                    continue
-                if min(candidate['duration'], primary['duration']) < max(candidate['duration'], primary['duration']) * 0.75:
-                    continue
-                shared_duration = sum(
-                    max(0, min(end, other_end) - max(start, other_start))
-                    for clip, spans in candidate['intervals'].items()
-                    for start, end in spans
-                    for other_start, other_end in primary['intervals'].get(clip, [])
-                ) / 45000
-                # Require most of the shorter cut to use the same source video windows.
-                shorter_unique_duration = min(candidate['unique_duration'], primary['unique_duration'])
-                if shorter_unique_duration > 0 and shared_duration >= shorter_unique_duration * 0.75:
-                    selected.append(candidate)
-        return [entry['path'] for entry in selected]
+            candidates.append(PlaylistCandidate.from_chapter(
+                mpls_file_path, chapter, disc_files.getsize(mpls_file_path), total_size,
+            ))
+        episode_seconds = getattr(self, 'approx_episode_duration_seconds', DEFAULT_APPROX_EPISODE_DURATION_SECONDS)
+        return select_main_playlists(candidates, navigation, movie_mode, episode_seconds, check_canceled)
 
     @staticmethod
     def _disc_paths_for_output_title(bdmv_root: str, selected_mpls_no_ext: str) -> tuple[str, str, str]:

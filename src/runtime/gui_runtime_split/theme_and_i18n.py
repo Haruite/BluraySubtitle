@@ -1075,6 +1075,7 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
             'edit_tracks': 'edit tracks',
             'chapters': 'Chapters',
             'm2ts_timing': 'M2TS timing',
+            'playlist_notes': 'Prompt',
             'play': 'play',
             'video_encode_device': 'Video encoding device',
         }

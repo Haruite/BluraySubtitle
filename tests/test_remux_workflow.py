@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import tempfile
 import unittest
 from dataclasses import replace
@@ -11,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from src.bdmv.navigation import read_navigation
 from src.runtime.disc_demux import DemuxError, DiscDemuxer, Source
 from src.runtime.remux import RemuxRequest
 from src.runtime.services import BluraySubtitle  # Import the composed service before its split mixins.
@@ -55,6 +57,28 @@ class RemuxWorkflowTests(unittest.TestCase):
                     ['00001', '00003'],
                 )
                 self.assertEqual(service.get_default_main_mpls(str(root), False), [str(playlist / '00001.mpls')])
+
+                # A localized picture branch can be larger than the menu's
+                # default feature. A genuinely longer cut should still survive.
+                (root / 'BDMV/index.bdmv').write_bytes(
+                    b'INDX0200' + (78).to_bytes(4, 'big') + bytes(82) + b'\x80' + bytes(5) + b'00000' + bytes(3))
+                menu = root / 'BDMV/JAR/03001'
+                menu.mkdir(parents=True)
+
+                def feature(suffix, number):
+                    name = b'FPL_MainFeature' + suffix
+                    return len(name).to_bytes(2, 'big') + name + struct.pack('>HIH2s', 0, number, 2, b'2D')
+
+                (menu / 'bluray_project.bin').write_bytes(
+                    feature(b'', 5) + feature(b'_fra', 1) + feature(b'_Narrative', 2)
+                    + feature(b'_spa', 4) + feature(b'_ita', 4))
+                navigation = read_navigation(root / 'BDMV')
+                self.assertEqual(navigation.feature, '00005')
+                self.assertEqual(dict(navigation.picture_languages), {'00001': 'fra'})
+                self.assertEqual(
+                    [Path(path).stem for path in service.get_default_main_mpls(str(root), False, movie_mode=True)],
+                    ['00005', '00003'],
+                )
 
     @staticmethod
     def _request(

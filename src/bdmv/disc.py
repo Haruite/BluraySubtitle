@@ -10,6 +10,7 @@ from . import bdj
 from .clpi import CLPI
 from .core import unpack_bytes
 from .m2ts import M2TS
+from .navigation import index_objects
 from .structures import MPLSHeader, STNTable, StreamEntry, SubPath
 from src.core import disc_files
 from src.core.i18n import translate_text
@@ -17,6 +18,7 @@ from src.core.i18n import translate_text
 
 PMT_REPEAT = "Incomplete final PMT repeat"
 PG_MASK = (1 << 37) | (1 << 36)
+PLAYBACK_RESTRICTIONS = ((42, "Audio change"), (37, "PG on/off"), (36, "PG change"), (40, "Angle change"))
 STN_GROUPS = ("V", "A", "PG", "IG", "SA", "SV", "SPG", "DV")
 
 
@@ -225,24 +227,19 @@ def _inventory(disc, check_cancel, image):
 
 
 def _parse_index(disc, raw, files):
-    if raw[:4] != b"INDX":
-        raise ValueError("INDX")
+    objects = index_objects(raw)
     if raw[4:8] == b"0300":
         disc.features.add("UHD")
     if raw[44] & 0x20:
         disc.features.add("3D")
-    start = unpack_bytes(raw, 8, 4)
-    disc.titles = unpack_bytes(raw, start + 28, 2)
-    entries = [start + 4, start + 16] + [start + 30 + 12 * i for i in range(disc.titles)]
-    for offset in entries:
-        kind = raw[offset] >> 6
-        if kind == 1 and unpack_bytes(raw, offset + 6, 2) != 0xffff:
+    disc.titles = len(objects) - 2
+    for target in objects:
+        if isinstance(target, int):
             disc.features.add("HDMV")
-        elif kind == 2:
+        elif isinstance(target, str):
             disc.features.add("BD-J")
-            bdjo = raw[offset + 6:offset + 11].decode("ascii")
-            if bdjo != "65535" and f"BDJO/{bdjo}.bdjo" not in files:
-                disc.findings.append(Finding("Missing BD-J object", bdjo))
+            if target != "65535" and f"BDJO/{target}.bdjo" not in files:
+                disc.findings.append(Finding("Missing BD-J object", target))
 
 
 def _features(attrs):
@@ -260,9 +257,7 @@ def _features(attrs):
         yield "TextST"
 
 
-def _extensions(raw, offset):
-    if not offset:
-        return
+def _extensions(raw, offset=0):
     size = unpack_bytes(raw, offset, 4)
     if not size:
         return
@@ -286,7 +281,8 @@ def _clip(disc, name, raw):
         disc.features.add("UHD")
     dependent = []
     mvc_index = b""
-    for group, kind, data in _extensions(raw, unpack_bytes(raw, 24, 4)):
+    offset = unpack_bytes(raw, 24, 4)
+    for group, kind, data in _extensions(raw, offset) if offset else ():
         # Extent_Start_Point, ProgramInfo_SS and CPI_SS are normal on 3D discs.
         if group == 2 and kind in (4, 5, 6):
             disc.features.add("3D")
@@ -355,10 +351,8 @@ def _stereo_tracks(data, items, paths):
         pos = end
 
 
-def _playlist(disc, name, raw):
-    if raw[:4] != b"MPLS":
-        raise ValueError("MPLS")
-    header = MPLSHeader.from_bytes(raw)
+def playlist_structure(name: str, header: MPLSHeader) -> Playlist:
+    """Describe a parsed playlist without requiring a disc inventory or a transport probe."""
     main = header["PlayList"]
     mask = header["AppInfoPlayList"]["UOMaskTable"]["raw"]
     subpaths = tuple((s["raw"][1], tuple(s.clip_windows())) for s in main["SubPaths"])
@@ -366,8 +360,9 @@ def _playlist(disc, name, raw):
     if header["VersionNumber"] == "0300":
         features.add("UHD")
     stereo = defaultdict(list)
-    extensions = {(group, kind): data for group, kind, data in
-                  _extensions(raw, header["ExtensionDataStartAddress"])}
+    extensions = {}
+    if "ExtensionData" in header:
+        extensions = {(group, kind): data for group, kind, data in _extensions(header["ExtensionData"].to_bytes())}
     if (2, 2) in extensions:
         features.add("3D")
         subpaths += tuple(_stereo_paths(extensions[2, 2]))
@@ -414,8 +409,6 @@ def _playlist(disc, name, raw):
                               pi["ConnectionCondition"], mask | pi["UOMaskTable"]["raw"],
                               tuple(tracks), angles, pi["StillMode"],
                               tuple(angle["RefToSTCID"] for angle in pi["Angles"])))
-    if not items:
-        disc.findings.append(Finding("Empty playlist", playlist=name, blocking=True))
     if any(len(pids) != len(items) for pids in slots.values()):
         features.add("Partial STN")
     if any(len(set(pids)) > 1 for pids in slots.values()):
@@ -427,14 +420,25 @@ def _playlist(disc, name, raw):
     if any(item.mask & PG_MASK for item in items):
         features.add("PG UO")
     marks = header["PlayListMark"]["PlayListMarks"]
-    for mark in marks:
+    return Playlist(name, tuple(items), subpaths, sum(m["MarkType"] == 1 for m in marks),
+                    frozenset(features), mask)
+
+
+def _playlist(disc, name, raw):
+    if raw[:4] != b"MPLS":
+        raise ValueError("MPLS")
+    header = MPLSHeader.from_bytes(raw)
+    playlist = playlist_structure(name, header)
+    items = playlist.items
+    if not items:
+        disc.findings.append(Finding("Empty playlist", playlist=name, blocking=True))
+    for mark in header["PlayListMark"]["PlayListMarks"]:
         index = mark["RefToPlayItemID"]
         if index >= len(items) or not items[index].start <= mark["MarkTimeStamp"] <= items[index].end:
             disc.findings.append(Finding("Mark outside PlayItem", playlist=name, item=index, blocking=True))
     if header.to_bytes() != raw:
         disc.findings.append(Finding("MPLS cannot be reproduced byte for byte", playlist=name, blocking=True))
-    return Playlist(name, tuple(items), subpaths, sum(m["MarkType"] == 1 for m in marks),
-                    frozenset(features), mask)
+    return playlist
 
 
 def _link(disc, playlist):

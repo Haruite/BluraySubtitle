@@ -43,7 +43,7 @@ Keep both language versions of these standards synchronized, and record confirme
 ## 5. Preflight and Failure Handling
 
 - Before starting a worker or writing outputs, check the request's paths, selections, required tools, ranges, mappings, command structure, and complete output plan for deterministic errors and collisions. Do not repeat expensive media probing or add restrictions without a confirmed rule.
-- Media-dependent failures discovered during execution must identify the affected source or row and fail clearly.
+- When scanning a folder, skip any disc that fails to load and report its path and the reason. Media-dependent failures discovered during execution must identify the affected source or row and fail clearly.
 - Existing planned outputs are collisions unless a confirmed resumable workflow documents them as completed outputs. Report each permitted skip. Do not overwrite, rename, or reuse a colliding output, or change the planned path to bypass the collision.
 - Check every external command's exit status. Prefer argument lists with `shell=False`; use a shell only when its syntax is required. Accept warning exit codes only when their meaning is documented or verified for that tool.
 - Cleanup may remove only temporary or partial artifacts created by the current task, never pre-existing files. Preserve non-empty artifacts from a failed Encode row under unique non-final names, list them in the error report, and delete them only after that row's final output succeeds.
@@ -88,6 +88,7 @@ Keep both language versions of these standards synchronized, and record confirme
 Keep only product semantics and exceptions that are easy to misinterpret. Describe routine operations in user guides and implementation details in development documents.
 
 - Within one MPLS, identify a logical track by **STN category and ordinal**, even if its PID changes or it appears in only some clips. Across playlists, compare sets of `(absolute M2TS path, PID)` pairs. Persist the source MPLS and STN slot with the selection.
+- Prefer [disc navigation](../wiki/Blu-ray-Disc-Structure.md#how-the-automatic-main-playlist-estimate-works) for the initial main playlists and episode order. Fall back to playlist scoring when navigation is inconclusive. Repeated menu items must not inflate the score.
 - In series mode, attach an SP only when its clips, order and intervals match uniquely. Prefer a complete main playlist, then a single episode. Partial matches spanning episodes and movie-mode SPs remain separate. See [SP rules](../wiki/Blu-ray-Disc-Structure.md#sp-tracks-and-mpls-hidden-tracks).
 - **Allow partially missing non-video tracks** applies only to audio or subtitles with usable segments after individual retries. Fail on a wholly missing track, a missing video segment or a format conflict. See [Remux fallback](media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback).
 - Preserve **authored gaps** and early audio endings without padding them with silence. Retain the entire original track if any converted interval fails validation. Automatic removal is limited to silent tracks and exact decoded duplicates. Report each removal.

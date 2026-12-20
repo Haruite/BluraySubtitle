@@ -6,6 +6,7 @@ import sys
 import tempfile
 import traceback
 from functools import partial
+from pathlib import Path
 from typing import Optional
 
 import pycountry
@@ -21,6 +22,7 @@ from src.core.tool_paths import tool_path
 from src.exports.utils import run_command, mkv_codec_id_is_dts_family, print_terminal_line
 from src.runtime.audio_conversion import is_lossless_audio_codec
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
+from src.runtime.gui_runtime_classes.disc_table_widget import audio_role_detail
 from src.runtime.gui_runtime_classes.file_dialog import choose_path
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedDialog, AnimatedMessageBox, MediaDetailsDialog
 from src.runtime.services import BluraySubtitle
@@ -80,7 +82,7 @@ _MPLS_TRACK_LABELS = {
 }
 
 
-def _mpls_logical_track_presentation(stream: dict[str, object], translate, *, read_only=False) -> dict[str, str]:
+def _mpls_logical_track_presentation(stream: dict[str, object], translate, *, read_only=False, audio_role=None) -> dict[str, str]:
     """Build the MPLS-only labels shown by Edit Tracks without changing track identity."""
     bucket = str(stream.get('_mpls_bucket') or '')
     try:
@@ -143,6 +145,9 @@ def _mpls_logical_track_presentation(stream: dict[str, object], translate, *, re
     status_label = translate('; ').join(status_parts) if status_parts else translate('Complete')
 
     detail_lines: list[str] = []
+    if audio_role:
+        track_label += ' · ' + translate(audio_role.label)
+        detail_lines.append(audio_role_detail(audio_role, Path(source_path).stem, translate))
     if occurrences:
         run_start = 0
         run_value: object = object()
@@ -1097,12 +1102,22 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         selected = selected_indexes or set()
         pid_to_lang = pid_lang or {}
         original_languages: list[str] = []
+        audio_roles = {}
+        if is_mpls_pid_rows:
+            for i in range(self.table1.rowCount()):
+                audio_roles.update(getattr(self.table1.cellWidget(i, 2), 'playlist_audio_roles', {}))
         for r, s in enumerate(streams):
             idx_text = str(s.get('index', ''))
             codec_type = str(s.get('codec_type') or '')
             append_compatible = s.get('_mpls_append_compatible') is not False
+            audio_role = None
+            if s.get('_mpls_bucket') == 'PrimaryAudioStreamEntries' and s.get('_mpls_source_path'):
+                # A combined main dialog can contain slots from several provider playlists.
+                source = os.path.normcase(os.path.abspath(s['_mpls_source_path']))
+                slot = f"A{int(s['_mpls_slot_index']) + 1}"
+                audio_role = audio_roles.get(source, {}).get(slot)
             mpls_presentation = (
-                _mpls_logical_track_presentation(s, self.t, read_only=read_only)
+                _mpls_logical_track_presentation(s, self.t, read_only=read_only, audio_role=audio_role)
                 if is_mpls_pid_rows else {}
             )
             if not read_only:
@@ -1197,7 +1212,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
                     item.setBackground(disabled_background)
                     item.setForeground(disabled_text)
-                if key == 'track_status':
+                if key == 'track_status' or (key == 'logical_track' and audio_role):
                     item.setToolTip(mpls_presentation['tooltip'])
                 table.setItem(r, c, item, editable=not read_only and append_compatible and key == 'language')
         alternate_mpls_color = QColor('#28323d' if dark else '#edf6ff')

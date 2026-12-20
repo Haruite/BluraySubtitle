@@ -379,6 +379,51 @@ class DiyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             MPLS.with_subtitle(raw, 0x1203, "fra", replace_slot=2)
 
+    def test_menu_orders_episodes_and_damaged_navigation_falls_back_without_replaying_the_menu(self):
+        playlists = self.root / "PLAYLIST"
+        stream = self.root / "STREAM"
+        marks = b"".join(pack(">xBH10x", 1, i) for i in range(999))
+        (playlists / "00001.mpls").write_bytes(
+            _playlist([], repeats=999)[:-6] + pack(">IH", 2 + len(marks), 999) + marks)
+        for name, clip in (("00800", "00002"), ("00002", "00003"), ("00003", "00002")):
+            data = _playlist([0x1200]).replace(b"00001M2TS", (clip + "M2TS").encode())
+            (playlists / (name + ".mpls")).write_bytes(data)
+            (stream / (clip + ".m2ts")).write_bytes(bytes(6144))
+
+        # The only button jumps to title 1, which plays 00800 then jumps to
+        # title 2. That title plays 00002 and returns to the top menu.
+        def entry(n):
+            return pack(">B5xH4x", 0x40, n)
+
+        def jump(n):
+            return pack(">III", 0x21810000, n, 0)
+
+        def play(n):
+            return pack(">6I", 0x50400001, 5, n, 0x22000000, 5, 0)
+
+        index = entry(0) * 2 + pack(">H", 2) + entry(1) + entry(2)
+        (self.root / "index.bdmv").write_bytes(b"INDX0200" + pack(">I66xI", 78, len(index)) + index)
+        objects = (play(1), play(800) + jump(2), play(2) + jump(0))
+        body = pack(">4xH", len(objects)) + b"".join(pack(">2xH", len(o) // 12) + o for o in objects)
+        (self.root / "MovieObject.bdmv").write_bytes(b"MOBJ0200" + pack(">32xI", len(body)) + body)
+        page = pack(">B3xB20xB2xB33xH", 0x80, 1, 1, 1, 1) + jump(1)
+        ig = pack(">HH4xB", 1920, 1080, 0xc0) + len(page).to_bytes(3, "big") + page
+        pes = b"\x00\x00\x01\xbd" + pack(">HB2xBH", len(ig) + 6, 0x80, 0x18, len(ig)) + ig
+        (stream / "00015.m2ts").write_bytes((pack(">4xBHB", 0x47, 0x5400, 0x10) + pes).ljust(192, b"\xff"))
+
+        def selected():
+            worker = DiscScanWorker(str(self.root.parent), 1, False, [], episode_seconds=1)
+            rows = []
+            worker.playlists_ready.connect(lambda _, disc: rows.extend(
+                Path(p).stem for p in disc.chapters if p in disc.main_playlists))
+            worker.run()
+            self.assertFalse(worker.error, worker.error)
+            return rows
+
+        self.assertEqual(selected(), ["00800", "00002"])
+        (self.root / "MovieObject.bdmv").write_bytes(b"MOBJ")
+        self.assertEqual(selected(), ["00002", "00003"])
+
     def test_mixed_inputs_keep_their_own_playlists_tracks_and_timing_without_staging(self):
         tool = tool_path("TS_MUXER_PATH")
         if not tool or not tool_path("LIBUDFREAD_PATH"):

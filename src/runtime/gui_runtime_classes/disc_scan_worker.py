@@ -2,18 +2,23 @@
 
 from contextvars import copy_context
 import os
+import struct
 import threading
 import traceback
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from time import monotonic
 from types import MappingProxyType
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from src.bdmv import Chapter
+from src.bdmv import Chapter, MPLS
+from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
+from src.bdmv.disc import Playlist, playlist_structure
 from src.bdmv.m2ts import M2TSTiming
-from src.core import disc_files
+from src.bdmv.navigation import Navigation, read_navigation
+from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS, disc_files
 from src.core.i18n import translate_text
 from src.exports.utils import get_folder_size
 from src.runtime import TaskCancelled
@@ -23,6 +28,16 @@ from src.runtime.sp import filter_m2ts_file_detail_by_basenames
 
 # Short, unreferenced menu streams are excluded from duration-based auto-selection.
 SP_ORPHAN_M2TS_SKIP_DURATION_BYTES = 512 * 1024
+
+# A malformed disc can fail while unpacking binary metadata as well as during I/O.
+DISC_READ_ERRORS = (OSError, ValueError, RuntimeError, IndexError, KeyError, struct.error, AssertionError)
+
+
+def log_skipped_disc(root, error):
+    reason = str(error) or type(error).__name__
+    if str(root) not in reason:
+        reason = f"{root} · {translate_text(reason)}"
+    print(translate_text("Skipped unreadable disc · {reason}").format(reason=reason), flush=True)
 
 
 @dataclass(frozen=True)
@@ -41,6 +56,9 @@ class DiscPlaylists:
     size: str
     chapters: Mapping[str, Chapter]
     main_playlists: frozenset[str]
+    navigation: Navigation
+    structures: Mapping[str, Playlist]
+    audio_roles: dict[str, dict[str, AudioRole]]
 
 
 @dataclass(frozen=True)
@@ -55,15 +73,18 @@ class DiscScanWorker(QThread):
     playlists_ready = pyqtSignal(int, object)
 
     def __init__(self, source_folder: str, function_id: int, movie_mode: bool,
-                 previous_order: list[str], parent=None):
+                 previous_order: list[str], parent=None, *,
+                 episode_seconds: float = DEFAULT_APPROX_EPISODE_DURATION_SECONDS):
         super().__init__(parent)
         self._context = copy_context()
         self.source_folder = source_folder
         self.function_id = function_id
         self.movie_mode = movie_mode
+        self.episode_seconds = episode_seconds
         self._previous_positions = {path: index for index, path in enumerate(previous_order)}
         self.cancel_event = threading.Event()
         self.discs: dict[str, DiscInventory] = {}
+        self.skipped_rows: list[int] = []
         self.error = ''
         self.was_canceled = False
 
@@ -82,12 +103,19 @@ class DiscScanWorker(QThread):
                                   os.path.normpath(path)),
             )
             self.sources_found.emit(tuple(sources))
-            service = BluraySubtitle(self.source_folder, disc_folders=[])
+            service = BluraySubtitle(self.source_folder, disc_folders=[],
+                                     approx_episode_duration_seconds=self.episode_seconds)
             for index, root in enumerate(sources, start=1):
                 self.check_canceled()
                 self.progress.emit('Reading disc {current}/{total}', {'current': index, 'total': len(sources)})
-                with disc_files.session(root) as image:
-                    self._read_disc(service, root, index, len(sources), image)
+                try:
+                    with disc_files.session(root) as image:
+                        self._read_disc(service, root, index, len(sources), image)
+                except DISC_READ_ERRORS as exc:
+                    if disc_files.is_image(self.source_folder):
+                        raise
+                    self.skipped_rows.append(index - 1)
+                    log_skipped_disc(root, exc)
             self.check_canceled()
         except TaskCancelled:
             self.was_canceled = True
@@ -99,6 +127,8 @@ class DiscScanWorker(QThread):
         playlist_dir = os.path.join(root, 'BDMV', 'PLAYLIST')
         stream_dir = os.path.join(root, 'BDMV', 'STREAM')
         chapters: dict[str, Chapter] = {}
+        structures = {}
+        tracks = {}
         try:
             names = sorted(name for name in disc_files.listdir(playlist_dir) if name.lower().endswith('.mpls'))
         except FileNotFoundError:
@@ -109,7 +139,18 @@ class DiscScanWorker(QThread):
         for number, name in enumerate(names, start=1):
             self.check_canceled()
             playlist_path = os.path.normpath(os.path.join(playlist_dir, name))
-            chapters[playlist_path] = Chapter(playlist_path)
+            # Some discs have readable chapter windows but unsupported STN or 3D extensions.
+            # Keep the chapter-only path available when the optional structure cannot be parsed.
+            mpls = None
+            try:
+                mpls = MPLS(playlist_path, strict=False)
+                stem = Path(name).stem
+                structures[stem] = playlist_structure(stem, mpls.data)
+            except (ValueError, TypeError, KeyError, IndexError, struct.error, AssertionError):
+                pass
+            chapters[playlist_path] = Chapter(playlist_path, header=mpls.data if mpls else None)
+            if self.function_id in (3, 4) and mpls is not None:
+                tracks[playlist_path] = service._mpls_track_streams(playlist_path, mpls=mpls)
             if monotonic() >= next_update:
                 self.progress.emit('Reading disc {current}/{total} · playlist {playlist}/{playlists}', {
                     'current': index, 'total': total, 'playlist': number, 'playlists': len(names),
@@ -121,19 +162,28 @@ class DiscScanWorker(QThread):
                 use_playlist_only = not any(name.lower().endswith('.m2ts') for name in disc_files.listdir(stream_dir))
             except OSError:
                 use_playlist_only = True
+        navigation = read_navigation(Path(root) / 'BDMV', self.check_canceled)
         main = service.get_default_main_mpls(
             root, use_playlist_only, movie_mode=self.movie_mode,
-            chapters=chapters, check_canceled=self.check_canceled,
+            chapters=chapters, check_canceled=self.check_canceled, navigation=navigation,
+        )
+        # Episode rows and filenames both follow the visible playlist order.
+        if not self.movie_mode and len(main) > 1:
+            chapters = {path: chapters[path] for path in main} | chapters
+        roles = playlist_audio_roles(
+            Path(root) / 'BDMV', navigation, structures, {Path(p).stem for p in main},
+            {Path(p).stem: chapter for p, chapter in chapters.items()}, self.check_canceled,
         )
         size = iso_size if iso_size is not None else get_folder_size(root, check_canceled=self.check_canceled)
-        # Playlist rows only need chapter data. Let them paint while we read stream timing and tracks.
-        disc = DiscPlaylists(root, size, MappingProxyType(chapters), frozenset(main))
+        # Show the playlist metadata while the worker reads stream timing.
+        disc = DiscPlaylists(root, size, MappingProxyType(chapters), frozenset(main), navigation,
+                             MappingProxyType(structures), roles)
         self.playlists_ready.emit(index - 1, disc)
-        playlists = self._read_playlists(chapters)
+        playlists = self._read_playlists(chapters, tracks)
         standalone = self._read_standalone_streams(stream_dir, playlists) if self.function_id in (3, 4) else {}
         self.discs[os.path.normpath(root)] = DiscInventory(playlists, standalone)
 
-    def _read_playlists(self, chapters: dict[str, Chapter]) -> dict[str, PlaylistInventory]:
+    def _read_playlists(self, chapters: dict[str, Chapter], tracks) -> dict[str, PlaylistInventory]:
         playlists = {}
         stream_timings: dict[str, M2TSTiming | None] = {}
         timings_view = MappingProxyType(stream_timings)
@@ -141,14 +191,12 @@ class DiscScanWorker(QThread):
             self.check_canceled()
             stream_files = tuple(dict.fromkeys(f'{clip}.m2ts' for clip, _, _ in chapter.in_out_time))
             detail = ''
-            tracks = []
             if self.function_id in (3, 4):
                 detail = BluraySubtitle.m2ts_file_detail_from_mpls_playlist(
                     path, chapter=chapter, check_canceled=self.check_canceled,
                     stream_timings=stream_timings,
                 )
-                tracks = BluraySubtitle._mpls_track_streams(path)
-            playlists[path] = PlaylistInventory(path, chapter, stream_files, detail, tracks, timings_view)
+            playlists[path] = PlaylistInventory(path, chapter, stream_files, detail, tracks.get(path, []), timings_view)
         return playlists
 
     def _read_standalone_streams(

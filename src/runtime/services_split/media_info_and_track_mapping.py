@@ -766,10 +766,12 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         return data
 
     @staticmethod
-    def _mpls_track_streams(mpls_path: str) -> list[dict[str, object]]:
+    def _mpls_track_streams(mpls_path: str, *, mpls: MPLS | None = None) -> list[dict[str, object]]:
         """Build Edit Tracks rows directly from the MPLS stream table."""
         try:
-            rows = MPLS(mpls_path, strict=False).get_tracks_info()
+            if mpls is None:
+                mpls = MPLS(mpls_path, strict=False)
+            rows = mpls.get_tracks_info()
             counts = Counter(row['pid'] for row in rows)
             # External TextST files can reuse a PID across distinct subtitle slots.
             for row in rows:

@@ -142,6 +142,8 @@ On desktops with a system tray, closing the main window sends it to the tray by 
 
 **Merge Subtitles**, **Blu-ray Remux** and **Blu-ray Encode** accept a BDMV folder, a single ISO via **Select ISO**, or [a folder containing both](docs/wiki/Interface-Guide.md#mixed-disc-folders-and-iso-images). Images open read-only without mounting or extraction. For ISO playlist previews, use mpv with Blu-ray support.
 
+Choose **Series mode** or **Movie mode** before loading the disc. For series, set the approximate episode length as well. Check the [suggested main playlists](docs/wiki/Blu-ray-Disc-Structure.md#how-the-automatic-main-playlist-estimate-works) and episode order before matching subtitles.
+
 ## 1) Merge Subtitles
 
 Typical flow:

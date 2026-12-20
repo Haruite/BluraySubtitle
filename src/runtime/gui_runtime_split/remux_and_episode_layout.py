@@ -22,6 +22,7 @@ from src.domain.subtitles import list_subtitle_files
 from src.exports.utils import get_time_str, get_index_to_m2ts_and_offset, print_exc_terminal, parse_time_to_seconds
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_scan_worker import DiscPlaylists, DiscScanWorker, PlaylistInventory
+from src.runtime.gui_runtime_classes.disc_table_widget import playlist_notes
 from src.runtime.gui_runtime_classes.file_path_table_widget_item import FilePathTableWidgetItem
 from src.runtime.gui_runtime_classes.remux_worker import RemuxWorker
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
@@ -778,6 +779,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             table.setEnabled(False)
         worker = DiscScanWorker(
             path, function_id, self._is_movie_mode(), previous_order, self,
+            episode_seconds=self._get_approx_episode_duration_seconds(),
         )
         self._disc_scan_worker = worker
         self._bdmv_load_cancel_event = worker.cancel_event
@@ -864,6 +866,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._bdmv_load_dialog.setLabelText(self.t('Updating table rows...'))
         self._bdmv_inventory = worker.discs
         has_discs = bool(worker.discs)
+        skipped_rows = worker.skipped_rows
         output = self.output_folder_path.text().strip()
         if not output or output == self._auto_output_folders.get(function_id):
             auto_output = os.path.normpath(os.path.dirname(current_path))
@@ -871,6 +874,13 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             self.output_folder_path.setText(auto_output)
 
         def apply_inventory() -> Generator[None, None, None]:
+            # Queued playlist updates use the original row numbers, even if a later stream read failed.
+            if skipped_rows and not has_discs:
+                self._clear_bdmv_tables(keep_secondary_table=function_id in (1, 2))
+            else:
+                for row in reversed(skipped_rows):
+                    self.table1.removeRow(row)
+                    yield
             self._bdmv_source_state_path = os.path.normcase(os.path.abspath(current_path))
             self._resize_table_columns_for_language(self.table1)
             self._scroll_table_to_primary_column(self.table1)
@@ -889,6 +899,10 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                         self._refresh_movie_subtitle_table2([(path, get_time_str(value)) for path, value in rows.items()])
                 elif self.table2.rowCount() and not self.subtitle_folder_path.text().strip():
                     self.on_subtitle_drop()
+            if skipped_rows:
+                message = self.t('Skipped unreadable discs ({count}). See the log for details.').format(
+                    count=len(skipped_rows))
+                self._show_bottom_message(message)
 
         self._run_bdmv_table_updates(apply_inventory())
 
@@ -1008,6 +1022,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         source_path = disc.source_path
         table_widget = SelectionTableWidget()
         table_widget.setObjectName('playlistTable')
+        # These annotations belong to the visible source and outlive the temporary scan inventory.
+        table_widget.playlist_audio_roles = {}
         table_widget.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self._set_compact_table(table_widget, row_height=20, header_height=20)
         table_widget.setColumnCount(len(info_headers))
@@ -1017,11 +1033,14 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         size_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         self.table1.setItem(row, 1, size_item)
         self.table1.setCellWidget(row, 2, table_widget)
-        for mpls_n, (mpls_path, chapter) in enumerate(disc.chapters.items()):
+        for mpls_n, (mpls_path, chapter, note) in enumerate(playlist_notes(disc, not self._is_movie_mode(), self.t)):
             mpls_file = os.path.basename(mpls_path)
             table_widget.setItem(mpls_n, 0, QTableWidgetItem(mpls_file))
             table_widget.item(mpls_n, 0).setData(Qt.ItemDataRole.UserRole, mpls_path)
             table_widget.setItem(mpls_n, 1, QTableWidgetItem(get_time_str(chapter.get_total_time())))
+            table_widget.setItem(mpls_n, info_headers.index('playlist_notes'), note)
+            if note.audio_roles:
+                table_widget.playlist_audio_roles[os.path.normcase(os.path.abspath(mpls_path))] = note.audio_roles
             btn1 = QToolButton()
             btn1.setText(chapter_label)
             btn1.setFocusPolicy(Qt.FocusPolicy.NoFocus)

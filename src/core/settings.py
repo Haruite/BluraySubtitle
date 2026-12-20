@@ -71,7 +71,7 @@ if sys.platform != "win32":
 
 
 BDMV_LABELS = ["path", "size", "info"]
-MPLS_INFO_LABELS = ["mpls_file", "duration", "chapters", "m2ts_timing", "main", "play"]
+MPLS_INFO_LABELS = ["mpls_file", "duration", "playlist_notes", "chapters", "m2ts_timing", "main", "play"]
 MPLS_INFO_TRACKS_LABELS = MPLS_INFO_LABELS + ["tracks"]
 SUBTITLE_LABELS = ["select", "path", "sub_duration", "ep_duration", "bdmv_index", "chapter_index", "offset", "warning"]
 MKV_LABELS = ["path", "duration"]

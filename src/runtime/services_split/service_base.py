@@ -11,8 +11,9 @@ from collections.abc import Mapping
 from typing import Any, Callable, Optional
 
 
-from src.bdmv import Chapter
+from src.bdmv import Chapter, MPLS
 from src.bdmv.m2ts import M2TSTiming
+from src.bdmv.navigation import Navigation
 from src.core.video_format import OutputResolution
 from src.runtime.audio_conversion import AudioEncodingSettings
 from src.runtime.remux import RemuxMainJob, RemuxRequest
@@ -140,7 +141,7 @@ class BluraySubtitleServiceBase:
         raise NotImplementedError
 
     @staticmethod
-    def _mpls_track_streams(mpls_path: str) -> list[dict[str, object]]:
+    def _mpls_track_streams(mpls_path: str, *, mpls: MPLS | None=None) -> list[dict[str, object]]:
         raise NotImplementedError
 
     @staticmethod
@@ -230,7 +231,7 @@ class BluraySubtitleServiceBase:
     def generate_configuration_from_selected_mpls(self, selected_mpls: list[tuple[str, str]], subtitle_chapters: Optional[dict[int, tuple[str, int]]]=None, subtitle_index: Optional[int]=None, cancel_event: Optional[threading.Event]=None, subtitle_durations: Optional[dict[str, float]]=None) -> dict[int, dict[str, int | str]]:
         raise NotImplementedError
 
-    def get_default_main_mpls(self, bluray_folder: str, checked: bool, movie_mode: bool=False, *, chapters: dict[str, Chapter] | None=None, check_canceled: Callable[[], None] | None=None) -> list[str]:
+    def get_default_main_mpls(self, bluray_folder: str, checked: bool, movie_mode: bool=False, *, chapters: dict[str, Chapter] | None=None, check_canceled: Callable[[], None] | None=None, navigation: Navigation | None=None) -> list[str]:
         raise NotImplementedError
 
     @staticmethod

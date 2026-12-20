@@ -34,7 +34,9 @@ In all packaged editions, you can choose a verified version under **Settings →
 
 Use the checkbox beside each disc path to choose which volumes to process. Drag a path row before or after another row to set the disc order; clicking a column heading sorts the rows by that column. Unchecked discs remain visible, but their main outputs and SP are excluded.
 
-Changing the disc selection or order regenerates the dependent output tables. Review episode numbering, output names, chapter ranges, and attached subtitles before starting. The disc-number column refers to the current source row, including unchecked rows; episode numbering follows the selected content.
+Changing the disc selection or order regenerates the output tables. Disc numbers refer to source rows, including unchecked rows. Episode numbers follow the selected content. Review filenames, chapter ranges and attached subtitles before starting.
+
+When each episode has its own MPLS, check the **Prompt** column for the order on each disc. Remux and Encode number the files in the displayed playlist order, using the menu sequence when available. With all three *Hero Mask* volumes selected, volume two starts with `00021.mpls` as `EP08` and volume three with `00075.mpls` as `EP16`. If you deselect an earlier playlist, a filename you edited stays with its episode.
 
 The *Spice and Wolf* folder names sort as volume 2, volume 4, DISC 1, and volume 3. The screenshot shows DISC 1 in the third source row before manual reordering. Drag the paths into story order, then check the regenerated episode numbers and filenames. Review each volume's chapter boundaries and SP selection as well.
 
@@ -42,7 +44,7 @@ The *Spice and Wolf* folder names sort as volume 2, volume 4, DISC 1, and volume
 
 ### Mixed disc folders and ISO images
 
-For **Merge Subtitles**, **Blu-ray Remux** and the Blu-ray input in **Encode**, select the parent folder to load extracted discs and UDF images together. For a single image, click **Select ISO** or drag it onto the Blu-ray path box. Each image has its own row. In this *Fullmetal Alchemist: Brotherhood* example, volume 11 is an ISO and volume 12 is a folder. Check the volume order before matching subtitles.
+For **Merge Subtitles**, **Blu-ray Remux** and the Blu-ray input in **Encode**, select the parent folder to load extracted discs and UDF images together. For a single image, click **Select ISO** or drag it onto the Blu-ray path box. Each image that loads has its own row. If a volume is missing, click **View Log** to see which paths the scan skipped and why. In this *Fullmetal Alchemist: Brotherhood* example, volume 11 is an ISO and volume 12 is a folder. Check the volume order before matching subtitles.
 
 - The reader opens playlists and clips in place. The path `Disc.iso/BDMV/PLAYLIST/00800.mpls` identifies playlist 00800 inside that image. Remux and Encode pass this path directly to the [Haruite build of tsMuxeR](https://github.com/Haruite/tsMuxer).
 - For an image named `Disc.iso`, a single merged subtitle can be named `Disc.en.srt`. If you select several playlists on the image, preview looks for files such as `Disc_00800.en.srt`. If the folder `Disc` and `Disc.iso` would create the same file, select only one copy of the disc.
@@ -52,11 +54,17 @@ For **Merge Subtitles**, **Blu-ray Remux** and the Blu-ray input in **Encode**, 
 
 ## Example: two movie versions on one disc
 
-In **Movie mode**, *Black Hawk Down* selects `00501.mpls` and `00503.mpls`, with durations 02:24:18.649 and 02:31:50.601. The output table gives them distinct `_1` and `_2` filenames. Their complete duplicate alternatives, `00502.mpls` and `00504.mpls`, are left unchecked.
+In **Movie mode**, *Black Hawk Down* selects `00501.mpls` and `00503.mpls`, with durations 02:24:18.649 and 02:31:50.601. The output table gives them distinct `_1` and `_2` filenames. The unchecked alternatives `00502.mpls` and `00504.mpls` repeat the respective video timelines but reference different English subtitle PIDs.
 
 [![Black Hawk Down two selected movie versions](https://sbx.mysmy.top/pictures/interface-20260910-movie-two-versions-en.jpg)](https://sbx.mysmy.top/pictures/interface-20260910-movie-two-versions-en.jpg)
 
-Multiple long playlists do not necessarily mean multiple editions. For example, *Zootopia 2* keeps one main `00800.mpls`; inspect content and track differences before selecting additional main playlists.
+For equal runtimes, check the **Prompt** column for the language of on-screen text or an **Audio description** presentation. **Same timeline** means the clips, order, time ranges, clocks and angles match. The playlists can expose different tracks from those clips.
+
+Hover over any cell in the **Prompt** column, even a blank one, to inspect the playlist. The tooltip shows the video format, chapters, clips, audio and subtitle counts, language codes and matching playlists. Where applicable, it also shows alternate angles, picture-in-picture tracks, repeated clips, still frames, missing tracks in some PlayItems, PID changes and playback restrictions. Language counts use the first known tag for each track. A separate line flags inconsistent tags across PlayItems.
+
+**Disc playback restrictions (UO)** show how many PlayItems restrict a player control. For example, if 2 of 6 restrict angle changes, the player may ignore the angle button during those two items. You can still choose tracks for Remux and Encode.
+
+On this *Zootopia 2* UHD, the first primary audio track is English on all four picture variants. Preview the phone messages around 00:32:00. They appear in English on `00800`, French on `00801`, Spanish on `00803` and Japanese on `00804`. The menu lists `01309` separately for audio description. It uses the same video as `00800` but offers only the English track with spoken descriptions of the action. You can also select that track on `00800` alongside other audio and subtitles. Playlist numbers vary by release.
 
 ## Inspecting MPLS chapters, PlayItems, and tracks
 
@@ -94,6 +102,8 @@ Drag the preview strips to inspect the first and last frames kept and their neig
 ### Edit tracks
 
 In **Edit tracks**, check the desired rows and hover over status for per-PlayItem details. See the [STN model](Blu-ray-Disc-Structure.md#stn-table) for logical-track identity and format restrictions.
+
+Hover over a labeled logical track to check how it was identified. **Audio description** indicates a menu-identified track or a match across all source clips and audio PIDs on the disc. **Likely audio commentary** indicates a separate playlist that reuses an episode's video and chapter marks with a different track in the same language. Preview that playlist to confirm. These labels leave the selection up to you.
 
 In the *Zootopia 2* example, audio and subtitle status directly shows `eng → zho → eng`, while the tooltip lists the language and PID for each group of PlayItems. A language change is informational and does not split one logical track into several tracks.
 

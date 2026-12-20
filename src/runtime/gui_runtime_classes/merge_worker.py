@@ -56,6 +56,7 @@ class MergeWorker(QObject):
                 request.complete_bluray_folder,
                 progress_cb,
                 movie_mode=bool(request.movie_tasks),
+                disc_folders=list(dict.fromkeys(folder for folder, _ in request.selected_mpls)),
             )
             service.merge_subtitles(
                 list(request.selected_mpls),

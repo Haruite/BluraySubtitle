@@ -101,7 +101,7 @@ class PlaylistTimeline:
 
 
 class Chapter:
-    def __init__(self, file_path: str):
+    def __init__(self, file_path: str, *, header=None):
         # Reference: https://github.com/lw/BluRay/wiki/PlayItem
         self.in_out_time: list[tuple[str, int, int]] = []
         self.mark_info: dict[int, list[int]] = {}
@@ -109,6 +109,13 @@ class Chapter:
         self._play_item_file_ranges_cache: Optional[
             tuple[tuple[str, int, int, Optional[int], Optional[int]], ...]
         ] = None
+
+        if header is not None:
+            self.in_out_time = [(p["ClipInformationFileName"], p["INTime"], p["OUTTime"])
+                                for p in header["PlayList"]["PlayItems"]]
+            for mark in header["PlayListMark"]["PlayListMarks"]:
+                self.mark_info.setdefault(mark["RefToPlayItemID"], []).append(mark["MarkTimeStamp"])
+            return
 
         with disc_files.open_binary(file_path) as mpls_file:
             mpls_file.seek(8)
