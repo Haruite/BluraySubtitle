@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from src.bdmv.chapter import PlaylistTimeline
 from src.core import disc_files
+from src.core.filenames import DiscBatchNames, FilenamePreferences
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.runtime.audio_conversion import AudioEncodingSettings, validate_audio_cleanup_tools
@@ -24,20 +25,19 @@ def remux_output_directory(output_folder: str, source_root: str) -> str:
 
 def movie_output_names(
         disc_rows: list[tuple[int, str, str]], title: Callable[[str], str],
+        formats: FilenamePreferences = FilenamePreferences(),
 ) -> list[tuple[str, str]]:
     """Use the same volume and alternate-cut numbering in the GUI and batch jobs."""
     counts = Counter(index for index, _, _ in disc_rows)
     sequence = Counter()
+    titles = {index: title(playlist) for index, _, playlist in disc_rows}
+    batch = DiscBatchNames.from_volumes((i, name, "movie", "") for i, name in titles.items())
     names = []
     for index, _, playlist in disc_rows:
-        disc_name = title(playlist)
-        stem = disc_name
-        if len(counts) > 1:
-            stem += f'_BD_Vol_{index:03d}'
-        if counts[index] > 1:
-            sequence[index] += 1
-            stem += f'_{sequence[index]}'
-        names.append((disc_name, f'{stem}.mkv'))
+        sequence[index] += 1
+        mpls = os.path.splitext(os.path.basename(playlist))[0]
+        name, _ = batch.main_names(formats, index, titles[index], mpls, True, "", sequence[index], counts[index], "")
+        names.append((titles[index], name))
     return names
 
 
@@ -93,7 +93,7 @@ def main_windows(
         first = starts[index]
         next_start = starts[index + 1] if index + 1 < len(rows) else final
         after = int(row.get('end_at_chapter') or next_start)
-        if movie or not timeline.marks:
+        if not timeline.marks or (movie and not row.get('end_at_chapter') and first == 1):
             lower, upper = 0, timeline.duration
         else:
             if not 1 <= first < after <= final:
@@ -120,6 +120,7 @@ class RemuxMainJob:
     slots: tuple[dict, ...]
     m2ts_file_details: tuple[str, ...] = ()
     track_language_overrides: tuple[tuple[str, str], ...] = ()
+    movie: bool = False
 
 
 __all__ = ['RemuxMainJob', 'RemuxRequest', 'main_windows', 'movie_output_names', 'remux_output_directory']

@@ -19,7 +19,8 @@ from src.bdmv.disc import Playlist, playlist_structure, popup_free_copies
 from src.bdmv.m2ts import M2TSTiming
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
-from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS, disc_files
+from src.bdmv.selection import DiscProfile, plan_disc
+from src.core import disc_files
 from src.core.i18n import translate_text
 from src.exports.utils import get_folder_size
 from src.runtime import TaskCancelled
@@ -61,6 +62,7 @@ class DiscPlaylists:
     structures: Mapping[str, Playlist]
     audio_roles: dict[str, dict[str, AudioRole]]
     popup_free: dict[str, str]
+    profile: DiscProfile
 
 
 @dataclass(frozen=True)
@@ -74,14 +76,14 @@ class DiscScanWorker(QThread):
     sources_found = pyqtSignal(object)
     playlists_ready = pyqtSignal(int, object)
 
-    def __init__(self, source_folder: str, function_id: int, movie_mode: bool,
+    def __init__(self, source_folder: str, function_id: int, mode: str,
                  previous_order: list[str], parent=None, *,
-                 episode_seconds: float = DEFAULT_APPROX_EPISODE_DURATION_SECONDS):
+                 episode_seconds: float | None = None):
         super().__init__(parent)
         self._context = copy_context()
         self.source_folder = source_folder
         self.function_id = function_id
-        self.movie_mode = movie_mode
+        self.mode = mode
         self.episode_seconds = episode_seconds
         self._previous_positions = {path: index for index, path in enumerate(previous_order)}
         self.cancel_event = threading.Event()
@@ -168,12 +170,11 @@ class DiscScanWorker(QThread):
         by_name = {Path(p).stem: chapter for p, chapter in chapters.items()}
         navigation = read_navigation(Path(root) / 'BDMV', self.check_canceled, ocr=ocr,
                                      playlists=structures, chapters=by_name)
-        main = service.get_default_main_mpls(
-            root, use_playlist_only, movie_mode=self.movie_mode,
-            chapters=chapters, check_canceled=self.check_canceled, navigation=navigation,
-        )
-        # Retain the playback sequence for the episode planner. The source table sorts by filename.
-        if not self.movie_mode and len(main) > 1:
+        candidates = service.playlist_candidates(root, use_playlist_only, navigation, chapters, self.check_canceled)
+        profile, main = plan_disc(service._resolve_disc_output_name, root, by_name, navigation, candidates,
+                                  self.mode, self.episode_seconds, self.check_canceled)
+        # The source table displays filenames, but the episode planner follows the playback chain.
+        if len(main) > 1:
             chapters = {path: chapters[path] for path in main} | chapters
         roles = playlist_audio_roles(Path(root) / 'BDMV', navigation, structures, {Path(p).stem for p in main},
                                      by_name, self.check_canceled)
@@ -181,7 +182,7 @@ class DiscScanWorker(QThread):
         size = iso_size if iso_size is not None else get_folder_size(root, check_canceled=self.check_canceled)
         # Show the playlist metadata while the worker reads stream timing.
         disc = DiscPlaylists(root, size, MappingProxyType(chapters), frozenset(main), navigation,
-                             MappingProxyType(structures), roles, popup_free)
+                             MappingProxyType(structures), roles, popup_free, profile)
         self.playlists_ready.emit(index - 1, disc)
         playlists = self._read_playlists(chapters, tracks)
         standalone = self._read_standalone_streams(stream_dir, playlists) if self.function_id in (3, 4) else {}

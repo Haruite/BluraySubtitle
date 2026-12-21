@@ -215,8 +215,11 @@ class PathCellDelegate(TableCellDelegate):
         if len(parts) > 1 and parts[0].endswith(':' + os.sep):
             # Keep the drive root with the first path component.
             parts[:2] = [parts[0] + parts[1]]
+        # Keep release tags and English titles intact when only the full folder name is too long.
         option.text = gap.join(
-            gap.join(part) if option.fontMetrics.horizontalAdvance(part) > width else part for part in parts
+            ' '.join(gap.join(word) if option.fontMetrics.horizontalAdvance(word) > width else word
+                     for word in part.split(' '))
+            for part in parts
         )
 
 

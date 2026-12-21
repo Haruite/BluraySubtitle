@@ -10,14 +10,47 @@ from .gui_base import BluraySubtitleGuiBase
 
 
 class _TableHeightHandle(QWidget):
-    def __init__(self, table: QTableWidget, tooltip: str):
+    def __init__(self, table: QTableWidget, tooltip: str, initial_height: int,
+                 workspace: BluraySubtitleGuiBase | None):
         super().__init__(table.parentWidget())
         self._table = table
+        self._workspace = workspace
+        self._initial_height = initial_height
+        self.preferred_height = None
+        table.setFixedHeight(initial_height)
+        if workspace is not None:
+            table.horizontalHeader().geometriesChanged.connect(self.fit_height)
+            table.horizontalScrollBar().rangeChanged.connect(self.fit_height)
+            table.verticalHeader().sectionResized.connect(self.fit_height)
+            table.verticalHeader().sectionCountChanged.connect(self.fit_height)
+            if table is not workspace.table1:
+                # Clearing the source can leave an already empty output table unchanged.
+                workspace.table1.verticalHeader().sectionCountChanged.connect(self.fit_height)
         self._drag_origin = None
         self.setFixedHeight(12)
         self.setCursor(Qt.CursorShape.SizeVerCursor)
         self.setToolTip(tooltip)
         self.setAccessibleName(tooltip)
+
+    def fit_height(self):
+        gui = self._workspace
+        # The scanner fills the three tables in batches, including temporary rows.
+        if gui is None or gui._bdmv_load_dialog is not None:
+            return
+        table = self._table
+        height = self.preferred_height
+        if height is None:
+            height = self._initial_height
+            disc_outputs = gui._bdmv_source_state_path and gui.get_selected_function_id() in (3, 4)
+            if gui.table1.rowCount() and (table is gui.table1 or disc_outputs):
+                rows = table.verticalHeader()
+                content = table.horizontalHeader().height() + (rows.length() or rows.defaultSectionSize())
+                content += 2 * table.frameWidth()
+                if table.horizontalScrollBar().maximum():
+                    content += table.horizontalScrollBar().sizeHint().height()
+                height = min(height, content)
+        if height != table.height():
+            table.setFixedHeight(height)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -40,11 +73,8 @@ class _TableHeightHandle(QWidget):
         if self._drag_origin is not None:
             start_y, start_height = self._drag_origin
             height = round(start_height + event.globalPosition().y() - start_y)
-            if hasattr(self._table, 'preferred_height'):
-                self._table.preferred_height = max(96, height)
-                self._table.fit_table_height()
-            else:
-                self._table.setFixedHeight(max(160, height))
+            self.preferred_height = max(96 if self._workspace is not None else 160, height)
+            self._table.setFixedHeight(self.preferred_height)
             event.accept()
         else:
             super().mouseMoveEvent(event)
@@ -54,10 +84,10 @@ class _TableHeightHandle(QWidget):
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and hasattr(self._table, 'preferred_height'):
+        if event.button() == Qt.MouseButton.LeftButton and self._workspace is not None:
             self._drag_origin = None
-            self._table.preferred_height = None
-            self._table.fit_table_height()
+            self.preferred_height = None
+            self.fit_height()
         else:
             super().mouseDoubleClickEvent(event)
 
@@ -119,6 +149,10 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         try:
             if hasattr(self, 'table1') and self.table1:
                 self._set_table_headers(self.table1, BDMV_LABELS)
+                for row in range(self.table1.rowCount()):
+                    source = self.table1.disc_type(row)
+                    if source is not None:
+                        source.refresh()
         except Exception:
             pass
 
@@ -151,7 +185,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         try:
             if hasattr(self, 'table1') and self.table1:
                 for r in range(self.table1.rowCount()):
-                    info_table = self.table1.cellWidget(r, 2)
+                    info_table = self.table1.playlists(r)
                     if isinstance(info_table, QTableWidget):
                         info_keys = (
                             MPLS_INFO_TRACKS_LABELS
@@ -196,9 +230,11 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         table.setWordWrap(disc_table)
         table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         table.ensurePolished()
-        if not disc_table:
+        if disc_table:
+            table.resizeColumnToContents(keys.index('size'))
+        else:
             self._set_compact_table(table)
-        table.resizeColumnsToContents()
+            table.resizeColumnsToContents()
         header_metrics = QFontMetrics(header.font())
         cell_metrics = QFontMetrics(table.font())
         for column, key in enumerate(keys):
@@ -216,10 +252,9 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                     # Native item painting needs room for its text margins as well as the timestamp.
                     width = max(width, text_width + 16)
             elif key == 'path' and disc_table:
-                # Keep the playlist controls at their natural widths and give spare space to the path.
-                header.setMinimumSectionSize(max(96, minimum))
-                header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
                 continue
+            elif key == 'size' and disc_table:
+                width = max(width, 96)
             elif key in ('path', 'sub_path'):
                 width = max(minimum, min(360, max(220, width)))
             elif key == 'vpy_path':
@@ -233,6 +268,10 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                 width = max(minimum, min(280, width))
             elif key == 'adjust_time':
                 width = max(minimum, cell_metrics.horizontalAdvance(self.t('Adjust time')) + 32)
+            elif key == 'disc_type' and disc_table:
+                # Allow for the drop-down arrow and the themed field margins at the current font size.
+                choices = ('Auto · Series', 'Auto · Movie', 'Series mode', 'Movie mode', 'Bonus disc')
+                width = max(minimum, max(cell_metrics.horizontalAdvance(self.t(name)) for name in choices) + 50)
             elif key == 'info' and disc_table:
                 width = max((
                     child.horizontalHeader().length()
@@ -243,6 +282,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                 ), default=620)
             table.setColumnWidth(column, width)
         if disc_table:
+            table.fit_path_width()
             table.fit_disc_rows()
         self._set_m2ts_file_detail_columns_visible(False)
 
@@ -269,14 +309,14 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
             if bar.isSliderDown():
                 return
             keys = list(table.property('columnKeys') or [])
-            primary = 'info' if table is getattr(self, 'table1', None) else 'output_name'
-            if table.rowCount() == 0 or primary not in keys:
+            # Keep the disc path and selection checkbox in view on narrow windows.
+            if table.rowCount() == 0 or 'output_name' not in keys:
                 bar.setValue(bar.minimum())
                 return
-            column = keys.index(primary)
+            column = keys.index('output_name')
             left = table.columnViewportPosition(column) + bar.value()
             spare = max(0, table.viewport().width() - table.columnWidth(column))
-            target = min(bar.maximum(), max(0, left - (spare // 2 if primary == 'output_name' else 0)))
+            target = min(bar.maximum(), max(0, left - spare // 2))
             # Start at a whole column so the leading header and cell text stay readable.
             header = table.horizontalHeader()
             bar.setValue(max((
@@ -299,9 +339,10 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         hint.setWordWrap(True)
         hint.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         layout.addWidget(hint)
-        table.setFixedHeight(initial_height)
         layout.addWidget(table)
-        layout.addWidget(_TableHeightHandle(table, self.t('Drag to adjust table height')))
+        workspace = self if table.objectName() in ('table1', 'table2', 'table3') else None
+        table.height_handle = _TableHeightHandle(table, self.t('Drag to adjust table height'), initial_height, workspace)
+        layout.addWidget(table.height_handle)
         section.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         if table is self.table1:
             table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)

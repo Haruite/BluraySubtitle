@@ -1756,3 +1756,21 @@ Windows checks scanned 196 Blu-rays and skipped four DVDs. The additional branch
 The application runs the PP-OCRv6 detector and recognizer in the scan worker with OpenCV. The model installer extracts these two models and their license from RapidOCR. The source and playlist table sizes each disc by its playlist count. Filename tooltips show the original text regions, including on a cache hit. Menu SPs use the Menu label.
 
 The Windows x64 package passed its verification script. A Windows 7 SP1 guest running the compatibility interpreter loaded OpenCV 5.1.0, read an MPLS from a UDF image with a non-ASCII path using libudfread 1.2.0, and issued and parsed a PKCS#7 signature with cryptography 42.0.8. Linux x64 builds of the package probe passed with both the headless wheel and the reduced OpenCV extension. The reduced extension avoids shipping duplicate media libraries.
+
+## Per-disc playback and output naming
+
+Auto-detection combines volume metadata, menu navigation and playlist timing. The GUI uses one ordered output table for series and movie cuts. Each movie keeps its chapter interval through the Remux and Encode request. Matching an SP to a main output now checks the type of that disc, so a movie cannot inherit episode attachments from a mixed batch.
+
+Filename templates separate single-work and mixed inputs. Main names retain the OCR fallback and manual overrides. Standalone movie SPs can follow a renamed main output. Windows checks covered a mixed series, movie and bonus disc, movie chapter edits, and SP-only Remux and Encode preflight. A chapter-only Remux produced a 66.696-second MKV for a 66.650-second window, with H.264 video, three audio tracks and a PGS subtitle track.
+
+## Automatic episode boundaries
+
+Remux, Encode and Blu-ray DIY share playlist chapter ranges derived from menu jumps, PlayItem joins and recurring chapter patterns. The duration estimate for a playlist without reliable boundaries can use other selected volumes of the same series. Multi-row chapter panels retain the printed episode number and title in a single preview.
+
+Windows GUI checks covered 15 discs across three series. All 65 Remux and Encode time ranges matched the source episode intervals after trimming. DIY produced the same episode counts per volume. Checks also covered switching to a manual duration and back, editing an extended premiere, loading a partial subtitle folder and displaying all 16 title previews on a five-disc set.
+
+## Episode labels across menu layouts
+
+The navigation reader follows chapter and PlayItem jumps, including episode buttons that open a separate chapter page. Verified play-all intervals can inherit titles from individual playlists. The OCR reader checks split captions and uses small glyph samples to distinguish outlined letters. Filename generation preserves fractional labels without advancing the regular episode counter.
+
+A Windows Remux GUI scan of 115 discs produced 318 series rows with matching output intervals and menu previews. At a 90% threshold, 243 rows used episode titles and 75 used the printed ordinal alone. Checks of two series confirmed the transitions from 3.5 to 4 and 18.5 to 19.

@@ -87,10 +87,9 @@ class BluraySubtitleGuiBase(QWidget):
         self._time_adjustments = {}
         self._merge_thread = None
         self._merge_worker = None
-        self._mode_group = None
-        self._movie_configuration = None
         self._pending_chapter_combo_index = None
         self._pending_subtitle_folder = None
+        self._subtitle_durations = None
         self._remux_folder_debounce = None
         self._remux_thread = None
         self._remux_worker = None
@@ -98,7 +97,6 @@ class BluraySubtitleGuiBase(QWidget):
         self._output_folder_values = None
         self._window_geometry_restored = None
         self._selected_main_mpls_prev = None
-        self._sp_index_by_bdmv = None
         self._sp_scan_cancel_event = None
         self._sp_scan_completed = None
         self._sp_scan_error = None
@@ -135,8 +133,7 @@ class BluraySubtitleGuiBase(QWidget):
         self.encode_source_bdmv_radio = None
         self.encode_source_remux_radio = None
         self.encode_source_row = None
-        self.episode_length_container = None
-        self.episode_mode_row = None
+        self.episode_length_row = None
         self.exe_button = None
         self.function_tabbar = None
         self.diy_tabs = None
@@ -149,7 +146,6 @@ class BluraySubtitleGuiBase(QWidget):
         self.language_label = None
         self.layout = None
         self.merge_options_row = None
-        self.movie_mode_radio = None
         self.opacity_label = None
         self.opacity_slider = None
         self.settings_button = None
@@ -162,7 +158,6 @@ class BluraySubtitleGuiBase(QWidget):
         self.auto_trim_checkbox = None
         self.mux_dolby_vision_checkbox = None
         self.remux_flac_checkbox = None
-        self.series_mode_radio = None
         self.sub_check_state = None
         self.sub_pack_external_radio = None
         self.sub_pack_hard_radio = None
@@ -254,16 +249,13 @@ class BluraySubtitleGuiBase(QWidget):
     def _apply_episode_mode_to_table2(self):
         raise NotImplementedError
 
+    def _apply_filename_preferences(self) -> None:
+        raise NotImplementedError
+
     def _apply_language(self, language_code: str):
         raise NotImplementedError
 
     def _apply_log_dialog_theme(self) -> None:
-        raise NotImplementedError
-
-    def _apply_movie_mode_table2_chapter_widgets(self, row: int, labels: list[str], mpls_no_ext: str, *, connect_end_handler: bool=False) -> None:
-        raise NotImplementedError
-
-    def _apply_ocr_threshold(self, threshold: float) -> None:
         raise NotImplementedError
 
     def _apply_saved_encode_defaults(self) -> None:
@@ -296,6 +288,9 @@ class BluraySubtitleGuiBase(QWidget):
     def _apply_window_opacity(self, window: QWidget | None=None):
         raise NotImplementedError
 
+    def _automatic_episode_plans(self, selected_mpls):
+        raise NotImplementedError
+
     def _bdmv_index_for_table1_folder_norm(self, folder_norm: str) -> int:
         raise NotImplementedError
 
@@ -314,7 +309,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _build_end_chapter_combo(self, rows: int, has_beginning: bool, start_value: int, selected_value: int=0) -> QComboBox:
         raise NotImplementedError
 
-    def _build_episode_output_name_map(self, configuration: dict[int, dict[str, int | str]], menu_names: dict[int, MenuFilename] | None=None) -> dict[int, str]:
+    def _build_episode_output_name_map(self, configuration: dict[int, dict[str, int | str]], menu_names: dict[int, MenuFilename] | None=None, *, detail_column: int | None=None) -> dict[int, str]:
         raise NotImplementedError
 
     def _build_remux_encode_tables_for_mode(self) -> Generator[None, None, None]:
@@ -353,7 +348,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _clear_bdmv_tables(self, *, keep_secondary_table: bool=False) -> None:
         raise NotImplementedError
 
-    def _closest_endpoint(self, start_idx: int, target_sec: float, rows: int, offsets: dict[int, float], m2ts: dict[int, str], checked: list[bool], approx_episode_sec: Optional[float]=None) -> int:
+    def _closest_endpoint(self, start_idx: int, target_sec: float, rows: int, offsets: dict[int, float], m2ts: dict[int, str], checked: list[bool], approx_episode_sec: Optional[float]=None, episode_starts: tuple[int, ...]=()) -> int:
         raise NotImplementedError
 
     def _collect_config_inputs(self) -> dict[str, object]:
@@ -478,7 +473,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _generate_configuration_from_ui_inputs(self) -> dict[int, dict[str, int | str]]:
         raise NotImplementedError
 
-    def _get_approx_episode_duration_seconds(self) -> float:
+    def _get_approx_episode_duration_seconds(self) -> float | None:
         raise NotImplementedError
 
     def _get_disc_root_for_bdmv_index(self, bdmv_index: int) -> str:
@@ -525,7 +520,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _is_lossless_audio_stream_dict(s: dict[str, object]) -> bool:
         raise NotImplementedError
 
-    def _is_movie_mode(self) -> bool:
+    def _is_movie_mode(self, bdmv_index: int=0) -> bool:
         raise NotImplementedError
 
     def _is_mpls_currently_main(self, mpls_path: str) -> bool:
@@ -555,13 +550,13 @@ class BluraySubtitleGuiBase(QWidget):
     def _main_mpls_track_rows(self, mpls_path: str) -> list[dict[str, object]]:
         raise NotImplementedError
 
-    def _max_sp_serial_for_bdmv(self, bdmv_index: int) -> int:
-        raise NotImplementedError
-
     def _merge_volume_part_from_last_cfg(self, part: dict[int, dict[str, int | str]], last_cfg: dict[int, dict[str, int | str]], bdmv_index: int) -> None:
         raise NotImplementedError
 
     def _movie_main_duration_map_from_table1(self) -> dict[int, float]:
+        raise NotImplementedError
+
+    def _movie_playlists(self, selected_mpls) -> frozenset[str]:
         raise NotImplementedError
 
     def _mpv_playback_executable(self, mime_type: str) -> str:
@@ -662,7 +657,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _play_m2ts_path(self, m2ts_path: str):
         raise NotImplementedError
 
-    def _play_mpls_path(self, mpls_path: str):
+    def _play_mpls_path(self, mpls_path: str, window: tuple[int, int] | None=None):
         raise NotImplementedError
 
     def _populate_encode_from_remux_folder(self):
@@ -717,6 +712,9 @@ class BluraySubtitleGuiBase(QWidget):
     def _refresh_encode_vpy_bindings(self) -> None:
         raise NotImplementedError
 
+    def _refresh_episode_output_names(self, labels: list[str]) -> None:
+        raise NotImplementedError
+
     def _refresh_font_size_combo(self):
         raise NotImplementedError
 
@@ -733,9 +731,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _refresh_movie_subtitle_table2(self, rows: Optional[list[tuple[str, str]]]=None):
-        raise NotImplementedError
-
-    def _refresh_movie_table2(self):
         raise NotImplementedError
 
     def _refresh_sp_outputs_after_selection_change(self) -> None:
@@ -851,13 +846,13 @@ class BluraySubtitleGuiBase(QWidget):
     def _set_m2ts_file_detail_columns_visible(self, visible: bool) -> None:
         raise NotImplementedError
 
+    def _set_output_chapter_widgets(self, row: int, labels: list[str], chapter: Chapter, first: int, after: int) -> None:
+        raise NotImplementedError
+
     def _set_output_time(self, row: int, labels: list[str], chapter: Chapter, first: int, after: int) -> None:
         raise NotImplementedError
 
     def _set_segment_states_for_range(self, mpls_no_ext: str, start_idx: int, end_idx: int, checked: bool):
-        raise NotImplementedError
-
-    def _set_series_chapter_widgets(self, row: int, labels: list[str], chapter: Chapter, first: int, after: int) -> None:
         raise NotImplementedError
 
     def _set_sp_selection(self, selected: bool | None) -> None:
@@ -906,6 +901,9 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _sp_m2ts_detail_for_entry(self, bdmv_index: int, mpls_file: str, m2ts_files: list[str]) -> str:
+        raise NotImplementedError
+
+    def _split_disc_outputs(self, selected_mpls):
         raise NotImplementedError
 
     def _split_m2ts_files(self, text: str) -> list[str]:
@@ -1068,7 +1066,7 @@ class BluraySubtitleGuiBase(QWidget):
     def on_button_main(self, mpls_path: str, clicked_checked: Optional[bool]=None):
         raise NotImplementedError
 
-    def on_button_play(self, mpls_path: str, btn: QToolButton):
+    def on_button_play(self, mpls_path: str, btn: QToolButton, *, window: tuple[int, int] | None=None):
         raise NotImplementedError
 
     def on_chapter_combo(self, subtitle_index: int):

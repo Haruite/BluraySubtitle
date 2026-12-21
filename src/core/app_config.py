@@ -13,6 +13,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Callable
 
+from src.core.filenames import FilenamePreferences
 from src.core.encode_presets import (
     ENCODE_PRESET_NAMES,
     UserEncodePreset,
@@ -81,7 +82,7 @@ class UiPreferences:
 @dataclass(frozen=True)
 class StartupPreferences:
     function_page: str = "bluray_remux"
-    episode_mode: str = "series"
+    episode_mode: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -168,6 +169,7 @@ class AppConfig:
     window: WindowPreferences = WindowPreferences()
     ui: UiPreferences = UiPreferences()
     startup: StartupPreferences = StartupPreferences()
+    filenames: FilenamePreferences = FilenamePreferences()
     paths: PathPreferences = PathPreferences()
     tools: dict[str, str] = field(default_factory=default_tool_paths)
     audio: AudioPreferences = AudioPreferences()
@@ -455,6 +457,12 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
     ui = _object_section(raw, "ui")
     fonts = _object_section(ui, "fonts")
     startup = _object_section(raw, "startup")
+    filename_settings = _object_section(raw, "filenames")
+    filenames = FilenamePreferences(**{
+        key: _string_value(filename_settings, key, default)
+        for key, default in vars(FilenamePreferences()).items()
+    })
+    filenames.validate()
     paths = _object_section(raw, "paths")
     tools = migrate_tool_paths(_object_section(raw, "tools"))
     audio = _object_section(raw, "audio")
@@ -477,8 +485,8 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
     function_page = _string_value(startup, "function_page", StartupPreferences.function_page)
     if function_page not in FUNCTION_PAGE_IDS:
         raise ValueError(f"Unsupported startup function page: {function_page}")
-    episode_mode = _string_value(startup, "episode_mode", "series")
-    if episode_mode not in ("series", "movie"):
+    episode_mode = _string_value(startup, "episode_mode", StartupPreferences.episode_mode)
+    if episode_mode not in ("auto", "series", "movie"):
         raise ValueError(f"Unsupported startup episode mode: {episode_mode}")
     encoder = _string_value(encode, "encoder", "x265")
     if encoder not in ("x264", "x265", "svtav1"):
@@ -558,6 +566,7 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
                 editor=_string_value(fonts, "editor", ""),
             ),
         ),
+        filenames=filenames,
         startup=StartupPreferences(
             function_page=function_page,
             episode_mode=episode_mode,

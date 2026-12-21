@@ -1,6 +1,5 @@
 """Target module for SP/chapter segment synchronization methods."""
 import os
-import re
 import traceback
 from collections.abc import Generator
 from functools import partial
@@ -131,9 +130,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         if chapter_to_m2ts is None:
             chapter_to_m2ts = {}
 
-        # Get current sp_index for this bdmv_index
-        sp_index = self._sp_index_by_bdmv.get(bdmv_index, 0)
-
         def _find_insert_row(target_bdmv: int, target_mpls: str, start_pts: int) -> int:
             if not hasattr(self, 'table3') or not self.table3:
                 return 0
@@ -196,7 +192,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     continue
                 if start_row >= len(chapter_bounds) - 1 or end_row >= len(chapter_bounds) - 1:
                     continue
-                sp_index += 1
                 start_chapter = start_row + 1  # 1-based
                 end_chapter = end_row + 2  # end is the next chapter
 
@@ -213,9 +208,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
 
                 m2ts_files = list(dict.fromkeys(m2ts_files))  # Remove duplicates while preserving order
 
-                # Generate output name
-                bdmv_vol = '0' * (3 - len(str(bdmv_index))) + str(bdmv_index)
-                sp_no = str(sp_index).zfill(2)
                 total_rows = len(chapter_bounds) - 1
                 start_tag = f'chapter_{start_chapter}'
                 end_tag = f'chapter_{end_chapter}'
@@ -224,7 +216,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 if end_row == total_rows - 1:
                     end_tag = 'ending'
                 suffix = f'_{start_tag}_to_{end_tag}'
-                out_name = f'BD_Vol_{bdmv_vol}_SP{sp_no}{suffix}.mkv'
 
                 # Add to table3
                 if hasattr(self, 'table3') and self.table3:
@@ -257,7 +248,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     self.table3.setItem(row, det_col, QTableWidgetItem(''))
                     self.table3.setItem(row, type_col, QTableWidgetItem(''))
                     self.table3.setItem(row, dur_col, QTableWidgetItem(get_time_str(duration)))
-                    out_item = SpOutputNameItem(out_name)
+                    out_item = SpOutputNameItem('')
                     out_item.menu_chapters = (start_chapter, end_chapter)
                     out_item.setData(Qt.ItemDataRole.UserRole + 3, suffix)
                     out_item.setData(SP_CHAPTER_WINDOW_ROLE, (start_pts, end_pts))
@@ -269,7 +260,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                             'bdmv_index': int(bdmv_index),
                             'mpls_file': os.path.basename(mpls_path),
                             'm2ts_file': ','.join(m2ts_files),
-                            'output_name': out_name,
+                            'output_name': '',
                         }
                         sp_key = SpEntry.from_mapping(sp_entry).track_key
                         cfg = getattr(self, '_track_selection_config', None)
@@ -298,10 +289,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         finally:
             self._updating_sp_table = False
 
-        # Update sp_index
-        self._sp_index_by_bdmv[bdmv_index] = sp_index
-
-        # Make table3 visible after adding entries
         if self.table3.rowCount() > 0:
             self.table3_section.setVisible(True)
 
@@ -309,15 +296,16 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             self, row: int, labels: list[str], chapter: Chapter, first: int, after: int,
     ) -> None:
         timeline = chapter.timeline
-        movie = self._is_movie_mode()
-        bounds = (0, timeline.duration) if movie else timeline.chapter_range(first, after)
+        disc = int(self.table2.item(row, labels.index('bdmv_index')).text())
+        movie = self._is_movie_mode(disc)
+        bounds = timeline.chapter_range(first, after)
         default = bounds
         if 'adjust_time' in labels and not movie and self.auto_trim_checkbox.isChecked():
             default = timeline.trim_edges(*bounds)
         key = (os.path.normcase(os.path.abspath(chapter.file_path)), movie, *bounds)
         adjustment = self._time_adjustments.get(key) if 'adjust_time' in labels else None
         start, end = adjustment[:2] if adjustment else default
-        if movie and (start, end) == bounds:
+        if movie and (start, end) == (0, timeline.duration):
             detail = self._m2ts_file_detail_from_mpls_path(chapter.file_path)
         else:
             playlist = self._loaded_playlist(chapter.file_path)
@@ -332,6 +320,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             )
         detail_item = QTableWidgetItem(detail)
         detail_item.setData(Qt.ItemDataRole.UserRole, (start, end))
+        if not movie and timeline.marks:
+            detail_item.menu_chapters = timeline.covered_chapters(start, end)
         self.table2.setItem(row, labels.index('m2ts_file_detail'), detail_item)
         files = QTableWidgetItem(', '.join(names))
         files.setToolTip(files.text())
@@ -359,6 +349,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 if self.get_selected_function_id() == 5:
                     self.diy_page.author.rebuild()
                 elif not movie:
+                    self._refresh_episode_output_names(labels)
                     self.refresh_sp_table(self._last_configuration_34)
             finally:
                 dialog.deleteLater()
@@ -408,6 +399,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             combo = self.table2.cellWidget(r, start_col)
             if not isinstance(combo, QComboBox):
                 continue
+            if self._is_movie_mode(int(self.table2.item(r, bdmv_col).text())):
+                continue
             mpls_no_ext = _table2_row_mpls_no_ext(r)
             min_allowed = 1
             if r > 0:
@@ -456,8 +449,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
     def _build_table2_m2ts_duration_from_widgets(self, labels: list[str]) -> Generator[None, None, None]:
         """Recompute M2TS details and episode duration from the current chapter bounds."""
         need = ('start_at_chapter', 'end_at_chapter', 'm2ts_file', 'ep_duration', 'bdmv_index')
-        if self._is_movie_mode():
-            return
         missing = [x for x in need if x not in labels]
         if missing:
             return
@@ -524,7 +515,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             self._set_output_time(r, labels, chapter, j1, j2)
             yield
 
-    def _set_series_chapter_widgets(self, row: int, labels: list[str], chapter: Chapter, first: int, after: int) -> None:
+    def _set_output_chapter_widgets(self, row: int, labels: list[str], chapter: Chapter, first: int, after: int) -> None:
         marks = chapter.timeline.marks
         rows = len(marks)
         has_beginning = bool(marks and marks[0] > PTS_HZ / 1000)
@@ -535,7 +526,23 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         start.setCurrentIndex(first - 1)
         start._prev_start_value = first
         end = self._build_end_chapter_combo(rows, has_beginning, first, after)
-        if rows:
+        disc = int(self.table2.item(row, labels.index('bdmv_index')).text())
+        if rows and self._is_movie_mode(disc):
+            def change_range():
+                first = start.currentData()
+                self._apply_end_combo_min_constraint(end, first + 1)
+                after = end.currentData()
+                info = self.table1.playlists(disc - 1)
+                info.movie_ranges[chapter.file_path[:-5]] = (first, after)
+                self._last_configuration_34[row].update(
+                    chapter_index=first, start_at_chapter=first, end_at_chapter=after)
+                self._set_output_time(row, labels, chapter, first, after)
+                if self.get_selected_function_id() == 5:
+                    self.diy_page.author.apply_chapter_edit()
+
+            start.currentIndexChanged.connect(change_range)
+            end.currentIndexChanged.connect(change_range)
+        elif rows:
             start.currentIndexChanged.connect(partial(self.on_chapter_combo, row))
             end.currentIndexChanged.connect(partial(self._on_end_chapter_combo_changed, row, labels))
         else:
@@ -569,47 +576,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         combo._prev_end_value = int(combo.currentData() or (combo.currentIndex() + 1))
         return combo
 
-    def _apply_movie_mode_table2_chapter_widgets(
-        self,
-        row: int,
-        labels: list[str],
-        mpls_no_ext: str,
-        *,
-        connect_end_handler: bool = False,
-    ) -> None:
-        """Movie mode: fixed start chapter 1, end at playlist ``ending``, both combos disabled."""
-        start_col = labels.index('start_at_chapter')
-        end_col = labels.index('end_at_chapter')
-        mpls_stem = str(mpls_no_ext or '').strip()
-        rows = 0
-        has_beginning = False
-        if mpls_stem:
-            try:
-                node = self._chapter_node_data(mpls_stem)
-                rows = int(node.get('rows') or 0)
-                has_beginning = bool(node.get('has_beginning'))
-            except Exception:
-                rows = 0
-        ending_val = max(1, rows + 1)
-
-        start_combo = StyledComboBox()
-        start_combo.setProperty('chapterRange', True)
-        if rows > 0:
-            start_combo.addItem(self._chapter_label_text(1, rows, has_beginning, for_end=False), 1)
-        else:
-            start_combo.addItem('chapter 01', 1)
-        start_combo.setCurrentIndex(0)
-        start_combo._prev_start_value = 1
-        start_combo.setEnabled(False)
-        self.table2.setCellWidget(row, start_col, start_combo)
-
-        end_combo = self._build_end_chapter_combo(max(0, rows), has_beginning, 1, ending_val)
-        if connect_end_handler:
-            end_combo.currentIndexChanged.connect(
-                partial(self._on_end_chapter_combo_changed, row, labels))
-        end_combo.setEnabled(False)
-        self.table2.setCellWidget(row, end_col, end_combo)
-
     def _finalize_movie_mode_table2_layout(self, labels: list[str]) -> None:
         """Refresh headers/columns and keep chapter + m2ts columns visible in movie mode."""
         if not self._is_movie_mode() or not hasattr(self, 'table2') or not self.table2:
@@ -619,18 +585,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             self._set_m2ts_file_detail_columns_visible(True)
         except Exception:
             pass
-        try:
-            bdmv_col = labels.index('bdmv_index')
-        except Exception:
-            bdmv_col = -1
-        if bdmv_col >= 0:
-            for r in range(self.table2.rowCount()):
-                b_item = self.table2.item(r, bdmv_col)
-                mpls = str(b_item.data(Qt.ItemDataRole.UserRole) or '').strip() if b_item else ''
-                try:
-                    self._apply_movie_mode_table2_chapter_widgets(r, labels, mpls, connect_end_handler=False)
-                except Exception:
-                    pass
         try:
             m2ts_col = labels.index('m2ts_file')
             self.table2.setColumnHidden(m2ts_col, False)
@@ -693,13 +647,16 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
 
     def _closest_endpoint(self, start_idx: int, target_sec: float, rows: int, offsets: dict[int, float],
                           m2ts: dict[int, str], checked: list[bool],
-                          approx_episode_sec: Optional[float] = None) -> int:
+                          approx_episode_sec: Optional[float] = None, episode_starts: tuple[int, ...] = ()) -> int:
         # An unchecked chapter segment ends the current selectable run. Its start node is still the
         # valid exclusive endpoint for the preceding checked segment, even when it is inside one M2TS.
         checked_run_end = next(
             (endpoint for endpoint in range(start_idx + 1, rows + 1) if not checked[endpoint - 1]),
             rows + 1,
         )
+        if episode_starts:
+            # Manual starts and unchecked segments can shorten an authored episode.
+            return next((i for i in episode_starts if start_idx < i < checked_run_end), checked_run_end)
         checked_run_end_offset = float(offsets.get(checked_run_end, offsets.get(rows + 1, 0.0)))
         min_tail_sec = 0.0
         if approx_episode_sec is not None:
@@ -840,7 +797,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             if not root_item or not str(root_item.text() or '').strip():
                 continue
             root = os.path.normpath(root_item.text().strip())
-            info = self.table1.cellWidget(bdmv_index, 2)
+            info = self.table1.playlists(bdmv_index)
             if not isinstance(info, QTableWidget):
                 continue
             for mpls_i in range(info.rowCount()):
@@ -853,29 +810,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 main_btn = info.cellWidget(mpls_i, MPLS_INFO_LABELS.index('main'))
                 return isinstance(main_btn, QToolButton) and main_btn.isChecked()
         return False
-
-    def _max_sp_serial_for_bdmv(self, bdmv_index: int) -> int:
-        mmax = 0
-        if not hasattr(self, 'table3') or not self.table3:
-            return 0
-        try:
-            bdmv_col = ENCODE_SP_LABELS.index('bdmv_index')
-            out_col = ENCODE_SP_LABELS.index('output_name')
-        except Exception:
-            return 0
-        for r in range(self.table3.rowCount()):
-            try:
-                b = int(self.table3.item(r, bdmv_col).text().strip())
-            except Exception:
-                continue
-            if b != bdmv_index:
-                continue
-            it = self.table3.item(r, out_col)
-            t = it.text().strip() if it and it.text() else ''
-            m = re.search(r'(?i)BD_Vol_\d+_SP(\d+)', t)
-            if m:
-                mmax = max(mmax, int(m.group(1)))
-        return mmax
 
     def _on_end_chapter_combo_changed(self, row: int, labels: list[str]):
         if row < 0 or row >= self.table2.rowCount():
@@ -1077,7 +1011,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         if not disc_files.isfile(path):
             return
         self._remove_table3_auto_chapter_sp_rows(bdmv_index, os.path.basename(path))
-        self._sp_index_by_bdmv[bdmv_index] = self._max_sp_serial_for_bdmv(bdmv_index)
         segments, c2m = self._unchecked_segments_from_checkbox_states(path)
         if segments:
             self._add_sp_entries_for_unchecked_segments(path, segments, bdmv_index, c2m)
@@ -1113,6 +1046,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 except Exception:
                     bdmv_index = 0
                 mpls_no_ext = str(b_item.data(Qt.ItemDataRole.UserRole) or '').strip() if b_item else ''
+                if self._is_movie_mode(bdmv_index):
+                    continue
                 if not mpls_no_ext:
                     mpls_no_ext = bdmv_to_mpls.get(bdmv_index, '')
                 checked_states: list[bool] = []
@@ -1249,9 +1184,10 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 approx_episode_duration_seconds=self._get_approx_episode_duration_seconds()
             )
             bs.bluray_folders = self._table1_bluray_folder_order()
+            selected = self.get_selected_mpls_no_ext()
             configuration = bs.generate_configuration_from_selected_mpls(
-                self.get_selected_mpls_no_ext(), subtitle_chapters, subtitle_index,
-                subtitle_durations=self._subtitle_durations_from_table(),
+                selected, subtitle_chapters, subtitle_index,
+                subtitle_durations=self._subtitle_durations_from_table(), movie_playlists=self._movie_playlists(selected),
             )
             self.on_configuration(configuration)
 
@@ -1300,7 +1236,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     if not root or root_item.checkState() != Qt.CheckState.Checked:
                         continue
                     disc_root_by_bdmv[bdmv_index] = root
-                    info = self.table1.cellWidget(r, 2)
+                    info = self.table1.playlists(r)
                     if not isinstance(info, QTableWidget):
                         selected_main_by_bdmv[bdmv_index] = []
                         continue
@@ -1327,17 +1263,17 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                             selected_main_by_bdmv[bdmv_index].append(p)
 
             entries: list[dict[str, object]] = []
-            movie_mode = self._is_movie_mode()
-            main_duration_by_bdmv: dict[int, float] = {}
-            if movie_mode:
-                main_duration_by_bdmv = _movie_main_duration_by_bdmv_from_mpls_paths(
-                    selected_main_by_bdmv)
+            movie_mains = {index: paths for index, paths in selected_main_by_bdmv.items()
+                           if paths and self._is_movie_mode(index)}
+            main_duration_by_bdmv = _movie_main_duration_by_bdmv_from_mpls_paths(movie_mains)
             whole_main_by_detail: dict[int, dict[str, list[str]]] = {}
             episode_main_by_detail: dict[int, dict[str, list[str]]] = {}
             whole_main_track_info: dict[str, dict[str, object]] = {}
             self._whole_main_match_track_info_by_main = whole_main_track_info
-            if function_id in (3, 4) and not movie_mode:
+            if function_id in (3, 4):
                 for bdmv_index, main_paths in selected_main_by_bdmv.items():
+                    if bdmv_index in movie_mains:
+                        continue
                     for main_path in main_paths:
                         try:
                             detail = self._m2ts_file_detail_from_mpls_path(main_path).strip()
@@ -1421,8 +1357,9 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 selected_main_paths = list(dict.fromkeys(selected_main_by_bdmv.get(bdmv_index, [])))
                 selected_main_paths = [x for x in selected_main_paths if disc_files.isfile(x)]
                 selected_main_basename_set = {os.path.basename(x) for x in selected_main_paths}
-                info = self.table1.cellWidget(bdmv_index - 1, 2)
-                variant = getattr(info, 'episode_variant', None) if not movie_mode else None
+                info = self.table1.playlists(bdmv_index - 1)
+                movie_mode = bdmv_index in movie_mains
+                variant = getattr(info, 'episode_variant', None) if selected_main_paths and not movie_mode else None
 
                 inventory = self._bdmv_inventory.get(os.path.normpath(root))
                 if inventory is None:

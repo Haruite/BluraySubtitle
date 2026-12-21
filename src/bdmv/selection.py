@@ -1,9 +1,15 @@
 """Choose initial main playlists from navigation and distinct source intervals."""
 
+import re
+import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .chapter import Chapter
+from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS
+from .chapter import Chapter, PTS_HZ
+from .episodes import structural_starts
+from .menu_text import menu_vocabulary
 from .navigation import Navigation
 
 
@@ -100,3 +106,132 @@ def select_main_playlists(candidates: list[PlaylistCandidate], navigation: Navig
                 selected.append(candidate)
             selected.sort(key=lambda c: order[c.name] if group else c.path)
     return [entry.path for entry in selected]
+
+
+@dataclass(frozen=True)
+class DiscProfile:
+    title: str
+    kind: str
+    series: str
+
+
+def _volume_text(title: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", title).casefold().split())
+
+
+def _release_folder(root: str) -> Path:
+    folder = Path(root)
+    while folder.name.casefold() in ("bdmv", "bdrom", "bd_video"):
+        folder = folder.parent
+    return folder
+
+
+def series_identity(title: str, root: str = "") -> str:
+    """Strip disc numbering from the grouping key without changing the printed volume name."""
+    text = _volume_text(title)
+    suffix = menu_vocabulary().get("volume_suffix")
+    base = re.sub(suffix, "", text).strip() if suffix else text
+    if base != text:
+        return base or text
+
+    # A digit attached to the title may be a sequel number. Only remove
+    # it when the enclosing release also gives the same explicit volume.
+    if re.search(r"(?<![a-z])(?:season|part|cour|s)\s*\d+$", text):
+        if not re.search(r"\d+(?:st|nd|rd|th) season \d+$", text):
+            return text
+    number = re.search(r"(?:(?<=[^\W\d_])(\d{1,3})|\s*\((\d{1,3})\))$", text)
+    if number:
+        folder = _release_folder(root)
+        for name in (folder.name, folder.parent.name):
+            label = _volume_text(name)
+            volume = re.search(r"(?<![a-z])vol(?:ume)?[ ._-]*(\d{1,3})(?!\d|\s*[-~])", label)
+            if volume:
+                if int(volume[1]) == int(number[1] or number[2]) and text not in label[:volume.start()]:
+                    return text[:number.start()] or text
+                break
+        return text
+    return re.sub(r"\s+\d{1,3}$", "", text) or text
+
+
+def _story_arc(title: str, root: str) -> str:
+    """A season may publish each arc as 'arc [volume] / episode subtitle'."""
+    text = _volume_text(title)
+    arc, _, subtitle = text.partition("/")
+    if not arc.strip() or not subtitle.strip():
+        return ""
+    release = _release_folder(root)
+    season = _volume_text(release.parent.name)
+    vocabulary = menu_vocabulary()
+    pattern = vocabulary.get("season_label")
+    if (pattern and re.search(pattern, season)
+            and text.replace(" ", "") in _volume_text(release.name).replace(" ", "")
+            and not re.search(vocabulary["movie_disc"], text)):
+        return f"{season} / {arc.strip()}"
+    return ""
+
+
+def is_bonus_disc(title: str, root: str) -> bool:
+    folder = _release_folder(root)
+    label = _volume_text(folder.stem if folder.suffix.lower() == ".iso" else folder.name)
+    bonus = menu_vocabulary().get("bonus_disc")
+    return bool(bonus and any(re.search(bonus, text) for text in (_volume_text(title), label)))
+
+
+def disc_profile(title: str, root: str, chapters: dict[str, Chapter], navigation: Navigation,
+                 series_main: list[str], episode_seconds: float | None) -> DiscProfile:
+    """Use positive bonus labels, authored episodes, then the structure of the primary timeline."""
+    arc = _story_arc(title, root)
+    identity = series_identity(arc or title, root)
+    if not series_main or is_bonus_disc(title, root):
+        return DiscProfile(title, "bonus", identity)
+    main = Path(series_main[0]).stem
+    captions = [t for t in navigation.menu_titles if t.playlist == main]
+    titles = [t for t in captions if t.start]
+    # A single extended episode can look like a short film. The subtitle
+    # after the slash must also appear as the disc's program button.
+    single_story = arc and any(t.usable and _volume_text(t.text) == _volume_text(title).partition("/")[2].strip()
+                               for t in captions if t.text)
+    if (single_story or navigation.variant or len({t.start for t in titles}) > 1 or any(t.episode for t in titles)
+            or len(series_main) > 1):
+        return DiscProfile(title, "series", identity)
+
+    chapter = chapters[main]
+    duration = chapter.get_total_time()
+    if episode_seconds is None:
+        if structural_starts(chapter.timeline):
+            return DiscProfile(title, "series", identity)
+        episode_seconds = DEFAULT_APPROX_EPISODE_DURATION_SECONDS
+    # Multiple equally long PlayItems are common on play-all discs. A feature can also
+    # have many branches, so require episode-sized items covering most of the program.
+    clips = [(end - start) / 45000 for _, start, end in chapter.in_out_time]
+    for target in (episode_seconds, 1440, 2700):
+        similar = [d for d in clips if .8 * target <= d <= 1.2 * target]
+        if len(similar) >= 2 and sum(similar) >= .75 * duration and max(similar) <= min(similar) * 1.15:
+            return DiscProfile(title, "series", identity)
+
+    # On a single continuous stream look for recurring title sequences at regular intervals.
+    marks = chapter.timeline.marks
+    openings = [a / PTS_HZ for a, b in zip(marks, marks[1:]) if 87 <= (b - a) / PTS_HZ <= 93]
+    repeated = any(abs(b - a - episode_seconds) < episode_seconds * .12
+                   for a, b in zip(openings, openings[1:]))
+    vocabulary = menu_vocabulary()
+    numbered = re.search(vocabulary.get("episode_disc", r"\bepisode\b"), _volume_text(title))
+    film = re.search(vocabulary.get("movie_disc", r"\bmovie\b"), _volume_text(title))
+    short = not film and (.75 * episode_seconds <= duration <= 1.15 * episode_seconds or 1200 <= duration <= 1620)
+    return DiscProfile(title, "series" if numbered or repeated or short else "movie", identity)
+
+
+def plan_disc(title_for_playlist: Callable[[str], str], root: str, chapters: dict[str, Chapter],
+              navigation: Navigation, candidates: list[PlaylistCandidate], mode: str, episode_seconds: float | None,
+              check_canceled: Callable[[], None] | None) -> tuple[DiscProfile, list[str]]:
+    target = episode_seconds or DEFAULT_APPROX_EPISODE_DURATION_SECONDS
+    series = select_main_playlists(candidates, navigation, False, target, check_canceled)
+    # Use the feature's audio language for localized volume metadata, not a studio logo's language.
+    primary = series[0] if series else next((c.file_path for c in chapters.values()), "")
+    title = title_for_playlist(primary[:-5]) if primary else Path(root).name
+    profile = disc_profile(title, root, chapters, navigation, series, episode_seconds)
+    if profile.kind == "bonus":
+        return profile, []
+    if mode == "movie" or (mode == "auto" and profile.kind == "movie"):
+        return profile, select_main_playlists(candidates, navigation, True, target, check_canceled)
+    return profile, series

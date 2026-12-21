@@ -13,9 +13,11 @@ from PyQt6.QtCore import QCoreApplication, QThread
 
 from src.core import disc_files
 from src.bdmv import Chapter, MPLS
+from src.bdmv.episodes import EpisodePlan
 from src.bdmv.navigation import Navigation, read_navigation
-from src.bdmv.selection import PlaylistCandidate, select_main_playlists
+from src.bdmv.selection import PlaylistCandidate, is_bonus_disc, select_main_playlists
 from src.exports.utils import get_time_str
+from .misc_workflows import planned_episode_rows
 from .service_base import BluraySubtitleServiceBase
 from .. import TaskCancelled, worker_process_context
 from ...core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS, CURRENT_UI_LANGUAGE
@@ -29,7 +31,7 @@ from ...domain.subtitles import parse_subtitle_worker as _parse_subtitle_worker
 class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
     def __init__(self, bluray_path: str, sub_files: list[str] = None, checked: bool = True,
                  progress_dialog: Optional[object] = None,
-                 approx_episode_duration_seconds: float = DEFAULT_APPROX_EPISODE_DURATION_SECONDS,
+                 approx_episode_duration_seconds: float | None = None,
                  movie_mode: bool = False,
                  mux_dolby_vision: bool = True, *, disc_folders: list[str] | None = None):
         self.sub_files = sub_files
@@ -47,7 +49,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         self._dovi_mux_plan: Optional[dict[str, object]] = None
         self._sp_index_by_bdmv: dict[int, int] = {}
         try:
-            val = float(approx_episode_duration_seconds)
+            val = float(approx_episode_duration_seconds or DEFAULT_APPROX_EPISODE_DURATION_SECONDS)
             self.approx_episode_duration_seconds = val if val > 0 else DEFAULT_APPROX_EPISODE_DURATION_SECONDS
         except Exception:
             self.approx_episode_duration_seconds = DEFAULT_APPROX_EPISODE_DURATION_SECONDS
@@ -160,6 +162,16 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         """Resolve menu choices first, then score playable titles and possible alternate cuts."""
         if navigation is None:
             navigation = read_navigation(Path(bluray_folder) / 'BDMV', check_canceled)
+        candidates = self.playlist_candidates(bluray_folder, checked, navigation, chapters, check_canceled)
+        episode_seconds = getattr(self, 'approx_episode_duration_seconds', DEFAULT_APPROX_EPISODE_DURATION_SECONDS)
+        main = select_main_playlists(candidates, navigation, movie_mode, episode_seconds, check_canceled)
+        if main and is_bonus_disc(self._resolve_disc_output_name(main[0][:-5]), bluray_folder):
+            return []
+        return main
+
+    @staticmethod
+    def playlist_candidates(bluray_folder: str, checked: bool, navigation: Navigation,
+                            chapters: dict[str, Chapter] | None, check_canceled: Callable[[], None] | None):
         mpls_folder = os.path.join(bluray_folder, 'BDMV', 'PLAYLIST')
         stream_folder = os.path.join(bluray_folder, 'BDMV', 'STREAM')
         candidates = []
@@ -195,8 +207,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
             candidates.append(PlaylistCandidate.from_chapter(
                 mpls_file_path, chapter, disc_files.getsize(mpls_file_path), total_size,
             ))
-        episode_seconds = getattr(self, 'approx_episode_duration_seconds', DEFAULT_APPROX_EPISODE_DURATION_SECONDS)
-        return select_main_playlists(candidates, navigation, movie_mode, episode_seconds, check_canceled)
+        return candidates
 
     @staticmethod
     def _disc_paths_for_output_title(bdmv_root: str, selected_mpls_no_ext: str) -> tuple[str, str, str]:
@@ -418,6 +429,8 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
                                                   subtitle_index: Optional[int] = None,
                                                   cancel_event: Optional[threading.Event] = None,
                                                   subtitle_durations: Optional[dict[str, float]] = None,
+                                                  movie_playlists: frozenset[str] = frozenset(),
+                                                  episode_plans: dict[str, EpisodePlan] | None = None,
                                                   ) -> dict[int, dict[str, int | str]]:
         if not selected_mpls:
             return {}
@@ -453,19 +466,36 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
             except Exception:
                 pass
 
-        if subtitle_chapters:
-            # Chapter numbers restart on each playlist; retain the captured source identity.
-            chapter_mpls, chapter_index = subtitle_chapters[sub_index]
-            for folder, selected_mpls_no_ext in selected_mpls:
+        def series_with_subtitles():
+            nonlocal sub_index
+            for folder, playlist in selected_mpls:
                 if self.sub_files and sub_index >= len(self.sub_files):
                     break
                 if cancel_event and cancel_event.is_set():
                     raise TaskCancelled()
-                folder_n = os.path.normpath(str(folder))
-                if folder_n not in folder_to_bdmv_index:
-                    folder_to_bdmv_index[folder_n] = len(folder_to_bdmv_index) + 1
-                bdmv_index = folder_to_bdmv_index[folder_n]
-                disc_output_name = self._resolve_disc_output_name(selected_mpls_no_ext)
+                index = folder_to_bdmv_index.setdefault(os.path.normpath(folder), len(folder_to_bdmv_index) + 1)
+                title = self._resolve_disc_output_name(playlist)
+                plan = (episode_plans or {}).get(playlist)
+                if playlist in movie_playlists:
+                    # A film consumes one subtitle even if it has many episode-length chapters.
+                    configuration[sub_index] = dict(folder=folder, selected_mpls=playlist, bdmv_index=index,
+                                                    chapter_index=1, offset='0', disc_output_name=title, movie=True)
+                    sub_index += 1
+                elif plan and plan.windows and not subtitle_chapters:
+                    for row in planned_episode_rows(folder, playlist, index, title, plan):
+                        if sub_index >= len(self.sub_files):
+                            break
+                        configuration[sub_index] = row
+                        sub_index += 1
+                else:
+                    yield folder, playlist, index, title
+
+        if subtitle_chapters:
+            # Chapter numbers restart on each playlist; retain the captured source identity.
+            chapter_mpls, chapter_index = subtitle_chapters[sub_index]
+            for folder, selected_mpls_no_ext, bdmv_index, disc_output_name in series_with_subtitles():
+                if sub_index in subtitle_chapters:
+                    chapter_mpls, chapter_index = subtitle_chapters[sub_index]
                 chapter = Chapter(selected_mpls_no_ext + '.mpls')
                 offset = 0
                 j = 1
@@ -531,19 +561,13 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         if not self.sub_files:
             global_i = 0
             for group in self._group_selected_mpls_by_folder_runs(selected_mpls):
-                part = self._volume_configuration_no_sub_files(group, cancel_event=cancel_event)
+                part = self._volume_configuration_no_sub_files(group, cancel_event=cancel_event,
+                                                              episode_plans=episode_plans)
                 for k in sorted(part.keys(), key=int):
                     configuration[global_i] = part[k]
                     global_i += 1
         else:
-            for folder, selected_mpls_no_ext in selected_mpls:
-                if cancel_event and cancel_event.is_set():
-                    raise TaskCancelled()
-                folder_n = os.path.normpath(str(folder))
-                if folder_n not in folder_to_bdmv_index:
-                    folder_to_bdmv_index[folder_n] = len(folder_to_bdmv_index) + 1
-                bdmv_index = folder_to_bdmv_index[folder_n]
-                disc_output_name = self._resolve_disc_output_name(selected_mpls_no_ext)
+            for folder, selected_mpls_no_ext, bdmv_index, disc_output_name in series_with_subtitles():
                 chapter = Chapter(selected_mpls_no_ext + '.mpls')
                 start_time = 0
                 sub_end_time = sub_max_end[sub_index] if self.sub_files else approx_end_time

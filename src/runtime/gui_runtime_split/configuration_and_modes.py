@@ -1,5 +1,6 @@
 """Target module for configuration and mode-related GUI methods."""
 import copy
+import math
 import os
 import traceback
 from collections.abc import Generator
@@ -56,13 +57,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                     self.table1.setVisible(True)
                 if hasattr(self, 'label1_container') and self.label1_container:
                     self.label1_container.setVisible(self.get_selected_function_id() != 5)
-                if hasattr(self, 'series_mode_radio') and self.series_mode_radio:
-                    self.series_mode_radio.setEnabled(True)
-                if hasattr(self, 'movie_mode_radio') and self.movie_mode_radio:
-                    self.movie_mode_radio.setEnabled(True)
-                if hasattr(self, 'approx_episode_minutes_combo') and self.approx_episode_minutes_combo:
-                    self.approx_episode_minutes_combo.setEnabled(
-                        self.series_mode_radio.isChecked() if hasattr(self, 'series_mode_radio') else True)
                 if hasattr(self, 'auto_trim_checkbox') and self.auto_trim_checkbox:
                     self.auto_trim_checkbox.setVisible(self.get_selected_function_id() in (3, 5))
                 if hasattr(self, 'mux_dolby_vision_checkbox') and self.mux_dolby_vision_checkbox:
@@ -102,18 +96,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 self.remux_flac_checkbox.setVisible(False)
         except Exception:
             pass
-        try:
-            if hasattr(self, 'series_mode_radio') and self.series_mode_radio:
-                self.series_mode_radio.setEnabled(not remux_mode)
-                if remux_mode:
-                    self.series_mode_radio.setChecked(True)
-            if hasattr(self, 'movie_mode_radio') and self.movie_mode_radio:
-                self.movie_mode_radio.setEnabled(not remux_mode)
-            if hasattr(self, 'approx_episode_minutes_combo') and self.approx_episode_minutes_combo:
-                self.approx_episode_minutes_combo.setEnabled(
-                    (not remux_mode) and bool(self.series_mode_radio.isChecked()))
-        except Exception:
-            pass
+        self.episode_length_row.setVisible(not remux_mode)
 
         if remux_mode:
             if self._bdmv_load_pending:
@@ -174,12 +157,8 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         self._refresh_table_descriptions()
 
     def _apply_episode_mode_to_table2(self):
-        if not hasattr(self, '_subtitle_scan_debounce'):
-            return
-        if self._bdmv_load_pending:
-            self.on_bdmv_folder_path_change()
-            return
         function_id = self.get_selected_function_id()
+        self._update_auto_trim_checkbox_for_episode_movie_mode()
         if function_id == 5:
             self.diy_page.author.update_mode()
             return
@@ -198,27 +177,13 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         cb = getattr(self, 'auto_trim_checkbox', None)
         if not cb or self.get_selected_function_id() not in (3, 4, 5):
             return
-        try:
-            if self._is_movie_mode():
-                if cb.isEnabled():
-                    try:
-                        self._auto_trim_last_series_checked = bool(cb.isChecked())
-                    except Exception:
-                        self._auto_trim_last_series_checked = True
-                cb.blockSignals(True)
-                cb.setEnabled(False)
-                cb.setChecked(False)
-                cb.blockSignals(False)
-            else:
-                cb.blockSignals(True)
-                cb.setEnabled(True)
-                cb.setChecked(bool(getattr(self, '_auto_trim_last_series_checked', True)))
-                cb.blockSignals(False)
-        except Exception:
-            try:
-                cb.blockSignals(False)
-            except Exception:
-                pass
+        movie = self._is_movie_mode()
+        if movie == cb.isEnabled():
+            with QSignalBlocker(cb):
+                if movie:
+                    self._auto_trim_last_series_checked = cb.isChecked()
+                cb.setEnabled(not movie)
+                cb.setChecked(not movie and getattr(self, '_auto_trim_last_series_checked', True))
 
     def _collect_config_inputs(self) -> dict[str, object]:
         labels = ENCODE_LABELS if self.get_selected_function_id() == 4 else REMUX_LABELS
@@ -296,6 +261,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         if labels and 'adjust_time' in labels and self._last_configuration_34:
             # Trimming only changes the extent of existing episodes, never their grouping.
             self._refresh_table2_m2ts_duration_from_widgets(labels)
+            self._refresh_episode_output_names(labels)
             self.refresh_sp_table(self._last_configuration_34)
 
     def _diff_config_inputs(self, prev: dict[str, object], cur: dict[str, object]) -> tuple[str, int]:
@@ -329,6 +295,25 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 out.add(str(m))
         return out
 
+    def _movie_playlists(self, selected_mpls) -> frozenset[str]:
+        return frozenset(path for folder, path in selected_mpls
+                         if self._is_movie_mode(self._bdmv_index_for_table1_folder_norm(folder)))
+
+    def _split_disc_outputs(self, selected_mpls):
+        """A film has exactly one editable window per selected cut, with no episode expansion."""
+        episodes, movies = [], []
+        for folder, path in selected_mpls:
+            index = self._bdmv_index_for_table1_folder_norm(folder)
+            if not self._is_movie_mode(index):
+                episodes.append((folder, path))
+                continue
+            info = self.table1.playlists(index - 1)
+            first, after = info.movie_ranges[path]
+            movies.append(dict(folder=folder, selected_mpls=path, bdmv_index=index, movie=True,
+                               chapter_index=first, start_at_chapter=first, end_at_chapter=after,
+                               disc_output_name=self.table1.disc_type(index - 1).profile.title))
+        return episodes, movies
+
     def _generate_configuration_from_ui_inputs(self) -> dict[int, dict[str, int | str]]:
         busy = self._begin_delayed_busy(self.t('Regenerating configuration...'))
         try:
@@ -348,9 +333,10 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             self._chapter_combo_force_mode = None
             self._last_config_inputs = inputs
 
-            selected_mpls = list(inputs.get('selected_mpls') or [])
+            selected = list(inputs.get('selected_mpls') or [])
+            selected_mpls, movies = self._split_disc_outputs(selected)
             if not selected_mpls:
-                return {}
+                return dict(enumerate(movies))
             bdmv_to_mpls = dict(inputs.get('bdmv_to_mpls') or {})
             row_bdmv = dict(inputs.get('row_bdmv') or {})
             row_mpls = dict(inputs.get('row_mpls') or {})
@@ -358,34 +344,29 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             ends = dict(inputs.get('end') or {})
             segments = dict(inputs.get('segments') or {})
             prev_conf = dict(getattr(self, '_last_configuration_34', {}) or {})
-            approx_end_time = float(inputs['approx_episode_seconds'])
-            target_seconds_by_row: dict[int, float] = {}
-            # DIY subtitle assignments follow the chosen episode boundaries.
-            subtitle_rows = 0 if self.get_selected_function_id() == 5 else self.table2.rowCount()
-            for row_index in range(subtitle_rows):
-                target_seconds_by_row[row_index] = approx_end_time
-                try:
-                    subtitle_item = self.table2.item(row_index, 0)
-                    subtitle_path = (
-                        subtitle_item.text().strip()
-                        if subtitle_item and subtitle_item.text()
-                        else ''
-                    )
-                except Exception:
-                    subtitle_path = ''
-                if not subtitle_path.lower().endswith(SUBTITLE_EXTENSIONS):
-                    continue
-                if subtitle_path not in self._subtitle_cache:
-                    try:
-                        self._subtitle_cache[subtitle_path] = Subtitle(subtitle_path)
-                    except Exception:
-                        continue
-                try:
-                    target_seconds_by_row[row_index] = float(
-                        self._subtitle_cache[subtitle_path].max_end_time()
-                    )
-                except Exception:
-                    target_seconds_by_row[row_index] = approx_end_time
+            manual = inputs['approx_episode_seconds']
+            plans = self.table1.episode_plans(selected_mpls) if manual is None else {}
+            fallback = manual or DEFAULT_APPROX_EPISODE_DURATION_SECONDS
+
+            def inferred_end(path, first, count, offsets, m2ts, checked, row=None):
+                plan = plans.get(path)
+                seconds = plan.seconds if plan else fallback
+                target = seconds
+                # Only the duration heuristic needs subtitle timing. Prefer the scan result
+                # and keep the association with the file when rows move.
+                if row is not None and not (plan and plan.windows) and self.get_selected_function_id() != 5:
+                    item = self.table2.item(row, 0)
+                    subtitle = item.text().strip() if item else ''
+                    if subtitle.lower().endswith(SUBTITLE_EXTENSIONS):
+                        if subtitle not in self._subtitle_durations:
+                            try:
+                                self._subtitle_durations[subtitle] = Subtitle.read_duration(subtitle)
+                            except (OSError, ValueError):
+                                pass
+                        target = self._subtitle_durations.get(subtitle) or seconds
+                return self._closest_endpoint(first, target, count, offsets, m2ts, checked,
+                                              seconds, plan.starts if plan else ())
+
             changed_mpls = ''
             if mode in ('start', 'end') and changed_row >= 0:
                 changed_mpls = str(row_mpls.get(changed_row, '') or '').strip()
@@ -444,11 +425,9 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                     mpls_no_ext = str(bdmv_to_mpls.get(bdmv_index, '') or '').strip()
                 if not mpls_no_ext:
                     continue
-                if mpls_no_ext in node_cache:
-                    node = node_cache[mpls_no_ext]
-                else:
-                    node = self._chapter_node_data(mpls_no_ext)
-                    node_cache[mpls_no_ext] = node
+                if mpls_no_ext not in node_cache:
+                    continue
+                node = node_cache[mpls_no_ext]
                 total_rows = int(node['rows'])
                 offsets = dict(node['offsets'])
                 m2ts = dict(node['m2ts'])
@@ -524,7 +503,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                             start_idx += 1
                         if start_idx > total_rows:
                             continue
-                target_sec = float(target_seconds_by_row.get(r, approx_end_time))
                 recompute_end = bool(
                     mode == 'segments'
                     or (mode == 'start' and chapter_edit_row)
@@ -534,8 +512,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 if recompute_end:
                     chosen_end = 0
                 if chosen_end <= start_idx:
-                    chosen_end = self._closest_endpoint(
-                        start_idx, target_sec, total_rows, offsets, m2ts, checked, approx_end_time)
+                    chosen_end = inferred_end(mpls_no_ext, start_idx, total_rows, offsets, m2ts, checked, r)
                 if chosen_end > total_rows + 1:
                     chosen_end = total_rows + 1
                 # Default-generated ranges stop at the first unchecked segment.
@@ -628,9 +605,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         folder, bdmv_index = selected_context[mpls_no_ext]
                     if bdmv_index <= 0:
                         continue
-                    target_sec = approx_end_time
-                    chosen_end = self._closest_endpoint(
-                        start_idx, target_sec, total_rows, offsets, m2ts, checked, approx_end_time)
+                    chosen_end = inferred_end(mpls_no_ext, start_idx, total_rows, offsets, m2ts, checked)
                     for k in range(start_idx, min(chosen_end, total_rows + 1)):
                         if k <= total_rows and not checked[k - 1]:
                             chosen_end = k
@@ -690,7 +665,8 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             conf = bounded_conf
             if conf:
                 conf = BluraySubtitle._configuration_drop_invalid_episode_rows(conf)
-            return _episodes_in_playlist_order(conf, selected_mpls)
+            conf.update(enumerate(movies, len(conf)))
+            return _episodes_in_playlist_order(conf, selected)
         finally:
             self._end_delayed_busy(busy)
 
@@ -703,11 +679,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         has passed its readiness gate. The returned copy is therefore created
         only from the configuration represented by the current visible controls.
         """
-        configuration = (
-            getattr(self, '_movie_configuration', None)
-            if self._is_movie_mode()
-            else self._generate_configuration_from_ui_inputs()
-        )
+        configuration = self._generate_configuration_from_ui_inputs()
         if not isinstance(configuration, dict) or not configuration:
             raise ValueError(self.t('Task configuration is empty'))
         configuration = copy.deepcopy(configuration)
@@ -732,25 +704,32 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                     row['cut_start_pts'], row['cut_end_pts'] = interval
         return configuration
 
-    def _get_approx_episode_duration_seconds(self) -> float:
+    def _get_approx_episode_duration_seconds(self) -> float | None:
+        """None selects authored episode boundaries, including unusually long episodes."""
         combo = getattr(self, 'approx_episode_minutes_combo', None)
-        raw = ''
-        if isinstance(combo, QComboBox):
-            raw = (combo.currentText() or '').strip()
+        if not isinstance(combo, QComboBox):
+            return None
         try:
-            minutes = float(raw)
-            if minutes <= 0:
-                minutes = DEFAULT_APPROX_EPISODE_DURATION_SECONDS / 60.0
-        except Exception:
-            minutes = DEFAULT_APPROX_EPISODE_DURATION_SECONDS / 60.0
-        return minutes * 60.0
+            seconds = float(combo.currentText().strip()) * 60
+        except ValueError:
+            return None
+        return seconds if math.isfinite(seconds) and seconds > 0 else None
 
-    def _is_movie_mode(self) -> bool:
-        radio = getattr(self, 'movie_mode_radio', None)
-        try:
-            return bool(radio and radio.isChecked())
-        except Exception:
+    def _automatic_episode_plans(self, selected_mpls):
+        if not selected_mpls or self._get_approx_episode_duration_seconds() is not None:
+            return {}
+        return self.table1.episode_plans(selected_mpls)
+
+    def _is_movie_mode(self, bdmv_index: int = 0) -> bool:
+        table = getattr(self, 'table1', None)
+        if table is None:
             return False
+        if bdmv_index:
+            return getattr(table.disc_type(bdmv_index - 1), 'kind', None) == 'movie'
+        kinds = {source.kind for row in range(table.rowCount())
+                 if (source := table.disc_type(row)) is not None and source.kind != 'bonus'
+                 and table.item(row, 0).checkState() == Qt.CheckState.Checked}
+        return kinds == {'movie'}
 
     def _full_refresh_remux_encode_tables_for_mode(self) -> None:
         for _ in self._build_remux_encode_tables_for_mode():
@@ -768,34 +747,34 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             return
         if not self.bdmv_folder_path.text().strip() or self.table1.rowCount() == 0:
             return
-        if self._is_movie_mode():
-            self._refresh_movie_table2()
-            return
         try:
-            sub_files = [
-                self.table2.item(i, 0).text().strip()
-                for i in range(self.table2.rowCount())
-                if self.table2.item(i, 0) and self.table2.item(i, 0).text()
-            ]
-            bs = BluraySubtitle(
-                self.bdmv_folder_path.text(),
-                sub_files,
-                self.checkbox1.isChecked(),
-                None,
-                approx_episode_duration_seconds=self._get_approx_episode_duration_seconds(),
-                disc_folders=self._table1_bluray_folder_order(),
-            )
             selected_mpls = self.get_selected_mpls_no_ext()
             if not selected_mpls:
                 self.table2.setRowCount(0)
-                self.refresh_sp_table({})
                 self._last_configuration_34 = {}
-                try:
-                    self._selected_main_mpls_prev = set()
-                except Exception:
-                    pass
+                self._selected_main_mpls_prev = set()
+                self.refresh_sp_table({})
                 return
-            configuration = bs.generate_configuration_from_selected_mpls(selected_mpls)
+            series, movies = self._split_disc_outputs(selected_mpls)
+            configuration = {}
+            if series:
+                # In a mixed library, subtitle positions include movies. Match them after merging the rows.
+                sub_files = [] if movies else [
+                    item.text().strip() for row in range(self.table2.rowCount())
+                    if (item := self.table2.item(row, 0)) is not None and item.text()
+                ]
+                bs = BluraySubtitle(
+                    self.bdmv_folder_path.text(), sub_files, self.checkbox1.isChecked(),
+                    approx_episode_duration_seconds=self._get_approx_episode_duration_seconds(),
+                    disc_folders=self._table1_bluray_folder_order(),
+                )
+                configuration = bs.generate_configuration_from_selected_mpls(
+                    series, episode_plans=self._automatic_episode_plans(series),
+                    subtitle_durations=self._subtitle_durations)
+            configuration.update(enumerate(movies, len(configuration)))
+            if not series:
+                yield from self._apply_configuration(configuration)
+                return
             # The first pass creates all table2 widgets. Their visible values are
             # authoritative, so read them back before the only table3 refresh.
             yield
@@ -812,6 +791,12 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             print_exc_terminal()
 
     def _rebuild_configuration_for_function_34(self):
+        combo = self.approx_episode_minutes_combo
+        if self._get_approx_episode_duration_seconds() is None and combo.currentText() != combo.itemText(0):
+            invalid = bool(combo.currentText().strip())
+            combo.setCurrentText(combo.itemText(0))
+            if invalid:
+                self._show_error_dialog(self.t('Choose Auto-detect or enter a positive episode length in minutes.'))
         if self.get_selected_function_id() == 5:
             self.diy_page.author.update_mode()
             return
@@ -821,26 +806,11 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             return
         if self.table1.rowCount() == 0:
             return
-        if self._is_movie_mode():
-            self._refresh_movie_table2()
-            return
         try:
             if self.table2.rowCount() > 0:
-                configuration = self._generate_configuration_from_ui_inputs()
+                self.on_configuration(self._generate_configuration_from_ui_inputs())
             else:
-                sub_files = [self.table2.item(i, 0).text() for i in range(self.table2.rowCount()) if
-                             self.table2.item(i, 0)]
-                bs = BluraySubtitle(
-                    self.bdmv_folder_path.text(),
-                    sub_files,
-                    self.checkbox1.isChecked(),
-                    None,
-                    approx_episode_duration_seconds=self._get_approx_episode_duration_seconds()
-                )
-                bs.bluray_folders = self._table1_bluray_folder_order()
-                configuration = bs.generate_configuration_from_selected_mpls(self.get_selected_mpls_no_ext())
-
-            self.on_configuration(configuration)
+                self._full_refresh_remux_encode_tables_for_mode()
         except Exception:
             print_exc_terminal()
 
@@ -869,8 +839,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                     busy = self._begin_delayed_busy(self.t('Updating table rows...'))
                 selected_mpls = self.get_selected_mpls_no_ext()
                 self._selected_main_mpls_prev = {os.path.normpath(path) for _, path in selected_mpls}
-                if not self._is_movie_mode():
-                    configuration = _episodes_in_playlist_order(configuration, selected_mpls)
+                configuration = _episodes_in_playlist_order(configuration, selected_mpls)
                 self._last_configuration_34 = configuration
                 chapter_cache: dict[str, Chapter] = {}
 
@@ -888,167 +857,50 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 bdmv_col = labels.index('bdmv_index')
                 language_col = labels.index('language')
                 output_col = labels.index('output_name')
-                menu_names = {}
-                auto_output_name_map = self._build_episode_output_name_map(configuration, menu_names)
-                if self._is_movie_mode():
-                    by_bdmv: dict[int, list[int]] = {}
-                    for sub_index, con in configuration.items():
-                        try:
-                            bdmv_index = int(con.get('bdmv_index') or 0)
-                        except Exception:
-                            bdmv_index = 0
-                        by_bdmv.setdefault(bdmv_index, []).append(sub_index)
-                    for bdmv_index in by_bdmv:
-                        by_bdmv[bdmv_index].sort(key=lambda i: int(configuration[i].get('chapter_index') or 0))
+                for row in range(self.table2.rowCount()):
+                    self.table1.remember_episode_name(self.table2.item(row, output_col))
+                self.table2.setRowCount(len(configuration))
+                for sub_index, con in configuration.items():
+                    if int(sub_index) % 2 == 0:
+                        self._tick_delayed_busy(busy, self.t('Updating table rows...'))
+                    bdmv_item = QTableWidgetItem(str(con['bdmv_index']))
+                    bdmv_item.setData(Qt.ItemDataRole.UserRole, str(con.get('selected_mpls') or ''))
+                    self.table2.setItem(sub_index, bdmv_col, bdmv_item)
+                    chapter = _chapter_cached(str(con['selected_mpls']))
+                    rows = sum(map(len, chapter.mark_info.values()))
+                    j1 = int(con.get('chapter_index') or 1)
+                    next_con = configuration.get(sub_index + 1)
+                    if con.get('end_at_chapter'):
+                        j2 = int(con.get('end_at_chapter') or 0)
+                    elif next_con and str(next_con.get('selected_mpls') or '') == str(
+                            con.get('selected_mpls') or ''):
+                        # Same playlist: next episode's start defines this row's implicit end.
+                        # Do not require folder equality (folder can be wrong if selected_mpls order
+                        # was used as a disc index elsewhere); matching mpls is the stable key.
+                        j2 = int(next_con.get('chapter_index') or 0)
+                    else:
+                        j2 = rows + 1
+                    # A start must be a real chapter node; ending is end-only.
+                    j1 = max(1, min(j1, max(1, rows)))
+                    j2 = min(rows + 1, max(j1 + 1, j2))
+                    self._set_output_chapter_widgets(sub_index, labels, chapter, j1, j2)
 
-                    prev_lang_by_bdmv: dict[int, str] = {}
-                    prev_auto_lang_by_bdmv: dict[int, str] = {}
-                    prev_name_by_bdmv: dict[int, tuple[str, str]] = {}
-                    try:
-                        for r in range(self.table2.rowCount()):
-                            bdmv_item = self.table2.item(r, bdmv_col)
-                            if not bdmv_item or not bdmv_item.text().strip():
-                                continue
-                            try:
-                                bdmv_index = int(bdmv_item.text().strip())
-                            except Exception:
-                                continue
-                            w = self.table2.cellWidget(r, language_col)
-                            if isinstance(w, QComboBox):
-                                prev_lang_by_bdmv[bdmv_index] = w.currentText().strip()
-                                prev_auto_lang_by_bdmv[bdmv_index] = str(getattr(w, '_auto_lang', '') or '')
-                            it = self.table2.item(r, output_col)
-                            if it and it.text():
-                                auto = it.data(Qt.ItemDataRole.UserRole)
-                                prev_name_by_bdmv[bdmv_index] = (it.text().strip(),
-                                                                 auto if isinstance(auto, str) else '')
-                    except Exception:
-                        pass
-
-                    disc_rows = [k for k in sorted(by_bdmv.keys()) if k != 0] + ([0] if 0 in by_bdmv else [])
-                    self.table2.setRowCount(len(disc_rows))
-
+                    prev_lang_widget = self.table2.cellWidget(sub_index, language_col)
+                    prev_lang = ''
+                    prev_auto_lang = ''
+                    if isinstance(prev_lang_widget, QComboBox):
+                        prev_lang = prev_lang_widget.currentText().strip()
+                        prev_auto_lang = str(getattr(prev_lang_widget, '_auto_lang', 'chi') or 'chi')
                     auto_lang = 'eng' if getattr(self, '_language_code', CURRENT_UI_LANGUAGE) != 'zh' else 'chi'
-
-                    sub_files_in_folder: list[str] = []
-                    if self.subtitle_folder_path.text().strip():
-                        try:
-                            sub_files_in_folder = list_subtitle_files(self.subtitle_folder_path.text().strip())
-                        except Exception:
-                            pass
-
-                    for row_i, bdmv_index in enumerate(disc_rows):
-                        if row_i % 2 == 0:
-                            self._tick_delayed_busy(busy, self.t('Updating table rows...'))
-                        sub_indexes = by_bdmv.get(bdmv_index, [])
-                        if not sub_indexes:
-                            continue
-                        first_sub_index = sub_indexes[0]
-                        con0 = configuration[first_sub_index]
-                        bdmv_item = QTableWidgetItem(str(bdmv_index))
-                        bdmv_item.setData(Qt.ItemDataRole.UserRole, str(con0.get('selected_mpls') or ''))
-                        self.table2.setItem(row_i, bdmv_col, bdmv_item)
-
-                        self._apply_movie_mode_table2_chapter_widgets(
-                            row_i,
-                            labels,
-                            str(con0.get('selected_mpls') or ''),
-                            connect_end_handler=True,
-                        )
-
-                        chapter = _chapter_cached(str(con0['selected_mpls']))
-                        self._set_output_time(row_i, labels, chapter, 1, len(chapter.timeline.marks) + 1)
-
-                        prev_lang = prev_lang_by_bdmv.get(bdmv_index, '').strip()
-                        prev_auto_lang = prev_auto_lang_by_bdmv.get(bdmv_index, '').strip()
-                        if prev_lang and prev_auto_lang and prev_lang != prev_auto_lang:
-                            final_lang = prev_lang
-                        elif prev_lang and not prev_auto_lang:
-                            final_lang = prev_lang
-                        else:
-                            final_lang = auto_lang
-                        lang_combo = self.create_language_combo(final_lang)
-                        lang_combo._auto_lang = auto_lang
-                        self.table2.setItem(row_i, language_col, None)
-                        self.table2.setCellWidget(row_i, language_col, lang_combo)
-
-                        auto_name = auto_output_name_map.get(first_sub_index, '')
-                        prev_name, prev_auto = prev_name_by_bdmv.get(bdmv_index, ('', ''))
-                        if prev_name and prev_auto and prev_name != prev_auto:
-                            final_text = prev_name
-                        else:
-                            final_text = auto_name
-                        new_item = QTableWidgetItem(final_text)
-                        new_item.menu_filename = menu_names[first_sub_index]
-                        new_item.menu_preview = new_item.menu_filename.preview
-                        new_item.setData(Qt.ItemDataRole.UserRole, auto_name)
-                        self.table2.setItem(row_i, output_col, new_item, editable=True)
-
-                        if sub_files_in_folder:
-                            idx = first_sub_index
-                            if 0 <= idx < len(sub_files_in_folder):
-                                self.table2.setItem(row_i, 0, FilePathTableWidgetItem(sub_files_in_folder[idx]))
-
-                        self.ensure_encode_row_widgets(row_i)
-                        self._set_episode_play_button(row_i, labels)
-                        yield
-                else:
-                    # Several episode headings can share one playlist.
-                    for row in range(self.table2.rowCount()):
-                        self.table1.remember_episode_name(self.table2.item(row, output_col))
-                    self.table2.setRowCount(len(configuration))
-                    for sub_index, con in configuration.items():
-                        if int(sub_index) % 2 == 0:
-                            self._tick_delayed_busy(busy, self.t('Updating table rows...'))
-                        bdmv_item = QTableWidgetItem(str(con['bdmv_index']))
-                        bdmv_item.setData(Qt.ItemDataRole.UserRole, str(con.get('selected_mpls') or ''))
-                        self.table2.setItem(sub_index, bdmv_col, bdmv_item)
-                        chapter = _chapter_cached(str(con['selected_mpls']))
-                        rows = sum(map(len, chapter.mark_info.values()))
-                        j1 = int(con.get('chapter_index') or 1)
-                        next_con = configuration.get(sub_index + 1)
-                        if con.get('end_at_chapter'):
-                            j2 = int(con.get('end_at_chapter') or 0)
-                        elif next_con and str(next_con.get('selected_mpls') or '') == str(
-                                con.get('selected_mpls') or ''):
-                            # Same playlist: next episode's start defines this row's implicit end.
-                            # Do not require folder equality (folder can be wrong if selected_mpls order
-                            # was used as a disc index elsewhere); matching mpls is the stable key.
-                            j2 = int(next_con.get('chapter_index') or 0)
-                        else:
-                            j2 = rows + 1
-                        # A start must be a real chapter node; ending is end-only.
-                        j1 = max(1, min(j1, max(1, rows)))
-                        j2 = min(rows + 1, max(j1 + 1, j2))
-                        self._set_series_chapter_widgets(sub_index, labels, chapter, j1, j2)
-
-                        prev_lang_widget = self.table2.cellWidget(sub_index, language_col)
-                        prev_lang = ''
-                        prev_auto_lang = ''
-                        if isinstance(prev_lang_widget, QComboBox):
-                            prev_lang = prev_lang_widget.currentText().strip()
-                            prev_auto_lang = str(getattr(prev_lang_widget, '_auto_lang', 'chi') or 'chi')
-                        auto_lang = 'eng' if getattr(self, '_language_code', CURRENT_UI_LANGUAGE) != 'zh' else 'chi'
-                        if prev_lang and prev_lang != prev_auto_lang:
-                            final_lang = prev_lang
-                        else:
-                            final_lang = auto_lang
-                        lang_combo = self.create_language_combo(final_lang)
-                        lang_combo._auto_lang = auto_lang
-                        self.table2.setItem(sub_index, language_col, None)
-                        self.table2.setCellWidget(sub_index, language_col, lang_combo)
-                        auto_name = auto_output_name_map.get(sub_index, '')
-                        key = (_playlist_key(con['selected_mpls']), j1)
-                        final_text = self.table1.episode_name_edits.pop(key, auto_name)
-                        new_item = QTableWidgetItem(final_text)
-                        new_item.episode_key = key
-                        new_item.menu_filename = menu_names[sub_index]
-                        new_item.menu_preview = new_item.menu_filename.preview
-                        new_item.setData(Qt.ItemDataRole.UserRole, auto_name)
-                        self.table2.setItem(sub_index, output_col, new_item, editable=True)
-                        self.ensure_encode_row_widgets(sub_index)
-                        self._set_episode_play_button(sub_index, labels)
-                        yield
+                    if prev_lang and prev_lang != prev_auto_lang:
+                        final_lang = prev_lang
+                    else:
+                        final_lang = auto_lang
+                    lang_combo = self.create_language_combo(final_lang)
+                    lang_combo._auto_lang = auto_lang
+                    self.table2.setItem(sub_index, language_col, None)
+                    self.table2.setCellWidget(sub_index, language_col, lang_combo)
+                    yield
                 if self.subtitle_folder_path.text().strip():
                     try:
                         sub_files = list_subtitle_files(self.subtitle_folder_path.text().strip())
@@ -1056,18 +908,33 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         sub_files = []
                     if sub_files:
                         for i, sub_file in enumerate(sub_files):
-                            if (not self._is_movie_mode()) and i < len(configuration) and i < self.table2.rowCount():
+                            if i < self.table2.rowCount():
                                 self.table2.setItem(i, 0, FilePathTableWidgetItem(sub_file))
-                self._resize_table_columns_for_language(self.table2)
-                self._update_language_combo_enabled_state()
-                if self._is_movie_mode():
-                    self._finalize_movie_mode_table2_layout(labels)
-                else:
-                    self._sync_end_chapter_min_constraints(labels)
-                    self._apply_start_chapter_constraints(labels)
+                self._sync_end_chapter_min_constraints(labels)
+                self._apply_start_chapter_constraints(labels)
                 yield
                 yield from self._build_table2_m2ts_duration_from_widgets(labels)
 
+                # Only the resolved output window knows which menu chapters survive trimming.
+                menu_names = {}
+                auto_output_name_map = self._build_episode_output_name_map(
+                    configuration, menu_names, detail_column=labels.index('m2ts_file_detail'))
+                for sub_index, con in configuration.items():
+                    auto_name = auto_output_name_map[sub_index]
+                    first = self.table2.cellWidget(sub_index, labels.index('start_at_chapter')).currentData()
+                    key = (_playlist_key(con['selected_mpls']), 0 if con.get('movie') else first)
+                    final_text = self.table1.episode_name_edits.pop(key, auto_name)
+                    new_item = QTableWidgetItem(final_text)
+                    new_item.episode_key = key
+                    new_item.menu_filename = menu_names[sub_index]
+                    new_item.menu_preview = new_item.menu_filename.preview
+                    new_item.setData(Qt.ItemDataRole.UserRole, auto_name)
+                    self.table2.setItem(sub_index, output_col, new_item, editable=True)
+                    self.ensure_encode_row_widgets(sub_index)
+                    self._set_episode_play_button(sub_index, labels)
+                    yield
+                self._resize_table_columns_for_language(self.table2)
+                self._update_language_combo_enabled_state()
                 if self._is_movie_mode():
                     self._finalize_movie_mode_table2_layout(labels)
                 else:
@@ -1190,8 +1057,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             self.select_all_tracks_row.setVisible(visible)
         if hasattr(self, 'remux_flac_checkbox') and self.remux_flac_checkbox:
             self.remux_flac_checkbox.setVisible(function_id == 3)
-        if hasattr(self, 'episode_mode_row') and self.episode_mode_row:
-            self.episode_mode_row.setVisible(function_id in (1, 3, 4, 5))
+        self.episode_length_row.setVisible(function_id in (1, 3, 4, 5))
         if hasattr(self, 'encode_source_row') and self.encode_source_row:
             self.encode_source_row.setVisible(function_id == 4)
         if hasattr(self, 'table3'):
@@ -1365,7 +1231,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             folder_item = self.table1.item(bdmv_index, 0)
             if not folder_item or folder_item.checkState() != Qt.CheckState.Checked:
                 continue
-            info: QTableWidget = self.table1.cellWidget(bdmv_index, 2)
+            info: QTableWidget = self.table1.playlists(bdmv_index)
             if not info:
                 continue
             for path in selected_playlist_paths(info, folder_item.text()):

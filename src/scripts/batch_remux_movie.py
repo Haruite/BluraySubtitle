@@ -55,12 +55,12 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
 
     bs = BluraySubtitle(bdmv_folder, [], False, _progress_cb, movie_mode=True, disc_folders=[bdmv_folder])
     mains = bs.get_default_main_mpls(bdmv_folder, checked=False, movie_mode=True)
-    if not mains:
-        raise ValueError(translate_text('Main MPLS is not selected'))
+    if not mains and not app_config.remux.keep_sp_by_default:
+        return
     selected = [(bdmv_folder, path) for path in mains]
-    configuration, names = bs.build_movie_mode_configuration(selected)
+    configuration, names = bs.build_movie_mode_configuration(selected, app_config.filenames)
     remux = app_config.remux
-    extras = bs.build_movie_mode_sp_entries(configuration) if remux.keep_sp_by_default else []
+    extras = bs.build_movie_mode_sp_entries(configuration, app_config.filenames) if remux.keep_sp_by_default else []
 
     # The service appends the disc name itself. Only mirror its parent directories here.
     relative = Path(bdmv_folder).relative_to(movie_root)

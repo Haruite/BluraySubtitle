@@ -362,6 +362,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 slots=tuple(selected_pid_slots),
                 m2ts_file_details=tuple(str(conf.get('m2ts_file_detail') or '').strip() for conf in configurations),
                 track_language_overrides=tuple(languages.items()),
+                movie=bool(configurations[0].get('movie', request.movie_mode)),
             ))
 
         if unmatched_keys:
@@ -404,6 +405,8 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             for output_path in main_job.final_outputs:
                 normalized_output = os.path.normcase(os.path.abspath(output_path))
                 occupied_outputs[normalized_output] = 'main'
+            if main_job.movie:
+                continue
             for detail, output_path in zip(
                     main_job.m2ts_file_details, main_job.final_outputs):
                 detail = str(detail or '').strip()

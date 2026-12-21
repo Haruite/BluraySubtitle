@@ -31,8 +31,7 @@ class DiyAuthor(TrackEditor):
         self.original = [(layout, layout.indexOf(section), section) for layout, section in zip(
             parents, (self.gui.table1_section, self.gui.table2_section))]
         self.attached = False
-        self.episode_heights = (self.gui.table1.height(), self.gui.table2.height())
-        self.episode_source_height = None
+        self.episode_heights = (None, None)
         self.syncing = False
         self.ready = False
         self.groups = ()
@@ -42,6 +41,7 @@ class DiyAuthor(TrackEditor):
         self.episode_rows = []
         self.movie = False
         self.episode_seconds = None
+        self.disc_modes = {}
         self.episode_layout.addStretch()
 
         self.audio = AudioEditor(self)
@@ -101,7 +101,7 @@ class DiyAuthor(TrackEditor):
         self.attached = active
         table = gui.table2
         tables = (gui.table1, table)
-        mode = gui.episode_mode_row
+        mode = gui.episode_length_row
         trim = gui.auto_trim_checkbox
         gui._chapter_combo_debounce.stop()
         if active:
@@ -114,11 +114,10 @@ class DiyAuthor(TrackEditor):
                                 getattr(gui, "_last_configuration_34", {}))
             gui._time_adjustments, gui._chapter_checkbox_states = {}, {}
             # The two pages share the widgets but keep their own user-adjusted table heights.
-            self.remux_heights = tuple(t.height() for t in tables)
-            self.remux_source_height = gui.table1.preferred_height
-            gui.table1.preferred_height = self.episode_source_height
+            self.remux_heights = tuple(t.height_handle.preferred_height for t in tables)
             for t, height in zip(tables, self.episode_heights):
-                t.setFixedHeight(height)
+                t.height_handle.preferred_height = height
+                t.height_handle.fit_height()
             self.drag = table.dragDropMode()
             self.edit_triggers = table.editTriggers()
             table.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
@@ -137,12 +136,11 @@ class DiyAuthor(TrackEditor):
             table.setDragDropMode(self.drag)
             table.setEditTriggers(self.edit_triggers)
             table.showColumn(REMUX_LABELS.index("output_name"))
-            self.episode_heights = tuple(t.height() for t in tables)
-            self.episode_source_height = gui.table1.preferred_height
-            gui.table1.preferred_height = self.remux_source_height
+            self.episode_heights = tuple(t.height_handle.preferred_height for t in tables)
             for (layout, index, section), t, height in zip(self.original, tables, self.remux_heights):
                 layout.insertWidget(index, section)
-                t.setFixedHeight(height)
+                t.height_handle.preferred_height = height
+                t.height_handle.fit_height()
                 section.show()
 
     def _reset_chapter_edits(self):
@@ -232,7 +230,7 @@ class DiyAuthor(TrackEditor):
                 source = DiscPlaylists(root, f"{volume.disc.size / 2**30:.2f} GiB",
                                        {ch.file_path: ch for ch in volume.chapters.values()},
                                        frozenset(volume.chapters[n].file_path for n in volume.selected),
-                                       volume.navigation, volume.disc.playlists, volume.audio_roles, volume.popup_free)
+                                       volume.navigation, volume.disc.playlists, volume.audio_roles, volume.popup_free, volume.profile)
                 for _ in self.gui._build_disc_row(row, source, 5):
                     pass
         table.sync_selection()
@@ -268,10 +266,11 @@ class DiyAuthor(TrackEditor):
             item = table.item(row, 0)
             root = item.text()
             volume = self.page.volumes[root]
-            info = table.cellWidget(row, 2)
+            info = table.playlists(row)
             for i in range(info.rowCount()):
                 button = info.cellWidget(i, MPLS_INFO_LABELS.index("main"))
                 button.setChecked(Path(info.item(i, 0).text()).stem in volume.selected)
+            table.disc_type(row).refresh()
             if item.checkState() == Qt.CheckState.Checked:
                 numbers[root] = row + 1
                 groups.extend((root, names) for names in video_groups(volume.disc, volume.selected))
@@ -291,6 +290,7 @@ class DiyAuthor(TrackEditor):
                     others.add(group)
         self.syncing = True
         try:
+            self.update_mode()
             self._episodes()
             self._fill_tracks(self._selected())
             self.audio._fill_tracks(self.audio._selected())
@@ -311,18 +311,21 @@ class DiyAuthor(TrackEditor):
             return
         movie = self.gui._is_movie_mode()
         seconds = self.gui._get_approx_episode_duration_seconds()
-        if movie == self.movie and seconds == self.episode_seconds:
+        modes = {root: self.gui._is_movie_mode(index) for root, index in self.numbers.items()}
+        if (modes, movie, seconds) == (self.disc_modes, self.movie, self.episode_seconds):
             return
-        if seconds != self.episode_seconds:
-            self.ranges.clear()
-            self.episode_seconds = seconds
+        for key in list(self.ranges):
+            if seconds != self.episode_seconds or modes.get(key[0]) != self.disc_modes.get(key[0]):
+                del self.ranges[key]
+        self.disc_modes = modes
+        self.episode_seconds = seconds
         if movie != self.movie:
             self.movie = movie
             for editor in (self, self.audio):
                 with QSignalBlocker(editor.mode):
                     editor.mode.setCurrentIndex(int(bool(not movie and editor.current and editor.current.episodes)))
                     editor.mode.setEnabled(not movie)
-        if self.groups:
+        if self.groups and not self.syncing:
             self._episodes()
 
     def _read_ranges(self, *, edited):
@@ -341,7 +344,7 @@ class DiyAuthor(TrackEditor):
                 self.ranges[key] = by_path.get(chapter.file_path[:-5], []) if chapter.timeline.marks else [(1, 2)]
 
     def apply_chapter_edit(self):
-        if not self.attached or self.movie or not self.groups:
+        if not self.attached or not self.groups:
             return
         self.gui._chapter_combo_debounce.stop()
         self._read_ranges(edited=True)
@@ -357,7 +360,7 @@ class DiyAuthor(TrackEditor):
         gui._set_table2_default_column_order()
         for i, key in enumerate(REMUX_LABELS):
             table.setColumnHidden(i, key in ("m2ts_file_detail", "output_name"))
-        if not self.movie and any((root, names[0]) not in self.ranges for root, names in self.groups):
+        if any((root, names[0]) not in self.ranges for root, names in self.groups):
             self._read_ranges(edited=False)
         self.episode_rows = []
         configuration = {}
@@ -365,7 +368,7 @@ class DiyAuthor(TrackEditor):
             name = (root, names[0])
             chapter = self.page.volumes[root].chapters[names[0]]
             mpls = chapter.file_path[:-5]
-            ranges = [(1, len(chapter.timeline.marks) + 1)] if self.movie else self.ranges[name]
+            ranges = self.ranges[name]
             for i, (first, after) in enumerate(ranges):
                 row = table.rowCount()
                 table.insertRow(row)
@@ -380,10 +383,7 @@ class DiyAuthor(TrackEditor):
                 language = gui.create_language_combo(self._language_for((root, names)))
                 language.currentTextChanged.connect(partial(self._language, (root, names)))
                 table.setCellWidget(row, REMUX_LABELS.index('language'), language)
-                if self.movie:
-                    gui._apply_movie_mode_table2_chapter_widgets(row, REMUX_LABELS, mpls)
-                else:
-                    gui._set_series_chapter_widgets(row, REMUX_LABELS, chapter, first, after)
+                gui._set_output_chapter_widgets(row, REMUX_LABELS, chapter, first, after)
                 gui._set_output_time(row, REMUX_LABELS, chapter, first, after)
                 gui._set_episode_play_button(row, REMUX_LABELS)
         gui._last_configuration_34 = configuration
@@ -408,7 +408,12 @@ class DiyAuthor(TrackEditor):
     def _mapping(self, episodes):
         if not episodes and not self.movie:
             for root, names in self.groups:
-                yield (root, names), 0, self.page.volumes[root].disc.playlists[names[0]].duration * 2
+                if self.gui._is_movie_mode(self.numbers[root]):
+                    row = self.episode_rows.index(((root, names[0]), 0))
+                    detail = self.gui.table2.item(row, REMUX_LABELS.index("m2ts_file_detail"))
+                    yield (root, names), *detail.data(Qt.ItemDataRole.UserRole)
+                else:
+                    yield (root, names), 0, self.page.volumes[root].disc.playlists[names[0]].duration * 2
         else:
             groups = {(root, names[0]): (root, names) for root, names in self.groups}
             col = REMUX_LABELS.index('m2ts_file_detail')

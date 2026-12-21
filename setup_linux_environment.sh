@@ -4026,7 +4026,7 @@ select_vapoursynth_python
 install_bluray_python_deps
 "$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/install_menu_ocr.py" --models-only --destination "$setup_project_dir/resource/menu-ocr"
 if ! "$package_build"; then
-  "$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/build_ass_extension.py"
+  "$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/build_ass_extension.py" --output "$setup_project_dir"
 fi
 linux_cache_abi="" qt_cache_abi="" vapoursynth_cache_abi=""
 declare -A linux_recipe_revisions=([vsedit]=2 [mkvtoolnix]=2 [tsmuxer]=3 [mpv-ffmpeg]=2 [x265]=2 [flac]=2 [vapoursynth-sdk]=2 [lsmash-works]=2 [eedi3m]=2 [mvtools]=2 [bm3d]=2 [ispc]=2 [vs-nlm-ispc]=3 [sangnom]=3)

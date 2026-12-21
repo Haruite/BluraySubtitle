@@ -164,7 +164,7 @@ Use the [MPLS-to-M2TS window formulas](Blu-ray-Disc-Structure.md#intime-and-outt
 
 ## Episode configuration
 
-Episode configuration is recalculated when any of these **three** inputs changes:
+Changing the approximate episode length regroups the selected series playlists. Three other inputs trigger recalculation.
 
 1. MPLS segment check states in **`table1 → view chapters`**
 2. Per-row **`start_at_chapter`** in **`table2`**
@@ -174,7 +174,7 @@ Episode configuration is recalculated when any of these **three** inputs changes
 
 1. First **checked** segment starts episode 1’s `start_at_chapter`.
 2. On an **unchecked** segment start, the current episode **ends** there; `end_at_chapter` is set; the next episode starts after that segment.
-3. Target length is row-aligned: if that episode row has a subtitle, use its **`max_end_time`**; otherwise use **`approx episode length`**.
+3. In automatic mode, use the next [detected episode start](Blu-ray-Disc-Structure.md#automatic-episode-boundaries) or the end of the checked run, whichever comes first. If no reliable starts are available or a manual length was entered, continue with the timing rules below. The target is the subtitle end time for that row, if available, or the approximate episode length.
 4. To avoid creating a short tail episode, define minimum useful tail length as **`max(0, approx episode length − 300 seconds)`**. Before comparing endpoints, discard every non-ending candidate whose remaining time to the MPLS end is shorter than this threshold. This filter applies to both file-boundary and chapter candidates; **`ending`** is always eligible.
 5. Two end candidates are selected from the eligible checked nodes:
    - **A**: nearest **file boundary** (from chapter view: this node vs previous node **changes m2ts**);
@@ -199,7 +199,7 @@ Episode configuration is recalculated when any of these **three** inputs changes
 3. If `end_at_chapter` is **moved later**, remove every following row fully covered by the new end. The first remaining range starts at the first still-checked node at or after the new end, then all following ranges are recomputed with the same endpoint rules.
 4. Automatically generated continuation rows never reuse old later bounds, and zero-length rows are discarded.
 
-**Playlist isolation without subtitles:** each MPLS uses `approx episode length` independently. Recomputing an earlier volume may change the global episode numbering because its row count changed, but it must not change any retained `start_at_chapter/end_at_chapter` bounds in later MPLS playlists.
+Each playlist retains its own chapter ranges. Editing the boundaries on one volume can shift later output numbers while preserving the chapter selections on other playlists.
 
 **Dropdown constraints**
 

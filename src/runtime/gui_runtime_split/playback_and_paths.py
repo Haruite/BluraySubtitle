@@ -113,11 +113,11 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             return ''
         return os.path.normpath(os.path.join(stream_dir, str(item)))
 
-    def _play_mpls_path(self, mpls_path: str):
+    def _play_mpls_path(self, mpls_path: str, window: tuple[int, int] | None = None):
         btn = QToolButton()
         btn.setText(self.t('play'))
         btn.setProperty('action', 'play')
-        self.on_button_play(mpls_path, btn)
+        self.on_button_play(mpls_path, btn, window=window)
 
     def _mpv_playback_executable(self, mime_type: str) -> str:
         executable = tool_path("MPV_PATH")
@@ -288,13 +288,15 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                 bdmv_index = int(bdmv_item.text().strip()) if bdmv_item and bdmv_item.text().strip() else 0
             except Exception:
                 bdmv_index = 0
-            if self._is_movie_mode() and bdmv_item:
+            if bdmv_item and self._is_movie_mode(bdmv_index):
                 sm = str(bdmv_item.data(Qt.ItemDataRole.UserRole) or '').strip()
                 if sm:
                     mpls_path = sm if sm.lower().endswith('.mpls') else sm + '.mpls'
                     mpls_path = os.path.normpath(mpls_path)
                     if disc_files.isfile(mpls_path):
-                        self._play_mpls_path(mpls_path)
+                        labels = self.table2.property('columnKeys')
+                        detail = self.table2.item(row_index, labels.index('m2ts_file_detail'))
+                        self._play_mpls_path(mpls_path, detail.data(Qt.ItemDataRole.UserRole) if detail else None)
                         return
                     AnimatedMessageBox.information(self, " ", self.t('MPLS file not found:\n{mpls_path}').format(mpls_path=mpls_path))
                     return

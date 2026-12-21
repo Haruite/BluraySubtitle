@@ -38,6 +38,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from src.core.filenames import FilenamePreferences, filename_example
 from src.core.app_config import (
     FUNCTION_PAGES,
     MAX_BACKGROUND_BLUR,
@@ -138,6 +139,7 @@ class SettingsDialog(AnimatedDialog):
             ("General", self._build_general_tab),
             ("Fonts", self._build_fonts_tab),
             ("Paths", self._build_paths_tab),
+            ("Filenames", self._build_filenames_tab),
             ("Blu-ray DIY", self._build_diy_tab),
             ("Advanced", self._build_advanced_tab),
             ("VPy templates", lambda: self._vpy_template_editor),
@@ -238,9 +240,10 @@ class SettingsDialog(AnimatedDialog):
         form.addRow(self.t("Startup function page"), self.function_page_combo)
 
         self.episode_mode_combo = StyledComboBox(tab)
+        self.episode_mode_combo.addItem(self.t("Auto-detect"), "auto")
         self.episode_mode_combo.addItem(self.t("Series mode"), "series")
         self.episode_mode_combo.addItem(self.t("Movie mode"), "movie")
-        form.addRow(self.t("Default episode mode"), self.episode_mode_combo)
+        form.addRow(self.t("Default disc type"), self.episode_mode_combo)
         self.ocr_confidence_spin = StyledDoubleSpinBox(tab)
         self.ocr_confidence_spin.setDecimals(2)
         self.ocr_confidence_spin.setRange(MIN_OCR_CONFIDENCE, 100)
@@ -634,6 +637,62 @@ class SettingsDialog(AnimatedDialog):
         form.addRow(self.t("Main window background image"), main_background_row)
         log_background_row, self.log_background_edit = self._path_row(tab, image=True)
         form.addRow(self.t("Log window background image"), log_background_row)
+        return tab
+
+    def _build_filenames_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        hint = QLabel(self.t(
+            "Enter filenames without a folder or extension. {disc} is the disc title, {vol} its number, "
+            "{mpls} the playlist and {title} the menu title. Main outputs support {name} for the suggested "
+            "name, {index} for the number on the disc and {ep} for the episode (e.g. {ep:02d}). "
+            "For SPs, {main} is the movie filename or disc title, {sp} the suggested SP name and {number} "
+            "the SP number. Mixed input means multiple series, multiple movies or both."
+        ), tab)
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        form = QFormLayout()
+        layout.addLayout(form)
+        self.filename_edits = {}
+        previews = {}
+        labels = {
+            "series": self.t("Series main"),
+            "mixed_series": self.t("Series main (mixed)"),
+            "movie": self.t("Movie main"),
+            "mixed_movie": self.t("Movie main (mixed)"),
+            "series_sp": self.t("Series SP"),
+            "movie_sp": self.t("Movie SP"),
+            "mixed_series_sp": self.t("Series SP (mixed)"),
+            "mixed_movie_sp": self.t("Movie SP (mixed)"),
+        }
+        for key, label in labels.items():
+            edit = QLineEdit(tab)
+            self.filename_edits[key] = edit
+            preview = QLabel(tab)
+            preview.setTextFormat(Qt.TextFormat.PlainText)
+            preview.setWordWrap(True)
+            previews[key] = preview
+            form.addRow(label, edit)
+            form.addRow("", preview)
+
+        def update_examples():
+            for key, edit in self.filename_edits.items():
+                try:
+                    example = filename_example(key, edit.text())
+                    previews[key].setText(("SPs/" if key.endswith("_sp") else "") + example + ".mkv")
+                except ValueError as error:
+                    previews[key].setText(str(error))
+
+        def reset():
+            for key, value in vars(FilenamePreferences()).items():
+                self.filename_edits[key].setText(value)
+
+        for edit in self.filename_edits.values():
+            edit.textChanged.connect(update_examples)
+        restore = QPushButton(self.t("Restore filename defaults"), tab)
+        restore.clicked.connect(reset)
+        layout.addWidget(restore, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addStretch()
         return tab
 
     def _build_diy_tab(self) -> QWidget:
@@ -1179,6 +1238,7 @@ class SettingsDialog(AnimatedDialog):
 
     def _apply_settings(self) -> bool:
         try:
+            FilenamePreferences(**{k: e.text() for k, e in self.filename_edits.items()}).validate()
             validate_custom_preset_names(
                 self._cpu_preset_editor.custom_presets, lambda _: ENCODE_PRESET_NAMES, self.t,
             )
@@ -1243,6 +1303,8 @@ class SettingsDialog(AnimatedDialog):
         self._refresh_external_tool_detection()
         self._set_combo_data(self.function_page_combo, config.startup.function_page)
         self._set_combo_data(self.episode_mode_combo, config.startup.episode_mode)
+        for key, template in vars(config.filenames).items():
+            self.filename_edits[key].setText(template)
         self._set_combo_data(self.language_combo, config.ui.language)
         self._set_combo_data(self.theme_combo, config.ui.theme)
         self._set_combo_data(self.ui_scale_combo, config.ui.scale_percent)
@@ -1391,6 +1453,7 @@ class SettingsDialog(AnimatedDialog):
                     role: str(combo.currentData() or "") for role, combo in self.font_family_combos.items()
                 }),
             ),
+            filenames=FilenamePreferences(**{k: e.text() for k, e in self.filename_edits.items()}),
             startup=StartupPreferences(
                 function_page=str(self.function_page_combo.currentData()),
                 episode_mode=str(self.episode_mode_combo.currentData()),

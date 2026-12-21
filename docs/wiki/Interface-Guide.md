@@ -34,19 +34,31 @@ In all packaged editions, you can choose a verified version under **Settings →
 
 Use the checkbox beside each disc path to choose which volumes to process. Drag a path row before or after another row to set the disc order; clicking a column heading sorts the rows by that column. Unchecked discs remain visible, but their main outputs and SP are excluded.
 
+The **Disc type** column shows the detected type. You can switch an individual disc to series or movie mode. The default in **Settings → General** applies when loading a disc.
+
 Changing the disc selection or order regenerates the output tables. Disc numbers refer to source rows, including unchecked rows. Episode numbers follow the selected content. Review filenames, chapter ranges and attached subtitles before starting.
 
 The source table lists MPLS files by filename. When each episode has its own MPLS, the **Prompt** column shows **Disc order** if the menu identifies a playback sequence. Remux and Encode use that sequence to number the selected episodes. Other selections follow in filename order. With all three *Hero Mask* volumes selected, volume two starts with `00021.mpls` as `EP08` and volume three with `00075.mpls` as `EP16`. If you deselect an earlier playlist, a filename you edited stays with its episode.
 
 For supported HDMV menus, the **Prompt** column identifies recaps, clean openings and endings, OVAs, promotional videos and music videos. An OVA can belong to the disc's continuous playback sequence. Check the selection before matching subtitles if you only want the TV episodes.
 
-The **Sources and playlists** table fits short lists. Each disc initially shows up to ten MPLS entries. Drag the lower edge of a row number to change that disc's height. Double-click the edge to fit it again. Double-click the handle below the table to restore automatic table height.
+In Remux and Encode, **Sources and playlists**, **Main outputs** and **Bonus features (SP)** shrink to fit short lists once the discs finish loading. Drag the handle below a table to set its height. Double-click the handle to restore automatic sizing.
+
+Each disc initially shows up to ten MPLS entries. Drag the lower edge of a row number to change that disc's height. Double-click the edge to fit it again.
 
 Hover over **Prompt** to see the original menu text and chapter ranges. **Episode titles** shows the number of titles found on a playlist. In Remux and Encode, hover over an output filename to check the original menu lettering. If the menu image can be matched to a single output, the preview is available even when OCR cannot read the title. Double-click the filename to correct it. The playlist tooltip shows each available OCR confidence score.
 
 **Settings → General → OCR confidence threshold** sets the minimum score for automatic main and SP filenames. The default is **92%**. Enter a value from 50% to 100% with up to two decimal places. A title that scores exactly the threshold qualifies. **Apply** or **Save** updates automatic filenames immediately and preserves manual edits and previews. Titles below the threshold are marked **Uncertain OCR** in the playlist tooltip. The threshold does not change playlist selection or NC episode boundaries.
 
-When a menu title matches, the filename keeps the output sequence number and any episode label read from the disc, as in `EP01 Series - 第1話 First meeting.mkv`. Compare the two numbers to check the automatic chapter splits. Unmatched episodes keep the usual suffix such as `_BD_Vol_001-001`. Independent SPs keep their own numbering. The default name of a top menu exported as an SP includes `Menu`. Manual filenames take precedence.
+### Output filenames
+
+**Settings → Filenames** shows an example below each format. Enter a stem without a folder or extension. A single series keeps the output episode number and any episode label read from the menu. Without a matching title, the suggested name includes a suffix such as `_BD_Vol_001-001`. A single movie uses its disc title. Additional cuts on the same disc have numbered suffixes.
+
+A uniquely identified fractional episode keeps its menu number in `{ep}`. The sequence can therefore read `EP18`, `EP18.5`, `EP19`. If the printed numbers around a fractional episode confirm that a series starts later, the prefix follows that numbering. For example, a set starting with episodes 2, 3 and 3.5 continues with episode 4. In `{ep:02d}`, padding applies to the integer part, giving `03.5`. If the menu prints only an episode number, the filename and preview show that label.
+
+Multiple series, multiple movies, or movies and series together use the mixed formats. The default series name drops the `EP` prefix and keeps the menu heading. Standalone SPs use the volume title for series and the first main filename on the same disc for movies. Changing the movie filename updates that prefix. Bonus-only discs do not count as extra works. Manual names take precedence.
+
+Use `{name}` for the suggested main stem, `{disc}` for the volume title, `{title}` for the menu heading, `{mpls}` for the playlist number and `{vol}` for the disc row. For example, `S01E{ep:02d} {name}` pads the episode number to two digits. Use `{index}` for the position within a disc. In SP formats, `{main}` supplies the movie stem or volume title, `{sp}` the suggested SP stem and `{number}` the SP sequence number. The main menu uses the label `Menu`.
 
 The *Spice and Wolf* folder names sort as volume 2, volume 4, DISC 1, and volume 3. The screenshot shows DISC 1 in the third source row before manual reordering. Drag the paths into story order, then check the regenerated episode numbers and filenames. Review each volume's chapter boundaries and SP selection as well.
 

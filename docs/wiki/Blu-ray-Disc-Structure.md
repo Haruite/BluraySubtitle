@@ -429,7 +429,11 @@ score = distinct video duration
 
 Overlapping intervals in one clip count once toward duration. Repeating a short menu hundreds of times also duplicates its marks and stream tables, so the estimate discounts both terms. For otherwise identical timelines, a larger MPLS can indicate a more complete STN. The M2TS size factor is omitted for playlist-only sources. Ties favor the first filename.
 
-In **Series mode**, the reader follows the longest playback sequence containing the primary playlist. If the menu offers independent buttons only, it reads them from top to bottom, then left to right within each row. Without a usable sequence it looks for other episodes only if the primary duration is within 20% of the configured episode length. Additional playlists must be within 10% of the primary duration and share less than half the shorter distinct video timeline with each selected playlist. Check the resulting order before matching subtitles.
+**Auto-detect** evaluates each disc independently. A bonus label such as `Special Disc` or `特典DISC` in the volume title or folder leaves the main selection empty, even for a long event recording. Episode headings, NC switches and separate episodes in a playback sequence provide series evidence. For a play-all playlist, the reader also checks for several similar episode-length PlayItems covering most of the runtime or regularly spaced 90-second chapter intervals. A single short program can resemble an episode. A feature and a continuous stream containing several episodes can have the same running time, so check uncertain discs in the **Disc type** column.
+
+A checked disc with all main playlists deselected is a bonus disc. Its playlists are available in the SP table. Unchecking the disc itself excludes it from the task. For movies, one selected playlist gives one output. Its end selector is exclusive, so choosing chapters 2 and 5 keeps chapters 2 through 4. The remaining chapters do not generate new episodes.
+
+In **Series mode**, the reader follows the longest playback sequence containing the primary playlist. If the menu offers independent buttons only, it reads them from top to bottom, then left to right within each row. Without a usable sequence it looks for other episodes only if the primary duration is within 20% of the manual estimate or the 24-minute fallback in automatic mode. Additional playlists must be within 10% of the primary duration and share less than half the shorter distinct video timeline with each selected playlist. Check the resulting order before matching subtitles.
 
 In **Movie mode**, an alternate cut needs at least half the primary score. The shorter duration must be at least 75% of the longer one, and at least 75% of the shorter distinct video timeline must overlap the primary. Each additional cut must differ from every selected runtime by at least 60 seconds and at least 1% of the longer duration. See [movie cuts and localized picture variants](Interface-Guide.md#example-two-movie-versions-on-one-disc).
 
@@ -450,6 +454,16 @@ BluraySubtitle handles both layouts through its MPLS-based slicing model. It use
 ### One master playlist or one playlist per episode
 
 Anime discs commonly have one main MPLS that concatenates every episode. Some discs instead expose one MPLS per episode and require the viewer to choose episodes individually in the authored disc interface. The latter layout is especially common on US television releases. BluraySubtitle allows multiple main MPLS selections; select the episode playlists and keep them in the desired processing order.
+
+### Automatic episode boundaries
+
+With **Approx. episode length** set to **Auto-detect**, a complete set of consecutive menu chapter ranges takes priority. For a menu with the episode number above its title and several rows of chapter buttons below, the reader groups buttons by column and checks their chapter targets. One numbered heading can cover an entire extended premiere. The last episode extends to the end of the playlist before trimming.
+
+An episode button can jump to a chapter, start a PlayItem or open a separate page of chapter controls. The reader follows unambiguous button targets and checks them against the playlist. A panel can omit intermediate chapter marks. When the disc also provides separate episode playlists, their titles can carry over to a play-all playlist if the source clips and in/out times match uniquely for every episode.
+
+Without a complete menu, the reader checks for similar PlayItems joined at chapter marks. In a continuous stream it looks for repeating groups of chapters with similar durations and a recurring opening or ending of about 90 seconds. If the boundaries remain uncertain, it estimates the length from the median episode duration on other selected volumes of the same series, falling back to 24 minutes.
+
+Enter a duration in minutes to use timing instead of automatic boundaries. When timing determines the cut, an assigned subtitle supplies the target end time for its row. The program still cuts at chapter marks. You can adjust the chapter range or fine-tune the output time separately.
 
 ### Automatic episode trimming
 
@@ -491,7 +505,7 @@ Still content and MPLS files with at least three distinct clips are exempt from 
 
 Other supported container layouts use `.mkv`. Uncovered M2TS discovery distinguishes video, audio-only, subtitle-only, audio-with-subtitle, IGS, private/other, mixed non-video, and unknown layouts before choosing or disabling output.
 
-Selected standalone MPLS rows use `BD_Vol_{bdmv_vol}_SP{n}` with consecutive, zero-padded numbers per disc. Rows that supply tracks to an episode use its output name and follow changes to episode splits. Uncovered M2TS uses `BD_Vol_{bdmv_vol}_{m2ts_name}`. A movie with only one table2 row omits the volume prefix, using `SP{n}` or `{m2ts_name}`. Track edits update names immediately. Execution uses the resulting visible name.
+Standalone SPs are numbered per disc. For one series the default prefix is `BD_Vol_001_` on the first disc. A single movie omits the volume prefix. Mixed input uses the volume title or movie filename. A standalone M2TS keeps its clip number in place of the SP number. Rows supplying tracks to an episode follow that episode's filename. See [output filenames](Interface-Guide.md#output-filenames).
 
 MPLS container outputs replace existing chapters with playlist-generated chapters, removing the tail marker and omitting a lone zero-time chapter. Edited languages are applied and verified for `.mkv`, `.mka`, and `.mks`, including appended tracks. Raw streams and images cannot store those language settings, so such a configuration is rejected.
 

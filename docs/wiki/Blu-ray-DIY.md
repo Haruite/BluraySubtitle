@@ -18,13 +18,13 @@ The upper table uses the disc and playlist controls from Blu-ray Remux. All volu
 
 Click **view tracks** on a playlist to inspect the original track order, PIDs, languages, codecs and availability across clips. The window shows the source tracks in read-only mode.
 
-**Series mode** uses the Blu-ray Remux episode rules. Select or enter the approximate episode length in minutes and confirm it to regroup chapters.
+**Series mode** uses the same [automatic episode boundaries](Blu-ray-Disc-Structure.md#automatic-episode-boundaries) as Blu-ray Remux. To override them, enter the approximate episode length in minutes and press Enter.
 
 - The start chapter is inclusive and the end chapter is exclusive. For example, `chapter 01` through `chapter 07` covers chapters 1 through 6. Select `ending` for the end of the playlist. Editing a boundary recalculates later episodes in that playlist. Use **View chapters** to restore skipped chapters.
 - **Automatically trim extra content** excludes short leading and trailing clips using the [Remux trimming rules](Blu-ray-Disc-Structure.md#automatic-episode-trimming). Manual cuts in **Adjust time** take priority. Episode file assignments use these intervals. The original chapters and video remain unchanged.
 - The M2TS column lists clips covered by the current interval. **Play** opens a single file directly or prompts you to choose among multiple files. Use **Preview** under **Subtitle DIY** to check external subtitles and offsets.
 
-**Movie mode** uses a fixed chapter range for the entire playlist and disables automatic trimming. **Play** opens the playlist. Switching back to series mode restores the previous trim preference.
+Choose **Movie mode** in the **Disc type** column to start with the whole playlist. You can change the start and end chapters. Movie rows skip automatic trimming.
 
 ## Subtitle DIY
 

@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPlainTextEdit, QTextB
     QDoubleSpinBox, QGridLayout, QDialogButtonBox
 
 from src.bdmv import Chapter, chapter_play_item_file_ranges
+from src.bdmv.chapter import PTS_HZ
 from src.core import disc_files
 from src.core import MKV_LABELS, REMUX_LABELS, ENCODE_LABELS, SUBTITLE_LABELS, ENCODE_REMUX_LABELS, \
     ENCODE_REMUX_SP_LABELS, CURRENT_UI_LANGUAGE, MPLS_INFO_LABELS, \
@@ -250,6 +251,12 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         progress_dialog.cancel_requested.connect(request_cancel)
 
         thread = QThread(self)
+        movie_playlists = self._movie_playlists(selected_mpls)
+        plans = self._automatic_episode_plans(selected_mpls)
+        # An optional subtitle folder can contain fewer files than the authored episode list.
+        complete = bool(plans) and all(path in plans and plans[path].windows for _, path in selected_mpls)
+        attach_only = function_id in (3, 4) and bool(
+            movie_playlists or (function_id == 4 and input_mode == 'remux') or (complete and self.table2.rowCount()))
         worker = SubtitleFolderScanWorker(
             seq,
             function_id,
@@ -258,7 +265,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self.checkbox1.isChecked(),
             selected_mpls,
             cancel_event,
-            movie_mode=self._is_movie_mode(),
+            movie_playlists=movie_playlists, episode_plans=plans, attach_only=attach_only,
             disc_folders=tuple(self._table1_bluray_folder_order()),
         )
         self._subtitle_scan_thread = thread
@@ -304,7 +311,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     function_id == 4
                     and getattr(self, '_encode_input_mode', 'bdmv') != input_mode):
                 return
-            if function_id == 4 and input_mode == 'remux':
+            self._subtitle_durations = payload.get('durations') or {}
+            if attach_only:
                 rows = payload.get('rows') or []
                 if len(rows) > self.table2.rowCount():
                     self._show_error_dialog(self.t(
@@ -313,7 +321,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     ).format(subtitle_count=len(rows), row_count=self.table2.rowCount()))
                     return
                 # Attach subtitles to the visible source order without rebuilding its rows.
-                subtitle_column = ENCODE_REMUX_LABELS.index('sub_path')
+                subtitle_column = self._table2_labels_for_current_mode().index('sub_path')
                 for i in range(self.table2.rowCount()):
                     path = rows[i][0] if i < len(rows) else ''
                     self.table2.setItem(i, subtitle_column, FilePathTableWidgetItem(path))
@@ -322,16 +330,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 return
             if function_id == 1 and self._is_movie_mode():
                 self._refresh_movie_subtitle_table2(payload.get('rows') or [])
-                self._update_main_row_play_button()
-                return
-            if function_id in (3, 4) and self._is_movie_mode():
-                rows = payload.get('rows') or []
-                for i, (path, _dur) in enumerate(rows):
-                    if i < self.table2.rowCount():
-                        self.table2.setItem(i, 0, FilePathTableWidgetItem(path))
-                self._resize_table_columns_for_language(self.table2)
-                self._scroll_table_to_primary_column(self.table2)
-                self._refresh_movie_table2()
                 self._update_main_row_play_button()
                 return
             if function_id == 2:
@@ -382,7 +380,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
 
                 self._update_main_row_play_button()
                 for bdmv_index in range(self.table1.rowCount()):
-                    info: QTableWidget = self.table1.cellWidget(bdmv_index, 2)
+                    info: QTableWidget = self.table1.playlists(bdmv_index)
                     if info:
                         info.resizeColumnsToContents()
 
@@ -980,7 +978,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             else:
                 source_root = os.path.normpath(self.bdmv_folder_path.text().strip())
                 selected_mpls = tuple(self.get_selected_mpls_no_ext())
-                configuration = self._configuration_for_service_run()
+                configuration = self._configuration_for_service_run() if selected_mpls or self.table2.rowCount() else {}
                 ordered_configuration = [
                     (int(key), dict(configuration[key]))
                     for key in sorted(configuration)
@@ -1801,7 +1799,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
     def on_button_click(self, mpls_path: str, bdmv_index: int = 0):
         diy = self.get_selected_function_id() == 5
         if diy:
-            is_main = not self._is_movie_mode() and any(
+            is_main = not self._is_movie_mode(bdmv_index) and any(
                 path + '.mpls' == mpls_path for _, path in self.diy_page.author.selected_playlists())
         else:
             is_main = self._is_mpls_currently_main(mpls_path)
@@ -2014,7 +2012,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             root = root_item.text().strip() if root_item and root_item.text() else ''
             if not root:
                 continue
-            info: QTableWidget = self.table1.cellWidget(bdmv_index, 2)
+            info: QTableWidget = self.table1.playlists(bdmv_index)
             if not isinstance(info, QTableWidget):
                 continue
             for mpls_index in range(info.rowCount()):
@@ -2041,15 +2039,16 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     btn_tracks.setText(self.t('edit tracks'))
                     btn_tracks.clicked.connect(partial(self.on_edit_tracks_from_mpls, row_mpls))
                     info.setCellWidget(mpls_index, MPLS_INFO_TRACKS_LABELS.index('tracks'), btn_tracks)
+                source = self.table1.disc_type(bdmv_index)
+                if source is not None:
+                    source.refresh()
                 break
         if self.get_selected_function_id() in (3, 4):
+            self._update_auto_trim_checkbox_for_episode_movie_mode()
             self._refresh_track_selection_config_for_selected_main()
-        if self.get_selected_function_id() in (3, 4) and self._is_movie_mode():
-            self._refresh_movie_table2()
-        else:
             self._resync_episode_tables_from_main_mpls_selection()
 
-    def on_button_play(self, mpls_path: str, btn: QToolButton):
+    def on_button_play(self, mpls_path: str, btn: QToolButton, *, window: tuple[int, int] | None = None):
         image = disc_files.image_path(mpls_path)
 
         def subtitle_files():
@@ -2090,6 +2089,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self.open_file_path(mpls_path)
             return
         arguments = []
+        if window is not None:
+            arguments.extend((f'--start={window[0] / PTS_HZ:.6f}', f'--end={window[1] / PTS_HZ:.6f}'))
         if len(candidates) > 1:
             display = [os.path.basename(p) for p in candidates]
             item, ok = AnimatedInputDialog.getItem(
@@ -2123,8 +2124,10 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             configuration = self._generate_configuration_from_ui_inputs()
         else:
             service.bluray_folders = self._table1_bluray_folder_order()
+            selected = self.get_selected_mpls_no_ext()
             configuration = service.generate_configuration_from_selected_mpls(
-                self.get_selected_mpls_no_ext(),
+                selected, movie_playlists=self._movie_playlists(selected),
+                episode_plans=self._automatic_episode_plans(selected),
                 subtitle_durations=self._subtitle_durations_from_table()
                 if self.get_selected_function_id() == 1 else None,
             )
@@ -2135,7 +2138,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             return
         try:
             if self.get_selected_function_id() in (3, 4) and self._is_movie_mode():
-                self._refresh_movie_table2()
+                self._full_refresh_remux_encode_tables_for_mode()
                 return
             if self.get_selected_function_id() in (3, 4):
                 sub_files = [self.table2.item(sub_index, 0).text() for sub_index in range(self.table2.rowCount())

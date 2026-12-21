@@ -5,21 +5,24 @@ from dataclasses import dataclass
 from html import escape
 import os
 from pathlib import Path
+from statistics import median
 
 from PyQt6.QtCore import QEvent, QPersistentModelIndex, QPoint, QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QCursor, QPainter, QPalette, QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QAbstractItemView, QLabel, QStyleOptionViewItem, QTableWidgetItem, QToolTip, QWidget,
+    QApplication, QAbstractItemView, QLabel, QVBoxLayout, QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QToolTip, QWidget,
 )
 
 from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Playlist
+from src.bdmv.episodes import EpisodePlan
 from src.bdmv.m2ts import M2TS
 from src.bdmv.navigation import MenuTitle
-from src.core import MPLS_INFO_LABELS
+from src.core import BDMV_LABELS, MPLS_INFO_LABELS
 from src.core.app_config import RemuxPreferences
+from src.core.filenames import DiscBatchNames, FilenamePreferences
 from src.core.i18n import translate_text
 from src.runtime.diy import video_timeline
-from .custom_table_widget import CustomTableWidget, PathCellDelegate
+from .custom_table_widget import CustomTableWidget, PathCellDelegate, StyledComboBox
 
 
 def _stream_codec(stream):
@@ -158,8 +161,8 @@ class PlaylistNoteItem(QTableWidgetItem):
                      t('On-screen text · {language}').format(language=self.language.upper()))
         elif self.content or self.position:
             label = t(self.content) if self.content else ''
-        elif any(title.text and title.playlist == Path(self.filename).stem for title in self.titles):
-            count = sum(bool(title.start and title.text) for title in self.titles)
+        elif any(title.heading and title.playlist == Path(self.filename).stem for title in self.titles):
+            count = sum(bool(title.start and title.heading) for title in self.titles)
             label = t('Episode titles · {count}').format(count=count) if count else t('Menu title')
         elif self.relation:
             template, name = self.relation
@@ -183,7 +186,7 @@ class PlaylistNoteItem(QTableWidgetItem):
                 alternate=v.alternate, replacement=v.clips[1]))
             details.insert(1, t('Credits are on by default. The other clips are shared.'))
         for caption in self.titles:
-            if not caption.text:
+            if not caption.heading:
                 continue
             text = caption.heading
             if not caption.can_name(threshold):
@@ -245,7 +248,7 @@ def menu_output_caption(table, volume, mpls, start=0, end=0) -> MenuTitle | None
     """Find a unique menu image even when the title cannot supply a filename."""
     if not mpls or not 1 <= volume <= table.rowCount():
         return None
-    info = table.cellWidget(volume - 1, 2)
+    info = table.playlists(volume - 1)
     titles = getattr(info, 'menu_titles', {}).get(Path(mpls).stem, ())
     if not titles:
         return None
@@ -333,6 +336,48 @@ def playlist_notes(disc, series, t, threshold):
                                 audio_roles=disc.audio_roles.get(name, {}), commentaries=commentaries[name])
         item.retranslate(t, threshold)
         yield path, chapter, item
+
+
+class DiscTypeWidget(QWidget):
+    """The startup preference only initializes the choice on a new source row."""
+
+    def __init__(self, profile, info, gui):
+        super().__init__()
+        self.info = info
+        self.gui = gui
+        self.profile = profile
+        self.override = gui._app_config.startup.episode_mode
+        self.kind = 'bonus'
+        self.setToolTip(profile.title)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(3, 2, 3, 2)
+        layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        self.combo = StyledComboBox(self)
+        self.combo.setSizeAdjustPolicy(StyledComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.combo.activated.connect(self._choose)
+        layout.addWidget(self.combo)
+
+    def _choose(self, index):
+        self.override = self.combo.itemData(index)
+        self.refresh()
+        self.gui._apply_episode_mode_to_table2()
+
+    def refresh(self):
+        combo = self.combo
+        combo.setAccessibleName(self.gui.t('Disc type'))
+        combo.clear()
+        if not selected_playlist_paths(self.info, ''):
+            self.kind = 'bonus'
+            combo.addItem(self.gui.t('Bonus disc'), 'bonus')
+            combo.setEnabled(False)
+            return
+        detected = 'series' if self.profile.kind == 'series' else 'movie'
+        self.kind = detected if self.override == 'auto' else self.override
+        combo.addItem(self.gui.t('Auto · Series' if detected == 'series' else 'Auto · Movie'), 'auto')
+        combo.addItem(self.gui.t('Series mode'), 'series')
+        combo.addItem(self.gui.t('Movie mode'), 'movie')
+        combo.setCurrentIndex(combo.findData(self.override))
+        combo.setEnabled(True)
 
 
 class RowDragTable(CustomTableWidget):
@@ -516,6 +561,7 @@ class DiscTableWidget(RowDragTable):
     def __init__(self, parent: QWidget | None = None, *, ocr_threshold=RemuxPreferences.ocr_confidence_threshold):
         super().__init__(parent, self._disc_moved)
         self.ocr_threshold = ocr_threshold
+        self.filenames = FilenamePreferences()
         self._checked_paths: dict[str, bool] = {}
         # Keep only explicit edits while a disc or playlist is temporarily unchecked.
         self.episode_name_edits: dict[tuple[str, int], str] = {}
@@ -524,15 +570,50 @@ class DiscTableWidget(RowDragTable):
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setItemDelegateForColumn(0, PathCellDelegate(self))
-        self.empty_height = 160
-        self.preferred_height = None
         self._fitting = False
+        self._auto_path_width = None
         self.horizontalHeader().sectionResized.connect(self._fit_disc_path_heights)
         self.verticalHeader().sectionResized.connect(self._remember_row_height)
         self.verticalHeader().sectionHandleDoubleClicked.connect(self._reset_row_height)
-        self.horizontalScrollBar().rangeChanged.connect(self.fit_table_height)
-        self.model().rowsRemoved.connect(self.fit_table_height)
         self.itemChanged.connect(self._disc_checked)
+
+    def disc_type(self, row: int) -> DiscTypeWidget | None:
+        return self.cellWidget(row, BDMV_LABELS.index('disc_type'))
+
+    def playlists(self, row: int) -> QTableWidget | None:
+        return self.cellWidget(row, BDMV_LABELS.index('info'))
+
+    def episode_plans(self, selected_mpls) -> dict[str, EpisodePlan]:
+        """Only borrow durations from selected volumes of the same series."""
+        selected = {path for _, path in selected_mpls}
+        plans = {}
+        samples = defaultdict(list)
+        missing = {}
+        for row in range(self.rowCount()):
+            source = self.disc_type(row)
+            if source is None or source.kind != 'series':
+                continue
+            series = source.profile.series
+            for path, plan in self.playlists(row).episode_plans.items():
+                if path not in selected:
+                    continue
+                if plan:
+                    plans[path] = plan
+                    samples[series].extend(w.seconds for w in plan.windows)
+                else:
+                    missing[path] = series
+        for path, series in missing.items():
+            if series and samples[series]:
+                plans[path] = EpisodePlan((), median(samples[series]))
+        return plans
+
+    def batch_names(self):
+        return DiscBatchNames.from_volumes(
+            (row + 1, source.profile.title, source.kind, source.profile.series)
+            for row in range(self.rowCount())
+            if (source := self.disc_type(row)) is not None
+            and self.item(row, 0).checkState() == Qt.CheckState.Checked
+        )
 
     def remember_episode_name(self, item: QTableWidgetItem | None) -> None:
         key = getattr(item, 'episode_key', None)
@@ -547,21 +628,24 @@ class DiscTableWidget(RowDragTable):
     def _remember_row_height(self, row, _old_height, height):
         if not self._fitting and (item := self.item(row, 0)) is not None:
             item.preferred_height = height
-            self.fit_table_height()
 
     def _reset_row_height(self, row):
         if (item := self.item(row, 0)) is not None:
             item.preferred_height = None
             self.fit_disc_rows()
 
-    def fit_table_height(self):
-        if self.preferred_height is not None:
-            self.setFixedHeight(self.preferred_height)
-            return
-        height = self.horizontalHeader().height() + self.verticalHeader().length() + 2 * self.frameWidth()
-        if self.horizontalScrollBar().maximum():
-            height += self.horizontalScrollBar().sizeHint().height()
-        self.setFixedHeight(min(480, height) if self.rowCount() else self.empty_height)
+    def fit_path_width(self):
+        # Reserve room for a title and the checkbox even when the playlist needs horizontal scrolling.
+        preferred = max(300, min(440, self.fontMetrics().horizontalAdvance('0') * 36 + 32))
+        other_columns = sum(self.columnWidth(column) for column in range(1, self.columnCount()))
+        self._auto_path_width = max(preferred, self.viewport().width() - other_columns)
+        self.setColumnWidth(0, self._auto_path_width)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # A manually resized path column keeps its width as the viewport changes.
+        if self.columnWidth(0) == self._auto_path_width:
+            self.fit_path_width()
 
     def _fit_disc_path_heights(self, column, _old_width, width):
         if column == 0 and width > 0:
@@ -578,7 +662,7 @@ class DiscTableWidget(RowDragTable):
         try:
             for row in range(self.rowCount()):
                 item = self.item(row, 0)
-                child = self.cellWidget(row, 2)
+                child = self.playlists(row)
                 if item is None or child is None:
                     continue
                 height = getattr(item, 'preferred_height', None)
@@ -589,8 +673,10 @@ class DiscTableWidget(RowDragTable):
                     if child.horizontalScrollBar().maximum():
                         height += child.horizontalScrollBar().sizeHint().height()
                 height = max(height, delegate.sizeHint(option, self.indexFromItem(item)).height())
+                source = self.disc_type(row)
+                if source is not None:
+                    height = max(height, source.sizeHint().height() + 1)
                 self.setRowHeight(row, height)
-            self.fit_table_height()
         finally:
             self._fitting = False
 
@@ -601,7 +687,7 @@ class DiscTableWidget(RowDragTable):
         pointer_gap = 12
         width = 240
         dpr = self.devicePixelRatioF()
-        playlist = self.cellWidget(row, 2)
+        playlist = self.playlists(row)
         thumbnail = QPixmap()
         if playlist is not None:
             crop = QRect(0, 0, min(playlist.width(), 480), min(playlist.height(), 160))

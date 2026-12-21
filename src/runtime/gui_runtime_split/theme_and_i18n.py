@@ -951,6 +951,12 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
                 placeholder = widget.placeholderText()
                 if placeholder in tooltip_catalog:
                     widget.setPlaceholderText(self.t(placeholder))
+                if widget is getattr(self, 'approx_episode_minutes_combo', None):
+                    # An editable combo can still point to index zero after typing a number.
+                    manual = widget.currentText() if self._get_approx_episode_duration_seconds() else ''
+                    widget.setItemText(0, self.t('Auto-detect'))
+                    widget.setCurrentText(manual or widget.itemText(0))
+                    continue
                 if default_label := widget.property('fontDefaultLabel'):
                     widget.setItemText(0, self.t(default_label))
                     continue
@@ -1053,6 +1059,7 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
     def _localized_headers_for_keys(self, keys: list[str]) -> list[str]:
         header_text = {
             'disc_path': 'Disc path',
+            'disc_type': 'Disc type',
             'm2ts_file_detail': 'm2ts detail',
             'adjust_time': 'Adjust time',
             'warning': 'Prompt',
@@ -1086,8 +1093,8 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
         tables = [getattr(self, name, None) for name in ('table2', 'table3')]
         if table1 is not None:
             tables.extend(
-                table1.cellWidget(row, 2) for row in range(table1.rowCount())
-                if isinstance(table1.cellWidget(row, 2), QTableWidget)
+                table1.playlists(row) for row in range(table1.rowCount())
+                if isinstance(table1.playlists(row), QTableWidget)
             )
         for table in tables:
             if table is not None:

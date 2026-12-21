@@ -12,8 +12,10 @@ from typing import Any, Callable, Optional
 
 
 from src.bdmv import Chapter, MPLS
+from src.bdmv.episodes import EpisodePlan
 from src.bdmv.m2ts import M2TSTiming
 from src.bdmv.navigation import Navigation
+from src.core.filenames import FilenamePreferences
 from src.core.video_format import OutputResolution
 from src.runtime.audio_conversion import AudioEncodingSettings
 from src.runtime.remux import RemuxMainJob, RemuxRequest
@@ -66,7 +68,7 @@ class BluraySubtitleServiceBase:
                 setattr(_fn, "__service_base_stub__", True)
 
     # BEGIN GENERATED MIXIN CONTRACTS
-    def _assign_movie_sp_output_names(self, entries: list[dict[str, object]]) -> None:
+    def _assign_movie_sp_output_names(self, entries, configuration, formats) -> None:
         raise NotImplementedError
 
     @staticmethod
@@ -204,16 +206,16 @@ class BluraySubtitleServiceBase:
     def _video_frame_count_static(media_path: str, progress_callback: Optional[Callable[[int, float, Optional[float], Optional[float]], None]]=None, cancel_event: Optional[threading.Event]=None, max_frames: Optional[int]=None) -> int:
         raise NotImplementedError
 
-    def _volume_configuration_no_sub_files(self, volume_selected: list[tuple[str, str]], cancel_event: Optional[threading.Event]=None) -> dict[int, dict[str, int | str]]:
+    def _volume_configuration_no_sub_files(self, volume_selected: list[tuple[str, str]], cancel_event: Optional[threading.Event]=None, episode_plans: dict[str, EpisodePlan] | None=None) -> dict[int, dict[str, int | str]]:
         raise NotImplementedError
 
     def add_chapters_to_mkv(self, mkv_targets: list[tuple[str, str]], selected_mpls: list[str], edit_original: bool, cancel_event: Optional[threading.Event]=None) -> None:
         raise NotImplementedError
 
-    def build_movie_mode_configuration(self, selected_mpls: list[tuple[str, str]]) -> tuple[dict[int, dict[str, int | str]], list[str]]:
+    def build_movie_mode_configuration(self, selected_mpls: list[tuple[str, str]], formats: FilenamePreferences=FilenamePreferences()) -> tuple[dict[int, dict[str, int | str]], list[str]]:
         raise NotImplementedError
 
-    def build_movie_mode_sp_entries(self, configuration: dict[int, dict[str, int | str]]) -> list[dict[str, int | str]]:
+    def build_movie_mode_sp_entries(self, configuration: dict[int, dict[str, int | str]], formats: FilenamePreferences=FilenamePreferences()) -> list[dict[str, int | str]]:
         raise NotImplementedError
 
     def completion(self):
@@ -228,7 +230,7 @@ class BluraySubtitleServiceBase:
     def episodes_remux(self, request: RemuxRequest, cancel_event: Optional[threading.Event]=None) -> None:
         raise NotImplementedError
 
-    def generate_configuration_from_selected_mpls(self, selected_mpls: list[tuple[str, str]], subtitle_chapters: Optional[dict[int, tuple[str, int]]]=None, subtitle_index: Optional[int]=None, cancel_event: Optional[threading.Event]=None, subtitle_durations: Optional[dict[str, float]]=None) -> dict[int, dict[str, int | str]]:
+    def generate_configuration_from_selected_mpls(self, selected_mpls: list[tuple[str, str]], subtitle_chapters: Optional[dict[int, tuple[str, int]]]=None, subtitle_index: Optional[int]=None, cancel_event: Optional[threading.Event]=None, subtitle_durations: Optional[dict[str, float]]=None, movie_playlists: frozenset[str]=frozenset(), episode_plans: dict[str, EpisodePlan] | None=None) -> dict[int, dict[str, int | str]]:
         raise NotImplementedError
 
     def get_default_main_mpls(self, bluray_folder: str, checked: bool, movie_mode: bool=False, *, chapters: dict[str, Chapter] | None=None, check_canceled: Callable[[], None] | None=None, navigation: Navigation | None=None) -> list[str]:
@@ -259,6 +261,10 @@ class BluraySubtitleServiceBase:
 
     @staticmethod
     def mkvinfo_dolby_vision_track_id(mkv_path: str) -> Optional[int]:
+        raise NotImplementedError
+
+    @staticmethod
+    def playlist_candidates(bluray_folder: str, checked: bool, navigation: Navigation, chapters: dict[str, Chapter] | None, check_canceled: Callable[[], None] | None):
         raise NotImplementedError
 
     @staticmethod

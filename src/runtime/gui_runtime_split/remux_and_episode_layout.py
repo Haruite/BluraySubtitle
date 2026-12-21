@@ -9,10 +9,11 @@ from time import monotonic
 from typing import Optional
 
 from PyQt6.QtCore import Qt, QSignalBlocker, QTimer, QThread, QObject, QModelIndex
-from PyQt6.QtWidgets import QTableWidget, QToolButton, QTableWidgetItem, QComboBox, \
+from PyQt6.QtWidgets import QTableWidget, QToolButton, QTableWidgetItem, \
     QAbstractItemView
 
 from src.bdmv import Chapter
+from src.bdmv.episodes import episode_plan
 from src.core import disc_files
 from src.core import BDMV_LABELS, \
     ENCODE_REMUX_LABELS, ENCODE_REMUX_SP_LABELS, SUBTITLE_LABELS, ENCODE_LABELS, \
@@ -23,13 +24,13 @@ from src.exports.utils import get_time_str, get_index_to_m2ts_and_offset, print_
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_scan_worker import DiscPlaylists, DiscScanWorker, PlaylistInventory
 from src.runtime.gui_runtime_classes.disc_table_widget import (
-    MenuFilename, menu_output_caption, playlist_notes, safe_menu_text, selected_playlist_paths,
+    DiscTypeWidget, playlist_notes, selected_playlist_paths,
 )
 from src.runtime.gui_runtime_classes.file_path_table_widget_item import FilePathTableWidgetItem
 from src.runtime.gui_runtime_classes.remux_worker import RemuxWorker
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
 from src.runtime.sp import SpEntry
-from src.runtime.remux import RemuxRequest, movie_output_names, validate_remux_tools
+from src.runtime.remux import RemuxRequest, validate_remux_tools
 from src.runtime.services import BluraySubtitle
 from .gui_base import BluraySubtitleGuiBase
 
@@ -146,7 +147,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
     def _get_selected_main_mpls_paths(self) -> list[str]:
         out: list[str] = []
         for bdmv_index in range(self.table1.rowCount()):
-            info = self.table1.cellWidget(bdmv_index, 2)
+            info = self.table1.playlists(bdmv_index)
             if not isinstance(info, QTableWidget):
                 continue
             root_item = self.table1.item(bdmv_index, 0)
@@ -330,142 +331,6 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._scroll_table_to_primary_column(self.table2)
         self._update_main_row_play_button()
 
-    def _refresh_movie_table2(self):
-        """Rebuild movie-mode table2 and then refresh table3 exactly once.
-
-        Explicit language and output-name edits are preserved while automatic
-        values are regenerated. ``_movie_configuration`` records the resulting
-        visible rows for task capture; ``refresh_sp_table`` is called only after
-        table2 and that configuration are complete.
-        """
-        function_id = self.get_selected_function_id()
-        if function_id not in (3, 4):
-            return
-        selected_mpls = self.get_selected_mpls_no_ext()
-        labels = ENCODE_LABELS if function_id == 4 else REMUX_LABELS
-        bdmv_col = labels.index('bdmv_index')
-
-        language_col = labels.index('language')
-        output_col = labels.index('output_name')
-
-        prev_lang_by_mpls: dict[str, str] = {}
-        prev_auto_lang_by_mpls: dict[str, str] = {}
-        prev_name_by_mpls: dict[str, tuple[str, str]] = {}
-        try:
-            for r in range(self.table2.rowCount()):
-                bdmv_item = self.table2.item(r, bdmv_col)
-                if not bdmv_item or not bdmv_item.text().strip():
-                    continue
-                mpls_key = str(bdmv_item.data(Qt.ItemDataRole.UserRole) or '')
-                if not mpls_key:
-                    continue
-                w = self.table2.cellWidget(r, language_col)
-                if isinstance(w, QComboBox):
-                    prev_lang_by_mpls[mpls_key] = w.currentText().strip()
-                    prev_auto_lang_by_mpls[mpls_key] = str(getattr(w, '_auto_lang', '') or '')
-                it = self.table2.item(r, output_col)
-                if it and it.text():
-                    auto = it.data(Qt.ItemDataRole.UserRole)
-                    prev_name_by_mpls[mpls_key] = (it.text().strip(), auto if isinstance(auto, str) else '')
-        except Exception:
-            pass
-
-        disc_rows: list[tuple[int, str, str]] = []
-        for folder, mpls_no_ext in selected_mpls:
-            bdmv_index = self._bdmv_index_for_table1_folder_norm(folder)
-            disc_rows.append((bdmv_index, folder, mpls_no_ext))
-        disc_rows.sort(key=lambda x: x[0])
-        output_names = movie_output_names(disc_rows, self._resolve_output_name_from_mpls)
-
-        sub_files_in_folder: list[str] = []
-        if self.subtitle_folder_path.text().strip():
-            try:
-                sub_files_in_folder = list_subtitle_files(self.subtitle_folder_path.text().strip())
-            except Exception:
-                pass
-
-        auto_lang = 'eng' if getattr(self, '_language_code', CURRENT_UI_LANGUAGE) != 'zh' else 'chi'
-        configuration: dict[int, dict[str, int | str]] = {}
-
-        self.table2.setRowCount(len(disc_rows))
-        for row_i, (bdmv_index, folder, mpls_no_ext) in enumerate(disc_rows):
-            mpls_path = mpls_no_ext + '.mpls'
-            playlist_dir = self._get_playlist_dir_for_bdmv_index(bdmv_index)
-            mpls_full = mpls_path
-            if playlist_dir:
-                mpls_full = os.path.normpath(
-                    os.path.join(playlist_dir, os.path.basename(mpls_path)))
-            path = mpls_full if disc_files.isfile(mpls_full) else mpls_path
-            playlist = self._loaded_playlist(path)
-            chapter = playlist.chapter if playlist else Chapter(path)
-            disc_name, fallback = output_names[row_i]
-            caption = menu_output_caption(self.table1, bdmv_index, mpls_no_ext)
-            menu_title = safe_menu_text(caption.heading) if caption else ''
-            titled = fallback
-            if menu_title and menu_title != disc_name:
-                titled = f'{os.path.splitext(fallback)[0]} - {menu_title}.mkv'
-                if len(titled.encode('utf-8')) > 255:
-                    titled = fallback
-            menu_name = MenuFilename(caption, fallback, titled)
-            auto_name = menu_name.select(self.table1.ocr_threshold)
-
-            if sub_files_in_folder and row_i < len(sub_files_in_folder):
-                self.table2.setItem(row_i, 0, FilePathTableWidgetItem(sub_files_in_folder[row_i]))
-
-            bdmv_item = QTableWidgetItem(str(bdmv_index))
-            bdmv_item.setData(Qt.ItemDataRole.UserRole, str(mpls_no_ext or ''))
-            self.table2.setItem(row_i, bdmv_col, bdmv_item)
-            self._apply_movie_mode_table2_chapter_widgets(
-                row_i, labels, mpls_no_ext, connect_end_handler=True)
-            self._set_output_time(row_i, labels, chapter, 1, len(chapter.timeline.marks) + 1)
-
-            prev_lang = prev_lang_by_mpls.get(mpls_no_ext, '').strip()
-            prev_auto_lang = prev_auto_lang_by_mpls.get(mpls_no_ext, '').strip()
-            if prev_lang and prev_auto_lang and prev_lang != prev_auto_lang:
-                final_lang = prev_lang
-            elif prev_lang and not prev_auto_lang:
-                final_lang = prev_lang
-            else:
-                final_lang = auto_lang
-            lang_combo = self.create_language_combo(final_lang)
-            lang_combo._auto_lang = auto_lang
-            self.table2.setItem(row_i, language_col, None)
-            self.table2.setCellWidget(row_i, language_col, lang_combo)
-
-            prev_name, prev_auto = prev_name_by_mpls.get(mpls_no_ext, ('', ''))
-            if prev_name and prev_auto and prev_name != prev_auto:
-                final_text = prev_name
-            else:
-                final_text = auto_name
-            out_item = QTableWidgetItem(final_text)
-            out_item.setData(Qt.ItemDataRole.UserRole, auto_name)
-            out_item.menu_filename = menu_name
-            out_item.menu_preview = menu_name.preview
-            self.table2.setItem(row_i, output_col, out_item, editable=True)
-
-            if function_id == 4:
-                self.ensure_encode_row_widgets(row_i)
-            self._set_episode_play_button(row_i, labels)
-
-            configuration[row_i] = {
-                'folder': folder,
-                'selected_mpls': mpls_no_ext,
-                'bdmv_index': bdmv_index,
-                'chapter_index': 1,
-                'offset': '0',
-                'disc_output_name': disc_name,
-                'output_name': final_text,
-            }
-
-        self._movie_configuration = configuration
-        try:
-            self._last_configuration_34 = {int(k): dict(v) for k, v in configuration.items()}
-        except Exception:
-            self._last_configuration_34 = dict(configuration)
-        self.refresh_sp_table(configuration)
-        self._update_language_combo_enabled_state()
-        self._finalize_movie_mode_table2_layout(labels)
-
     def _resolve_remux_output_folder(self, base_folder: str) -> str:
         if self.get_selected_function_id() == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux':
             remux_folder = self._normalize_path_input(
@@ -478,7 +343,12 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
 
     def _resync_episode_tables_from_main_mpls_selection(self) -> None:
         """After main MPLS toggles, refresh only affected main-mpls configuration."""
-        if self.get_selected_function_id() not in (3, 4) or self._is_movie_mode():
+        if self.get_selected_function_id() not in (3, 4):
+            return
+        # A changed volume may have crossed the boundary between main content and bonus-only.
+        if any(source.kind != 'series' for row in range(self.table1.rowCount())
+               if (source := self.table1.disc_type(row)) is not None):
+            self._full_refresh_remux_encode_tables_for_mode()
             return
         try:
             selected = self.get_selected_mpls_no_ext()
@@ -510,6 +380,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 approx_episode_duration_seconds=self._get_approx_episode_duration_seconds(),
             )
             bs.bluray_folders = self._table1_bluray_folder_order()
+            plans = self._automatic_episode_plans(selected)
             prev_folder_mains = self._folder_set_mains_from_configuration(last_cfg)
             cur_folder_mains = self._folder_set_mains_from_selected(selected)
             affected = self._folders_with_changed_main_selection(selected, last_cfg)
@@ -517,7 +388,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 full_cfg = (
                     self._generate_configuration_from_ui_inputs()
                     if self.table2.rowCount() > 0
-                    else bs.generate_configuration_from_selected_mpls(selected)
+                    else bs.generate_configuration_from_selected_mpls(selected, episode_plans=plans)
                 )
                 configuration = {
                     i: dict(c) if isinstance(c, dict) else c
@@ -535,7 +406,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                         if folder_norm in affected:
                             vol_pairs = [(f, m) for f, m in selected if os.path.normpath(str(f)) == folder_norm]
                             if vol_pairs:
-                                part = bs._volume_configuration_no_sub_files(vol_pairs, cancel_event=None)
+                                part = bs._volume_configuration_no_sub_files(vol_pairs, episode_plans=plans)
                                 bi_merge = self._bdmv_index_for_table1_folder_norm(folder_norm)
                                 if bi_merge > 0:
                                     self._merge_volume_part_from_last_cfg(part, last_cfg, bi_merge)
@@ -560,7 +431,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             if configuration:
                 # Selecting a partner changes an existing SP from a whole playlist
                 # to a clip window. Adding/removing one MPLS row cannot express that.
-                if any(getattr(self.table1.cellWidget(self._bdmv_index_for_table1_folder_norm(folder) - 1, 2),
+                if any(getattr(self.table1.playlists(self._bdmv_index_for_table1_folder_norm(folder) - 1),
                                'episode_variant', None) for folder in affected):
                     self.on_configuration(configuration, update_sp_table=True)
                     return
@@ -677,6 +548,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             self._retire_sp_table_scan()
             function_id = self.get_selected_function_id()
             if function_id in (3, 4):
+                self._update_auto_trim_checkbox_for_episode_movie_mode()
                 self._align_output_rows_to_selected_discs()
                 self._refresh_track_selection_config_for_selected_main()
                 self._full_refresh_remux_encode_tables_for_mode()
@@ -713,7 +585,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
     def _update_main_row_play_button(self):
         subtitle = self._has_subtitle_in_table2()
         for bdmv_index in range(self.table1.rowCount()):
-            info: QTableWidget = self.table1.cellWidget(bdmv_index, 2)
+            info: QTableWidget = self.table1.playlists(bdmv_index)
             if not info:
                 continue
             for mpls_index in range(info.rowCount()):
@@ -793,7 +665,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         for table in (self.table1, self.table2, self.table3):
             table.setEnabled(False)
         worker = DiscScanWorker(
-            path, function_id, self._is_movie_mode(), previous_order, self,
+            path, function_id, self._app_config.startup.episode_mode, previous_order, self,
             episode_seconds=self._get_approx_episode_duration_seconds(),
         )
         self._disc_scan_worker = worker
@@ -865,7 +737,6 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         current_path = self._normalize_path_input(self.bdmv_folder_path.text())
         self._bdmv_load_replaced |= (
             current_path != worker.source_folder or self.get_selected_function_id() != worker.function_id
-            or self._is_movie_mode() != worker.movie_mode
             or (worker.function_id == 4 and self._encode_input_mode == 'remux')
         )
         if self._close_pending or self._bdmv_load_replaced:
@@ -901,6 +772,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             self._resize_table_columns_for_language(self.table1)
             self._scroll_table_to_primary_column(self.table1)
             self.table1.sync_selection()
+            self._update_auto_trim_checkbox_for_episode_movie_mode()
             self.altered = True
             if has_discs and function_id in (3, 4):
                 yield
@@ -988,6 +860,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._bdmv_inventory = {}
         for table in (self.table1, self.table2, self.table3):
             table.setEnabled(True)
+            if not self._bdmv_load_replaced:
+                table.height_handle.fit_height()
         self._bdmv_load_pending = self._bdmv_load_replaced and not self._close_pending
         self._bdmv_load_replaced = False
         if self._bdmv_load_pending:
@@ -1016,14 +890,12 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._last_configuration_34 = {}
         self._time_adjustments.clear()
         self._last_config_inputs = {}
-        self._movie_configuration = {}
         self._whole_main_match_track_info_by_main = {}
         self._selected_main_mpls_prev = set()
         self._available_track_selection_config = {}
         self._track_selection_config = {}
         self._track_lossless_audio_config = {}
         self._track_language_config = {}
-        self._sp_index_by_bdmv = {}
         self._sp_scan_completed = False
         self._sp_scan_error = ''
         self.altered = True
@@ -1041,6 +913,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         # These annotations belong to the visible source and outlive the temporary scan inventory.
         table_widget.playlist_audio_roles = {}
         table_widget.menu_titles = {}
+        table_widget.episode_plans = {}
         table_widget.menu_playlist = disc.navigation.menu
         table_widget.episode_variant = disc.navigation.variant
         table_widget.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -1048,11 +921,18 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         table_widget.setColumnCount(len(info_headers))
         self._set_table_headers(table_widget, info_headers)
         table_widget.setRowCount(len(disc.chapters))
-        size_item = QTableWidgetItem(disc.size)
-        size_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.table1.setItem(row, 1, size_item)
-        self.table1.setCellWidget(row, 2, table_widget)
-        notes = playlist_notes(disc, not self._is_movie_mode(), self.t, self.table1.ocr_threshold)
+        table_widget.movie_ranges = {
+            path[:-5]: (1, max(1, len(chapter.timeline.marks)) + 1)
+            for path, chapter in disc.chapters.items()
+        }
+        size = QTableWidgetItem(disc.size)
+        size.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.table1.setItem(row, BDMV_LABELS.index('size'), size)
+        source = DiscTypeWidget(disc.profile, table_widget, self)
+        self.table1.setCellWidget(row, BDMV_LABELS.index('disc_type'), source)
+        self.table1.setCellWidget(row, BDMV_LABELS.index('info'), table_widget)
+        series = source.override == 'series' or (source.override == 'auto' and disc.profile.kind == 'series')
+        notes = playlist_notes(disc, series, self.t, self.table1.ocr_threshold)
         for mpls_n, (mpls_path, chapter, note) in enumerate(notes):
             mpls_file = os.path.basename(mpls_path)
             table_widget.setItem(mpls_n, 0, QTableWidgetItem(mpls_file))
@@ -1061,6 +941,9 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             table_widget.setItem(mpls_n, info_headers.index('playlist_notes'), note)
             if note.audio_roles:
                 table_widget.playlist_audio_roles[os.path.normcase(os.path.abspath(mpls_path))] = note.audio_roles
+            table_widget.episode_plans[os.path.normpath(mpls_path[:-5])] = episode_plan(
+                chapter.timeline, note.titles, standalone=bool(note.position and mpls_path in disc.main_playlists),
+            )
             if note.titles:
                 table_widget.menu_titles[os.path.splitext(mpls_file)[0]] = note.titles
             btn1 = QToolButton()
@@ -1096,6 +979,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 table_widget.setCellWidget(mpls_n, info_headers.index('tracks'), btn4)
             yield
         self._resize_table_columns_for_language(table_widget)
+        source.refresh()
         table_widget.horizontalScrollBar().rangeChanged.connect(self.table1.fit_disc_rows)
 
     def remux_episodes(self):

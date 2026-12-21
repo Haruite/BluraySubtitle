@@ -14,7 +14,9 @@ from src.bdmv.disc import PlayItem
 from src.bdmv.menu_ocr import Line
 from src.bdmv.menu_text import episode_tiles
 from src.bdmv.menu_versions import credit_switch, replacement_episode
-from src.bdmv.navigation import _chapter_page, _choose_menu_branch, _grid_chapters, _linked_headings, _printed_chapters
+from src.bdmv.navigation import Navigation, _chapter_page, _choose_menu_branch, _grid_chapters, _linked_headings, _printed_chapters
+from src.bdmv.selection import PlaylistCandidate, plan_disc, series_identity
+from src.core.filenames import DiscBatchNames, FilenamePreferences
 from src.core import BDMV_LABELS, MPLS_INFO_LABELS, REMUX_LABELS
 from src.runtime.gui_runtime_classes.disc_table_widget import DiscTableWidget
 from src.runtime.gui_runtime_split.configuration_and_modes import ConfigurationModesMixin
@@ -26,6 +28,43 @@ class DiscSelectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_play_all_and_bonus_discs_can_be_as_long_as_films(self):
+        def choose(title, lengths):
+            chapter = SimpleNamespace(
+                timeline=SimpleNamespace(marks=(0,)), get_total_time=lambda: sum(lengths),
+                in_out_time=[(str(i), 0, length * 45000) for i, length in enumerate(lengths)],
+                mark_info={0: [0]},
+            )
+            candidate = PlaylistCandidate.from_chapter("00001.mpls", chapter, 100, 1000)
+            profile, mains = plan_disc(lambda _: title, "Disc", {"00001": chapter}, Navigation(feature="00001"),
+                                       [candidate], "auto", 1440, None)
+            return profile.kind, mains
+
+        self.assertEqual(choose("Special Disc", [5760]), ("bonus", []))
+        self.assertEqual(choose("Film", [5760]), ("movie", ["00001.mpls"]))
+        self.assertEqual(choose("Show Vol.1", [1440] * 4), ("series", ["00001.mpls"]))
+
+    def test_mixed_names_keep_seasons_distinct_and_follow_the_movie_output(self):
+        formats = FilenamePreferences()
+        volumes = [(i, title, "series", series_identity(title))
+                   for i, title in enumerate(("Show Vol.1", "Show Vol.2"), 1)]
+        volumes.append((3, "Bonus Disc", "bonus", ""))
+        single = DiscBatchNames.from_volumes(volumes)
+        self.assertFalse(single.mixed)
+        self.assertNotEqual(series_identity("Show 2 Vol.1"), volumes[0][3])
+        mixed = DiscBatchNames.from_volumes([*volumes, (4, "Film", "movie", "")])
+        args = (formats, 2, "Show Vol.2", "00001", False, "07", 1, 1, "Arrival")
+        self.assertEqual(single.main_names(*args)[1], "EP07 Show Vol.2 - Arrival.mkv")
+        self.assertEqual(mixed.main_names(*args)[1], "Show Vol.2 - Arrival.mkv")
+        self.assertEqual(mixed.sp_names(formats, 2, "", "00002", "01", "SP01", "", "Menu")[1],
+                         "Show Vol.2_SP01 Menu")
+        self.assertEqual(mixed.sp_names(formats, 4, "Edited", "00002", "01", "SP01", "", "Menu")[1],
+                         "Edited_SP01 Menu")
+        with self.assertRaises(ValueError):
+            replace(formats, movie="../{name}").validate()
+        with self.assertRaises(ValueError):
+            replace(formats, series="{name.__class__}").validate()
 
     def test_top_menu_must_be_the_only_branch_with_page_and_playback_buttons(self):
         def pages(title):
@@ -93,7 +132,7 @@ class DiscSelectionTests(unittest.TestCase):
         table.setColumnCount(len(BDMV_LABELS))
         table.setRowCount(1)
         source = QTableWidget()
-        table.setCellWidget(0, 2, source)
+        table.setCellWidget(0, BDMV_LABELS.index('info'), source)
         source.menu_titles = {'00008': (heading('First', [0, 1]), heading('Second', [3, 2]))}
         owner = SimpleNamespace(table1=table, _is_movie_mode=lambda: False)
         row = dict(bdmv_index=1, selected_mpls='00008', disc_output_name='Series', chapter_index=3, end_at_chapter=5)
@@ -122,6 +161,20 @@ class DiscSelectionTests(unittest.TestCase):
                    for i in (5, 6)]
         captions = list(_printed_chapters({}, buttons, (None, 0), [playback], None, linked[3]))
         self.assertEqual([(t.playlist, t.start, t.end, t.text) for t in captions], [('00007', 6, 8, 'Second')])
+
+    def test_centered_episode_titles_group_multiple_rows_of_chapter_jumps(self):
+        page = dict(lines=[
+            Line('EPISODE 51', .99, 160, 20, 320, 45), Line('EPISODE52', .99, 660, 20, 820, 45),
+            Line('Premiere', .98, 110, 50, 370, 86), Line('Second', .97, 660, 50, 820, 86),
+        ])
+        buttons = [dict(x=80 + 500 * (i // 4) + 200 * (i % 2), y=115 + 40 * (i // 2 % 2),
+                        size=(120, 30), commands=struct.pack('>III', 0x42c20000, 1, i))
+                   for i in reversed(range(8))]
+        titles = list(_printed_chapters(page, buttons, (), (), None))
+        self.assertEqual([(t.heading, t.start, t.end) for t in titles],
+                         [('EPISODE 51 Premiere', 1, 5), ('EPISODE52 Second', 5, 9)])
+        buttons.pop(1)
+        self.assertFalse(list(_printed_chapters(page, buttons, (), (), None)))
 
     def test_episode_grid_requires_agreement_with_the_playlist_marks(self):
         lines = [Line('EPISODES', 1, 0, 0, 200, 20),
@@ -156,7 +209,7 @@ class DiscSelectionTests(unittest.TestCase):
             main.setCheckable(True)
             main.setChecked(True)
             playlists.setCellWidget(0, MPLS_INFO_LABELS.index('main'), main)
-            table.setCellWidget(row, 2, playlists)
+            table.setCellWidget(row, BDMV_LABELS.index('info'), playlists)
             by_folder[folder] = playlists
             table.setRowHeight(row, 30)
         table.sync_selection()
@@ -176,9 +229,9 @@ class DiscSelectionTests(unittest.TestCase):
         self.assertEqual([table.item(row, 0).text() for row in range(3)],
                          ['/disc-b', '/disc-c', '/disc-a'])
         for row in range(3):
-            self.assertIs(table.cellWidget(row, 2), by_folder[table.item(row, 0).text()])
+            self.assertIs(table.playlists(row), by_folder[table.item(row, 0).text()])
         table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
-        self.assertFalse(table.cellWidget(0, 2).isEnabled())
+        self.assertFalse(table.playlists(0).isEnabled())
         owner = SimpleNamespace(table1=table)
         selected = ConfigurationModesMixin.get_selected_mpls_no_ext(owner)
         self.assertEqual(selected, [

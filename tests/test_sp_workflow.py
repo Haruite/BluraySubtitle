@@ -226,6 +226,8 @@ class SpPlanningTests(unittest.TestCase):
             )
 
             self.assertEqual(jobs[0].episode_main_mpls_path, '')
+            jobs = _plan_sp_jobs(root, destination, (entry,), [replace(main_job, movie=True)])
+            self.assertEqual(jobs[0].episode_main_mpls_path, '')
 
 
 class TrackAlignmentTests(unittest.TestCase):

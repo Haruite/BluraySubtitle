@@ -19,7 +19,7 @@ from typing import Optional
 
 from PyQt6.QtCore import QSize, Qt, QTimer, QCoreApplication, QThread
 from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget, QHBoxLayout, QLabel, QGroupBox, \
-    QLineEdit, QTabBar, QRadioButton, QButtonGroup, QPushButton, QCheckBox, QSizePolicy, QScrollArea, \
+    QLineEdit, QTabBar, QRadioButton, QPushButton, QCheckBox, QSizePolicy, QScrollArea, \
     QFrame, QMenu, QStyle, QSystemTrayIcon
 
 from src.core import APP_TITLE, BDMV_LABELS, SUBTITLE_LABELS, ENCODE_SP_LABELS
@@ -139,7 +139,6 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._bdmv_load_timer.timeout.connect(self._start_bdmv_load)
         self._window_geometry_restored = False
         self.altered = False
-        self._sp_index_by_bdmv: dict[int, int] = {}
         self._chapter_checkbox_states: dict[str, list[bool]] = {}  # Save chapter checkbox states
         self._last_config_inputs: dict[str, object] = {}
         self._sp_scan_completed = True
@@ -304,69 +303,29 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.function_tabbar.currentChanged.connect(lambda _=None: self.on_select_function())
         self.layout.addWidget(self.function_tabbar)
 
-        mode_row = QWidget(self)
-        mode_row.setProperty("noMargin", True)
-        mode_layout = QHBoxLayout()
-        mode_layout.setContentsMargins(8, 0, 8, 0)
-        mode_layout.setSpacing(6)
-        mode_row.setLayout(mode_layout)
-
-        self.series_mode_radio = QRadioButton("Series mode", mode_row)
-        self.movie_mode_radio = QRadioButton("Movie mode", mode_row)
-        if self._app_config.startup.episode_mode == 'movie':
-            self.movie_mode_radio.setChecked(True)
-        else:
-            self.series_mode_radio.setChecked(True)
-
-        mode_layout.addWidget(self.series_mode_radio)
-
-        self.episode_length_container = QWidget(mode_row)
-        episode_length_layout = QHBoxLayout()
-        episode_length_layout.setContentsMargins(0, 0, 0, 0)
-        episode_length_layout.setSpacing(4)
-        self.episode_length_container.setLayout(episode_length_layout)
-        episode_length_layout.addWidget(QLabel("（", self.episode_length_container))
-        episode_length_layout.addWidget(QLabel("Approx. episode length (minutes):", self.episode_length_container))
-        self.approx_episode_minutes_combo = StyledComboBox(self.episode_length_container)
+        self.episode_length_row = QWidget(self)
+        self.episode_length_row.setProperty("noMargin", True)
+        length_layout = QHBoxLayout(self.episode_length_row)
+        length_layout.setContentsMargins(8, 0, 8, 0)
+        length_layout.setSpacing(6)
+        length_layout.addWidget(QLabel("Approx. episode length (minutes):", self.episode_length_row))
+        self.approx_episode_minutes_combo = StyledComboBox(self.episode_length_row)
         self.approx_episode_minutes_combo.setEditable(True)
-        self.approx_episode_minutes_combo.addItems(["3", "24", "50"])
-        self.approx_episode_minutes_combo.setCurrentText("24")
+        self.approx_episode_minutes_combo.setInsertPolicy(StyledComboBox.InsertPolicy.NoInsert)
+        self.approx_episode_minutes_combo.setCompleter(None)
+        self.approx_episode_minutes_combo.setToolTip(self.t(
+            'Auto-detect uses the disc menu and chapter structure. Enter minutes, such as 11.2, to override it.'))
+        self.approx_episode_minutes_combo.addItems([self.t("Auto-detect"), "3", "24", "50"])
         self.approx_episode_minutes_combo.setMinimumWidth(120)
         self._adjust_combo_width_to_contents(self.approx_episode_minutes_combo, padding=54, min_width=120,
                                              max_width=220)
-        episode_length_layout.addWidget(self.approx_episode_minutes_combo)
-        episode_length_layout.addWidget(QLabel("）", self.episode_length_container))
-        mode_layout.addWidget(self.episode_length_container)
-
-        mode_layout.addSpacing(8)
-        mode_layout.addWidget(self.movie_mode_radio)
-        mode_layout.addStretch(1)
-
-        mode_group = QButtonGroup(mode_row)
-        mode_group.addButton(self.series_mode_radio)
-        mode_group.addButton(self.movie_mode_radio)
-        self._mode_group = mode_group
-
-        def update_episode_length_enabled_state():
-            enabled = self.series_mode_radio.isChecked()
-            self.approx_episode_minutes_combo.setEnabled(enabled)
-            try:
-                self._update_auto_trim_checkbox_for_episode_movie_mode()
-            except Exception:
-                pass
-            self._apply_episode_mode_to_table2()
-
-        self.series_mode_radio.toggled.connect(update_episode_length_enabled_state)
-        self.movie_mode_radio.toggled.connect(update_episode_length_enabled_state)
-        update_episode_length_enabled_state()
-
-        self.episode_mode_row = mode_row
-        self.episode_mode_row.setVisible(self.get_selected_function_id() in (1, 3, 4))
+        length_layout.addWidget(self.approx_episode_minutes_combo)
+        length_layout.addStretch(1)
         self.approx_episode_minutes_combo.activated.connect(
             lambda _=None: self._rebuild_configuration_for_function_34())
         self.approx_episode_minutes_combo.lineEdit().editingFinished.connect(
             self._rebuild_configuration_for_function_34)
-        self.layout.addWidget(self.episode_mode_row)
+        self.layout.addWidget(self.episode_length_row)
 
         bdmv = QWidget()
         bdmv_top = QVBoxLayout()
@@ -507,6 +466,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.layout.addWidget(select_all_tracks_row)
 
         self.table1 = DiscTableWidget(ocr_threshold=self._app_config.remux.ocr_confidence_threshold)
+        self.table1.filenames = self._app_config.filenames
         self.table1.setObjectName('table1')
         self.table1.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.table1.setColumnCount(len(BDMV_LABELS))
@@ -517,12 +477,12 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             self.table1, 'Sources and playlists',
             'Check the discs to process. Drag the row numbers or disc paths to set episode order. '
             'Review regenerated outputs after changing the selection or order.',
-            self.table1.empty_height,
+            480,
         )
         v_layout.addWidget(self.table1_section)
         bdmv_top.addWidget(bdmv_body, 1)
         try:
-            idx = self.layout.indexOf(self.episode_mode_row)
+            idx = self.layout.indexOf(self.episode_length_row)
             if idx >= 0:
                 self.layout.insertWidget(idx, self.encode_source_row)
             else:
@@ -594,6 +554,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._subtitle_scan_debounce.setInterval(250)
         self._subtitle_scan_debounce.timeout.connect(self._start_subtitle_folder_scan)
         self._pending_subtitle_folder = ''
+        self._subtitle_durations: dict[str, float] = {}
         self._chapter_combo_debounce = QTimer(self)
         self._chapter_combo_debounce.setSingleShot(True)
         self._chapter_combo_debounce.setInterval(120)

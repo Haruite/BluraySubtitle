@@ -1139,7 +1139,7 @@ class EncodeAssistant(QObject):
             issues.append(gui.t('Main MPLS file not selected'))
         for index in range(gui.table1.rowCount()):
             disc = gui.table1.item(index, 0)
-            table = gui.table1.cellWidget(index, 2)
+            table = gui.table1.playlists(index)
             if table is None or disc is None:
                 continue
             selected_for_disc = [path for folder, path in inputs['selected_mpls']
@@ -1158,6 +1158,7 @@ class EncodeAssistant(QObject):
                     'chapter_count': chapters.text() if chapters else '',
                     'selected': bool(main and main.isChecked() and disc.checkState() == Qt.CheckState.Checked),
                 })
+        movies = gui._movie_playlists(inputs['selected_mpls'])
         seen = {}
         columns = gui.table2.property('columnKeys')
         for row, playlist in inputs['row_mpls'].items():
@@ -1183,7 +1184,7 @@ class EncodeAssistant(QObject):
             })
             if not playlist:
                 issues.append(gui.t('Episode {row} has no selected main playlist.').format(row=row + 1))
-            elif not gui._is_movie_mode():
+            elif playlist not in movies:
                 if not 0 <= start < end <= len(enabled) + 1:
                     issues.append(gui.t('Episode {row} has an invalid chapter range.').format(row=row + 1))
                 elif any(start < previous_end and end > previous_start
@@ -1192,6 +1193,8 @@ class EncodeAssistant(QObject):
                 seen.setdefault(playlist, []).append((start, end))
         if not gui._is_movie_mode():
             for playlist, enabled in inputs['segments'].items():
+                if playlist in movies:
+                    continue
                 missing = [chapter for chapter, checked in enumerate(enabled, 1) if checked and
                            not any(start <= chapter < end for start, end in seen.get(playlist, ()))]
                 if missing:

@@ -193,11 +193,11 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                 path=output_folder
             )
         )
-    if not request.main_rows:
+    if not request.main_rows and not (request.input_mode == 'bdmv' and any(row.selected for row in request.sp_rows)):
         raise ValueError(translate_text('Encode task has no main rows'))
 
     if request.input_mode == 'bdmv':
-        if not request.selected_mpls:
+        if request.main_rows and not request.selected_mpls:
             raise ValueError(translate_text('Main MPLS is not selected'))
 
         def resolve_playlist_path(playlist_root: str, playlist_value: str) -> str:

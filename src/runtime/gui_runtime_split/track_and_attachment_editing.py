@@ -1105,7 +1105,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         audio_roles = {}
         if is_mpls_pid_rows:
             for i in range(self.table1.rowCount()):
-                audio_roles.update(getattr(self.table1.cellWidget(i, 2), 'playlist_audio_roles', {}))
+                audio_roles.update(getattr(self.table1.playlists(i), 'playlist_audio_roles', {}))
         for r, s in enumerate(streams):
             idx_text = str(s.get('index', ''))
             codec_type = str(s.get('codec_type') or '')

@@ -70,7 +70,7 @@ if sys.platform != "win32":
     MPV_CONFIG_PATH = _bundled_path("mpv", "")
 
 
-BDMV_LABELS = ["path", "size", "info"]
+BDMV_LABELS = ["path", "size", "disc_type", "info"]
 MPLS_INFO_LABELS = ["mpls_file", "duration", "playlist_notes", "chapters", "m2ts_timing", "main", "play"]
 MPLS_INFO_TRACKS_LABELS = MPLS_INFO_LABELS + ["tracks"]
 SUBTITLE_LABELS = ["select", "path", "sub_duration", "ep_duration", "bdmv_index", "chapter_index", "offset", "warning"]

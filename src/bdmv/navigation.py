@@ -3,7 +3,9 @@
 from bisect import bisect_left
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+import re
 import struct
+from unicodedata import normalize
 
 import pycountry
 
@@ -13,7 +15,10 @@ from .chapter import PTS_HZ
 from .m2ts import M2TS
 from .mpls import MPLS
 from .menu_ocr import Line, caption_preview
-from .menu_text import button_lines, button_preview, button_text, chapter_banner, episode_headings, episode_tiles
+from .menu_text import (
+    button_lines, button_preview, button_text, chapter_banner, episode_headings, episode_tiles, item_heading,
+    ordinal_heading, panel_headings, text_rows,
+)
 from .menu_versions import EpisodeVariant, credit_switch, replacement_episode
 
 
@@ -38,7 +43,18 @@ class MenuTitle:
 
     @property
     def heading(self):
-        return f"{self.episode_label} {self.text}" if self.episode_label and self.text else self.text
+        return " ".join(filter(None, (self.episode_label, self.text)))
+
+    @property
+    def output_ordinal(self) -> str:
+        """Keep fractional labels out of the integer episode IDs used by NC switches."""
+        if self.episode:
+            return str(self.episode)
+        if self.episode_label and self.usable:
+            match = re.search(r"([0-9]+)[.]([0-9]+)", normalize("NFKC", self.episode_label))
+            if match and int(match[2]):
+                return f"{int(match[1])}.{match[2].rstrip('0')}"
+        return ""
 
     def can_name(self, threshold):
         return self.usable if self.confidence_percent is None else self.confidence_percent >= threshold
@@ -142,7 +158,7 @@ def _object_commands(raw, check_canceled):
         pos = end
 
 
-def _mark_target(button, titles, objects, switch):
+def _mark_target(button, titles, objects, switch, chapters=None):
     """Resolve chapter buttons which use an immediate mark or pass it in a GPR."""
     commands = list(struct.iter_unpack(">III", button["commands"]))
     if len(commands) == 1 and commands[0][0] == 0x42c20000:
@@ -154,8 +170,19 @@ def _mark_target(button, titles, objects, switch):
                 and yes[0] == no[0] == 0x21810000 and yes[1] == switch.targets[value]
                 and no[1] == switch.targets[1 - value]):
             commands[-3:] = [(0x21810000, switch.on_target, 0)]
+    # A chapter button may jump to the title when outside it, or link
+    # directly to the same mark while playing that title.
+    link = None
+    if (len(commands) >= 3 and commands[-3][:2] == (0x48400300, 0x80000004)
+            and commands[-2][0] == 0x21810000 and commands[-2][1] == commands[-3][2]
+            and commands[-1][0] == 0x22050000):
+        link = commands[-1][1]
+        commands[-3:] = [commands[-2]]
     registers = {}
     title = None
+    # Conditional initialization has no known value. Discard the affected register.
+    if len(commands) > 2 and commands[0][0] == 0x48400200 and commands[1][0] == 0x50400001:
+        commands = commands[2:]
     for op, dst, src in commands:
         if op == 0x50400001:
             registers[dst] = src
@@ -163,13 +190,15 @@ def _mark_target(button, titles, objects, switch):
             # PSR10 is the selected button id. Authoring tools often subtract the
             # first chapter button's id to obtain a zero-based playlist mark.
             registers[dst] = button["id"]
+        elif op == 0x50000001 and src in registers:
+            registers[dst] = registers[src]
         elif op in (0x50400003, 0x50400004) and dst in registers:
             registers[dst] += src if op == 0x50400003 else -src
         elif op == 0x21810000:
             title = dst
         elif op not in (0, 0x21010000, 0x21800000):
             return None
-    if not registers:
+    if not registers or (link is not None and link not in registers):
         return None
     raw = b"".join(struct.pack(">III", *entry) for entry in commands)
     _, target = _route(raw, titles)
@@ -183,10 +212,22 @@ def _mark_target(button, titles, objects, switch):
         if index in jumps:
             # Do not carry assignments from just one conditional initialization path.
             values = registers.copy()
-        if op in (0x42820000, 0x42020000) and src in values:
-            playlist = dst if op == 0x42820000 else values.get(dst)
-            if playlist is not None and 0 <= values[src] < 65535:
-                targets.add((f"{playlist:05d}", values[src]))
+        if op in (0x42820000, 0x42020000, 0x42810000) and src in values:
+            playlist = values.get(dst) if op == 0x42020000 else dst
+            if playlist is None or not 0 <= values[src] < 65535:
+                continue
+            name, mark = f"{playlist:05d}", values[src]
+            if op == 0x42810000:
+                # PlayPLatPI addresses a PlayItem, not an entry in the mark table.
+                chapter = (chapters or {}).get(name)
+                if not chapter or mark >= len(chapter.timeline.items):
+                    continue
+                start = chapter.timeline.items[mark].start
+                if start not in chapter.timeline.marks:
+                    continue
+                mark = chapter.timeline.marks.index(start)
+            if link is None or mark == registers[link]:
+                targets.add((name, mark))
         elif op == 0x50000001 and src == 0x80000004 and title is not None:
             values[dst] = title
         elif op == 0x50400001:
@@ -221,31 +262,35 @@ def _contiguous(targets):
             and max(targets)[1] - min(targets)[1] + 1 == len(targets))
 
 
-def _linked_headings(pages):
+def _linked_headings(pages, ocr=None):
     """An episode button can open a page containing only its chapters."""
     targets = {}
     tabs = {}
     for page in pages:
         for bog in page["bogs"]:
             for button in bog["buttons"]:
-                if len(button["commands"]) != 12:
+                # A menu can select different focus buttons based on the current
+                # chapter while every branch opens the same destination page.
+                links = {dst & 255 for op, _, dst in struct.iter_unpack(">III", button["commands"])
+                         if op == 0x51c00003 and dst & 0x80000000}
+                if len(links) != 1 or page["id"] in links:
                     continue
-                op, _, dst = struct.unpack(">III", button["commands"])
-                if op != 0x51c00003 or not dst & 0x80000000 or (dst & 255) == page["id"]:
-                    continue
+                dst = links.pop()
                 lines = button_lines(button, page.get("lines", ()))
-                headings = list(episode_headings(lines, in_button=True))
+                headings = list(episode_headings(lines, in_button=True, ocr=ocr))
+                if not headings and len(lines) == 1 and (ordinal := ordinal_heading(lines[0])):
+                    headings = [ordinal]
                 if not headings and len(lines) == 1:
                     text, _, _ = button_text(button, lines)
                     if text and not text.upper().endswith(" PLAY"):
-                        tabs[page["id"], dst & 255, button["x"], button["y"], text] = lines[0]
+                        tabs[page["id"], dst, button["x"], button["y"], text] = lines[0]
                 elif not lines and page.get("source") and button.get("size"):
                     x, y = button["x"], button["y"]
                     w, h = button["size"]
-                    tabs[page["id"], dst & 255, x, y, ""] = Line("", 0, x, y, x + w, y + h, page["source"])
+                    tabs[page["id"], dst, x, y, ""] = Line("", 0, x, y, x + w, y + h, page["source"])
                 for heading in headings:
-                    entries = targets.setdefault(dst & 255, {})
-                    key = heading[2]
+                    entries = targets.setdefault(dst, {})
+                    key = heading[2] or heading[4]
                     if key not in entries or entries[key][3] < heading[3]:
                         entries[key] = heading
     # A stylized number may be missing in every OCR pass. Accept the title
@@ -258,18 +303,110 @@ def _linked_headings(pages):
     return {page: next(iter(entries.values())) for page, entries in targets.items() if len(entries) == 1}
 
 
+def _chapter_panels(lines, marks):
+    """Associate multiple rows of chapter jumps with the heading above each column."""
+    headings = panel_headings(lines)
+    if not headings or len({h[1] for h in headings}) != len(headings):
+        return {}
+    centers = [(h[0].left + h[0].right) / 2 for h in headings]
+    groups = {heading: set() for heading in headings}
+    for button, target in marks:
+        x = button["x"] + button.get("size", (0, 0))[0] / 2
+        distances = [abs(x - center) for center in centers]
+        nearest = min(distances)
+        heading = headings[distances.index(nearest)]
+        if distances.count(nearest) > 1 or nearest > 320 or not 0 < button["y"] - heading[0].bottom <= 200:
+            return {}
+        groups[heading].add(target)
+    if not all(_contiguous(targets) for targets in groups.values()):
+        return {}
+    return groups
+
+
+def _episode_items(timeline):
+    """Chapter spans for long PlayItems separated only by short transitions or logos."""
+    parts = [p for p in timeline.items if p.end - p.start >= 600 * PTS_HZ]
+    if (len(parts) < 2 or parts[0].start > 30 * PTS_HZ or timeline.duration - parts[-1].end > 30 * PTS_HZ
+            or any(b.start - a.end > 30 * PTS_HZ for a, b in zip(parts, parts[1:]))):
+        return []
+    marks = timeline.marks
+    spans = []
+    for part in parts:
+        # The first jump can include a short logo with no second mark at its end.
+        first = bisect_left(marks, part.start) if spans else 0
+        if first == len(marks) or (spans and marks[first] != part.start):
+            return []
+        after = bisect_left(marks, part.end)
+        if after <= first:
+            return []
+        spans.append((first, after))
+    return spans
+
+
+def _item_chapters(lines, marks, chapters, assigned, linked, ocr):
+    """Verify individual episode buttons and sparse chapter panels against the source items."""
+    for name in {name for _, (name, _) in marks}:
+        if name not in chapters:
+            continue
+        spans = _episode_items(chapters[name].timeline)
+        groups = []
+        for first, after in spans:
+            buttons = [(b, mark) for b, (playlist, mark) in marks if playlist == name and b.get("size")
+                       and first <= mark < after]
+            if buttons and min(mark for _, mark in buttons) == first:
+                groups.append((first, after, buttons))
+        for first, after, buttons in groups:
+            if any((name, mark) in assigned for _, mark in buttons):
+                continue
+            targets = {mark for _, mark in buttons}
+            if len(targets) == 1:
+                # An episode index has one jump per item, sometimes plus Play All.
+                if len(groups) != len(spans) or any(len({m for _, m in group}) > 1 for _, _, group in groups):
+                    continue
+                choices = []
+                for button, _ in buttons:
+                    # The highlighted area can be narrower than the printed title.
+                    x, y = button["x"], button["y"]
+                    w, h = button["size"]
+                    boxes = [b for b in lines if x <= (b.left + b.right) / 2 < x + w
+                             and y <= (b.top + b.bottom) / 2 < y + h]
+                    if entry := item_heading(boxes, index=True, ocr=ocr):
+                        choices.append(entry)
+                heading = choices[0] if len(choices) == 1 else None
+            else:
+                # Some chapter panels omit intermediate marks. The heading above
+                # the controls still belongs to exactly one complete PlayItem.
+                left = min(b["x"] for b, _ in buttons)
+                right = max(b["x"] + b["size"][0] for b, _ in buttons)
+                top = min(b["y"] for b, _ in buttons)
+                height = min(b["size"][1] for b, _ in buttons)
+                vertical = max(b["x"] for b, _ in buttons) - left < 100
+                if not vertical and max(b["y"] for b, _ in buttons) - top > 20:
+                    continue
+                low, high = (top, top + height // 2) if height >= 80 else (top - (115 if vertical else 68), top)
+                rows = list(text_rows([b for b in lines if low <= (b.top + b.bottom) / 2 < high
+                                       and left - 32 <= (b.left + b.right) / 2 < right + 32]))
+                heading = item_heading(rows[-1], linked=linked, ocr=ocr) if rows else None
+            if heading:
+                line, number, text, score, label = heading
+                assigned.update((name, mark) for mark in targets)
+                yield MenuTitle.from_ocr(name, text, score, line.preview, first + 1, after + 1, number, label)
+
+
 def _printed_chapters(page, buttons, titles, objects, switch, linked=None, *, ocr=None, chapters=None):
     """Match each heading with its row of chapter buttons, or the single chapter panel."""
-    headings = list(episode_headings(page.get("lines", ())))
-    if not headings and not linked and not page.get("source"):
+    lines = page.get("lines", ())
+    headings = list(episode_headings(lines, ocr=ocr))
+    if not lines and not linked and not page.get("source"):
         return
-    marks = [(button, target) for button in buttons if (target := _mark_target(button, titles, objects, switch))]
+    marks = [(button, target) for button in buttons
+             if (target := _mark_target(button, titles, objects, switch, chapters))]
     if not marks:
         return
     # A single readable heading does not necessarily describe the entire page.
     xs, ys = zip(*[(b["x"], b["y"]) for b, _ in marks])
     single_panel = max(xs) - min(xs) < 160 or max(ys) - min(ys) < 20
-    if single_panel and linked and (linked[2] or not headings):
+    if single_panel and linked and (linked[2] or not headings and not linked[4]):
         # The inactive tabs can still display other episode names.
         headings = [linked]
     elif single_panel and len(headings) > 1:
@@ -278,8 +415,8 @@ def _printed_chapters(page, buttons, titles, objects, switch, linked=None, *, oc
         if len(centered) == 1 and all(h in centered or h[0].right < min(xs) or h[0].left > max(xs)
                                       for h in headings):
             headings = centered
-    by_heading = {}
-    for button, target in marks:
+    by_heading = _chapter_panels(lines, marks) if not headings and not linked else {}
+    for button, target in (marks if headings else ()):
         if len(headings) == 1 and single_panel:
             heading = headings[0]
         else:
@@ -309,6 +446,8 @@ def _printed_chapters(page, buttons, titles, objects, switch, linked=None, *, oc
             yield MenuTitle.from_ocr(min(targets)[0], text, confidence, line.preview,
                                      min(targets)[1] + 1, max(targets)[1] + 2, number, label)
 
+    if chapters and lines and len(assigned) < len(marks):
+        yield from _item_chapters(lines, marks, chapters, assigned, linked, ocr)
     if not page.get("source") or len(assigned) == len(marks):
         return
     # A missing OCR box must not offset later episodes. Use the authored
@@ -350,6 +489,31 @@ def _printed_chapters(page, buttons, titles, objects, switch, linked=None, *, oc
             line, number, text, confidence, label = banner
             if number or matches_item:
                 yield MenuTitle.from_ocr(name, text, confidence, line.preview, first + 1, last + 2, number, label)
+
+
+def _shared_episode_titles(titles, chapters):
+    """Project separate episode buttons onto an identical play-all sequence."""
+    clips = {}
+    for title in titles:
+        if title.start or not title.text or title.playlist not in chapters:
+            continue
+        chapter = chapters[title.playlist]
+        timeline = chapter.timeline
+        start, end = timeline.trim_edges(0, timeline.duration)
+        for clip, part in zip(chapter.in_out_time, timeline.items):
+            if (part.start, part.end) == (start, end) and end - start >= 600 * PTS_HZ:
+                clips.setdefault(clip, []).append(title)
+    if len(clips) < 2:
+        return
+    for name, chapter in chapters.items():
+        spans = _episode_items(chapter.timeline)
+        if not spans or any(t.playlist == name and t.start for t in titles):
+            continue
+        episodes = [clip for clip in chapter.in_out_time if clip[2] - clip[1] >= 600 * 45000]
+        if len(set(episodes)) != len(spans) or any(len(clips.get(clip, ())) != 1 for clip in episodes):
+            continue
+        for clip, (first, after) in zip(episodes, spans):
+            yield replace(clips[clip][0], playlist=name, start=first + 1, end=after + 1)
 
 
 def _grid_chapters(tiles, chapters):
@@ -725,7 +889,7 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
         if not menu:
             return Navigation()
         pages = list(_menu_pages(bdmv, menu, check_canceled, ocr))
-        linked = _linked_headings(pages)
+        linked = _linked_headings(pages, ocr)
         switch = credit_switch(pages, first, titles, objects)
         sequences = []
         groups = []
@@ -736,7 +900,7 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
 
         def remember(caption):
             key = caption.playlist, caption.start
-            if caption.text:
+            if caption.text or (caption.episode_label and caption.confidence_percent):
                 captions.setdefault(key, set()).add(caption)
             elif caption.preview:
                 artwork.setdefault(key, {})[caption.preview] = caption
@@ -764,8 +928,12 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
                     sequence = _title_playlist(button, titles, objects)
                 if sequence:
                     name = sequence[0]
-                    mark = _mark_target(button, titles, objects, switch)
-                    text, label, score = button_text(button, page.get("lines", ()), mark[1] if mark else None)
+                    mark = _mark_target(button, titles, objects, switch, chapters)
+                    if (mark and mark[1] == 0 and button["commands"][-12:-8] == struct.pack(">I", 0x22050000)
+                            and chapters and name in chapters and not _episode_items(chapters[name].timeline)):
+                        mark = None
+                    text, label, score = button_text(button, page.get("lines", ()), mark[1] if mark else None,
+                                                       ocr=ocr)
                     label = button.get("label") or label
                     if label:
                         labels.setdefault(name, set()).add(label)
@@ -792,6 +960,8 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
             choices = tuple(dict.fromkeys(grids))
             if len({(t.playlist, t.start) for t in choices}) == len(choices):
                 menu_titles += choices
+        if chapters:
+            menu_titles += tuple(_shared_episode_titles(menu_titles, chapters))
         variant = (replacement_episode(switch, menu_titles, chapters or {}, playlists or {})
                    if switch and switch.episode else None)
         # A preview without text must never drive selection, NC extraction or naming.

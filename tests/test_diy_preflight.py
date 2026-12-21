@@ -412,7 +412,7 @@ class DiyTests(unittest.TestCase):
         (stream / "00015.m2ts").write_bytes((pack(">4xBHB", 0x47, 0x5400, 0x10) + pes).ljust(192, b"\xff"))
 
         def selected():
-            worker = DiscScanWorker(str(self.root.parent), 1, False, [], episode_seconds=1)
+            worker = DiscScanWorker(str(self.root.parent), 1, "series", [], episode_seconds=1)
             rows = []
             worker.playlists_ready.connect(lambda _, disc: rows.extend(
                 Path(p).stem for p in disc.chapters if p in disc.main_playlists))
@@ -440,7 +440,7 @@ class DiyTests(unittest.TestCase):
         self.assertEqual(disc.sizes, folder.sizes)
         self.assertEqual(disc.findings, folder.findings)
         for mode in (1, 3, 4):
-            worker = DiscScanWorker(str(image.parent), mode, True, [str(image)])
+            worker = DiscScanWorker(str(image.parent), mode, "movie", [str(image)])
             worker.run()
             self.assertFalse(worker.error, worker.error)
             self.assertEqual(list(worker.discs), [str(image), str(image.parent)])

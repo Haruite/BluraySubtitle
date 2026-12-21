@@ -7,6 +7,7 @@ from functools import partial
 
 from PyQt6.QtCore import pyqtSignal, QObject
 
+from src.bdmv.episodes import EpisodePlan
 from src.core.i18n import translate_text
 from src.domain import MKV, Subtitle
 from src.domain.subtitles import ass_model, list_subtitle_files
@@ -25,7 +26,8 @@ class SubtitleFolderScanWorker(QObject):
 
     def __init__(self, seq: int, mode: int, subtitle_folder: str, bdmv_path: str, checked: bool,
                  selected_mpls: list[tuple[str, str]], cancel_event: threading.Event,
-                 movie_mode: bool = False, disc_folders: tuple[str, ...] = ()):
+                 movie_playlists: frozenset[str] = frozenset(), disc_folders: tuple[str, ...] = (),
+                 episode_plans: dict[str, EpisodePlan] | None = None, attach_only: bool = False):
         super().__init__()
         self._context = copy_context()
         self.seq = seq
@@ -35,8 +37,10 @@ class SubtitleFolderScanWorker(QObject):
         self.checked = checked
         self.selected_mpls = selected_mpls
         self.cancel_event = cancel_event
-        self.movie_mode = bool(movie_mode)
+        self.movie_playlists = movie_playlists
         self.disc_folders = disc_folders
+        self.episode_plans = episode_plans
+        self.attach_only = attach_only
 
     def run(self):
         self._context.run(self._run)
@@ -103,7 +107,7 @@ class SubtitleFolderScanWorker(QObject):
             rows = [(p, get_time_str(durations[p])) for p in successful_files]
 
             configuration = {}
-            if not (self.movie_mode and self.mode in (1, 3, 4)):
+            if not self.attach_only and not (self.movie_playlists and len(self.movie_playlists) == len(self.selected_mpls)):
                 self.label.emit('Generating Configuration')
                 self.progress.emit(850)
                 try:
@@ -113,7 +117,8 @@ class SubtitleFolderScanWorker(QObject):
                     configuration = bs.generate_configuration_from_selected_mpls(
                         self.selected_mpls,
                         cancel_event=self.cancel_event,
-                        subtitle_durations=durations,
+                        subtitle_durations=durations, movie_playlists=self.movie_playlists,
+                        episode_plans=self.episode_plans,
                     )
                 except TaskCancelled:
                     raise
@@ -126,7 +131,7 @@ class SubtitleFolderScanWorker(QObject):
                 raise TaskCancelled()
             self.progress.emit(1000)
             self.result.emit({'seq': self.seq, 'mode': self.mode, 'rows': rows, 'configuration': configuration,
-                              'files': successful_files})
+                              'files': successful_files, 'durations': durations})
             print_terminal_line('[BluraySubtitle] Subtitle-folder scan worker: finished successfully.')
         except TaskCancelled:
             print_terminal_line('[BluraySubtitle] Subtitle-folder scan worker: canceled.')

@@ -4,7 +4,9 @@ import threading
 from typing import Optional
 
 from src.bdmv import Chapter
+from src.bdmv.episodes import EpisodePlan
 from src.core import disc_files
+from src.core.filenames import DiscBatchNames, FilenamePreferences
 from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS
 from src.exports.utils import get_time_str
 from src.runtime.remux import movie_output_names
@@ -15,6 +17,13 @@ from .. import TaskCancelled
 
 _SP_ORPHAN_M2TS_SKIP_DURATION_BYTES = 512 * 1024
 _MOVIE_SP_MAIN_DURATION_EPS = 0.001
+
+
+def planned_episode_rows(folder, playlist, index, title, plan):
+    """Seed the same chapter ranges for output rows and subtitle assignments."""
+    for window in plan.windows:
+        yield dict(folder=folder, selected_mpls=playlist, bdmv_index=index, chapter_index=window.first,
+                   end_at_chapter=window.after, offset=get_time_str(window.offset), disc_output_name=title)
 
 
 def _movie_sp_duration_matches_main(sp_duration_sec: float, main_duration_sec: float) -> bool:
@@ -75,6 +84,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
             self,
             volume_selected: list[tuple[str, str]],
             cancel_event: Optional[threading.Event] = None,
+            episode_plans: dict[str, EpisodePlan] | None = None,
     ) -> dict[int, dict[str, int | str]]:
         """Episode rows for one disc's selected main MPLS list (no subtitle files). Keys 0..n-1 local."""
         if self.sub_files:
@@ -83,7 +93,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
             return {}
         configuration: dict[int, dict[str, int | str]] = {}
         sub_index = 0
-        approx_end_time = float(
+        fallback = float(
             getattr(self, 'approx_episode_duration_seconds', DEFAULT_APPROX_EPISODE_DURATION_SECONDS)
             or DEFAULT_APPROX_EPISODE_DURATION_SECONDS)
         folder_to_bdmv_index: dict[str, int] = {}
@@ -100,6 +110,13 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                 folder_to_bdmv_index[folder_n] = len(folder_to_bdmv_index) + 1
             bdmv_index = folder_to_bdmv_index[folder_n]
             disc_output_name = self._resolve_disc_output_name(selected_mpls_no_ext)
+            plan = (episode_plans or {}).get(selected_mpls_no_ext)
+            if plan and plan.windows:
+                for row in planned_episode_rows(folder, selected_mpls_no_ext, bdmv_index, disc_output_name, plan):
+                    configuration[sub_index] = row
+                    sub_index += 1
+                continue
+            approx_end_time = plan.seconds if plan else fallback
             chapter = Chapter(selected_mpls_no_ext + '.mpls')
             start_time = 0
             sub_end_time = approx_end_time
@@ -187,7 +204,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
         return False
 
     def build_movie_mode_configuration(
-        self, selected_mpls: list[tuple[str, str]],
+        self, selected_mpls: list[tuple[str, str]], formats: FilenamePreferences = FilenamePreferences(),
     ) -> tuple[dict[int, dict[str, int | str]], list[str]]:
         """Create one movie row for each selected cut, including titles without chapter marks."""
         indexes = {os.path.normpath(path): i for i, path in enumerate(self.bluray_folders, 1)}
@@ -196,7 +213,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
             folder = os.path.normpath(folder)
             disc_rows.append((indexes.setdefault(folder, len(indexes) + 1), folder, playlist))
         disc_rows.sort(key=lambda row: row[0])
-        names = movie_output_names(disc_rows, self._resolve_disc_output_name)
+        names = movie_output_names(disc_rows, self._resolve_disc_output_name, formats)
         configuration: dict[int, dict[str, int | str]] = {}
         for row_i, (bdmv_index, folder, playlist) in enumerate(disc_rows):
             configuration[row_i] = {
@@ -210,7 +227,14 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
             }
         return configuration, [name for _, name in names]
 
-    def _assign_movie_sp_output_names(self, entries: list[dict[str, object]]) -> None:
+    def _assign_movie_sp_output_names(self, entries, configuration, formats) -> None:
+        main_names = {}
+        volumes = {}
+        for row in configuration.values():
+            index = int(row['bdmv_index'])
+            volumes[index] = str(row['disc_output_name'])
+            main_names.setdefault(index, os.path.splitext(str(row['output_name']))[0])
+        batch = DiscBatchNames.from_volumes((i, title, 'movie', '') for i, title in volumes.items())
         selected_by_bdmv: dict[int, list[dict[str, object]]] = {}
         for e in entries:
             if not bool(e.get('selected', True)):
@@ -225,19 +249,20 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
         for bdmv_index, items in selected_by_bdmv.items():
             digits = max(2, len(str(len(items))))
             for seq, e in enumerate(items, start=1):
-                bdmv_vol = f'{int(bdmv_index):03d}'
                 sp_no = str(seq).zfill(digits)
                 mpls_file = str(e.get('mpls_file') or '').strip()
                 m2ts_text = str(e.get('m2ts_file') or '').strip()
                 m2ts_files = [x.strip() for x in m2ts_text.split(',') if x.strip()]
-                if mpls_file:
-                    e['output_name'] = f'SPs/BD_Vol_{bdmv_vol}_SP{sp_no}.mkv'
-                    continue
-                if not m2ts_files:
+                if not mpls_file and not m2ts_files:
                     e['output_name'] = ''
                     e['selected'] = False
                     continue
-                stem = os.path.splitext(os.path.basename(m2ts_files[0]))[0]
+                stem = f'SP{sp_no}' if mpls_file else os.path.splitext(os.path.basename(m2ts_files[0]))[0]
+                _, name = batch.sp_names(formats, bdmv_index, main_names.get(bdmv_index),
+                                         os.path.splitext(mpls_file)[0] or stem, sp_no, stem, '', '')
+                if mpls_file:
+                    e['output_name'] = f'SPs/{name}.mkv'
+                    continue
                 stream_dir = os.path.normpath(os.path.join(str(self.bdmv_path or ''), 'BDMV', 'STREAM'))
                 src = os.path.join(stream_dir, m2ts_files[0]) if stream_dir else ''
                 ext = '.mka'
@@ -247,10 +272,10 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                             ext = '.mkv'
                     except Exception:
                         ext = '.mkv'
-                e['output_name'] = f'SPs/BD_Vol_{bdmv_vol}_{stem}{ext}'
+                e['output_name'] = f'SPs/{name}{ext}'
 
     def build_movie_mode_sp_entries(
-        self, configuration: dict[int, dict[str, int | str]],
+        self, configuration: dict[int, dict[str, int | str]], formats: FilenamePreferences = FilenamePreferences(),
     ) -> list[dict[str, int | str]]:
         """Default table3 SP rows for movie remux (same rules as GUI refresh_sp_table)."""
         playlist_dir = os.path.join(self.bdmv_path, 'BDMV', 'PLAYLIST')
@@ -362,5 +387,5 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                     'bdmv_root': str(self.bdmv_path or ''),
                 })
 
-        self._assign_movie_sp_output_names(entries)
+        self._assign_movie_sp_output_names(entries, configuration, formats)
         return [dict(e) for e in entries]

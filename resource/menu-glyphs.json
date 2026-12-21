@@ -1,8 +1,17 @@
 {
-  "episode": "^(?:第\\s*([\\d〇零一二三四五六七八九十百壱弐参伍拾]{1,4}(?:[.]\\d+)?)\\s*[話话夜]|(?:#|ep\\.?|episode)\\s*(\\d{1,4})(?![\\da-z]))\\s*(.*)$",
+  "volume_suffix": "(?:[\\s._-]*(?:(?<![a-z])(?:vol(?:ume)?|disc|disk|bd|d|blu[ -]?ray(?:[ ._-]+box)?|box)[\\s._-]*\\d+|第?\\d+[話话](?:\\s*[~\\-–]\\s*第?\\d+[話话])?|(?:第?[一二三四五六七八九十\\d]+|[上下中])[巻卷松](?:\\s+\\d{1,3})?|(?<=\\s)[上下中]|(?:特典|bonus|special|extras?)\\s*(?:disc|disk|ディスク|bd)\\s*\\d*))+$",
+  "season_label": "(?:(?<![a-z])season\\s*\\d+|\\d+(?:st|nd|rd|th)\\s+season\\b|第[一二三四五六七八九十\\d]+期|シーズン\\s*\\d*)",
+  "bonus_disc": "(?:特典|映像特典|ボーナス)\\s*(?:ディスク|disc|disk|bd|盘|盤)|(?:^|[\\s._\\[(-])(?:bonus|special|extras?)[ ._-]*(?:disc|disk|blu-ray|bd)(?:\\b|\\d)|(?:^|[ ._-])(?:bonus|extras?|sp|特典|tokuten[ ._-]+(?:bd|disc|disk))(?:[ ._-]*\\d+)?$",
+  "episode_disc": "第\\s*\\d+\\s*[話话]|(?:\\b(?:ep|episode)[ ._-]*\\d+)",
+  "movie_disc": "劇場(?:版|アニメ)|剧场版|\\b(?:movie|film)\\b",
+  "episode": "^(?:第\\s*([\\d〇零一二三四五六七八九十百壱弐参伍拾]{1,4}(?:[.]\\d+)?)\\s*(?:[話话夜]|の怪)|(?:#|ep\\.?|episode)\\s*(\\d{1,4}(?:[.]\\d+)?)(?![\\da-z]|[.]\\d))\\s*(.*)$",
   "quoted_episode": "^([一二三四五六七八九十]{0,3})ノ.\\s*[「『](.+)[」』]$",
   "credits": "第(\\d{1,4})話クレジット[^A-Z]*ON[^A-Z]*OFF",
   "credit_word": "クレジット",
+  "ordinal_lookalikes": {"ハ": "八", "ニ": "二", "ー": "一"},
+  "episode_part": "其の[一二三四五六七八九十]*$",
+  "episode_continuation": "[～〜~一](.{1,8}編)[～〜~]",
+  "episode_range_separator": "(?<=話)一(?=第[一二三四五六七八九十百0-9]+話)",
   "episode_frame": "第話",
   "controls": ["本編", "本編再生", "連続再生", "再生", "全編再生", "全て再生", "チャプター", "メニュー", "トップメニュー", "字幕", "音声", "映像特典", "特典", "アバン", "オープニング", "エンディング", "次回予告", "こぼれ話", "play", "play all", "chapters", "chapter", "next", "back", "top menu", "main menu", "episodes", "extras", "special", "bonus", "special features", "opening", "ending", "avant", "OP", "ED"],
   "labels": {
@@ -32,6 +41,18 @@
     "TextlessOpening": "Clean opening",
     "TextlessClosing": "Clean ending",
     "TextlessEnding": "Clean ending"
+  },
+  "isolated_glyphs": {
+    "ツ": ["2793800f7c06f6c1ff6c1fa281e0002d00078006e006f8002900"],
+    "の": ["39bfffef956ff802ff802ff852ff9e2fffd2fff42ffd16f642fe"],
+    "ミ": ["387faa81aaad000002a5542bff80001455000ffff9bffff56aae"],
+    "い": ["36b8054fc1befc02ffc02ffc02ffc02ffc02ffd42fffd2fbe41e"],
+    "こ": ["34bfffe155be000be0006900000a4000fc000fc000feaaafffff"],
+    "サ": ["3a1e0b41f0f45f5f5bfffe1f5f41f1f4091f4001f0005f000fe0"],
+    "ま": ["3000f80aafea55fd555fd5aafea01f90bffeaf9f96f9f80fff80"],
+    "ゆ": ["32a5f40faf95fefbef9f6ff9f6ff9f6ffafaefafa956f0002e00"],
+    "ら": ["320bfe855568f8000f8000feaa9f95bf5007f0007f0557e2fffd"],
+    "様": ["352d76d2dbfebfafa6eaf9bfafabeafafdbfead7fd6eeeb2d6e6"]
   },
   "glyphs": {
     "!": ["08fffffabfff06fff06fff06fea05a50000000000056aaafffff"],

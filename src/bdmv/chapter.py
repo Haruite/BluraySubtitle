@@ -1,4 +1,5 @@
 import os
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Optional
@@ -80,6 +81,13 @@ class PlaylistTimeline:
             return 0, self.duration
         start = 0 if first == 1 else self.marks[first - 1]
         return start, self.marks[after - 1] if after <= len(self.marks) else self.duration
+
+    def covered_chapters(self, start: int, end: int) -> tuple[int, int]:
+        """Return the one-based chapter range intersecting the half-open output window."""
+        # The first chapter includes any lead-in before mark 1. A cut ending exactly
+        # on a later mark excludes the chapter that begins there.
+        first = max(1, bisect_right(self.marks, start))
+        return first, bisect_left(self.marks, end, lo=first) + 1
 
     def trim_edges(self, start: int, end: int) -> tuple[int, int]:
         """Only discard play-item intersections wholly covered by each 30-second edge."""

@@ -30,7 +30,17 @@
   },
   "startup": {
     "function_page": "bluray_remux",
-    "episode_mode": "series"
+    "episode_mode": "auto"
+  },
+  "filenames": {
+    "series": "EP{ep} {name}",
+    "mixed_series": "{name}",
+    "movie": "{name}",
+    "mixed_movie": "{name}",
+    "series_sp": "BD_Vol_{vol}_{sp}",
+    "movie_sp": "{sp}",
+    "mixed_series_sp": "{disc}_{sp}",
+    "mixed_movie_sp": "{main}_{sp}"
   },
   "paths": {
     "remux_output": "",

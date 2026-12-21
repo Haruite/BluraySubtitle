@@ -14,13 +14,14 @@ from PyQt6.QtWidgets import (
     QTabWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS, disc_files
+from src.core import disc_files
 from src.bdmv import Chapter, M2TS
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
 from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Disc, Playlist, disc_roots, popup_free_copies, read_disc
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
-from src.bdmv.selection import PlaylistCandidate, select_main_playlists
+from src.bdmv.selection import DiscProfile, PlaylistCandidate, plan_disc
+from src.runtime.services import BluraySubtitle
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.exports.utils import get_time_str
@@ -44,6 +45,7 @@ class Volume:
     navigation: Navigation
     audio_roles: dict[str, dict[str, AudioRole]]
     popup_free: dict[str, str]
+    profile: DiscProfile
     pid: str = ""
     checked: Preflight | None = None
 
@@ -53,10 +55,10 @@ class DiyWorker(QThread):
     verified = pyqtSignal(object)
 
     def __init__(self, request: Path | DiyRequest | AuthorRequest | DiscBatch, parent, *,
-                 movie_mode=False, episode_seconds=DEFAULT_APPROX_EPISODE_DURATION_SECONDS):
+                 mode="auto", episode_seconds=None):
         super().__init__(parent)
         self.request = request
-        self.movie_mode = movie_mode
+        self.mode = mode
         self.episode_seconds = episode_seconds
         self.context = copy_context()
         self.cancel_event = threading.Event()
@@ -109,8 +111,11 @@ class DiyWorker(QThread):
                                     candidates.append(PlaylistCandidate.from_chapter(
                                         path, chapters[p.name], disc_files.getsize(path), disc.size_of(i.clip for i in p.items),
                                     ))
-                            mains = select_main_playlists(candidates, navigation, self.movie_mode,
-                                                          self.episode_seconds, self.check_cancel)
+                            key = str(disc.root.parent)
+                            profile, mains = plan_disc(
+                                lambda path: BluraySubtitle.resolve_disc_output_title(key, path),
+                                key, chapters, navigation, candidates, self.mode, self.episode_seconds, self.check_cancel,
+                            )
                             roles = playlist_audio_roles(disc.root, navigation, disc.playlists,
                                                          {Path(p).stem for p in mains}, chapters, self.check_cancel)
                             popup_free = popup_free_copies(disc.root, disc.playlists, chapters, self.check_cancel)
@@ -120,13 +125,13 @@ class DiyWorker(QThread):
                         self.skipped_discs += 1
                         log_skipped_disc(root, exc)
                         continue
-                    key = str(disc.root.parent)
+                    movie = self.mode == "movie" or (self.mode == "auto" and profile.kind == "movie")
                     # DIY cannot author partially overlapping movie cuts together.
-                    selected = tuple(Path(path).stem for path in (mains[:1] if self.movie_mode else mains))
+                    selected = tuple(Path(path).stem for path in (mains[:1] if movie else mains))
                     if selected and selected[0] in disc.linked_subtitles:
                         selected = tuple(n for n in chapters if n in disc.linked_subtitles)
                     chapters = {name: chapters[name] for name in selected} | chapters
-                    self.volumes[key] = Volume(disc, chapters, selected, navigation, roles, popup_free)
+                    self.volumes[key] = Volume(disc, chapters, selected, navigation, roles, popup_free, profile)
                     print(translate_text("Disc loaded · {root} · PMT read for {read}/{count} referenced clips").format(
                         root=disc.root, read=len(disc.transport), count=len(disc.references)), flush=True)
         elif isinstance(self.request, DiscBatch):
@@ -443,7 +448,7 @@ class DiyPage(QWidget):
             self.author.update_button()
 
     def _run(self, request):
-        self.worker = DiyWorker(request, self, movie_mode=self.gui._is_movie_mode(),
+        self.worker = DiyWorker(request, self, mode=self.gui._app_config.startup.episode_mode,
                                 episode_seconds=self.gui._get_approx_episode_duration_seconds())
         writing = isinstance(request, WRITING)
         if writing:

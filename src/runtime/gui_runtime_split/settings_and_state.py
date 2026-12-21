@@ -296,8 +296,9 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
                         self._restore_output_folder_for_function(function_id)
             if selected.diy != previous.diy:
                 self.diy_page.author.apply_defaults(previous.diy, selected.diy)
-            if selected.remux.ocr_confidence_threshold != previous.remux.ocr_confidence_threshold:
-                self._apply_ocr_threshold(selected.remux.ocr_confidence_threshold)
+            if (selected.remux.ocr_confidence_threshold != previous.remux.ocr_confidence_threshold
+                    or selected.filenames != previous.filenames):
+                self._apply_filename_preferences()
             self._apply_saved_ui_preferences(previous_ui)
             self._apply_window_opacity(dialog)
             if selected.ui.scale_percent != previous.ui.scale_percent:
