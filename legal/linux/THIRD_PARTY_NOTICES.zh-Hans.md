@@ -251,6 +251,13 @@ ZNEDI3 随附[插件本身及 GraphEngine、VSXX 的许可原文](vapoursynth/co
 
 ---
 
+## 蓝光菜单文字识别
+
+- [OpenCV](https://github.com/opencv/opencv) {{OPENCV_VERSION}} 在 CPU 上执行文字检测与识别。许可证见 `legal/opencv/`。
+- [PP-OCRv6](https://github.com/PaddlePaddle/PaddleOCR) 小型检测和识别模型取自 [RapidOCR](https://pypi.org/project/rapidocr/)。`resource/menu-ocr/` 中的 `models.json` 记录来源、版本和校验值，`LICENSE` 随模型提供。
+
+---
+
 ## Python 库
 
 ### cryptography

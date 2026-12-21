@@ -1,7 +1,7 @@
 """Read-only BDMV inventory and bounded PMT probes for referenced clips."""
 
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import os
 import struct
@@ -85,6 +85,7 @@ class Playlist:
     chapters: int
     features: frozenset[str]
     mask: int
+    source_digest: bytes = field(default=b"", compare=False)
 
     @property
     def clips(self):
@@ -421,7 +422,51 @@ def playlist_structure(name: str, header: MPLSHeader) -> Playlist:
         features.add("PG UO")
     marks = header["PlayListMark"]["PlayListMarks"]
     return Playlist(name, tuple(items), subpaths, sum(m["MarkType"] == 1 for m in marks),
-                    frozenset(features), mask)
+                    frozenset(features), mask, header.source_digest)
+
+
+def popup_free_copies(bdmv, playlists, chapters, check_canceled):
+    """Only describe a missing pop-up when the other tracks and chapter marks match."""
+    plain = defaultdict(list)
+    interactive = []
+    for playlist in playlists.values():
+        ig = {t for item in playlist.items for t in item.tracks if t.slot.startswith("IG")}
+        if ig:
+            interactive.append((playlist, ig))
+        elif playlist.items:
+            plain[playlist.items].append(playlist)
+
+    checked = {}
+    copies = {}
+    for playlist, ig in interactive:
+        check_canceled()
+        items = tuple(replace(item, tracks=tuple(t for t in item.tracks if t not in ig))
+                      for item in playlist.items)
+        if items not in plain:
+            continue
+        paths = {t.subpath for t in ig}
+        other_paths = tuple(p for i, p in enumerate(playlist.subpaths) if i not in paths)
+        for other in plain[items]:
+            if (other.subpaths != other_paths or other.chapters != playlist.chapters
+                    or other.mask != playlist.mask or chapters[other.name].mark_info != chapters[playlist.name].mark_info):
+                continue
+            # An IG stream can also be an always-on menu. Check the composition's UI model.
+            sources = {(clip, t.pid) for t in ig for clip in t.sources}
+            for clip, pid in sources:
+                key = clip, pid
+                if key in checked or len(clip) != 5 or not clip.isascii() or not clip.isdigit():
+                    continue
+                try:
+                    with disc_files.open_binary(bdmv / "STREAM" / (clip + ".m2ts")) as stream:
+                        segments = M2TS.iter_igs_segments(stream, {pid}, m2ts=True, max_bytes=2 * 1024 * 1024,
+                                                          check_canceled=check_canceled)
+                        checked[key] = next((bool(b[12] & 0x40) for _, k, b in segments
+                                             if k == 0x18 and len(b) > 12), False)
+                except (OSError, ValueError):
+                    checked[key] = False
+            if sources and all(checked.get(key) for key in sources):
+                copies.setdefault(other.name, playlist.name)
+    return copies
 
 
 def _playlist(disc, name, raw):

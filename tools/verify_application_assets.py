@@ -1,20 +1,29 @@
 """Check shared assets and playlist extraction support in an assembled application."""
 
+from hashlib import sha256
+import json
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 from src.core.project_documentation import DOCS_DIRECTORY, ENCODE_GUIDES, README_PAGES
+from tools.install_menu_ocr import MODELS
 
 
 _SCRIPTS = (Path("resource/bluraysubtitle_mcp.py"), Path("resource/vpy/default.vpy"))
 
 
 def verify_application_assets(support: Path) -> None:
+    folder = support / "resource/menu-ocr"
+    record = json.loads((folder / "models.json").read_bytes())
+    for name in MODELS:
+        if sha256((folder / name).read_bytes()).hexdigest() != record[name]:
+            raise RuntimeError(f"Invalid packaged OCR model: {name}")
     project = Path(__file__).resolve().parents[1]
     docs = (path.relative_to(project) for path in (project / DOCS_DIRECTORY).rglob("*") if path.is_file())
-    for relative in dict.fromkeys((*README_PAGES, *ENCODE_GUIDES.values(), *docs, *_SCRIPTS)):
+    for relative in dict.fromkeys((*README_PAGES, *ENCODE_GUIDES.values(), *docs, *_SCRIPTS,
+                                   "resource/menu-glyphs.json", "resource/menu-ocr/LICENSE")):
         asset = support / relative
         if not asset.is_file() or asset.stat().st_size == 0:
             raise RuntimeError(f"Missing or empty packaged application asset: {relative}")

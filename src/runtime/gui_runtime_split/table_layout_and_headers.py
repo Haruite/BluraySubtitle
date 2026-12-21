@@ -40,7 +40,11 @@ class _TableHeightHandle(QWidget):
         if self._drag_origin is not None:
             start_y, start_height = self._drag_origin
             height = round(start_height + event.globalPosition().y() - start_y)
-            self._table.setFixedHeight(max(160, height))
+            if hasattr(self._table, 'preferred_height'):
+                self._table.preferred_height = max(96, height)
+                self._table.fit_table_height()
+            else:
+                self._table.setFixedHeight(max(160, height))
             event.accept()
         else:
             super().mouseMoveEvent(event)
@@ -48,6 +52,14 @@ class _TableHeightHandle(QWidget):
     def mouseReleaseEvent(self, event):
         self._drag_origin = None
         super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and hasattr(self._table, 'preferred_height'):
+            self._drag_origin = None
+            self._table.preferred_height = None
+            self._table.fit_table_height()
+        else:
+            super().mouseDoubleClickEvent(event)
 
 
 class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
@@ -150,7 +162,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                         for index in range(info_table.rowCount()):
                             note = info_table.item(index, info_keys.index('playlist_notes'))
                             if note is not None:
-                                note.retranslate(self.t)
+                                note.retranslate(self.t, self.table1.ocr_threshold)
                         self._resize_table_columns_for_language(info_table)
         except Exception:
             pass
@@ -230,6 +242,8 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                     if isinstance((child := table.cellWidget(row, column)), QTableWidget)
                 ), default=620)
             table.setColumnWidth(column, width)
+        if disc_table:
+            table.fit_disc_rows()
         self._set_m2ts_file_detail_columns_visible(False)
 
     def _set_compact_table(self, table: QTableWidget, row_height: int = 28, header_height: int | None = None):
@@ -291,8 +305,8 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         section.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         if table is self.table1:
             table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-            table.verticalHeader().setMinimumSectionSize(160)
-            table.verticalHeader().setDefaultSectionSize(220)
+            table.verticalHeader().setMinimumSectionSize(72)
+            table.verticalHeader().setDefaultSectionSize(100)
         return section, hint
 
     def _refresh_table_descriptions(self):

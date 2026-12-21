@@ -92,6 +92,7 @@ def verify(bundle: Path, work: Path) -> None:
             raise RuntimeError(f"{program.name} returned {result.returncode}: {result.stdout}{result.stderr}")
         return result.stdout + result.stderr
 
+    run(bundle / f"{package_name}.exe", "--verify-disc-runtime")
     if not compatibility:
         if run(internal / "bluraysub-gpu-capabilities.exe", "--version").strip() != "2":
             raise RuntimeError("The packaged GPU capability query failed its version check")

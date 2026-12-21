@@ -506,7 +506,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.select_all_tracks_row = select_all_tracks_row
         self.layout.addWidget(select_all_tracks_row)
 
-        self.table1 = DiscTableWidget()
+        self.table1 = DiscTableWidget(ocr_threshold=self._app_config.remux.ocr_confidence_threshold)
         self.table1.setObjectName('table1')
         self.table1.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.table1.setColumnCount(len(BDMV_LABELS))
@@ -517,7 +517,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             self.table1, 'Sources and playlists',
             'Check the discs to process. Drag the row numbers or disc paths to set episode order. '
             'Review regenerated outputs after changing the selection or order.',
-            480,
+            self.table1.empty_height,
         )
         v_layout.addWidget(self.table1_section)
         bdmv_top.addWidget(bdmv_body, 1)

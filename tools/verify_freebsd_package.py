@@ -34,6 +34,8 @@ def verify_runtime(runtime: Path, work: Path):
 
     manifest = json.loads((runtime / "runtime.json").read_bytes())
     run("python3", "-I", "-B", "-c", VERIFY_ASS_EXTENSION)
+    if (runtime / "app/src/main.py").is_file():
+        run("python3", "-I", "-B", runtime / "app/src/main.py", "--verify-disc-runtime")
     assert "Core R79" in run("vspipe", "--version")
     for tool in ("mkvmerge", "mkvinfo", "mkvextract", "mkvpropedit", "dovi_tool", "hdr10plus_tool", "x264", "mpv"):
         run(tool, "--version")

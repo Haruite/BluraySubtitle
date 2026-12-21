@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 
 from tools.build_ass_extension import SOURCES as ASS_EXTENSION_SOURCES
-from tools.macos_build_support import ROOT, copy, digest
+from tools.macos_build_support import ROOT, copy, copy_licenses, digest
 
 PYLIB = Path(f"python/lib/python{sys.version_info.major}.{sys.version_info.minor}")
 SITE = PYLIB / "site-packages"
@@ -44,6 +44,29 @@ def install_python(ctx, stage):
         stage / SITE,
         *ctx.python_requirements,
     )
+
+
+def opencv_version():
+    # The fourth component is the packaging revision of the Python wheel.
+    return pypi("opencv-python-headless")["info"]["version"].rsplit(".", 1)[0]
+
+
+def build_menu_opencv(ctx, work, stage, version, site):
+    # Current wheels require macOS 15 and there is no upstream FreeBSD wheel.
+    # Build a single Python extension with the CPU ONNX reader and image operations.
+    source = ctx.source(f"https://codeload.github.com/opencv/opencv/tar.gz/refs/tags/{version}", work / "opencv")
+    build = work / "build"
+    ctx.cmake(
+        source, build, "-C", ROOT / "tools/menu_opencv.cmake", f"-DPYTHON3_EXECUTABLE={sys.executable}",
+        target="opencv_python3", PYTHONPATH=str(ctx.prefix / site),
+    )
+    extension, = build.rglob("cv2*.so")
+    copy(extension, stage / site / extension.name)
+    legal = stage / "legal/opencv"
+    copy_licenses(source, legal)
+    for dependency in ("protobuf", "flatbuffers", "harfbuzz", "zlib", "zlib-ng"):
+        copy_licenses(source / "3rdparty" / dependency, legal / dependency)
+    (legal / "version.txt").write_text(version + "\n", encoding="utf-8")
 
 
 def install_vs(ctx, work, stage, archive):
@@ -187,6 +210,7 @@ def python_releases(arch):
         "latest": (pypi("PyQt6")["info"]["version"], pypi("PyQt6-Qt6")["info"]["version"]),
     }
     return {
+        "opencv": opencv_version(),
         "requirements": resolved_wheels(
             [*(f"{p}=={pypi(p)['info']['version']}" for p in projects), crypto, "mcp>=2"], f"macosx_11_0_{arch}"
         ),
@@ -209,6 +233,11 @@ def build_python(ctx, versions):
         lambda w, s: install_python(ctx, s),
         scope="python",
         recipe=recipe_digest(install_python),
+    )
+    ctx.component(
+        "opencv", [versions["opencv"], digest(ROOT / "tools/menu_opencv.cmake")],
+        lambda work, stage: build_menu_opencv(ctx, work, stage, versions["opencv"], SITE),
+        dependencies=("python",), recipe=recipe_digest(build_menu_opencv), python_abi=True,
     )
     ass_builder = ROOT / "tools/build_ass_extension.py"
     ctx.component(

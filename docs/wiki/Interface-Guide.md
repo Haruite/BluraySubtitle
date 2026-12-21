@@ -6,7 +6,7 @@ English | [简体中文](Interface-Guide.zh-Hans.md)
 
 ## Main-window content areas
 
-The language, theme, font, and settings bar at the top and the execution button at the bottom stay fixed. Use the page scrollbar on the right for the remaining content. Separate table sections describe disc playlists, main outputs, and SP; each table scrolls independently for more rows or columns. Drag the handle below each table to adjust its height; drag column borders to resize them and hover for full text. Disc information rows can also be made taller to show more MPLS entries. Always check automatically generated rows against the actual content.
+The top settings bar and bottom execution button stay fixed. Use the page scrollbar to move between tables. Each table has its own scrollbars. Drag a column boundary to resize the column or the handle below a table to change its height.
 
 The *Witch Craft Works* example selects the first two discs for 12 TV episodes and leaves the bonus disc for separate processing. Check the estimated episode boundaries against the content: here EP05 and EP11 end at Chapter 31, which also becomes the start of the following episode. The SP table shows short clips and `igs_menu` entries; interactive menu graphics cannot become ordinary Matroska subtitle tracks.
 
@@ -36,7 +36,17 @@ Use the checkbox beside each disc path to choose which volumes to process. Drag 
 
 Changing the disc selection or order regenerates the output tables. Disc numbers refer to source rows, including unchecked rows. Episode numbers follow the selected content. Review filenames, chapter ranges and attached subtitles before starting.
 
-When each episode has its own MPLS, check the **Prompt** column for the order on each disc. Remux and Encode number the files in the displayed playlist order, using the menu sequence when available. With all three *Hero Mask* volumes selected, volume two starts with `00021.mpls` as `EP08` and volume three with `00075.mpls` as `EP16`. If you deselect an earlier playlist, a filename you edited stays with its episode.
+The source table lists MPLS files by filename. When each episode has its own MPLS, the **Prompt** column shows **Disc order** if the menu identifies a playback sequence. Remux and Encode use that sequence to number the selected episodes. Other selections follow in filename order. With all three *Hero Mask* volumes selected, volume two starts with `00021.mpls` as `EP08` and volume three with `00075.mpls` as `EP16`. If you deselect an earlier playlist, a filename you edited stays with its episode.
+
+For supported HDMV menus, the **Prompt** column identifies recaps, clean openings and endings, OVAs, promotional videos and music videos. An OVA can belong to the disc's continuous playback sequence. Check the selection before matching subtitles if you only want the TV episodes.
+
+The **Sources and playlists** table fits short lists. Each disc initially shows up to ten MPLS entries. Drag the lower edge of a row number to change that disc's height. Double-click the edge to fit it again. Double-click the handle below the table to restore automatic table height.
+
+Hover over **Prompt** to see the original menu text and chapter ranges. **Episode titles** shows the number of titles found on a playlist. In Remux and Encode, hover over an output filename to check the original menu lettering. If the menu image can be matched to a single output, the preview is available even when OCR cannot read the title. Double-click the filename to correct it. The playlist tooltip shows each available OCR confidence score.
+
+**Settings → General → OCR confidence threshold** sets the minimum score for automatic main and SP filenames. The default is **92%**. Enter a value from 50% to 100% with up to two decimal places. A title that scores exactly the threshold qualifies. **Apply** or **Save** updates automatic filenames immediately and preserves manual edits and previews. Titles below the threshold are marked **Uncertain OCR** in the playlist tooltip. The threshold does not change playlist selection or NC episode boundaries.
+
+When a menu title matches, the filename keeps the output sequence number and any episode label read from the disc, as in `EP01 Series - 第1話 First meeting.mkv`. Compare the two numbers to check the automatic chapter splits. Unmatched episodes keep the usual suffix such as `_BD_Vol_001-001`. Independent SPs keep their own numbering. The default name of a top menu exported as an SP includes `Menu`. Manual filenames take precedence.
 
 The *Spice and Wolf* folder names sort as volume 2, volume 4, DISC 1, and volume 3. The screenshot shows DISC 1 in the third source row before manual reordering. Drag the paths into story order, then check the regenerated episode numbers and filenames. Review each volume's chapter boundaries and SP selection as well.
 
@@ -58,7 +68,7 @@ In **Movie mode**, *Black Hawk Down* selects `00501.mpls` and `00503.mpls`, with
 
 [![Black Hawk Down two selected movie versions](https://sbx.mysmy.top/pictures/interface-20260910-movie-two-versions-en.jpg)](https://sbx.mysmy.top/pictures/interface-20260910-movie-two-versions-en.jpg)
 
-For equal runtimes, check the **Prompt** column for the language of on-screen text or an **Audio description** presentation. **Same timeline** means the clips, order, time ranges, clocks and angles match. The playlists can expose different tracks from those clips.
+For equal runtimes, check the **Prompt** column for the language of on-screen text or an **Audio description** presentation. **Identical** means the MPLS files match byte for byte. **No pop-up menu** identifies a copy with matching video, audio, subtitles and chapter marks that omits the other playlist's pop-up graphics. **Same timeline** only confirms matching clips, order, time ranges, clocks and angles. The playlists can expose different tracks from those clips.
 
 Hover over any cell in the **Prompt** column, even a blank one, to inspect the playlist. The tooltip shows the video format, chapters, clips, audio and subtitle counts, language codes and matching playlists. Where applicable, it also shows alternate angles, picture-in-picture tracks, repeated clips, still frames, missing tracks in some PlayItems, PID changes and playback restrictions. Language counts use the first known tag for each track. A separate line flags inconsistent tags across PlayItems.
 
@@ -114,6 +124,10 @@ The *Avatar: The Way of Water* `00150.mpls` audio row marked **Missing in some c
 [![Avatar: The Way of Water track missing in some clips](https://sbx.mysmy.top/pictures/interface-20260910-missing-track-en.jpg)](https://sbx.mysmy.top/pictures/interface-20260910-missing-track-en.jpg)
 
 ## Example: avoiding Remux growth from duplicated clips
+
+Some menus switch credits on and off for one episode. On *WIND BREAKER* season 2 volume 2, both `00001.mpls` and `00002.mpls` contain episodes 16 and 17. The **Prompt** column identifies the regular and NC (creditless) versions of episode 17. The default series selection retains both regular episodes. The SP row takes only the `00003.m2ts` interval beginning at chapter 8 of the other playlist, excluding the shared episode 16 and trailing copyright card. The NC version does not consume an episode number. Check the SP row to keep it.
+
+Selecting only the NC playlist as main moves the corresponding regular episode into the SP table. Selecting both playlists as mains lists both sets of episodes. If no single-episode variant is identified, use the following manual chapter selection method.
 
 *Hana-Kimi* contains 12 regular episodes plus three Non Credit (NC) editions, one on each of the first three volumes. Some MPLS content overlaps. Remuxing every playlist as independent content writes the same physical clips into several outputs, so the combined output size can exceed the disc's unique stored content. This is a typical case covered by the README FAQ question “Why is remux larger than the original disc?”.
 

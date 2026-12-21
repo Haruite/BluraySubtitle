@@ -1,25 +1,23 @@
 """Target module for configuration and mode-related GUI methods."""
 import copy
 import os
-import re
 import traceback
-from collections import defaultdict, deque
 from collections.abc import Generator
 from functools import partial
 from typing import Optional
 
 from PyQt6.QtCore import QSignalBlocker, Qt
-from PyQt6.QtWidgets import QComboBox, QTableWidgetItem, QToolButton, QTableWidget
+from PyQt6.QtWidgets import QComboBox, QTableWidgetItem, QTableWidget
 
 from src.bdmv.chapter import Chapter
 from src.core import ENCODE_REMUX_LABELS, ENCODE_REMUX_SP_LABELS, ENCODE_LABELS, ENCODE_SP_LABELS, REMUX_LABELS, \
-    DEFAULT_APPROX_EPISODE_DURATION_SECONDS, CURRENT_UI_LANGUAGE, SUBTITLE_LABELS, BDMV_LABELS, MKV_LABELS, \
-    MPLS_INFO_LABELS
+    DEFAULT_APPROX_EPISODE_DURATION_SECONDS, CURRENT_UI_LANGUAGE, SUBTITLE_LABELS, BDMV_LABELS, MKV_LABELS
 from src.core.i18n import translate_text
 from src.domain import Subtitle
 from src.domain.subtitles import SUBTITLE_EXTENSIONS, list_subtitle_files
 from src.exports.utils import get_time_str, print_exc_terminal, get_index_to_m2ts_and_offset
 from src.runtime.gui_runtime_classes.custom_table_widget import StyledComboBox
+from src.runtime.gui_runtime_classes.disc_table_widget import selected_playlist_paths
 from src.runtime.gui_runtime_classes.file_path_table_widget_item import FilePathTableWidgetItem
 from src.runtime.services import BluraySubtitle
 from .gui_base import BluraySubtitleGuiBase
@@ -890,7 +888,8 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 bdmv_col = labels.index('bdmv_index')
                 language_col = labels.index('language')
                 output_col = labels.index('output_name')
-                auto_output_name_map = self._build_episode_output_name_map(configuration)
+                menu_names = {}
+                auto_output_name_map = self._build_episode_output_name_map(configuration, menu_names)
                 if self._is_movie_mode():
                     by_bdmv: dict[int, list[int]] = {}
                     for sub_index, con in configuration.items():
@@ -974,15 +973,14 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         self.table2.setCellWidget(row_i, language_col, lang_combo)
 
                         auto_name = auto_output_name_map.get(first_sub_index, '')
-                        if auto_name:
-                            auto_name = re.sub(r'^(?i:EP)\s*\d+\s*', '', auto_name)
-                            auto_name = re.sub(r'\s*-\d{3}(?=\.mkv$)', '', auto_name)
                         prev_name, prev_auto = prev_name_by_bdmv.get(bdmv_index, ('', ''))
                         if prev_name and prev_auto and prev_name != prev_auto:
                             final_text = prev_name
                         else:
                             final_text = auto_name
                         new_item = QTableWidgetItem(final_text)
+                        new_item.menu_filename = menu_names[first_sub_index]
+                        new_item.menu_preview = new_item.menu_filename.preview
                         new_item.setData(Qt.ItemDataRole.UserRole, auto_name)
                         self.table2.setItem(row_i, output_col, new_item, editable=True)
 
@@ -995,16 +993,9 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         self._set_episode_play_button(row_i, labels)
                         yield
                 else:
-                    # Keep edits attached to the source when a playlist is added or removed.
-                    previous_names = defaultdict(deque)
+                    # Several episode headings can share one playlist.
                     for row in range(self.table2.rowCount()):
-                        source = self.table2.item(row, bdmv_col)
-                        name = self.table2.item(row, output_col)
-                        if source and (path := source.data(Qt.ItemDataRole.UserRole)):
-                            auto = name.data(Qt.ItemDataRole.UserRole) if name else None
-                            text = name.text().strip() if name else ''
-                            previous_names[_playlist_key(path)].append(
-                                text if isinstance(auto, str) and text != auto else '')
+                        self.table1.remember_episode_name(self.table2.item(row, output_col))
                     self.table2.setRowCount(len(configuration))
                     for sub_index, con in configuration.items():
                         if int(sub_index) % 2 == 0:
@@ -1047,9 +1038,12 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         self.table2.setItem(sub_index, language_col, None)
                         self.table2.setCellWidget(sub_index, language_col, lang_combo)
                         auto_name = auto_output_name_map.get(sub_index, '')
-                        names = previous_names.get(_playlist_key(con['selected_mpls']))
-                        final_text = (names.popleft() if names else '') or auto_name
+                        key = (_playlist_key(con['selected_mpls']), j1)
+                        final_text = self.table1.episode_name_edits.pop(key, auto_name)
                         new_item = QTableWidgetItem(final_text)
+                        new_item.episode_key = key
+                        new_item.menu_filename = menu_names[sub_index]
+                        new_item.menu_preview = new_item.menu_filename.preview
                         new_item.setData(Qt.ItemDataRole.UserRole, auto_name)
                         self.table2.setItem(sub_index, output_col, new_item, editable=True)
                         self.ensure_encode_row_widgets(sub_index)
@@ -1374,16 +1368,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             info: QTableWidget = self.table1.cellWidget(bdmv_index, 2)
             if not info:
                 continue
-            for mpls_index in range(info.rowCount()):
-                main_btn: QToolButton = info.cellWidget(mpls_index, MPLS_INFO_LABELS.index('main'))
-                if main_btn and main_btn.isChecked():
-                    mpls_item = info.item(mpls_index, 0)
-                    if not mpls_item:
-                        continue
-                    mpls_file = mpls_item.text()
-                    selected_mpls = os.path.normpath(mpls_item.data(Qt.ItemDataRole.UserRole) or os.path.join(folder_item.text(), 'BDMV', 'PLAYLIST', mpls_file))
-                    if selected_mpls.lower().endswith('.mpls'):
-                        selected.append((folder_item.text(), selected_mpls[:-5]))
-                    else:
-                        selected.append((folder_item.text(), selected_mpls))
+            for path in selected_playlist_paths(info, folder_item.text()):
+                selected.append((folder_item.text(), path[:-5] if path.lower().endswith('.mpls') else path))
         return selected

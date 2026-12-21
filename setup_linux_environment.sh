@@ -687,7 +687,8 @@ start_setup_in_tmux() {
       SETTINGS_FILE=$3
       setup_settings_source=$4
       finished=$5
-      shift 5
+      setup_project_dir=$6
+      shift 6
       (
         setup_temporary_dirs=("${BLURAY_SETUP_SOURCE%/*}")
         trap '\''rm -rf -- "${setup_temporary_dirs[@]}"'\'' EXIT
@@ -695,7 +696,7 @@ start_setup_in_tmux() {
       )
       printf "\n[BluraySubtitle][SETUP] %s\n" "$finished"
       exec bash
-    ' "$session" "$BLURAY_SETUP_SOURCE" "$setup_config_dir" "$SETTINGS_FILE" "$setup_settings_source" "$finished" "$@"; then
+    ' "$session" "$BLURAY_SETUP_SOURCE" "$setup_config_dir" "$SETTINGS_FILE" "$setup_settings_source" "$finished" "$setup_project_dir" "$@"; then
       # The pane keeps the snapshot until setup exits, including while detached.
       setup_temporary_dirs=()
     elif ! tmux has-session -t "=$session" 2>/dev/null; then
@@ -3683,11 +3684,11 @@ for path in ("third_party/glslang", "third_party/spirv-tools", "third_party/spir
 
 __bluray_python_imports_ok() {
   local dependency failed=0
-  local dependencies=(numpy:numpy pycountry:pycountry cryptography:cryptography PyQt6:PyQt6.QtWidgets soundfile:soundfile pillow:PIL.Image 'mcp>=2:mcp.server.mcpserver')
+  local dependencies=(numpy:numpy pycountry:pycountry cryptography:cryptography.hazmat.primitives.serialization.pkcs7 PyQt6:PyQt6.QtWidgets soundfile:soundfile pillow:PIL.Image 'mcp>=2:mcp.server.mcpserver')
   if "$package_build"; then
     dependencies+=(PyInstaller:PyInstaller)
   else
-    dependencies+=(matplotlib:matplotlib)
+    dependencies+=(matplotlib:matplotlib opencv-python-headless:cv2)
   fi
   for dependency in "${dependencies[@]}"; do
     if ! "$VAPOURSYNTH_PYTHON" -c 'import importlib, sys; importlib.import_module(sys.argv[1])' "${dependency#*:}" >/dev/null; then
@@ -3705,7 +3706,7 @@ install_bluray_python_deps() {
   if "$package_build"; then
     python_packages+=(PyInstaller PyQt6-Qt6 PyQt6-sip)
   else
-    python_packages+=(matplotlib)
+    python_packages+=(matplotlib 'opencv-python-headless>=5')
   fi
   "$VAPOURSYNTH_PYTHON" -m pip install --upgrade "${pip_extra[@]}" "${python_packages[@]}"
 
@@ -3727,6 +3728,24 @@ install_bluray_python_deps() {
 # ---------------------------------------------------------------------------
 # Installed build artifact cache
 # ---------------------------------------------------------------------------
+
+install_menu_opencv() {
+  if [[ -n "$restored_key" && -s "$opencv_dir/cv2.so" && -s "$opencv_dir/LICENSE.txt" && -s "$opencv_dir/version.txt" ]]; then
+    return
+  fi
+  require_native_build "OpenCV DNN"
+  local work="$cache_workspace/menu-opencv" source
+  source="$work/opencv-$opencv_version"
+  mkdir -p "$work" "$opencv_dir"
+  curl -fsSL --retry 3 -o "$work/source.tar.gz" "https://codeload.github.com/opencv/opencv/tar.gz/refs/tags/$opencv_version"
+  tar -xzf "$work/source.tar.gz" -C "$work"
+  cmake -S "$source" -B "$work/build" -G Ninja -C "$SETUP_ROOT/tools/menu_opencv.cmake" \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.10 -DPYTHON3_EXECUTABLE="$VAPOURSYNTH_PYTHON"
+  cmake --build "$work/build" --parallel "$(nproc)" --target opencv_python3
+  install -s -m 0755 "$work/build"/lib/python3/cv2*.so "$opencv_dir/cv2.so"
+  cat "$source/LICENSE" "$source"/3rdparty/{protobuf/LICENSE,flatbuffers/LICENSE.txt,harfbuzz/COPYING,zlib/LICENSE,zlib-ng/LICENSE.md} > "$opencv_dir/LICENSE.txt"
+  printf '%s\n' "$opencv_version" > "$opencv_dir/version.txt"
+}
 
 resolve_mpv_build_revision() {
   git ls-remote --exit-code https://github.com/mpv-player/mpv-build.git refs/heads/master | cut -f1
@@ -3891,7 +3910,7 @@ setup_build_packages=()
 if "$package_build" && ! "$restore_only" && ! "$setup_in_tmux" && [[ "${BLURAY_BUILD_CACHE_PROBED:-}" != true ]]; then
   build_required="$SETUP_ROOT/build-required"
   if BLURAY_BUILD_REQUIRED_FILE="$build_required" BLURAYSUBTITLE_GITHUB_TOKEN="$setup_github_api_token" \
-      BLURAY_SETUP_SOURCE="$BLURAY_SETUP_SOURCE" SETTINGS_FILE="$SETTINGS_FILE" \
+      setup_project_dir="$setup_project_dir" BLURAY_SETUP_SOURCE="$BLURAY_SETUP_SOURCE" SETTINGS_FILE="$SETTINGS_FILE" \
       setup_settings_source="$setup_settings_source" setup_config_dir="$setup_config_dir" \
       bash -c 'setup_temporary_dirs=(); source "$BLURAY_SETUP_SOURCE" --mode Build --restore-only'; then
     exit 0
@@ -4002,6 +4021,7 @@ fi
 
 select_vapoursynth_python
 install_bluray_python_deps
+"$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/install_menu_ocr.py" --models-only --destination "$setup_project_dir/resource/menu-ocr"
 if ! "$package_build"; then
   "$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/build_ass_extension.py"
 fi
@@ -4038,6 +4058,15 @@ if "$package_build" || [[ "$APT_ARCH" == arm64 ]]; then
       "${CC:-}" "${CXX:-}" "${CFLAGS:-}" "${CXXFLAGS:-}" "${CPPFLAGS:-}" "${LDFLAGS:-}" "${linux_cache_abis[abi_index]}")"
   done
   linux_cache_abi="${linux_cache_abis[0]}"
+fi
+
+if "$package_build"; then
+  opencv_dir="$BLURAY_SETUP_CACHE_DIR/opencv-$APT_ARCH"
+  opencv_version="$(latest_stable_tag https://github.com/opencv/opencv.git '^[0-9]+[.][0-9]+[.][0-9]+$')"
+  opencv_abi="$("$VAPOURSYNTH_PYTHON" -c 'import sys,numpy; print(sys.implementation.cache_tag, numpy.__version__)')"
+  cached_linux_build opencv install_menu_opencv files \
+    "$opencv_version $opencv_abi $(sha256sum < "$SETUP_ROOT/tools/menu_opencv.cmake")" \
+    "$opencv_dir/cv2.so" "$opencv_dir/LICENSE.txt" "$opencv_dir/version.txt"
 fi
 
 install_mkvtoolnix

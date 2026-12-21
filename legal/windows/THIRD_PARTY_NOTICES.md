@@ -233,6 +233,13 @@ The zsmooth DLL links single-precision FFTW statically and is built for the base
 
 ---
 
+## Blu-ray menu text recognition
+
+- [OpenCV](https://github.com/opencv/opencv) {{OPENCV_VERSION}} runs detection and recognition on the CPU. See `legal/opencv/` for licenses.
+- The small [PP-OCRv6](https://github.com/PaddlePaddle/PaddleOCR) detector and recognizer come from [RapidOCR](https://pypi.org/project/rapidocr/). The `resource/menu-ocr/` directory contains the model source, release and checksums in `models.json` and the accompanying `LICENSE`.
+
+---
+
 ## Bundled Python libraries
 
 The license files for these packages are included in their respective `.dist-info/` directories under `_internal/`.

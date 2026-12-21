@@ -177,8 +177,9 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
                 name_item = table.item(row, labels.index('output_name'))
                 if name_item is None:
                     return
-                # Use the initial row name to distinguish duplicate source spans.
-                identity += (str(name_item.data(Qt.ItemDataRole.UserRole) or row),)
+                # Distinguish duplicate spans without tying edited scripts to OCR preferences.
+                menu_name = getattr(name_item, 'menu_filename', None)
+                identity += (menu_name.fallback if menu_name else str(name_item.data(Qt.ItemDataRole.UserRole) or row),)
             source_path = ''  # The worker binds the demuxed stream when it exists.
         else:
             root = self.remux_folder_path.text().strip()

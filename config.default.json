@@ -51,7 +51,8 @@
     "save_audio_gaps": false,
     "save_disc_error_log": false,
     "compress_pgs": false,
-    "keep_sp_by_default": true
+    "keep_sp_by_default": true,
+    "ocr_confidence_threshold": 92.0
   },
   "encode": {
     "encoder": "x265",

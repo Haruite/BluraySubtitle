@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.core.app_config import app_config_path
 from src.core.tool_paths import MKVTOOLNIX_TOOLS, TOOL_DIRECTORY_NAMES, portable_runtime_paths
+from tools.install_menu_ocr import install_models
 from tools.macos_build_support import ROOT, Build, message, run
 from tools.macos_bundle import archive, archive_name, assemble, build_assets
 from tools.macos_media import build_media, hdr_providers, releases
@@ -114,7 +115,7 @@ def main():
             recorded = plan["sources"] if plan else json.loads(versions_file.read_text())
             python = recorded["python"]
             media = recorded["media"]
-            if "ispc" not in recorded or (ctx.arch == "arm64" and "sse2neon" not in media):
+            if "opencv" not in python or "ispc" not in recorded or (ctx.arch == "arm64" and "sse2neon" not in media):
                 raise ValueError("The saved sources predate build dependency tracking. Run setup again to resolve a new build plan.")
             ctx.ispc_version = recorded["ispc"]
             ctx.hdr = recorded.get("hdr") or hdr_providers(ctx, media, offline=True)
@@ -139,6 +140,7 @@ def main():
         if plan and ctx.built != plan["components"]:
             raise ValueError("The build components changed after resolving the cache plan")
         ctx.versions = sources
+        install_models(ROOT / "resource/menu-ocr")
         if args.mode == "Desktop":
             desktop(ctx, runtime, config_path, configured)
         else:

@@ -21,7 +21,7 @@ from tools.lsmash_ffmpeg_compat import adapt_sources
 from tools.vs_placebo_compat import guard_placebo_context
 from tools.macos_build_support import Build, copy, copy_licenses, digest, download, fingerprint, output, recipe_digest
 from tools.macos_media import autoconf_flags, build_tsmuxer, github
-from tools.macos_python_runtime import pypi
+from tools.macos_python_runtime import build_menu_opencv, opencv_version, pypi
 from tools.mpv.install import UOSC_DIR, UOSC_FONTS
 from tools.mpv.vapoursynth.rife_assets import RIFE_LIBRARY, RIFE_MODEL_DIR
 from tools.vapoursynth_plugin_releases import LEGACY_SOURCE_KEYS, R79_PLUGIN_NAMESPACES, SOURCES, PluginRelease, prepare_bestsource, resolve_releases
@@ -281,6 +281,12 @@ def build_source_tools(ctx, tsmuxer):
         releases = filters.result()
         releases["rife"] = PluginRelease(*rife.result())
         placebo = renderer.result()
+    opencv = opencv_version()
+    ctx.component("opencv", [opencv, digest(ROOT / "tools/menu_opencv.cmake")],
+                  lambda work, stage: build_menu_opencv(ctx, work, stage, opencv, PYTHON_SITE),
+                  recipe=recipe_digest(build_menu_opencv),
+                  packages=("cmake-core", "ninja", "py" + PYTHON_VERSION.replace(".", "") + "-numpy"),
+                  python_abi=True)
     ctx.component("mcp", mcp_version, lambda _, stage: install_mcp(ctx, stage, mcp_version),
                   recipe=recipe_digest(install_mcp), packages=("rust",), python_abi=True)
     ctx.component("vapoursynth", [VAPOURSYNTH_VERSION, archive["digests"]["sha256"]],

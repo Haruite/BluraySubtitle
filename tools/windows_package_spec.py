@@ -2,6 +2,7 @@
 
 from fnmatch import fnmatchcase
 from importlib.machinery import EXTENSION_SUFFIXES
+from importlib.metadata import distribution
 from pathlib import Path
 import json
 import os
@@ -222,6 +223,8 @@ datas = [
     (str(default_config), "."),
     (str(app_icon), "resource"),
     (str(log_icon), "resource"),
+    (str(PROJECT_ROOT / "resource" / "menu-glyphs.json"), "resource"),
+    (str(required_path(PROJECT_ROOT / "resource/menu-ocr", "OCR models")), "resource/menu-ocr"),
     (str(PROJECT_ROOT / "resource" / "bluraysubtitle_mcp.py"), "resource"),
     (str(PROJECT_ROOT / "resource" / "vpy" / "default.vpy"), "resource/vpy"),
     (str(PROJECT_ROOT / "resource" / "mpv" / "diy_audio.lua"), "resource/mpv"),
@@ -396,6 +399,13 @@ for library in (Path(sys.base_prefix) / "DLLs").iterdir():
 # pycountry needs its ISO databases and notices; the application translates UI text.
 datas += collect_data_files("pycountry", excludes=["locales"])
 
+# Only the native headless extension is needed. Its video I/O plugin is independent
+# of DNN inference and would duplicate FFmpeg in the application.
+opencv = distribution("opencv-python-headless")
+add_binary(binaries, opencv.locate_file("cv2/cv2.pyd"), "OpenCV DNN")
+for license_name in ("LICENSE.txt", "LICENSE-3RD-PARTY.txt"):
+    datas.append((str(opencv.locate_file(f"cv2/{license_name}")), "legal/opencv"))
+
 # Resolve DLLs from configured tools and Python, without unrelated PATH additions.
 os.environ["PATH"] = os.pathsep.join(dict.fromkeys([
     str(Path(sys.executable).parent),
@@ -422,6 +432,7 @@ a = Analysis(
     # The assistant's frame comparison script loads Pillow in standalone VSPipe.
     module_collection_mode={} if compat_root else {"PIL": "py"},
     excludes=[
+        "cv2",
         ASS_MODULE,  # The explicit binary above takes precedence over source-run builds.
         # muvsfunc's optional plotting helper is not used by the application.
         "matplotlib",

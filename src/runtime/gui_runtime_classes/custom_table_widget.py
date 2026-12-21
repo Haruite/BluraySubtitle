@@ -186,6 +186,10 @@ class TableCellDelegate(QStyledItemDelegate):
         text = tooltip or index.data(Qt.ItemDataRole.DisplayRole) or ''
         # Let Qt wrap clip lists after their comma separators.
         lines = [escape(str(text)).replace(',', ',\u200b').replace('\n', '<br>')] if text else []
+        if preview := getattr(view.item(index.row(), index.column()), 'menu_preview', ''):
+            if lines and len(text) <= 60:
+                lines[0] = f'<nobr>{lines[0]}</nobr>'
+            lines.append(f'<img src="data:image/png;base64,{preview}">')
         if can_edit:
             lines.append(escape(translate_text('Double-click to edit.')))
         if not lines:

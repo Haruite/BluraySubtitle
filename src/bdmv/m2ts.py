@@ -1400,6 +1400,30 @@ class M2TS:
                         continue
                 yield pid, seg_type, body
 
+    @staticmethod
+    def collect_igs_picture(pending, body):
+        """Assemble an IG object, leaving the caller to decide whether to decode the bitmap."""
+        if len(body) < 4:
+            return None
+        obj_id = int.from_bytes(body[:2], 'big')
+        offset = 4
+        if body[3] & 0x80:
+            if len(body) < 11:
+                pending.pop(obj_id, None)
+                return None
+            need = max(0, int.from_bytes(body[4:7], 'big') - 4)
+            width, height = int.from_bytes(body[7:9], 'big'), int.from_bytes(body[9:11], 'big')
+            pending[obj_id] = width, height, need, bytearray()
+            offset = 11
+        if obj_id not in pending:
+            return None
+        width, height, need, data = pending[obj_id]
+        data.extend(body[offset:])
+        if len(data) < need:
+            return None
+        del pending[obj_id]
+        return obj_id, width, height, bytes(data[:need])
+
     def extract_igs_menu_png(
         self,
         output_dir: str,
@@ -1457,7 +1481,7 @@ class M2TS:
             # Per-PID state follows the igstools model while PSI/PID discovery stays shared with track parsing.
             palettes_by_pid: dict[int, list[dict[int, tuple[int, int, int, int]]]] = {pid: [] for pid in igs_pids}
             pictures_by_pid: dict[int, dict[int, dict[str, object]]] = {pid: {} for pid in igs_pids}
-            pic_pending: dict[int, dict[int, dict[str, object]]] = {pid: {} for pid in igs_pids}
+            pic_pending = {pid: {} for pid in igs_pids}
             menu_model_by_pid: dict[int, dict[str, object]] = {}
 
             for pid, seg_type, body in self.iter_igs_segments(stream, igs_pids, m2ts=m2ts, max_bytes=max_bytes):
@@ -1474,32 +1498,13 @@ class M2TS:
                         pal[idx] = M2TS._ycbcr_to_rgba(y, cb, cr, a)
                         i += 5
                     palettes_by_pid[pid].append(pal)
-                elif seg_type == 0x15 and len(body) >= 4:
-                    # Picture segment (IGS object), supports continuation sequence.
-                    obj_id = (body[0] << 8) | body[1]
-                    seq = body[3]
-                    first_in_seq = (seq & 0x80) != 0
-                    st = pic_pending[pid].setdefault(obj_id, {"w": 0, "h": 0, "need": None, "data": bytearray()})
-                    off = 4
-                    if first_in_seq and len(body) >= 11:
-                        total_obj = (body[4] << 16) | (body[5] << 8) | body[6]
-                        w = (body[7] << 8) | body[8]
-                        h = (body[9] << 8) | body[10]
-                        st["w"] = w
-                        st["h"] = h
-                        st["need"] = max(total_obj - 4, 0)
-                        st["data"] = bytearray()
-                        off = 11
-                    st["data"].extend(body[off:])
-                    need = st.get("need")
-                    if isinstance(need, int) and need >= 0 and len(st["data"]) >= need:
-                        w = int(st.get("w") or 0)
-                        h = int(st.get("h") or 0)
-                        pix = M2TS._decode_pgs_rle(bytes(st["data"][:need]), w, h)
-                        if pix is not None and w > 0 and h > 0:
+                elif seg_type == 0x15:
+                    picture = self.collect_igs_picture(pic_pending[pid], body)
+                    if picture is not None:
+                        obj_id, w, h, rle = picture
+                        pix = M2TS._decode_pgs_rle(rle, w, h)
+                        if pix is not None:
                             pictures_by_pid[pid][obj_id] = {"w": w, "h": h, "pix": pix}
-                        st["data"] = bytearray()
-                        st["need"] = None
                 elif seg_type == 0x18:
                     # Button segment holds page/button topology/state mapping.
                     model = self.parse_igs_buttons(body)

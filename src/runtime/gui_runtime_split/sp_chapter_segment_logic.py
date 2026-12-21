@@ -19,6 +19,7 @@ from src.exports.utils import (
 )
 from src.runtime.services import BluraySubtitle
 from src.runtime.gui_runtime_classes.custom_table_widget import StyledComboBox
+from src.runtime.gui_runtime_classes.disc_table_widget import selected_playlist_paths
 from src.runtime.gui_runtime_classes.time_adjustment import TimeAdjustmentDialog
 from src.runtime.gui_runtime_classes.disc_scan_worker import SP_ORPHAN_M2TS_SKIP_DURATION_BYTES
 from src.runtime.gui_runtime_classes.sp_table_items import SP_CHAPTER_WINDOW_ROLE, SpOutputNameItem, SpSelectionItem
@@ -257,6 +258,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     self.table3.setItem(row, type_col, QTableWidgetItem(''))
                     self.table3.setItem(row, dur_col, QTableWidgetItem(get_time_str(duration)))
                     out_item = SpOutputNameItem(out_name)
+                    out_item.menu_chapters = (start_chapter, end_chapter)
                     out_item.setData(Qt.ItemDataRole.UserRole + 3, suffix)
                     out_item.setData(SP_CHAPTER_WINDOW_ROLE, (start_pts, end_pts))
                     self.table3.setItem(row, out_col, out_item)
@@ -823,7 +825,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
     @staticmethod
     def _is_auto_chapter_segment_sp_item(out_item: Optional[QTableWidgetItem]) -> bool:
         """Identify SP rows regenerated from the main playlist's chapter selection."""
-        return out_item is not None and out_item.data(SP_CHAPTER_WINDOW_ROLE) is not None
+        return out_item is not None and hasattr(out_item, 'menu_chapters')
 
     def _is_mpls_currently_main(self, mpls_path: str) -> bool:
         """True if this playlist file is the checked main MPLS for its disc row in table1."""
@@ -1302,17 +1304,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     if not isinstance(info, QTableWidget):
                         selected_main_by_bdmv[bdmv_index] = []
                         continue
-                    paths: list[str] = []
-                    for i in range(info.rowCount()):
-                        btn = info.cellWidget(i, MPLS_INFO_LABELS.index('main'))
-                        if not (isinstance(btn, QToolButton) and btn.isChecked()):
-                            continue
-                        it = info.item(i, 0)
-                        mpls_file = it.text().strip() if it and it.text() else ''
-                        if not mpls_file:
-                            continue
-                        paths.append(os.path.normpath(os.path.join(root, 'BDMV', 'PLAYLIST', mpls_file)))
-                    selected_main_by_bdmv[bdmv_index] = paths
+                    selected_main_by_bdmv[bdmv_index] = selected_playlist_paths(info, root)
             except Exception:
                 print_exc_terminal()
 
@@ -1429,6 +1421,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 selected_main_paths = list(dict.fromkeys(selected_main_by_bdmv.get(bdmv_index, [])))
                 selected_main_paths = [x for x in selected_main_paths if disc_files.isfile(x)]
                 selected_main_basename_set = {os.path.basename(x) for x in selected_main_paths}
+                info = self.table1.cellWidget(bdmv_index - 1, 2)
+                variant = getattr(info, 'episode_variant', None) if not movie_mode else None
 
                 inventory = self._bdmv_inventory.get(os.path.normpath(root))
                 if inventory is None:
@@ -1459,6 +1453,24 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                             all_mpls_m2ts.add(bn)
                     if os.path.basename(mpls_file_path) in selected_main_basename_set:
                         continue
+                    # Only trim when the other version is selected. A standalone playlist
+                    # must remain available in full if the user deselects both mains.
+                    if variant and mpls_file in (variant.alternate + '.mpls', variant.regular + '.mpls'):
+                        nc = mpls_file == variant.alternate + '.mpls'
+                        partner = variant.regular if nc else variant.alternate
+                        if partner + '.mpls' in selected_main_basename_set:
+                            start, end = variant.window
+                            detail = BluraySubtitle.m2ts_file_detail_for_mpls_timeline_window(
+                                mpls_file_path, start / PTS_HZ, end / PTS_HZ, chapter=ch,
+                                stream_timings=playlist.stream_timings if playlist else None)
+                            entries.append({
+                                'bdmv_index': bdmv_index, 'mpls_file': mpls_file,
+                                'm2ts_files': [variant.clips[int(nc)] + '.m2ts'],
+                                'm2ts_file_detail': detail, 'duration': (end - start) / PTS_HZ,
+                                'default_selected': True, 'variant': variant,
+                                'default_reason': 'Only the alternate episode is included. Shared clips are excluded.',
+                            })
+                            continue
                     dur = ch.get_total_time()
                     try:
                         dur_for_select = float(ch.get_total_time_no_repeat())
@@ -1696,13 +1708,15 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     m2ts_item = self.table3.item(r, m2ts_col)
                     type_item = self.table3.item(r, type_col)
                     source_name = (mpls_item.text() if mpls_item else '') or (m2ts_item.text() if m2ts_item else '')
-                    row_cache[(sel_item.disc_root, source_name)] = {
+                    key = (sel_item.disc_root, source_name, getattr(out_item, 'variant', None))
+                    if out_item and (edited := out_item.data(Qt.ItemDataRole.UserRole)) is not None:
+                        self.table1.sp_name_edits[key] = edited
+                    row_cache[key] = {
                         'manual_selection': (
                             sel_item.checkState() == Qt.CheckState.Checked
                             if sel_item.data(Qt.ItemDataRole.UserRole) == 'user' else None
                         ),
                         'output_text': out_item.text().strip() if out_item else '',
-                        'edited_name': out_item.data(Qt.ItemDataRole.UserRole) if out_item else None,
                         'special': out_item.data(Qt.ItemDataRole.UserRole + 2) if out_item else '',
                         'suffix': out_item.data(Qt.ItemDataRole.UserRole + 3) if out_item else '',
                         'm2ts_type': type_item.text().strip() if type_item else '',
@@ -1720,7 +1734,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         disc_root=disc_root_by_bdmv[bdmv_index],
                         allow_default_selection=keep_sp_by_default,
                     )
-                    previous = row_cache.get((sel_item.disc_root, mpls_file or m2ts_text), {})
+                    key = (sel_item.disc_root, mpls_file or m2ts_text, e.get('variant'))
+                    previous = row_cache.get(key, {})
                     manual_selection = previous.get('manual_selection')
                     if preserve_manual_selection and isinstance(manual_selection, bool):
                         sel_item.apply_selection(manual_selection)
@@ -1733,7 +1748,10 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     self.table3.setItem(i, type_col, QTableWidgetItem(str(previous.get('m2ts_type') or '')))
                     self.table3.setItem(i, dur_col, QTableWidgetItem(get_time_str(dur)))
                     out_item = SpOutputNameItem(str(previous.get('output_text') or ''))
-                    out_item.setData(Qt.ItemDataRole.UserRole, previous.get('edited_name'))
+                    if e.get('variant'):
+                        out_item.variant = e['variant']
+                        out_item.setData(SP_CHAPTER_WINDOW_ROLE, out_item.variant.window)
+                    out_item.setData(Qt.ItemDataRole.UserRole, self.table1.sp_name_edits.pop(key, None))
                     out_item.setData(Qt.ItemDataRole.UserRole + 2, previous.get('special'))
                     out_item.setData(Qt.ItemDataRole.UserRole + 3, previous.get('suffix'))
                     self.table3.setItem(i, out_col, out_item)

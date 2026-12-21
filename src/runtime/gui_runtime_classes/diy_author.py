@@ -32,6 +32,7 @@ class DiyAuthor(TrackEditor):
             parents, (self.gui.table1_section, self.gui.table2_section))]
         self.attached = False
         self.episode_heights = (self.gui.table1.height(), self.gui.table2.height())
+        self.episode_source_height = None
         self.syncing = False
         self.ready = False
         self.groups = ()
@@ -114,6 +115,8 @@ class DiyAuthor(TrackEditor):
             gui._time_adjustments, gui._chapter_checkbox_states = {}, {}
             # The two pages share the widgets but keep their own user-adjusted table heights.
             self.remux_heights = tuple(t.height() for t in tables)
+            self.remux_source_height = gui.table1.preferred_height
+            gui.table1.preferred_height = self.episode_source_height
             for t, height in zip(tables, self.episode_heights):
                 t.setFixedHeight(height)
             self.drag = table.dragDropMode()
@@ -135,6 +138,8 @@ class DiyAuthor(TrackEditor):
             table.setEditTriggers(self.edit_triggers)
             table.showColumn(REMUX_LABELS.index("output_name"))
             self.episode_heights = tuple(t.height() for t in tables)
+            self.episode_source_height = gui.table1.preferred_height
+            gui.table1.preferred_height = self.remux_source_height
             for (layout, index, section), t, height in zip(self.original, tables, self.remux_heights):
                 layout.insertWidget(index, section)
                 t.setFixedHeight(height)
@@ -219,7 +224,6 @@ class DiyAuthor(TrackEditor):
                     item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
                     item.setCheckState(Qt.CheckState.Checked)
                     table.setItem(row, 0, item)
-                    table.setRowHeight(row, 220)
             for row in range(table.rowCount()):
                 root = table.item(row, 0).text()
                 if refresh and root != refresh:
@@ -228,7 +232,7 @@ class DiyAuthor(TrackEditor):
                 source = DiscPlaylists(root, f"{volume.disc.size / 2**30:.2f} GiB",
                                        {ch.file_path: ch for ch in volume.chapters.values()},
                                        frozenset(volume.chapters[n].file_path for n in volume.selected),
-                                       volume.navigation, volume.disc.playlists, volume.audio_roles)
+                                       volume.navigation, volume.disc.playlists, volume.audio_roles, volume.popup_free)
                 for _ in self.gui._build_disc_row(row, source, 5):
                     pass
         table.sync_selection()

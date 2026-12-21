@@ -1,7 +1,9 @@
 """Disc selection and row moves that retain embedded playlist editors."""
 
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from html import escape
+import os
 from pathlib import Path
 
 from PyQt6.QtCore import QEvent, QPersistentModelIndex, QPoint, QRect, Qt, QTimer, pyqtSignal
@@ -12,6 +14,9 @@ from PyQt6.QtWidgets import (
 
 from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Playlist
 from src.bdmv.m2ts import M2TS
+from src.bdmv.navigation import MenuTitle
+from src.core import MPLS_INFO_LABELS
+from src.core.app_config import RemuxPreferences
 from src.core.i18n import translate_text
 from src.runtime.diy import video_timeline
 from .custom_table_widget import CustomTableWidget, PathCellDelegate
@@ -38,7 +43,7 @@ class PlaylistNoteItem(QTableWidgetItem):
     """Keep the menu evidence available for language changes without rescanning."""
 
     def __init__(self, chapter, playlist: Playlist | None, *, menu, audio_description, language, position,
-                 same_as, related, audio_roles, commentaries):
+                 content, titles, relation, related, audio_roles, commentaries, variant=None):
         super().__init__()
         self.filename = Path(chapter.file_path).name
         self.menu = menu
@@ -47,7 +52,10 @@ class PlaylistNoteItem(QTableWidgetItem):
         self.commentaries = commentaries
         self.language = language
         self.position = position
-        self.same_as = same_as
+        self.content = content
+        self.titles = titles
+        self.variant = variant
+        self.relation = relation
         self.related = related
         self.items = len(chapter.in_out_time)
         self.marks = sum(map(len, chapter.mark_info.values()))
@@ -127,11 +135,15 @@ class PlaylistNoteItem(QTableWidgetItem):
             tags = [f'{slot} ({"/".join(sorted(values))})' for slot, values in changes.items()]
             yield t('Language tags vary by PlayItem · {slots}').format(slots=', '.join(tags))
 
-    def retranslate(self, t):
+    def retranslate(self, t, threshold):
         features = self.playlist.features if self.playlist else ()
         commentary = next((role for role in self.audio_roles.values() if role.play_item is not None), None)
         if self.menu:
             label = t('Top menu')
+        elif self.variant:
+            template = ('Episode {number} · Credits on' if self.playlist.name == self.variant.regular
+                        else 'Episode {number} · NC version')
+            label = t(template).format(number=self.variant.number)
         elif self.audio_description:
             label = t('Audio description')
         elif commentary:
@@ -144,20 +156,47 @@ class PlaylistNoteItem(QTableWidgetItem):
             }
             label = (t(labels[self.language]) if self.language in labels else
                      t('On-screen text · {language}').format(language=self.language.upper()))
-        elif self.position:
-            label = t('Disc order {number}').format(number=self.position)
-        elif self.same_as:
-            label = t('Same timeline as {playlist}').format(playlist=self.same_as)
+        elif self.content or self.position:
+            label = t(self.content) if self.content else ''
+        elif any(title.text and title.playlist == Path(self.filename).stem for title in self.titles):
+            count = sum(bool(title.start and title.text) for title in self.titles)
+            label = t('Episode titles · {count}').format(count=count) if count else t('Menu title')
+        elif self.relation:
+            template, name = self.relation
+            label = t(template).format(playlist=name)
         elif 'Multi-angle' in features:
             label = t('Multi-angle')
         elif 'PiP' in features:
             label = t('PiP')
         else:
             label = ''
-        title = self.filename
-        if label and (self.menu or self.audio_description or self.language or self.position or commentary):
-            title += ' · ' + label
+        if self.position:
+            position = t('Disc order {number}').format(number=self.position)
+            label = f'{label} · {position}' if label else position
+        title = self.filename + (' · ' + label if label else '')
         details = list(self._structure_details(t))
+        if self.variant:
+            v = self.variant
+            details.insert(0, t('Episode {number} from chapter {chapter} · {regular}.mpls ({original}.m2ts) '
+                                '→ {alternate}.mpls ({replacement}.m2ts)').format(
+                number=v.number, chapter=v.chapter, regular=v.regular, original=v.clips[0],
+                alternate=v.alternate, replacement=v.clips[1]))
+            details.insert(1, t('Credits are on by default. The other clips are shared.'))
+        for caption in self.titles:
+            if not caption.text:
+                continue
+            text = caption.heading
+            if not caption.can_name(threshold):
+                text = t('Uncertain OCR · {text}').format(text=text)
+            if caption.confidence_percent is not None:
+                text += f' · OCR {caption.confidence_percent:.2f}%'
+            if caption.start:
+                details.append(t('Chapters {first}–{last} · {title}').format(
+                    first=caption.start, last=caption.end - 1, title=text))
+            else:
+                details.append(text)
+        if self.position:
+            details.insert(0, t('Episode numbering follows disc order.'))
         for slot, role in self.audio_roles.items():
             if role.play_item is not None:
                 details.append(audio_role_detail(role, self.playlist.name, t))
@@ -166,15 +205,84 @@ class PlaylistNoteItem(QTableWidgetItem):
         if self.commentaries:
             details.append(t('Likely audio commentary') + ' · ' + ', '.join(self.commentaries))
         if self.related:
-            details.append(t('Matching timelines · {playlists}').format(playlists=', '.join(self.related)))
+            titles = [f'{name} ({t(content)})' if content else name for name, content in self.related]
+            details.append(t('Matching timelines · {playlists}').format(playlists=', '.join(titles)))
         self.setText(label)
         self.setToolTip('<qt><b>' + escape(title) + '</b><br>' + '<br>'.join(map(escape, details)) + '</qt>')
 
 
-def playlist_notes(disc, series, t):
+def selected_playlist_paths(table, root):
+    """Read checked rows in the indicated episode order, then any other rows in display order."""
+    selected = []
+    for row in range(table.rowCount()):
+        button = table.cellWidget(row, MPLS_INFO_LABELS.index('main'))
+        item = table.item(row, 0)
+        if not item or not button or not button.isChecked():
+            continue
+        path = item.data(Qt.ItemDataRole.UserRole) or os.path.join(root, 'BDMV', 'PLAYLIST', item.text())
+        note = table.item(row, MPLS_INFO_LABELS.index('playlist_notes'))
+        selected.append((getattr(note, 'position', None), os.path.normpath(path)))
+    selected.sort(key=lambda pair: pair[0] or float('inf'))
+    return [path for _, path in selected]
+
+
+@dataclass(frozen=True)
+class MenuFilename:
+    """Keep both suggestions so a threshold change needs no new media or OCR scan."""
+    caption: MenuTitle | None
+    fallback: str
+    titled: str
+
+    def select(self, threshold):
+        return self.titled if self.caption and self.caption.can_name(threshold) else self.fallback
+
+    @property
+    def preview(self):
+        return self.caption.preview if self.caption else ''
+
+
+def menu_output_caption(table, volume, mpls, start=0, end=0) -> MenuTitle | None:
+    """Find a unique menu image even when the title cannot supply a filename."""
+    if not mpls or not 1 <= volume <= table.rowCount():
+        return None
+    info = table.cellWidget(volume - 1, 2)
+    titles = getattr(info, 'menu_titles', {}).get(Path(mpls).stem, ())
+    if not titles:
+        return None
+    if start:
+        # A short final logo can follow the last chapter button. Reject ranges
+        # spanning two episode headings even when the first chapter matches.
+        matches = [t for t in titles if t.start and t.start <= start < t.end]
+        if end and (any(start < t.start < end for t in titles) or any(end > t.end + 1 for t in matches)):
+            return None
+    else:
+        matches = []
+    if not matches:
+        matches = [t for t in titles if not t.start]
+    return matches[0] if len(matches) == 1 else None
+
+
+def safe_menu_text(text):
+    # Disc text is a filename component. It must never supply a directory or extension.
+    text = ' '.join(text.split())
+    safe = ''.join(chr(ord(c) + 0xfee0) if c in '<>:"/\\|?*' else c for c in text if c.isprintable())
+    # A punctuation-only title may follow an episode label containing a decimal point.
+    prefix, space, last = safe.rpartition(' ')
+    if not any(c.isalnum() for c in last):
+        return prefix + space + last.replace('.', chr(0xff0e))
+    return safe.strip(' .')
+
+
+def playlist_notes(disc, series, t, threshold):
     """Compare ordered source windows, independently of the audio and subtitle slots."""
     nav = disc.navigation
     languages = dict(nav.picture_languages)
+    contents = dict(nav.menu_labels)
+    if nav.alternate and not nav.variant:
+        contents.setdefault(nav.alternate, 'Alternate menu version')
+    titles = defaultdict(list)
+    for title in nav.menu_titles:
+        titles[title.playlist].append(title)
     # In these localized BD-J projects the unqualified main feature is the
     # English presentation unless English has its own explicit branch.
     if nav.feature and languages and 'eng' not in languages.values():
@@ -190,22 +298,40 @@ def playlist_notes(disc, series, t):
             timelines[video_timeline(playlist)].append(playlist.name)
     mains = [path for path in disc.chapters if path in disc.main_playlists]
     main_names = {Path(path).stem for path in mains}
+    relations = {}
     for group in timelines.values():
-        group.sort(key=lambda name: name not in main_names)
+        group.sort(key=lambda name: (name in disc.popup_free, name not in main_names))
+        originals = {}
+        for name in group:
+            digest = disc.structures[name].source_digest
+            if digest and digest in originals:
+                relations[name] = 'Identical to {playlist}', originals[digest]
+            elif name in disc.popup_free:
+                relations[name] = 'No pop-up menu · Same as {playlist}', disc.popup_free[name]
+            elif name != group[0]:
+                relations[name] = 'Same timeline as {playlist}', group[0]
+            originals.setdefault(digest, name)
     positions = {}
     if series and len(mains) > 1:
         sequence = nav.episode_sequence(Path(mains[0]).stem)
         positions = {name: i for i, name in enumerate(sequence, 1)}
-    for path, chapter in disc.chapters.items():
+    # The source table is a file index. Its row numbers are independent of playback order.
+    for path, chapter in sorted(disc.chapters.items()):
         name = Path(path).stem
         playlist = disc.structures.get(name)
         group = timelines[video_timeline(playlist)] if playlist and playlist.items else ()
-        match = group[0] if group and group[0] != name else ''
+        # A verified pop-up-free copy retains the media, tracks and chapter boundaries.
+        # Other playlists with the same video timeline can have different purposes.
+        variant = nav.variant if nav.variant and name in (nav.variant.regular, nav.variant.alternate) else None
+        origin = variant.regular if variant else disc.popup_free.get(name)
+        captions = titles.get(name) or titles.get(origin, ())
+        menu_titles = tuple(title for title in captions if title.end <= len(chapter.timeline.marks) + 1)
         item = PlaylistNoteItem(chapter, playlist, menu=name == nav.menu, audio_description=name == nav.audio_description,
-                                language=languages.get(name), position=positions.get(name), same_as=match,
-                                related=[other for other in group if other != name],
+                                language=languages.get(name), position=positions.get(name),
+                                content=contents.get(name), titles=menu_titles, relation=relations.get(name), variant=variant,
+                                related=[(n, contents.get(n)) for n in group if n != name],
                                 audio_roles=disc.audio_roles.get(name, {}), commentaries=commentaries[name])
-        item.retranslate(t)
+        item.retranslate(t, threshold)
         yield path, chapter, item
 
 
@@ -387,36 +513,86 @@ class RowDragTable(CustomTableWidget):
 class DiscTableWidget(RowDragTable):
     discsChanged = pyqtSignal()
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None, *, ocr_threshold=RemuxPreferences.ocr_confidence_threshold):
         super().__init__(parent, self._disc_moved)
+        self.ocr_threshold = ocr_threshold
         self._checked_paths: dict[str, bool] = {}
+        # Keep only explicit edits while a disc or playlist is temporarily unchecked.
+        self.episode_name_edits: dict[tuple[str, int], str] = {}
+        self.sp_name_edits: dict[tuple, str] = {}
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setItemDelegateForColumn(0, PathCellDelegate(self))
+        self.empty_height = 160
+        self.preferred_height = None
+        self._fitting = False
         self.horizontalHeader().sectionResized.connect(self._fit_disc_path_heights)
+        self.verticalHeader().sectionResized.connect(self._remember_row_height)
+        self.verticalHeader().sectionHandleDoubleClicked.connect(self._reset_row_height)
+        self.horizontalScrollBar().rangeChanged.connect(self.fit_table_height)
+        self.model().rowsRemoved.connect(self.fit_table_height)
         self.itemChanged.connect(self._disc_checked)
 
-    def _fit_disc_path_heights(self, column: int, _old_width: int, width: int) -> None:
-        if column != 0 or width <= 0:
+    def remember_episode_name(self, item: QTableWidgetItem | None) -> None:
+        key = getattr(item, 'episode_key', None)
+        if key is None:
+            return
+        text = item.text().strip()
+        if text and text != item.data(Qt.ItemDataRole.UserRole):
+            self.episode_name_edits[key] = text
+        else:
+            self.episode_name_edits.pop(key, None)
+
+    def _remember_row_height(self, row, _old_height, height):
+        if not self._fitting and (item := self.item(row, 0)) is not None:
+            item.preferred_height = height
+            self.fit_table_height()
+
+    def _reset_row_height(self, row):
+        if (item := self.item(row, 0)) is not None:
+            item.preferred_height = None
+            self.fit_disc_rows()
+
+    def fit_table_height(self):
+        if self.preferred_height is not None:
+            self.setFixedHeight(self.preferred_height)
+            return
+        height = self.horizontalHeader().height() + self.verticalHeader().length() + 2 * self.frameWidth()
+        if self.horizontalScrollBar().maximum():
+            height += self.horizontalScrollBar().sizeHint().height()
+        self.setFixedHeight(min(480, height) if self.rowCount() else self.empty_height)
+
+    def _fit_disc_path_heights(self, column, _old_width, width):
+        if column == 0 and width > 0:
+            self.fit_disc_rows()
+
+    def fit_disc_rows(self):
+        if self._fitting:
             return
         option = QStyleOptionViewItem()
         self.initViewItemOption(option)
-        option.rect = QRect(0, 0, width, self.verticalHeader().defaultSectionSize())
+        option.rect = QRect(0, 0, self.columnWidth(0), self.verticalHeader().defaultSectionSize())
         delegate = self.itemDelegateForColumn(0)
-        for row in range(self.rowCount()):
-            item = self.item(row, 0)
-            if item is None:
-                continue
-            # Restore the user's row height once the complete path fits again.
-            current = self.rowHeight(row)
-            preferred, previous = getattr(item, '_path_heights', (current, current))
-            if current != previous:
-                preferred = current
-            height = max(preferred, delegate.sizeHint(option, self.indexFromItem(item)).height())
-            if height != current:
+        self._fitting = True
+        try:
+            for row in range(self.rowCount()):
+                item = self.item(row, 0)
+                child = self.cellWidget(row, 2)
+                if item is None or child is None:
+                    continue
+                height = getattr(item, 'preferred_height', None)
+                if height is None:
+                    # Leave the remaining entries in the nested playlist's scroll area.
+                    height = child.horizontalHeader().height() + 2 * child.frameWidth() + 1
+                    height += sum(child.rowHeight(i) for i in range(min(10, child.rowCount())))
+                    if child.horizontalScrollBar().maximum():
+                        height += child.horizontalScrollBar().sizeHint().height()
+                height = max(height, delegate.sizeHint(option, self.indexFromItem(item)).height())
                 self.setRowHeight(row, height)
-                item._path_heights = preferred, height
+            self.fit_table_height()
+        finally:
+            self._fitting = False
 
     def _drag_preview(self, row: int) -> QPixmap:
         item = self.item(row, 0)
@@ -484,6 +660,7 @@ class DiscTableWidget(RowDragTable):
         self.discsChanged.emit()
 
     def _disc_moved(self) -> None:
+        self.fit_disc_rows()
         row = self.currentRow()
         item = self.item(row, 0)
         path = item.text() if item is not None else ''

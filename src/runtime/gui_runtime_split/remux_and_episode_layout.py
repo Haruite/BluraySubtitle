@@ -22,7 +22,9 @@ from src.domain.subtitles import list_subtitle_files
 from src.exports.utils import get_time_str, get_index_to_m2ts_and_offset, print_exc_terminal, parse_time_to_seconds
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_scan_worker import DiscPlaylists, DiscScanWorker, PlaylistInventory
-from src.runtime.gui_runtime_classes.disc_table_widget import playlist_notes
+from src.runtime.gui_runtime_classes.disc_table_widget import (
+    MenuFilename, menu_output_caption, playlist_notes, safe_menu_text, selected_playlist_paths,
+)
 from src.runtime.gui_runtime_classes.file_path_table_widget_item import FilePathTableWidgetItem
 from src.runtime.gui_runtime_classes.remux_worker import RemuxWorker
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
@@ -151,12 +153,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             root = root_item.text().strip() if root_item and root_item.text() else ''
             if not root or root_item.checkState() != Qt.CheckState.Checked:
                 continue
-            for mpls_index in range(info.rowCount()):
-                main_btn = info.cellWidget(mpls_index, MPLS_INFO_LABELS.index('main'))
-                if isinstance(main_btn, QToolButton) and main_btn.isChecked():
-                    mpls_item = info.item(mpls_index, 0)
-                    if mpls_item and mpls_item.text():
-                        out.append(os.path.normpath(os.path.join(root, 'BDMV', 'PLAYLIST', mpls_item.text().strip())))
+            out.extend(selected_playlist_paths(info, root))
         return out
 
     def _merge_volume_part_from_last_cfg(
@@ -401,7 +398,16 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             path = mpls_full if disc_files.isfile(mpls_full) else mpls_path
             playlist = self._loaded_playlist(path)
             chapter = playlist.chapter if playlist else Chapter(path)
-            disc_name, auto_name = output_names[row_i]
+            disc_name, fallback = output_names[row_i]
+            caption = menu_output_caption(self.table1, bdmv_index, mpls_no_ext)
+            menu_title = safe_menu_text(caption.heading) if caption else ''
+            titled = fallback
+            if menu_title and menu_title != disc_name:
+                titled = f'{os.path.splitext(fallback)[0]} - {menu_title}.mkv'
+                if len(titled.encode('utf-8')) > 255:
+                    titled = fallback
+            menu_name = MenuFilename(caption, fallback, titled)
+            auto_name = menu_name.select(self.table1.ocr_threshold)
 
             if sub_files_in_folder and row_i < len(sub_files_in_folder):
                 self.table2.setItem(row_i, 0, FilePathTableWidgetItem(sub_files_in_folder[row_i]))
@@ -433,6 +439,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 final_text = auto_name
             out_item = QTableWidgetItem(final_text)
             out_item.setData(Qt.ItemDataRole.UserRole, auto_name)
+            out_item.menu_filename = menu_name
+            out_item.menu_preview = menu_name.preview
             self.table2.setItem(row_i, output_col, out_item, editable=True)
 
             if function_id == 4:
@@ -550,6 +558,12 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                     configuration = BluraySubtitle._finalize_configuration_episode_rows(configuration)
             self._selected_main_mpls_prev = current_set
             if configuration:
+                # Selecting a partner changes an existing SP from a whole playlist
+                # to a clip window. Adding/removing one MPLS row cannot express that.
+                if any(getattr(self.table1.cellWidget(self._bdmv_index_for_table1_folder_norm(folder) - 1, 2),
+                               'episode_variant', None) for folder in affected):
+                    self.on_configuration(configuration, update_sp_table=True)
+                    return
                 # Keep table2 regeneration, but reconnect main-toggle path to incremental table3 updates.
                 self.on_configuration(configuration, update_sp_table=False)
                 # Recompute SP rows only for affected volumes using existing incremental methods.
@@ -639,6 +653,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             source = str(item.data(Qt.ItemDataRole.UserRole) or '') if item else ''
             key = os.path.normpath(source) if source else ''
             if key not in selected_order:
+                self.table1.remember_episode_name(self.table2.item(row, labels.index('output_name')))
                 self.table2.removeRow(row)
                 continue
             item.setText(str(disc_indices[key]))
@@ -820,6 +835,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 self._clear_bdmv_tables(keep_secondary_table=function_id in (1, 2))
             self.table1.setColumnCount(len(BDMV_LABELS))
             self._set_table_headers(self.table1, BDMV_LABELS)
+            self.table1.episode_name_edits.clear()
+            self.table1.sp_name_edits.clear()
             self.table1.setRowCount(0)
             self.table1.setRowCount(len(sources))
             self.table1.horizontalScrollBar().setValue(0)
@@ -830,7 +847,6 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 source_item.setCheckState(previous_checks.get(source_item.text(), Qt.CheckState.Checked))
                 with QSignalBlocker(self.table1):
                     self.table1.setItem(row, 0, source_item)
-                self.table1.setRowHeight(row, 220)
                 yield
             self._resize_table_columns_for_language(self.table1)
 
@@ -1024,6 +1040,9 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         table_widget.setObjectName('playlistTable')
         # These annotations belong to the visible source and outlive the temporary scan inventory.
         table_widget.playlist_audio_roles = {}
+        table_widget.menu_titles = {}
+        table_widget.menu_playlist = disc.navigation.menu
+        table_widget.episode_variant = disc.navigation.variant
         table_widget.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self._set_compact_table(table_widget, row_height=20, header_height=20)
         table_widget.setColumnCount(len(info_headers))
@@ -1033,7 +1052,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         size_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         self.table1.setItem(row, 1, size_item)
         self.table1.setCellWidget(row, 2, table_widget)
-        for mpls_n, (mpls_path, chapter, note) in enumerate(playlist_notes(disc, not self._is_movie_mode(), self.t)):
+        notes = playlist_notes(disc, not self._is_movie_mode(), self.t, self.table1.ocr_threshold)
+        for mpls_n, (mpls_path, chapter, note) in enumerate(notes):
             mpls_file = os.path.basename(mpls_path)
             table_widget.setItem(mpls_n, 0, QTableWidgetItem(mpls_file))
             table_widget.item(mpls_n, 0).setData(Qt.ItemDataRole.UserRole, mpls_path)
@@ -1041,6 +1061,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             table_widget.setItem(mpls_n, info_headers.index('playlist_notes'), note)
             if note.audio_roles:
                 table_widget.playlist_audio_roles[os.path.normcase(os.path.abspath(mpls_path))] = note.audio_roles
+            if note.titles:
+                table_widget.menu_titles[os.path.splitext(mpls_file)[0]] = note.titles
             btn1 = QToolButton()
             btn1.setText(chapter_label)
             btn1.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -1074,6 +1096,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 table_widget.setCellWidget(mpls_n, info_headers.index('tracks'), btn4)
             yield
         self._resize_table_columns_for_language(table_widget)
+        table_widget.horizontalScrollBar().rangeChanged.connect(self.table1.fit_disc_rows)
 
     def remux_episodes(self):
         """Capture the ready Remux GUI state into one request and start its worker.

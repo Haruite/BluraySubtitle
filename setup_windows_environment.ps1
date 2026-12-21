@@ -177,6 +177,7 @@ $script:PythonPackages = @(
     [pscustomobject]@{ Distribution = "wheel"; Import = "import wheel" },
     [pscustomobject]@{ Distribution = "Cython"; Import = "import Cython" },
     [pscustomobject]@{ Distribution = "numpy"; Import = "import numpy" },
+    [pscustomobject]@{ Distribution = "opencv-python-headless"; Import = "import cv2; assert cv2.dnn.readNetFromONNX" },
     [pscustomobject]@{ Distribution = "pycountry"; Import = "import pycountry" },
     [pscustomobject]@{ Distribution = "cryptography"; Import = "from cryptography.hazmat.primitives.serialization import pkcs7" },
     [pscustomobject]@{ Distribution = "PyQt6"; Import = "from PyQt6 import QtCore" },
@@ -5458,6 +5459,8 @@ function Invoke-WindowsSetup {
             Initialize-ConfiguredToolPaths
         }
     }
+    $ocrSetup = Join-Path $script:SetupDirectory "tools\install_menu_ocr.py"
+    Invoke-SetupCommand -FilePath $script:ToolPaths.Python -Arguments @("-B", "-X", "utf8", $ocrSetup, "--models-only")
     $oldVapourSynthComponent = if ($VapourSynthRuntime -eq "R79") { "vapoursynth-classic" } else { "vapoursynth" }
     $script:Manifest.components.Remove($oldVapourSynthComponent)
     if ($VapourSynthRuntime -eq "R79") {

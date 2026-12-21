@@ -315,7 +315,8 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                 bdmv_index = 0
             mpls_item = self.table3.item(row_index, mpls_col)
             mpls_file = (mpls_item.text().strip() if mpls_item and mpls_item.text() else '')
-            if mpls_file:
+            output = self.table3.item(row_index, ENCODE_SP_LABELS.index('output_name'))
+            if mpls_file and not getattr(output, 'variant', None):
                 playlist_dir = self._get_playlist_dir_for_bdmv_index(bdmv_index)
                 if not playlist_dir:
                     AnimatedMessageBox.information(self, " ",

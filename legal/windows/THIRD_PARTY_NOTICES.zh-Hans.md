@@ -233,6 +233,13 @@ zsmooth DLL 静态链接单精度 FFTW，并以基础 x86-64 指令集为编译�
 
 ---
 
+## 蓝光菜单文字识别
+
+- [OpenCV](https://github.com/opencv/opencv) {{OPENCV_VERSION}} 在 CPU 上执行文字检测与识别。许可证见 `legal/opencv/`。
+- [PP-OCRv6](https://github.com/PaddlePaddle/PaddleOCR) 小型检测和识别模型取自 [RapidOCR](https://pypi.org/project/rapidocr/)。`resource/menu-ocr/` 中的 `models.json` 记录来源、版本和校验值，`LICENSE` 随模型提供。
+
+---
+
 ## 随包提供的 Python 库
 
 这些库的许可原文随包保存在 `_internal/` 下各自的 `.dist-info/` 目录。

@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-项目文档：[Wiki／媒体概念与开发者指南](docs/wiki/Home.zh-Hans.md) | [界面展示及说明](docs/wiki/Interface-Guide.zh-Hans.md)
+项目文档：[Wiki／媒体概念与开发者指南](docs/wiki/Home.zh-Hans.md)
 
 开发文档：[强制代码修改规范](docs/development/code-standards.zh-Hans.md) | [媒体处理方案与工具选型](docs/development/media-pipeline-and-tool-selection.zh-Hans.md) | [重构历史](docs/refactoring/refactoring-history.zh-Hans.md)
 
@@ -96,6 +96,7 @@ python -m pip install PyQt6 numpy soundfile pycountry
 
 - AI 压制助手需要 `mcp>=2`。[AI 压制助手配置](docs/wiki/AI-Encode-Assistant.zh-Hans.md#连接-mcp-客户端)
 - `Pillow` 用于自动 getnative 等图像处理。
+- 从源码运行且未使用 Desktop 安装脚本时，可运行 `python tools/install_menu_ocr.py` 启用离线蓝光菜单 OCR。发布包已包含模型。
 - 修复受支持的 BD-J 字幕选轨表需要 `cryptography`。
 - 系统无法直接报告可用内存时，可以安装 `psutil`，让自动 getnative 按可用内存设置并发数。
 - 自定义 VPy 调用 `muvsfunc.getnative()` 绘图时需要 `matplotlib`。
@@ -111,7 +112,7 @@ python -m pip install PyQt6 numpy soundfile pycountry
 | 媒体检测、解码和音频转换 | `ffmpeg`、`ffprobe` |
 | FLAC 或 AAC 音轨转换 | FLAC 使用 `flac` 1.5.0 及以上版本。AAC 可选 `fdkaac`、Windows 上的 qaac 或 FFmpeg 9.1 及以上版本的原生编码器 |
 | 原盘 Remux、压制和 DIY | [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) 的 `tsMuxeR` |
-| 读取 ISO 镜像（合并字幕、原盘 Remux、压制和 DIY） | [libudfread](https://code.videolan.org/videolan/libudfread)（发布包已包含，可通过 `LIBUDFREAD_PATH` 指定路径） |
+| 读取 ISO 镜像（合并字幕、原盘 Remux、压制和 DIY） | [libudfread](https://code.videolan.org/videolan/libudfread) |
 | 动态 HDR 元数据 | Dolby Vision 用 `dovi_tool`，HDR10+ 用 `hdr10plus_tool` |
 | ASS 字幕渲染、原盘 DIY 文本转 PGS | `libass` |
 | Windows 打包版自动更新 | 随包提供的 7-Zip |

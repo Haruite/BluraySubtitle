@@ -169,6 +169,7 @@ def generate_third_party_notices(
             settings["SEVEN_ZIP_PATH"], ("i",), rf"^7-Zip(?:\s+\([^)]+\))?\s+({VERSION})"
         ),
         "LIBUDFREAD_VERSION": _marker(Path(settings["LIBUDFREAD_PATH"]).with_name("libudfread-version.txt")),
+        "OPENCV_VERSION": version("opencv-python-headless"),
         "LIBASS_VERSION": _marker(software_root / "libass-version.txt"),
         "LIBASS_ASSEMBLY": "AArch64" if arm64 else "x86-64",
         "LIBASS_COMPILER_RUNTIME": (
@@ -218,6 +219,7 @@ def generate_linux_third_party_notices(
         **_common_versions(settings, pyinstaller_version, libsndfile_version),
         "PYTHON_LIBRARY": sysconfig.get_config_var("INSTSONAME"),
         "GLIBC_VERSION": os.confstr("CS_GNU_LIBC_VERSION").split()[-1],
+        "OPENCV_VERSION": _marker(Path(os.environ["BLURAY_OPENCV_DIR"]) / "version.txt"),
         "PYTHON_ARCHITECTURE": python_architecture,
         "FDK_AAC_VERSION": _command_version(
             "/usr/bin/pkg-config", ("--modversion", "fdk-aac"), rf"^({VERSION})$"

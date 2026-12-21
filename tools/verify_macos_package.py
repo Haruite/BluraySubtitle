@@ -188,6 +188,7 @@ def verify_archive(archive):
             if not all(term in notices for term in ("Haruite", "MIT", "## libudfread", "## FFmpeg / FFprobe", "VapourSynth", "PyQt6", "libass", "plugins/libznedi3.dylib")):
                 raise ValueError(f"Incomplete notices: {filename}")
         verify_application_assets(runtime / "app")
+        run(runtime / "python/bin/python3", "-I", "-B", runtime / "app/src/main.py", "--verify-disc-runtime")
         for tool in ("tools/macos_entry.py", "tools/macos_update.py", "tools/macos_finish_update.sh", "src/runtime/macos_files.js"):
             if not (runtime / "app" / tool).is_file():
                 raise FileNotFoundError(tool)

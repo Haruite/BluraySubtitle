@@ -13,6 +13,7 @@ from src.core import disc_files
 from src.core import REMUX_LABELS, ENCODE_LABELS, ENCODE_REMUX_LABELS, CURRENT_UI_LANGUAGE, ENCODE_SP_LABELS, \
     MPLS_INFO_LABELS
 from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_ROLE
+from src.runtime.gui_runtime_classes.disc_table_widget import MenuFilename, menu_output_caption, safe_menu_text
 from src.runtime.gui_runtime_classes.sp_table_items import (
     SP_CHAPTER_WINDOW_ROLE, SP_STANDALONE_TRACKS_ROLE, SpOutputNameItem, SpSelectionItem,
 )
@@ -35,25 +36,72 @@ _SP_EPISODE_OUTPUT_KEY_ROLE = Qt.ItemDataRole.UserRole + 5
 
 
 class OutputTracksMixin(BluraySubtitleGuiBase):
+    def _apply_ocr_threshold(self, threshold: float) -> None:
+        self.table1.ocr_threshold = threshold
+        for volume in range(self.table1.rowCount()):
+            info = self.table1.cellWidget(volume, 2)
+            if not isinstance(info, QTableWidget):
+                continue
+            for row in range(info.rowCount()):
+                note = info.item(row, MPLS_INFO_LABELS.index('playlist_notes'))
+                if getattr(note, 'titles', ()):
+                    note.retranslate(self.t, threshold)
+
+        labels = self._table2_labels_for_current_mode()
+        if not labels or labels == ENCODE_REMUX_LABELS:
+            return
+        # The main rows store the last suggestion. SP rows store the user's override.
+        for table, columns in ((self.table2, labels), (self.table3, ENCODE_SP_LABELS)):
+            column = columns.index('output_name')
+            for row in range(table.rowCount()):
+                item = table.item(row, column)
+                menu_name = getattr(item, 'menu_filename', None)
+                if not menu_name or not menu_name.caption:
+                    continue
+                name = menu_name.select(threshold)
+                saved = item.data(Qt.ItemDataRole.UserRole)
+                if table is self.table2:
+                    item.setData(Qt.ItemDataRole.UserRole, name)
+                    if item.text() == saved:
+                        item.setText(name)
+                elif saved is None:
+                    item.setText(name)
+
     def _resolve_output_name_from_mpls(self, mpls_no_ext: str) -> str:
         root = self.bdmv_folder_path.text().strip() if hasattr(self, 'bdmv_folder_path') else ''
         return LifecycleConfigurationMixin.resolve_disc_output_title(root, mpls_no_ext)
 
-    def _build_episode_output_name_map(self, configuration: dict[int, dict[str, int | str]]) -> dict[int, str]:
+    def _build_episode_output_name_map(self, configuration: dict[int, dict[str, int | str]],
+                                       menu_names: dict[int, MenuFilename] | None = None) -> dict[int, str]:
         # Rows already follow the disc's playback sequence, including non-numeric MPLS order.
         width = len(str(len(configuration)))
         sequence = Counter()
         result: dict[int, str] = {}
+        movie = self._is_movie_mode()
         for episode, sub_index in enumerate(sorted(configuration), 1):
             con = configuration[sub_index]
             bdmv_index = int(con.get('bdmv_index') or 0)
             sequence[bdmv_index] += 1
             output_name = str(con.get('disc_output_name') or '').strip()
+            playlist = str(con.get('selected_mpls') or '')
             if not output_name:
-                output_name = self._resolve_output_name_from_mpls(str(con.get('selected_mpls') or ''))
-            result[sub_index] = (
-                f'EP{episode:0{width}d} {output_name}_BD_Vol_{bdmv_index:03d}-{sequence[bdmv_index]:03d}.mkv'
-            )
+                output_name = self._resolve_output_name_from_mpls(playlist)
+            start = int(con.get('start_at_chapter') or con.get('chapter_index') or 1)
+            end = int(con.get('end_at_chapter') or 0)
+            caption = menu_output_caption(self.table1, bdmv_index, playlist, 0 if movie else start, end)
+            title = safe_menu_text(caption.heading) if caption else ''
+            prefix = '' if movie else f'EP{episode:0{width}d} '
+            suffix = '' if movie else f'-{sequence[bdmv_index]:03d}'
+            fallback = f'{prefix}{output_name}_BD_Vol_{bdmv_index:03d}{suffix}.mkv'
+            named = fallback
+            if title:
+                titled = f'{output_name} - {title}' if output_name and title != output_name else title
+                if len((prefix + titled + '.mkv').encode('utf-8')) <= 255:
+                    named = prefix + titled + '.mkv'
+            menu_name = MenuFilename(caption, fallback, named)
+            if menu_names is not None:
+                menu_names[sub_index] = menu_name
+            result[sub_index] = menu_name.select(self.table1.ocr_threshold)
         return result
 
     def _get_episode_output_names_from_table2(self) -> list[str]:
@@ -498,7 +546,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 with QSignalBlocker(self.table3):
                     sel_item.set_default(False, reason)
 
-    def _episode_output_names_by_detail(self) -> dict[tuple[int, str], str | None]:
+    def _episode_output_names_by_detail(self, previews: dict[tuple[int, str], str] | None = None
+                                        ) -> dict[tuple[int, str], str | None]:
         """Use the same disc and full-detail identity as the SP attachment planner."""
         labels = self._table2_labels_for_current_mode()
         if not labels or 'm2ts_file_detail' not in labels or self._is_movie_mode():
@@ -523,6 +572,9 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     name += '.mkv'
                 # Duplicate episode details have no unique attachment target.
                 names[key] = None if key in names else name
+                if previews is not None and names[key]:
+                    item = self.table2.item(row, labels.index('output_name'))
+                    previews[key] = getattr(item, 'menu_preview', '')
         return names
 
     def _on_main_output_name_changed(self, first: QModelIndex, last: QModelIndex, roles: list[int]) -> None:
@@ -572,6 +624,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         mpls_item = self.table3.item(row, mpls_col)
         mpls_file = mpls_item.text().strip() if mpls_item and mpls_item.text() else ''
         dit = self.table3.item(row, det_col)
+        if getattr(self.table3.item(row, ENCODE_SP_LABELS.index('output_name')), 'variant', None):
+            return
         if self._bdmv_inventory and dit is not None and dit.text().strip():
             # The disc worker already read this row's detail and clip order.
             return
@@ -640,7 +694,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         if only_bdmv_index is not None:
             rows_by_vol = {k: v for k, v in rows_by_vol.items() if int(k) == int(only_bdmv_index)}
 
-        episode_names = self._episode_output_names_by_detail()
+        episode_previews = {}
+        episode_names = self._episode_output_names_by_detail(episode_previews)
         audio_only_cache: dict[tuple[int, str], bool] = {}
         single_audio_ext_cache: dict[tuple[int, str, str], str] = {}
         single_sub_ext_cache: dict[tuple[int, str, str], str] = {}
@@ -673,6 +728,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 episode_name = episode_names[episode_key] if episode_key is not None else None
                 was_linked = out_item.data(_SP_EPISODE_OUTPUT_KEY_ROLE) is not None
                 out_item.setData(_SP_EPISODE_OUTPUT_KEY_ROLE, None)
+                out_item.menu_filename = None
+                out_item.menu_preview = episode_previews.get(episode_key, '') if episode_name is not None else ''
                 flags = out_item.flags() & ~Qt.ItemFlag.ItemIsEditable
                 if selected and episode_name is None:
                     flags |= Qt.ItemFlag.ItemIsEditable
@@ -691,7 +748,14 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                         path = ''
                     elif episode_name is None:
                         edited_name = out_item.data(Qt.ItemDataRole.UserRole)
-                        path = f'SPs/{rel}' if edited_name is None else edited_name
+                        path = f'SPs/{rel}'
+                        if caption:
+                            # Keep the extension chosen from the selected tracks for both names.
+                            extension = rel[len(base_with_suffix):]
+                            out_item.menu_filename = MenuFilename(caption, f'SPs/{fallback}{extension}', path)
+                            path = out_item.menu_filename.select(self.table1.ocr_threshold)
+                        if edited_name is not None:
+                            path = edited_name
                     else:
                         out_item.setData(_SP_EPISODE_OUTPUT_KEY_ROLE, episode_key)
                         path = episode_name
@@ -715,8 +779,33 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 if not mpls_file and m2ts_files:
                     m2ts_stem = os.path.splitext(os.path.basename(m2ts_files[0]))[0]
                     base_name = m2ts_stem if single_output_movie else f'BD_Vol_{bdmv_vol}_{m2ts_stem}'
+                caption = None
+                menu_title = fallback_title = ''
+                variant = getattr(out_item, 'variant', None)
+                if variant:
+                    number = self.t('Episode {number}').format(number=variant.number)
+                    label = 'NC' if mpls_file == variant.alternate + '.mpls' else self.t('Credits on')
+                    fallback_title = f'{number} {label}'
+                    caption = menu_output_caption(self.table1, bdmv_index, variant.regular, variant.chapter)
+                    if caption:
+                        menu_title = safe_menu_text(f'{caption.episode_label or number} {variant.title} {label}')
+                    else:
+                        menu_title = fallback_title
+                elif mpls_file and episode_name is None:
+                    bounds = getattr(out_item, 'menu_chapters', ())
+                    source = self.table1.cellWidget(bdmv_index - 1, 2)
+                    if getattr(source, 'menu_playlist', '') == os.path.splitext(mpls_file)[0]:
+                        menu_title = 'Menu'
+                    else:
+                        caption = menu_output_caption(self.table1, bdmv_index, mpls_file, *bounds)
+                        if caption:
+                            menu_title = safe_menu_text(caption.heading)
+                elif not mpls_file and m2ts_type == 'igs_menu':
+                    menu_title = 'Menu'
+                if caption:
+                    out_item.menu_preview = caption.preview
                 # Preserve custom suffix (e.g. chapter range suffix) across track edits and recompute.
-                if not name_suffix and mpls_file and episode_name is None and not was_linked:
+                if not menu_title and not name_suffix and mpls_file and episode_name is None and not was_linked:
                     try:
                         cur_name = out_item.text().strip().replace('\\', '/')
                         cur_stem = os.path.splitext(cur_name)[0]
@@ -729,6 +818,9 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     except Exception:
                         pass
                 base_with_suffix = f'{base_name}{name_suffix}'
+                fallback = f'{base_with_suffix} {fallback_title}' if fallback_title else base_with_suffix
+                if menu_title and len(f'{base_with_suffix} {menu_title}.mkv'.encode('utf-8')) <= 255:
+                    base_with_suffix += f' {menu_title}'
                 # Table may list multiple m2ts while scan mis-tagged single_frame (e.g. large clips); folder output matches mux.
                 eff_special = special
                 if special == 'single_frame' and len(m2ts_files_unique) > 1:

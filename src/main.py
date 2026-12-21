@@ -95,6 +95,23 @@ def main(*, detached_gui: bool = False) -> None:
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     multiprocessing.freeze_support()
+    if arguments == ["--verify-disc-runtime"]:
+        # Run in the shipped interpreter so missing native libraries and frozen
+        # imports cannot be masked by the build machine's Python installation.
+        from src.bdmv.bdj import _sign
+        from src.bdmv.menu_ocr import MenuOCR
+        from cryptography.hazmat.primitives.serialization.pkcs7 import load_der_pkcs7_certificates
+        from PIL import Image, ImageDraw, ImageFont
+
+        signature, _ = _sign(b"BluraySubtitle")
+        if len(load_der_pkcs7_certificates(signature)) != 2:
+            raise SystemExit(1)
+        image = Image.new("RGB", (440, 124))
+        ImageDraw.Draw(image).text((30, 22), "PLAY MENU", font=ImageFont.load_default(size=64), fill="white")
+        # Avoid using the page cache during package verification.
+        if "PLAYMENU" not in "".join(line.text for line in MenuOCR().read(image)).replace(" ", ""):
+            raise SystemExit(1)
+        return
     if arguments[:1] == ["--mcp-bridge"]:
         from runpy import run_path
 

@@ -25,6 +25,7 @@ from src.runtime.vpy_templates import VpyTemplate
 if TYPE_CHECKING:
     from src.runtime.audio_conversion import AudioEncodingSettings
     from src.runtime.gui_runtime_classes.disc_scan_worker import DiscPlaylists, PlaylistInventory
+    from src.runtime.gui_runtime_classes.disc_table_widget import MenuFilename
     from src.runtime.gui_runtime_classes.settings_dialog import SettingsDialog
     from src.runtime.video_crop import VideoCropPlan
 
@@ -262,6 +263,9 @@ class BluraySubtitleGuiBase(QWidget):
     def _apply_movie_mode_table2_chapter_widgets(self, row: int, labels: list[str], mpls_no_ext: str, *, connect_end_handler: bool=False) -> None:
         raise NotImplementedError
 
+    def _apply_ocr_threshold(self, threshold: float) -> None:
+        raise NotImplementedError
+
     def _apply_saved_encode_defaults(self) -> None:
         raise NotImplementedError
 
@@ -310,7 +314,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _build_end_chapter_combo(self, rows: int, has_beginning: bool, start_value: int, selected_value: int=0) -> QComboBox:
         raise NotImplementedError
 
-    def _build_episode_output_name_map(self, configuration: dict[int, dict[str, int | str]]) -> dict[int, str]:
+    def _build_episode_output_name_map(self, configuration: dict[int, dict[str, int | str]], menu_names: dict[int, MenuFilename] | None=None) -> dict[int, str]:
         raise NotImplementedError
 
     def _build_remux_encode_tables_for_mode(self) -> Generator[None, None, None]:
@@ -430,7 +434,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _ensure_default_track_config_for_sp_mpls(self, bdmv_index: int, mpls_file: str, sp_key: str) -> None:
         raise NotImplementedError
 
-    def _episode_output_names_by_detail(self) -> dict[tuple[int, str], str | None]:
+    def _episode_output_names_by_detail(self, previews: dict[tuple[int, str], str] | None=None) -> dict[tuple[int, str], str | None]:
         raise NotImplementedError
 
     def _exit_application(self) -> None:

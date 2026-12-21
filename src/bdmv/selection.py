@@ -61,8 +61,10 @@ def select_main_playlists(candidates: list[PlaylistCandidate], navigation: Navig
     # An extras page must not override a feature or a complete series playlist.
     longest = max(c.unique_ticks for c in ranked)
     buttons = {name for group in navigation.sequences + navigation.groups for name in group}
+    # A known chapter target can fall below the threshold on a disc with a long
+    # bonus event. In that case fall back to scoring, not another menu's bonus button.
     if navigation.feature:
-        buttons.add(navigation.feature)
+        buttons = {navigation.feature}
     primary = next((c for c in ranked if c.name in buttons and c.unique_ticks >= longest * 0.75), ranked[0])
     selected = [primary]
     if movie_mode:

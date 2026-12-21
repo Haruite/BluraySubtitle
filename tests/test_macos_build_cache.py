@@ -69,11 +69,12 @@ class MacBuildCacheTests(unittest.TestCase):
             for name in ("lsmas", "assrender", "dfttest")
         }
 
-        def plan(python="python-1", sdk_digest="sdk-1"):
+        def plan(python="python-1", sdk_digest="sdk-1", opencv="opencv-1"):
             self.ctx.built.clear()
             self.ctx.identities["python"] = self.ctx.python_abi = python
             sdk = build_python(self.ctx, {
                 "requirements": (),
+                "opencv": opencv,
                 "vapoursynth": {"digests": {"sha256": sdk_digest}},
                 "qt": {"6.6": ("compatibility wheel",), "latest": ("current wheel",)},
             })
@@ -86,6 +87,7 @@ class MacBuildCacheTests(unittest.TestCase):
 
         with patch("tools.macos_build_support.version", return_value="build-tool-1"):
             initial = plan()
+            self.assertEqual(changed_keys(initial, plan(opencv="opencv-2")), {"opencv"})
             self.ctx.conda["libcurl"] = ("libcurl-2", ())
             self.assertEqual(plan(), initial)
 
@@ -98,7 +100,8 @@ class MacBuildCacheTests(unittest.TestCase):
             self.assertEqual(changed_keys(updated_fonts, updated_flac), {"flac", "mkvtoolnix"})
 
             updated_python = plan(python="python-2")
-            self.assertEqual(changed_keys(updated_flac, updated_python), {"python", "ass-extension", "vapoursynth"})
+            self.assertEqual(changed_keys(updated_flac, updated_python),
+                             {"python", "opencv", "ass-extension", "vapoursynth"})
 
             updated_sdk = plan(python="python-2", sdk_digest="sdk-2")
             self.assertEqual(

@@ -114,6 +114,8 @@ def copy_python(ctx, runtime, owners):
     owners.add(interpreter)
     site = python / PYTHON_SITE
     site.mkdir(exist_ok=True)
+    opencv, = (ctx.prefix / PYTHON_SITE).glob("cv2*.so")
+    copy(opencv, site / opencv.name)
     for name in PYTHON_MODULES:
         spec = find_spec(name)
         if spec is None:

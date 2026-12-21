@@ -17,7 +17,8 @@ from PyQt6.QtWidgets import (
 from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS, disc_files
 from src.bdmv import Chapter, M2TS
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
-from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Disc, Playlist, disc_roots, read_disc
+from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Disc, Playlist, disc_roots, popup_free_copies, read_disc
+from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
 from src.bdmv.selection import PlaylistCandidate, select_main_playlists
 from src.core.i18n import translate_text
@@ -42,6 +43,7 @@ class Volume:
     selected: tuple[str, ...]
     navigation: Navigation
     audio_roles: dict[str, dict[str, AudioRole]]
+    popup_free: dict[str, str]
     pid: str = ""
     checked: Preflight | None = None
 
@@ -83,45 +85,50 @@ class DiyWorker(QThread):
     def execute(self):
         if isinstance(self.request, Path):
             roots = disc_roots(self.request, self.check_cancel)
-            for index, root in enumerate(roots):
-                self.check_cancel()
+            with MenuOCR(self.check_cancel) as ocr:
+                for index, root in enumerate(roots):
+                    self.check_cancel()
 
-                def progress(n, total, label):
-                    self.update_progress(index * total + n, len(roots) * total, f"{index + 1}/{len(roots)} · {label}")
+                    def progress(n, total, label):
+                        self.update_progress(index * total + n, len(roots) * total, f"{index + 1}/{len(roots)} · {label}")
 
-                try:
-                    with disc_files.session(root):
-                        disc = read_disc(root, self.check_cancel, progress)
-                        navigation = read_navigation(disc.root, self.check_cancel)
-                        chapters = {}
-                        candidates = []
-                        for p in sorted(disc.playlists.values(), key=Playlist.sort_key):
-                            self.check_cancel()
-                            path = str(disc.root / "PLAYLIST" / (p.name + ".mpls"))
-                            chapters[p.name] = Chapter(path)
-                            if p.name != navigation.menu:
-                                candidates.append(PlaylistCandidate.from_chapter(
-                                    path, chapters[p.name], disc_files.getsize(path), disc.size_of(i.clip for i in p.items),
-                                ))
-                        mains = select_main_playlists(candidates, navigation, self.movie_mode,
-                                                      self.episode_seconds, self.check_cancel)
-                        roles = playlist_audio_roles(disc.root, navigation, disc.playlists,
-                                                     {Path(p).stem for p in mains}, chapters, self.check_cancel)
-                except DISC_READ_ERRORS as exc:
-                    if root == self.request:
-                        raise
-                    self.skipped_discs += 1
-                    log_skipped_disc(root, exc)
-                    continue
-                key = str(disc.root.parent)
-                # DIY cannot author partially overlapping movie cuts together.
-                selected = tuple(Path(path).stem for path in (mains[:1] if self.movie_mode else mains))
-                if selected and selected[0] in disc.linked_subtitles:
-                    selected = tuple(n for n in chapters if n in disc.linked_subtitles)
-                chapters = {name: chapters[name] for name in selected} | chapters
-                self.volumes[key] = Volume(disc, chapters, selected, navigation, roles)
-                print(translate_text("Disc loaded · {root} · PMT read for {read}/{count} referenced clips").format(
-                    root=disc.root, read=len(disc.transport), count=len(disc.references)), flush=True)
+                    try:
+                        with disc_files.session(root):
+                            disc = read_disc(root, self.check_cancel, progress)
+                            ordered = sorted(disc.playlists.values(), key=Playlist.sort_key)
+                            chapters = {}
+                            for p in ordered:
+                                self.check_cancel()
+                                chapters[p.name] = Chapter(str(disc.root / "PLAYLIST" / (p.name + ".mpls")))
+                            navigation = read_navigation(disc.root, self.check_cancel, ocr=ocr,
+                                                         playlists=disc.playlists, chapters=chapters)
+                            candidates = []
+                            for p in ordered:
+                                path = chapters[p.name].file_path
+                                if p.name != navigation.menu:
+                                    candidates.append(PlaylistCandidate.from_chapter(
+                                        path, chapters[p.name], disc_files.getsize(path), disc.size_of(i.clip for i in p.items),
+                                    ))
+                            mains = select_main_playlists(candidates, navigation, self.movie_mode,
+                                                          self.episode_seconds, self.check_cancel)
+                            roles = playlist_audio_roles(disc.root, navigation, disc.playlists,
+                                                         {Path(p).stem for p in mains}, chapters, self.check_cancel)
+                            popup_free = popup_free_copies(disc.root, disc.playlists, chapters, self.check_cancel)
+                    except DISC_READ_ERRORS as exc:
+                        if root == self.request:
+                            raise
+                        self.skipped_discs += 1
+                        log_skipped_disc(root, exc)
+                        continue
+                    key = str(disc.root.parent)
+                    # DIY cannot author partially overlapping movie cuts together.
+                    selected = tuple(Path(path).stem for path in (mains[:1] if self.movie_mode else mains))
+                    if selected and selected[0] in disc.linked_subtitles:
+                        selected = tuple(n for n in chapters if n in disc.linked_subtitles)
+                    chapters = {name: chapters[name] for name in selected} | chapters
+                    self.volumes[key] = Volume(disc, chapters, selected, navigation, roles, popup_free)
+                    print(translate_text("Disc loaded · {root} · PMT read for {read}/{count} referenced clips").format(
+                        root=disc.root, read=len(disc.transport), count=len(disc.references)), flush=True)
         elif isinstance(self.request, DiscBatch):
             self.result = author_batch(self.request, self.cancel_event, self.update_progress, self.verified.emit)
         elif isinstance(self.request, AuthorRequest):
@@ -320,8 +327,10 @@ class DiyPage(QWidget):
         self._invalidate()
 
     def _selected(self):
-        return tuple(p.name for row, p in enumerate(self.rows)
-                     if self.playlists.item(row, 0).checkState() == Qt.CheckState.Checked)
+        checked = {p.name for row, p in enumerate(self.rows)
+                   if self.playlists.item(row, 0).checkState() == Qt.CheckState.Checked}
+        volume = self.volumes[str(self.disc.root.parent)]
+        return tuple(name for name in volume.chapters if name in checked)
 
     def load_folder(self, folder):
         if self.worker:
@@ -564,7 +573,7 @@ class DiyPage(QWidget):
             self.summary.setText(self.t("ISO size {size} · {info}").format(size=size, info=self.summary.text()))
         checked = self._selected() if self.rows else None
         volume = self.volumes[str(disc.root.parent)]
-        self.rows = [disc.playlists[name] for name in volume.chapters]
+        self.rows = sorted(disc.playlists.values(), key=Playlist.sort_key)
         if checked is None:
             checked = volume.selected
         data = []

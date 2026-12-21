@@ -42,6 +42,7 @@ from src.core.app_config import (
     FUNCTION_PAGES,
     MAX_BACKGROUND_BLUR,
     MAX_LOG_LINE_LIMIT,
+    MIN_OCR_CONFIDENCE,
     UI_SCALE_PERCENTAGES,
     AppConfig,
     AudioPreferences,
@@ -240,6 +241,19 @@ class SettingsDialog(AnimatedDialog):
         self.episode_mode_combo.addItem(self.t("Series mode"), "series")
         self.episode_mode_combo.addItem(self.t("Movie mode"), "movie")
         form.addRow(self.t("Default episode mode"), self.episode_mode_combo)
+        self.ocr_confidence_spin = StyledDoubleSpinBox(tab)
+        self.ocr_confidence_spin.setDecimals(2)
+        self.ocr_confidence_spin.setRange(MIN_OCR_CONFIDENCE, 100)
+        self.ocr_confidence_spin.setSuffix("%")
+        ocr_label = QLabel(self.t("OCR confidence threshold"), tab)
+        ocr_label.setBuddy(self.ocr_confidence_spin)
+        ocr_hint = self.t(
+            "Use menu titles at or above this confidence for automatic filenames in Remux and Encode. "
+            "Applying the setting preserves manual edits and menu previews."
+        )
+        ocr_label.setToolTip(ocr_hint)
+        self.ocr_confidence_spin.setToolTip(ocr_hint)
+        form.addRow(ocr_label, self.ocr_confidence_spin)
         self.keep_sp_checkbox = QCheckBox(self.t("Keep SP (bonus features) during Remux"), tab)
         self.keep_sp_checkbox.setToolTip(self.t(
             "Turn this off to load discs with the SP table unchecked in Blu-ray Remux and Blu-ray Encode."
@@ -1285,6 +1299,7 @@ class SettingsDialog(AnimatedDialog):
         self.save_disc_error_log_checkbox.setChecked(config.remux.save_disc_error_log)
         self.compress_pgs_checkbox.setChecked(config.remux.compress_pgs)
         self.keep_sp_checkbox.setChecked(config.remux.keep_sp_by_default)
+        self.ocr_confidence_spin.setValue(config.remux.ocr_confidence_threshold)
         self.default_encoder_combo.blockSignals(True)
         try:
             self._set_combo_data(
@@ -1419,6 +1434,7 @@ class SettingsDialog(AnimatedDialog):
                 save_disc_error_log=self.save_disc_error_log_checkbox.isChecked(),
                 compress_pgs=self.compress_pgs_checkbox.isChecked(),
                 keep_sp_by_default=self.keep_sp_checkbox.isChecked(),
+                ocr_confidence_threshold=self.ocr_confidence_spin.value(),
             ),
             encode=EncodePreferences(
                 default_vpy_template_id=self._vpy_template_editor.default_id(),

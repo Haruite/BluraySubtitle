@@ -220,6 +220,13 @@ ZNEDI3 includes the [plugin, GraphEngine, and VSXX licenses](znedi3/).
 
 ---
 
+## Blu-ray menu text recognition
+
+- [OpenCV](https://github.com/opencv/opencv) runs detection and recognition on the CPU. See `legal/opencv/` for licenses.
+- The small [PP-OCRv6](https://github.com/PaddlePaddle/PaddleOCR) detector and recognizer come from [RapidOCR](https://pypi.org/project/rapidocr/). The `app/resource/menu-ocr/` directory contains the model source, release and checksums in `models.json` and the accompanying `LICENSE`.
+
+---
+
 ## Pillow and pycountry
 
 ### Pillow

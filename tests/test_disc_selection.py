@@ -1,15 +1,24 @@
 """Disc selection keeps playlist identity when embedded rows move."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 import os
+import struct
 import unittest
 
 from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtWidgets import QApplication, QTableWidget, QTableWidgetItem, QToolButton
 
+from src.bdmv.chapter import PTS_HZ, PlaylistTimeline
+from src.bdmv.disc import PlayItem
+from src.bdmv.menu_ocr import Line
+from src.bdmv.menu_text import episode_tiles
+from src.bdmv.menu_versions import credit_switch, replacement_episode
+from src.bdmv.navigation import _chapter_page, _choose_menu_branch, _grid_chapters, _linked_headings, _printed_chapters
 from src.core import BDMV_LABELS, MPLS_INFO_LABELS, REMUX_LABELS
 from src.runtime.gui_runtime_classes.disc_table_widget import DiscTableWidget
 from src.runtime.gui_runtime_split.configuration_and_modes import ConfigurationModesMixin
+from src.runtime.gui_runtime_split.output_and_tracks import OutputTracksMixin
 from src.runtime.gui_runtime_split.remux_and_episode_layout import RemuxEpisodeLayoutMixin
 
 
@@ -17,6 +26,118 @@ class DiscSelectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_top_menu_must_be_the_only_branch_with_page_and_playback_buttons(self):
+        def pages(title):
+            buttons = [dict(commands=struct.pack('>III', 0x51c00003, 0x80000000, 0x80000002)),
+                       dict(commands=struct.pack('>III', 0x21810000, title, 0))]
+            return [dict(bogs=[dict(buttons=buttons)])]
+
+        objects = [struct.pack('>III', 0x22800000, 0, 0), struct.pack('>III', 0x22800000, 42, 0)]
+        branches = {'00001': pages(0), '00005': pages(1)}
+        self.assertEqual(_choose_menu_branch(branches, [0, 1], objects), '00005')
+        branches['00001'] = pages(1)
+        self.assertEqual(_choose_menu_branch(branches, [0, 1], objects), '')
+
+    def test_credit_selector_matches_only_the_changed_episode_and_ignores_the_tail(self):
+        # The menu jumps to different titles for two positions of a toggle.
+        def button(x, y, *commands):
+            return dict(x=x, y=y, size=(140, 60), commands=b''.join(struct.pack('>III', *c) for c in commands))
+
+        branch = ((0x48400200, 8, 1), (0x21810000, 2, 0), (0x21810000, 1, 0))
+        controls = [button(0, 300, *branch), button(140, 300, (0x50400001, 8, 1), (0x31800004, 1, 0)),
+                    button(280, 300, (0x50400001, 8, 0), (0x31800004, 2, 0))]
+        page = dict(bogs=[dict(buttons=controls)], lines=[
+            Line('\u7b2c9\u8a71\u30af\u30ec\u30b8\u30c3\u30c8 ON', .98, 140, 310, 275, 340),
+            Line('OFF', .99, 280, 310, 350, 340),
+            Line('Episode 8 First', .98, 0, 0, 120, 24),
+            Line('Episode 9 Second', .98, 0, 100, 130, 124),
+        ])
+        titles = (None, 1, 2)
+        objects = [struct.pack('>III', 0x50400001, 8, 1), struct.pack('>III', 0x42820000, 6, 4),
+                   struct.pack('>III', 0x42820000, 9, 4)]
+        switch = credit_switch([page], 0, titles, objects)
+        self.assertEqual((switch.regular, switch.alternate, switch.episode), ('00009', '00006', 9))
+        marks = [button(i % 2 * 140, i // 2 * 100, (0x50400001, 4, i), *branch) for i in range(4)]
+        captions = list(_printed_chapters(page, marks, titles, objects, switch))
+        self.assertEqual([(c.episode, c.start, c.end) for c in captions], [(8, 1, 3), (9, 3, 5)])
+
+        def playlist(clip):
+            items = [PlayItem(name, 0, duration * 45000, 0, 1, 0, (), (), 0, ())
+                     for name, duration in [('00001', 120), (clip, 120), ('00008', 9)]]
+            return SimpleNamespace(items=items, timeline=PlaylistTimeline(SimpleNamespace(
+                in_out_time=[(item.clip, item.start, item.end) for item in items],
+                mark_info={0: (0, 60 * 45000), 1: (0, 60 * 45000)},
+            )))
+
+        discs = {'00009': playlist('00004'), '00006': playlist('00003')}
+        result = replacement_episode(switch, captions, discs, discs)
+        self.assertEqual(result.clips, ('00004', '00003'))
+        self.assertEqual(result.window, (120 * PTS_HZ, 240 * PTS_HZ))
+        self.assertIsNone(replacement_episode(replace(switch, episode=8), captions, discs, discs))
+        discs['00006'].timeline.marks[2] += 1
+        self.assertIsNone(replacement_episode(switch, captions, discs, discs))
+
+    def test_menu_heading_follows_chapter_targets_after_skipping_or_merging_episodes(self):
+        # Buttons set a zero-based mark before jumping to the same playback title.
+        playback = struct.pack('>III', 0x42820000, 8, 5)
+
+        def heading(title, marks):
+            buttons = [{'text': f'\u300e{title}\u300f', 'commands': b''}]
+            for mark in marks:
+                buttons.append({'commands': struct.pack('>6I', 0x50400001, 5, mark, 0x21810000, 1, 0)})
+            return _chapter_page(buttons, (None, 0), [playback])
+
+        self.assertIsNone(heading('Ambiguous', [0, 2]))
+        table = DiscTableWidget()
+        table.setColumnCount(len(BDMV_LABELS))
+        table.setRowCount(1)
+        source = QTableWidget()
+        table.setCellWidget(0, 2, source)
+        source.menu_titles = {'00008': (heading('First', [0, 1]), heading('Second', [3, 2]))}
+        owner = SimpleNamespace(table1=table, _is_movie_mode=lambda: False)
+        row = dict(bdmv_index=1, selected_mpls='00008', disc_output_name='Series', chapter_index=3, end_at_chapter=5)
+        names = OutputTracksMixin._build_episode_output_name_map(owner, {0: row})
+        self.assertEqual(names[0], 'EP1 Series - Second.mkv')
+        source.menu_titles['00008'] = (replace(heading('Second', [3, 2]), usable=False),)
+        names = OutputTracksMixin._build_episode_output_name_map(owner, {0: row})
+        self.assertEqual(names[0], 'EP1 Series_BD_Vol_001-001.mkv')
+        source.menu_titles['00008'] = (heading('First', [0, 1]), heading('Second', [3, 2]))
+        row['chapter_index'] = 1
+        names = OutputTracksMixin._build_episode_output_name_map(owner, {0: row})
+        self.assertEqual(names[0], 'EP1 Series_BD_Vol_001-001.mkv')
+        table.deleteLater()
+
+    def test_episode_link_uses_the_destination_chapters_and_rejects_conflicting_labels(self):
+        def link(title):
+            button = dict(x=0, y=0, size=(160, 80), commands=struct.pack(
+                '>III', 0x51c00003, 0x80000000, 0x80000003))
+            return dict(id=1, bogs=[dict(buttons=[button])], lines=[
+                Line('#2', .99, 60, 0, 90, 28), Line(title, .98, 20, 32, 140, 68)])
+
+        linked = _linked_headings([link('Second')])
+        self.assertFalse(_linked_headings([link('Second'), link('Different')]))
+        playback = struct.pack('>9I', 0x50400001, 4, 7, 0x50000001, 6, 4, 0x42020000, 6, 9)
+        buttons = [dict(x=0, y=i * 50, commands=struct.pack('>6I', 0x50400001, 9, i, 0x21810000, 1, 0))
+                   for i in (5, 6)]
+        captions = list(_printed_chapters({}, buttons, (None, 0), [playback], None, linked[3]))
+        self.assertEqual([(t.playlist, t.start, t.end, t.text) for t in captions], [('00007', 6, 8, 'Second')])
+
+    def test_episode_grid_requires_agreement_with_the_playlist_marks(self):
+        lines = [Line('EPISODES', 1, 0, 0, 200, 20),
+                 Line('2. Second', .99, 0, 70, 160, 96), Line('1. First', .97, 0, 30, 160, 56)]
+        buttons = [dict(id=n, x=0, y=30 + 40 * n, size=(180, 30),
+                        commands=struct.pack('>6I', 0x50400001, 8, 2 * n, 0x50000001, 4, 8)) for n in (1, 0)]
+        tiles = episode_tiles(buttons, lines)
+        length = 1200 * PTS_HZ
+        items = [SimpleNamespace(start=i * length, end=(i + 1) * length) for i in (0, 1)]
+        timeline = SimpleNamespace(marks=[0, length // 2, length, length * 3 // 2], items=items)
+        chapter = SimpleNamespace(timeline=timeline)
+        names = list(_grid_chapters(tiles, {'00008': chapter}))
+        self.assertEqual([(t.text, t.start, t.end) for t in names], [('First', 1, 3), ('Second', 3, 5)])
+        self.assertFalse(list(_grid_chapters(tiles, {'00008': chapter, '00009': chapter})))
+        timeline.marks[2] += 1
+        self.assertFalse(list(_grid_chapters(tiles, {'00008': chapter})))
 
     def test_move_and_uncheck_keep_playlists_attached_to_the_selected_disc(self):
         table = DiscTableWidget()

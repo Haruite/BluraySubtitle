@@ -409,6 +409,14 @@ The [interface examples](Interface-Guide.md) show how to inspect these cases usi
 
 The initial selection uses disc navigation when it identifies a plausible main title. For HDMV menus, the reader follows the top menu through `index.bdmv` and `MovieObject.bdmv`, reads the interactive graphics buttons and follows simple playlist and title jumps. Several buttons can start the same playlist at different chapters. Other discs use one playlist per episode and jump to the next title after playback. On BD-J discs, the reader can recognize an explicit default feature in some menu data files without running Java.
 
+For conditional HDMV menus, the reader uses register assignments, title targets and the interactive graphics display mode to locate the top menu. When several branches contain always-on buttons, the reader looks for a unique branch with both page links and jumps to playable titles. A script gallery or a return button can occupy a separate branch.
+
+Chapter buttons sometimes calculate their target mark from the current button number. An episode name can appear above a group of chapters or on the button that opens its chapter page. For an episode index with multiple columns, the reader checks button order, episode numbering and the chapter boundaries of consecutive PlayItems. Ambiguous indexes cannot supply names. Index labels alone never select the main playlist or a creditless version.
+
+Menu text can span multiple buttons. The reader assembles the normal graphics at their authored coordinates and runs PP-OCRv6 detection and recognition with OpenCV on the CPU. Built-in glyph matching is also available. When buttons contain only highlights, FFmpeg can read a short background still. If the detector finds an episode number but misses a short title below it, the reader can retry that region separately to recognize punctuation such as `？`. When the number and title occupy separate boxes, the title's confidence determines whether it can supply a filename. Chapter jumps can identify the corresponding image even when the text is unreadable. The disk cache stores text, positions and confidence scores. The original menu crops stay in memory for filename tooltips.
+
+Identifying an NC episode requires agreement between the credit switch, playback branches, episode heading and chapter marks. The playlists must have equal durations and chapter marks, with a single PlayItem replaced for a full episode. The SP uses that item's start and end on the playlist clock, preserving the selected tracks and chapter marks within the interval. The entire playlist remains available for review if the reader identifies only an alternate branch.
+
 The top menu itself is excluded when identified. A menu choice must cover at least 75% of the longest distinct video duration on the disc to take priority over the estimate below. If several choices qualify, their scores decide. Missing or ambiguous navigation falls back to the same estimate.
 
 ```text

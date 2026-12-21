@@ -20,6 +20,7 @@ from src.core.version import git_commit_record
 from tools.build_ass_extension import SOURCES as ASS_EXTENSION_SOURCES
 from tools.freebsd_build import FreeBSDBuild, ROOT, build_source_tools
 from tools.freebsd_bundle import ARCHIVE, archive, stage_application, stage_runtime
+from tools.install_menu_ocr import install_models
 from tools.macos_build_support import digest, fingerprint, message, output
 from tools.macos_media import tsmuxer_source
 from tools.mpv import install as mpv_config
@@ -31,7 +32,7 @@ def runtime_recipe():
              ROOT / "tools/macos_media.py", ROOT / "tools/lsmash_ffmpeg_compat.py",
              ROOT / "tools/macos_python_runtime.py", ROOT / "tools/update_third_party_notices.py",
              ROOT / "tools/build_ass_extension.py", *ASS_EXTENSION_SOURCES,
-             ROOT / "tools/vs_placebo_compat.py",
+             ROOT / "tools/vs_placebo_compat.py", ROOT / "tools/menu_opencv.cmake",
              ROOT / "tools/vapoursynth_plugin_releases.py", ROOT / "tools/vapoursynth_plugin_versions.py"]
     for pattern in ("tools/freebsd_*", "tools/launch_freebsd_*", "tools/mpv/**/*", "legal/freebsd/*",
                     "third_party/vapoursynth_scripts/**/*", "third_party/mpv_lazy_shaders/**/*", "resource/mpv/*"):
@@ -123,6 +124,7 @@ def main():
             if os.path.lexists(path):
                 raise FileExistsError(path)
     tsmuxer = tsmuxer_source(os.environ.get("FREEBSD_TSMUXER_COMMIT"))
+    install_models(ROOT / "resource/menu-ocr")
     with (cache / "setup.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         record_file = runtime / "runtime.json"

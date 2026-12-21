@@ -1,3 +1,5 @@
+from hashlib import sha256
+
 from ..core import InfoDict, unpack_bytes, pack_bytes
 from .app_info_playlist import AppInfoPlayList
 from .extension_data import ExtensionData
@@ -9,6 +11,8 @@ class MPLSHeader(InfoDict):
     @classmethod
     def from_bytes(cls, data, strict=True, **kwargs):
         self = cls()
+        # Include unparsed extension and padding bytes when comparing source MPLS files.
+        self.source_digest = sha256(data).digest()
         self["TypeIndicator"] = data[0:4].decode("utf-8")
         self["VersionNumber"] = data[4:8].decode("utf-8")
         self["PlayListStartAddress"] = unpack_bytes(data, 8, 4)

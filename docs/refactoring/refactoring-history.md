@@ -1734,3 +1734,25 @@ Remux and Encode generate filenames in the displayed episode order and retain ma
 The playlist and track views share audio labels scoped to the source playlist and STN slot. Menu-identified audio description carries over only when all clip and PID references match. On *Zootopia 2*, the audio in `01309` matched the fifth primary audio slot of `00800` across all 50 PlayItems. The four volumes of *The Apothecary Diaries* season two yielded seven separate commentary candidates based on episode windows, chapter marks and alternate audio.
 
 On Windows, the GUI selected 9 and 3 episodes from the two *Outburst Dreamer Boys* volumes. All 30 menu PNGs matched the previous output byte for byte. Nine movie sources loaded, including both a folder and an ISO of *The Mummy*. Frame comparisons in *Zootopia 2* confirmed four languages of on-screen text. Disc metadata checks identified the episode order on all three *Hero Mask* volumes and two distinct cuts of *Black Hawk Down*. A GUI fixture reproducing the 24-episode sequence verified numbering and manual names after selection changes. The test suite passed with five platform-specific skips. Dynamic Java navigation and unresolved player state remain outside the static reader.
+
+## Playlist display order and menu labels
+
+2026-12-21 · Based on `cbd7cdf`
+
+The source table lists MPLS files by filename. Episode planning reads the disc order shown in the Prompt column. Menu inspection and PNG export share interactive graphics object assembly. The reader compares normal-state button shapes with locally rendered words and links them to navigation targets. The table distinguishes identical MPLS files from matching timelines and checks the interactive composition before indicating that a copy omits a pop-up menu.
+
+Built-in glyph samples identify menu titles for playlist buttons and consecutive mark ranges on chapter pages. Remux and Encode match titles by source, playlist and chapter. Standalone SPs use the original bonus button captions. Windows GUI checks covered 12 episode and 10 bonus titles across both volumes of *Call of the Night* season 2, plus 12 English episode titles including the OVA and three bonus titles on *Outburst Dreamer Boys*. Manual filenames survived deselecting and reselecting a volume and changing the volume order.
+
+The Windows GUI identified the OVA, clean opening and clean ending on *Outburst Dreamer Boys* volume two. Both volumes had nine pairs with and without pop-up graphics. The second volume's main menu exported 24 identical PNGs before and after the change. Four *Zootopia* playlists matched byte for byte. A 24-episode *Hero Mask* fixture retained the authored order and manual filenames across selection changes.
+
+## Menu OCR and single-episode NC versions
+
+2026-12-21 · Based on `cbd7cdf`
+
+Disc scans assemble HDMV menu pages by position. Navigation distinguishes the top menu from alternative interactive branches and links headings to consecutive marks across pages and columns. Remux and Encode omit the volume suffix when an episode has a matching title. When a credit switch agrees with the replacement PlayItem, both workflows share an independent SP row with the original playlist interval.
+
+Windows checks scanned 196 Blu-rays and skipped four DVDs. The additional branch checks located the remaining 12 top menus without changing the main playlist selections. The Python 3.15 scan matched at least one usable episode or playlist title on 156 discs. The six *WIND BREAKER* season 2 volumes produced 12 regular episode rows and four NC episode SPs. The episode 17 NC remux retained six chapters. Its encoded video slices and decoded PCM audio matched the replacement clip by checksum.
+
+The application runs the PP-OCRv6 detector and recognizer in the scan worker with OpenCV. The model installer extracts these two models and their license from RapidOCR. The source and playlist table sizes each disc by its playlist count. Filename tooltips show the original text regions, including on a cache hit. Menu SPs use the Menu label.
+
+The Windows x64 package passed its verification script. A Windows 7 SP1 guest running the compatibility interpreter loaded OpenCV 5.1.0, read an MPLS from a UDF image with a non-ASCII path using libudfread 1.2.0, and issued and parsed a PKCS#7 signature with cryptography 42.0.8. Linux x64 builds of the package probe passed with both the headless wheel and the reduced OpenCV extension. The reduced extension avoids shipping duplicate media libraries.

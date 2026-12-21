@@ -30,6 +30,7 @@ DEFAULT_CONFIG_FILENAME = "config.default.json"
 CONFIG_SCHEMA_VERSION = 1
 MAX_BACKGROUND_BLUR = 40
 MAX_LOG_LINE_LIMIT = 100_000
+MIN_OCR_CONFIDENCE = 50
 UI_SCALE_PERCENTAGES = (0, 62.5, 75, 87.5, 100, 125, 150, 175, 200)
 FUNCTION_PAGES = (
     ("bluray_remux", 3, "Blu-ray Remux"),
@@ -118,6 +119,7 @@ class RemuxPreferences:
     save_disc_error_log: bool = False
     keep_sp_by_default: bool = True
     compress_pgs: bool = False
+    ocr_confidence_threshold: float = 92.0
 
 
 @dataclass(frozen=True)
@@ -631,6 +633,9 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
             save_disc_error_log=_boolean_value(remux, "save_disc_error_log", False),
             compress_pgs=_boolean_value(remux, "compress_pgs", RemuxPreferences.compress_pgs),
             keep_sp_by_default=_boolean_value(remux, "keep_sp_by_default", RemuxPreferences.keep_sp_by_default),
+            ocr_confidence_threshold=_number_value(
+                remux, "ocr_confidence_threshold", RemuxPreferences.ocr_confidence_threshold, MIN_OCR_CONFIDENCE, 100,
+            ),
         ),
         encode=EncodePreferences(
             default_vpy_template_id=_string_value(encode, "default_vpy_template_id", ""),

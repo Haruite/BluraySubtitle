@@ -10,6 +10,7 @@ __pycache__/
 .Python
 .idea
 /config.json
+/resource/menu-ocr/
 /encode-mcp-connection.json
 /encode-requirements.json
 /encode-chats/

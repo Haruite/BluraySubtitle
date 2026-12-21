@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-Hans.md)
 
-Documentation: [project wiki](docs/wiki/Home.md) | [interface guide and examples](docs/wiki/Interface-Guide.md)
+Documentation: [project wiki](docs/wiki/Home.md)
 
 Development: [mandatory code modification standards](docs/development/code-standards.md) | [media pipeline and tool selection](docs/development/media-pipeline-and-tool-selection.md) | [refactoring history](docs/refactoring/refactoring-history.md)
 
@@ -96,6 +96,7 @@ Additional packages depend on the features you use.
 
 - The AI encode assistant requires `mcp>=2`. [AI encode assistant setup](docs/wiki/AI-Encode-Assistant.md#connect-an-mcp-client)
 - `Pillow` is used for automatic getnative and other image processing.
+- For source installations without Desktop setup, run `python tools/install_menu_ocr.py` to enable offline Blu-ray menu OCR. Packaged editions include the models.
 - Repairing supported BD-J subtitle tables requires `cryptography`.
 - Optionally install `psutil` so automatic getnative can use the available memory when the system cannot report it directly.
 - `matplotlib` is needed for plots when a custom VPy uses `muvsfunc.getnative()`.
@@ -111,7 +112,7 @@ Merging subtitles with a BDMV folder requires only the GUI's Python packages abo
 | Media inspection, decoding, and audio conversion | `ffmpeg`, `ffprobe` |
 | FLAC or AAC audio conversion | `flac` 1.5.0 or later for FLAC. AAC supports `fdkaac`, qaac on Windows or native FFmpeg 9.1+ |
 | Blu-ray Remux, Encode and DIY | `tsMuxeR` from [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) |
-| ISO input for Merge Subtitles, Blu-ray Remux, Encode and DIY | [libudfread](https://code.videolan.org/videolan/libudfread) (bundled, configurable via `LIBUDFREAD_PATH`) |
+| ISO input for Merge Subtitles, Blu-ray Remux, Encode and DIY | [libudfread](https://code.videolan.org/videolan/libudfread) |
 | Dynamic HDR metadata | `dovi_tool` for Dolby Vision, `hdr10plus_tool` for HDR10+ |
 | ASS rendering and DIY text-to-PGS conversion | `libass` |
 | Windows package updates | Bundled 7-Zip |
