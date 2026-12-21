@@ -8,6 +8,7 @@ py-pycparser
 py-qt6-pyqt
 py-numpy
 py-pillow
+py-sqlite3
 py-pycountry
 py-cryptography
 py-soundfile

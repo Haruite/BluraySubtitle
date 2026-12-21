@@ -33,6 +33,8 @@ def verify_runtime(runtime: Path, work: Path):
         return result.stdout
 
     manifest = json.loads((runtime / "runtime.json").read_bytes())
+    # Menu OCR needs the native SQLite binding even before the application is staged.
+    run("python3", "-I", "-B", "-c", "import sqlite3; sqlite3.connect(':memory:').close()")
     run("python3", "-I", "-B", "-c", VERIFY_ASS_EXTENSION)
     if (runtime / "app/src/main.py").is_file():
         run("python3", "-I", "-B", runtime / "app/src/main.py", "--verify-disc-runtime")

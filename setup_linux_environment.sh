@@ -3734,13 +3734,16 @@ install_menu_opencv() {
     return
   fi
   require_native_build "OpenCV DNN"
-  local work="$cache_workspace/menu-opencv" source
+  local work="$cache_workspace/menu-opencv" source python_prefix
   source="$work/opencv-$opencv_version"
   mkdir -p "$work" "$opencv_dir"
   curl -fsSL --retry 3 -o "$work/source.tar.gz" "https://codeload.github.com/opencv/opencv/tar.gz/refs/tags/$opencv_version"
   tar -xzf "$work/source.tar.gz" -C "$work"
+  # The uv virtual environment supplies NumPy, but CPython's headers and library live in its base installation.
+  python_prefix="$("$VAPOURSYNTH_PYTHON" -c 'import sys; print(sys.base_prefix)')"
   cmake -S "$source" -B "$work/build" -G Ninja -C "$SETUP_ROOT/tools/menu_opencv.cmake" \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.10 -DPYTHON3_EXECUTABLE="$VAPOURSYNTH_PYTHON"
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.10 \
+    -DPYTHON3_EXECUTABLE="$VAPOURSYNTH_PYTHON" -DCMAKE_PREFIX_PATH="$python_prefix"
   cmake --build "$work/build" --parallel "$(nproc)" --target opencv_python3
   install -s -m 0755 "$work/build"/lib/python3/cv2*.so "$opencv_dir/cv2.so"
   cat "$source/LICENSE" "$source"/3rdparty/{protobuf/LICENSE,flatbuffers/LICENSE.txt,harfbuzz/COPYING,zlib/LICENSE,zlib-ng/LICENSE.md} > "$opencv_dir/LICENSE.txt"

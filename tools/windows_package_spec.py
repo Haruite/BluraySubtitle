@@ -2,7 +2,6 @@
 
 from fnmatch import fnmatchcase
 from importlib.machinery import EXTENSION_SUFFIXES
-from importlib.metadata import distribution
 from pathlib import Path
 import json
 import os
@@ -35,7 +34,7 @@ if not (PROJECT_ROOT / ".git").exists():
 sys.path.insert(0, str(PROJECT_ROOT))
 from src.core.project_documentation import DOCS_DIRECTORY, README_PAGES
 from tools.build_ass_extension import MODULE as ASS_MODULE, build_ass_extension
-from tools.windows_native_tools import ARM64_NLM_CPU, file_hash, has_pe_machine, pyqt_runtime, runtime_dependencies
+from tools.windows_native_tools import ARM64_NLM_CPU, file_hash, has_pe_machine, pe_imports, pyqt_runtime, runtime_dependencies
 from tools.windows_package_tools import build_executable_icon, installed_tools, package_tools
 
 SETTINGS_PATH = PROJECT_ROOT / "src" / "core" / "settings.py"
@@ -91,12 +90,16 @@ notices_updater_path = required_path(
     "third-party notices updater",
 )
 notices_updater = runpy.run_path(str(notices_updater_path))
+opencv_flavor = "x64-compat" if compat_root else PACKAGE_ARCHITECTURE
+opencv = required_path(PROJECT_ROOT / "build/windows-runtime" / f"opencv-{opencv_flavor}",
+                       "OpenCV DNN (run setup_windows_environment.ps1 -Mode Build)")
 notices_updater["generate_third_party_notices"](
     third_party_notices_paths,
     SETTINGS,
     PYINSTALLER_VERSION,
     soundfile.__libsndfile_version__,
     PACKAGE_ARCHITECTURE,
+    opencv_directory=opencv,
     compatibility=bool(compat_root),
 )
 
@@ -171,7 +174,9 @@ def keep_runtime_file(destination, source, root_binary_names):
 
     # Share native CRT DLLs with the main executable. Some ARM64 Qt wheels
     # also include an unused x64 vcruntime140_1.dll.
-    if parts[:3] == ("pyqt6", "qt6", "bin") and name in {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"}:
+    if parts[:3] == ("pyqt6", "qt6", "bin") and name in {
+        "concrt140.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+    }:
         return name not in root_binary_names and (not arm64 or has_pe_machine(Path(source)))
 
     if parts[0] == "numpy":
@@ -399,12 +404,13 @@ for library in (Path(sys.base_prefix) / "DLLs").iterdir():
 # pycountry needs its ISO databases and notices; the application translates UI text.
 datas += collect_data_files("pycountry", excludes=["locales"])
 
-# Only the native headless extension is needed. Its video I/O plugin is independent
-# of DNN inference and would duplicate FFmpeg in the application.
-opencv = distribution("opencv-python-headless")
-add_binary(binaries, opencv.locate_file("cv2/cv2.pyd"), "OpenCV DNN")
-for license_name in ("LICENSE.txt", "LICENSE-3RD-PARTY.txt"):
-    datas.append((str(opencv.locate_file(f"cv2/{license_name}")), "legal/opencv"))
+# Use the same native module even if a desktop wheel is also installed.
+add_binary(binaries, opencv / "cv2.pyd", "OpenCV DNN")
+datas.append((str(required_path(opencv / "LICENSE.txt", "OpenCV licenses")), "legal/opencv"))
+# cv2 can load before Qt. Share Qt's redistributables at the bundle root,
+# especially on Windows 7 where a newer host runtime can require unavailable APIs.
+for dll in sorted(pe_imports(opencv / "cv2.pyd").keys() & {"concrt140.dll", "msvcp140.dll"}):
+    add_binary(binaries, pyqt_runtime()[1] / "bin" / dll, "OpenCV runtime")
 
 # Resolve DLLs from configured tools and Python, without unrelated PATH additions.
 os.environ["PATH"] = os.pathsep.join(dict.fromkeys([

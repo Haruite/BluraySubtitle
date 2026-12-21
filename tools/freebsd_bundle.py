@@ -26,7 +26,7 @@ PORT_PROGRAMS = ("ffmpeg", "ffprobe", "mkvmerge", "mkvinfo", "mkvextract", "mkvp
                  "x264", "x265", "SvtAv1EncApp", "flac", "dovi_tool", "xclip")
 SOURCE_PROGRAMS = ("mpv", "tsMuxeR", "vsedit", "hdr10plus_tool", "fdkaac", "vspipe")
 QT_MODULES = ("QtCore", "QtDBus", "QtGui", "QtNetwork", "QtWidgets", "sip")
-PYTHON_MODULES = ("PyQt6", "numpy", "PIL", "olefile", "pycountry", "cffi", "_cffi_backend", "pycparser",
+PYTHON_MODULES = ("PyQt6", "numpy", "PIL", "olefile", "_sqlite3", "pycountry", "cffi", "_cffi_backend", "pycparser",
                   "soundfile", "_soundfile", "typing_extensions", "cryptography")
 EXCLUDED_PYTHON = ("__pycache__", "*.py[co]", ".pkgtemp.*", "tests", "test", "idlelib", "tkinter", "ensurepip")
 # These FreeBSD 14 SONAMEs are no longer supplied by the 15 base system.
@@ -103,8 +103,10 @@ def dependencies(path, environment):
 def copy_python(ctx, runtime, owners):
     python = runtime / "python"
     stdlib = Path(sysconfig.get_path("stdlib"))
-    shutil.copytree(stdlib, python / "lib" / stdlib.name,
-                    ignore=shutil.ignore_patterns(*EXCLUDED_PYTHON, "site-packages", "config-*"))
+    bundled_stdlib = python / "lib" / stdlib.name
+    # The py-sqlite3 port links from lib-dynload into site-packages. Copy the real module once below.
+    shutil.copytree(stdlib, bundled_stdlib,
+                    ignore=shutil.ignore_patterns(*EXCLUDED_PYTHON, "site-packages", "config-*", "_sqlite3*.so"))
     interpreter = Path(sys.executable).resolve()
     library = Path(sysconfig.get_config_var("LIBDIR")) / sysconfig.get_config_var("INSTSONAME")
     copy(interpreter, python / "bin/python3")
@@ -122,8 +124,9 @@ def copy_python(ctx, runtime, owners):
             raise ModuleNotFoundError(name)
         source = Path(spec.origin) if spec.origin else None
         if spec.submodule_search_locations is None:
-            owners.add(source)
-            copy(source, site / source.name)
+            owners.add(source.resolve())
+            destination = bundled_stdlib / "lib-dynload" if name == "_sqlite3" else site
+            copy(source, destination / source.name)
             metadata_root = source.parent
         elif name == "PyQt6":
             qt_package, = map(Path, spec.submodule_search_locations)

@@ -131,6 +131,7 @@ def generate_third_party_notices(
     libsndfile_version: str,
     package_architecture: str,
     *,
+    opencv_directory: Path,
     compatibility: bool = False,
 ) -> None:
     """Render both Windows notices for the components and build architecture."""
@@ -169,7 +170,7 @@ def generate_third_party_notices(
             settings["SEVEN_ZIP_PATH"], ("i",), rf"^7-Zip(?:\s+\([^)]+\))?\s+({VERSION})"
         ),
         "LIBUDFREAD_VERSION": _marker(Path(settings["LIBUDFREAD_PATH"]).with_name("libudfread-version.txt")),
-        "OPENCV_VERSION": version("opencv-python-headless"),
+        "OPENCV_VERSION": _marker(opencv_directory / "version.txt"),
         "LIBASS_VERSION": _marker(software_root / "libass-version.txt"),
         "LIBASS_ASSEMBLY": "AArch64" if arm64 else "x86-64",
         "LIBASS_COMPILER_RUNTIME": (

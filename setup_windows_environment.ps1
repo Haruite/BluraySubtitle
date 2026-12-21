@@ -177,7 +177,6 @@ $script:PythonPackages = @(
     [pscustomobject]@{ Distribution = "wheel"; Import = "import wheel" },
     [pscustomobject]@{ Distribution = "Cython"; Import = "import Cython" },
     [pscustomobject]@{ Distribution = "numpy"; Import = "import numpy" },
-    [pscustomobject]@{ Distribution = "opencv-python-headless"; Import = "import cv2; assert cv2.dnn.readNetFromONNX" },
     [pscustomobject]@{ Distribution = "pycountry"; Import = "import pycountry" },
     [pscustomobject]@{ Distribution = "cryptography"; Import = "from cryptography.hazmat.primitives.serialization import pkcs7" },
     [pscustomobject]@{ Distribution = "PyQt6"; Import = "from PyQt6 import QtCore" },
@@ -188,6 +187,12 @@ $script:PythonPackages = @(
     [pscustomobject]@{ Distribution = "PyInstaller"; Import = "import PyInstaller" },
     [pscustomobject]@{ Distribution = "pefile"; Import = "import pefile" }
 )
+if ($Mode -eq "Desktop") {
+    $script:PythonPackages += [pscustomobject]@{
+        Distribution = "opencv-python-headless"
+        Import = "import cv2; assert cv2.dnn.readNetFromONNX"
+    }
+}
 $script:Msys2Packages = @(
     "base-devel",
     "autoconf",
@@ -1527,6 +1532,12 @@ function Get-ComponentBuildCache {
         }
         "libudfread" { $files = @($script:ToolPaths.Libudfread, $script:ToolPaths.LibudfreadVersion, $script:ToolPaths.LibudfreadLicense) }
         "libass" { $files = @($script:ToolPaths.Libass, $script:ToolPaths.LibassVersion) }
+        "opencv" {
+            $files = @($script:OpenCVModule, $script:OpenCVLicense, $script:OpenCVVersion, $script:OpenCVRecipeFile)
+            $sourceInputs += $script:OpenCVRecipe
+            if ($CompatibilityWorkDirectory) { $archiveRoot = Join-Path $CompatibilityWorkDirectory "cache" }
+            $acceptLegacy = $false
+        }
         "libsndfile" {
             $files = @($script:ToolPaths.PackagedLibsndfile, (Join-Path $script:LibsndfileDirectory "COPYING"))
             $options += $script:LibsndfileVersion
@@ -5294,6 +5305,112 @@ function Register-StageFiveComponents {
 
 }
 
+function Get-MenuOpenCVRelease {
+    return Get-GitHubLatestTaggedSource -Repository "opencv/opencv" `
+        -TagPattern '^(?<version>[0-9]+\.[0-9]+\.[0-9]+)$' -ArchiveBaseName "opencv"
+}
+
+function Install-MenuOpenCV {
+    param([string]$Version)
+
+    $release = Get-MenuOpenCVRelease
+    $archive = Join-Path $script:TempRoot $release.Name
+    $extracted = Join-Path $script:TempRoot "src-ocv"
+    $source = Join-Path $extracted "opencv-$Version"
+    $buildRoot = Join-Path $script:TempRoot "ocv"
+    Invoke-SetupDownload -Uri $release.Uri -Destination $archive | Out-Null
+    Expand-SetupZip -Archive $archive -Destination $extracted
+
+    # Both architectures use the compiler for the packaged interpreter, including PythonVista.
+    $python = $script:ToolPaths.Python
+    $paths = Invoke-SetupCommand -FilePath $python -Arguments @("-I", "-c", @'
+import sysconfig
+from pathlib import Path
+print(Path(sysconfig.get_path('include')).as_posix())
+library = Path(sysconfig.get_config_var('LIBDIR')) / sysconfig.get_config_var('LDLIBRARY')
+print(library.with_suffix('.lib').as_posix())
+'@
+    )
+    $include, $library = $paths -split '\r?\n'
+    $configure = @(
+        "-S", $source, "-B", $buildRoot, "-G", "Ninja", "-C", $script:OpenCVProfile,
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.10", "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_C_COMPILER=cl.exe", "-DCMAKE_CXX_COMPILER=cl.exe",
+        "-DCMAKE_MAKE_PROGRAM=$($script:ToolPaths.Ninja.Replace('\', '/'))",
+        "-DPYTHON3_EXECUTABLE=$($python.Replace('\', '/'))", "-DPYTHON3_LIBRARY=$library", "-DPYTHON3_INCLUDE_DIR=$include",
+        "-DBUILD_WITH_STATIC_CRT=OFF", "-DWITH_MSMF=OFF", "-DWITH_DSHOW=OFF", "-DWITH_WIN32UI=OFF"
+    )
+    if ($CompatibilityWorkDirectory) {
+        $configure += @("-DOPENCV_CMAKE_FORCE_MACRO_WIN32_WINNT=ON", "-DOPENCV_CMAKE_MACRO_WIN32_WINNT=0x0601")
+    }
+    Invoke-VisualStudioBuild {
+        Invoke-SetupBuildCommand -DisplayName (Get-SetupText "Configure OpenCV DNN" "配置 OpenCV DNN") `
+            -FilePath $script:ToolPaths.CMake -Arguments $configure
+        Invoke-SetupBuildCommand -DisplayName (Get-SetupText "Build OpenCV DNN" "编译 OpenCV DNN") `
+            -FilePath $script:ToolPaths.CMake -Arguments @("--build", $buildRoot, "--target", "opencv_python3", "--parallel", $script:BuildJobs)
+    }
+    $modules = @(Get-ChildItem -LiteralPath $buildRoot -Filter "cv2*.pyd" -File -Recurse)
+    if ($modules.Count -ne 1) {
+        throw (Get-SetupText "Expected one OpenCV Python module." "应生成一个 OpenCV Python 模块。")
+    }
+    $licenses = foreach ($name in @("LICENSE", "3rdparty/protobuf/LICENSE", "3rdparty/flatbuffers/LICENSE.txt",
+            "3rdparty/harfbuzz/COPYING", "3rdparty/zlib/LICENSE", "3rdparty/zlib-ng/LICENSE.md")) {
+        [IO.File]::ReadAllText((Join-Path $source $name))
+    }
+    Install-ConfiguredFile -Source $modules[0].FullName -Destination $script:OpenCVModule
+    [IO.File]::WriteAllText($script:OpenCVLicense, ($licenses -join "`r`n`r`n"))
+    [IO.File]::WriteAllText($script:OpenCVVersion, $Version)
+    [IO.File]::WriteAllText($script:OpenCVRecipeFile, $script:OpenCVRecipe)
+}
+
+function Initialize-PackagedOpenCV {
+    $flavor = if ($CompatibilityWorkDirectory) { "x64-compat" } else { $script:InstallerArchitecture }
+    $directory = Join-Path $script:SetupDirectory "build\windows-runtime\opencv-$flavor"
+    $script:OpenCVProfile = Join-Path $script:SetupDirectory "tools\menu_opencv.cmake"
+    $script:OpenCVModule = Join-Path $directory "cv2.pyd"
+    $script:OpenCVLicense = Join-Path $directory "LICENSE.txt"
+    $script:OpenCVVersion = Join-Path $directory "version.txt"
+    $script:OpenCVRecipeFile = Join-Path $directory "recipe.txt"
+    $abi = Invoke-SetupCommand -FilePath $script:ToolPaths.Python -Arguments @(
+        "-I", "-c", "import numpy, sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'), numpy.__version__)"
+    )
+    $script:OpenCVRecipe = Get-BuildFingerprint @(
+        $flavor, $abi, (Get-FileHash -LiteralPath $script:OpenCVProfile).Hash, (Get-Command Install-MenuOpenCV).Definition
+    )
+    Register-SetupComponent `
+        -Name "opencv" -EnglishName "OpenCV for menu OCR" -ChineseName "菜单 OCR 用 OpenCV" `
+        -GetInstalledVersion {
+            if ((Test-Path -LiteralPath $script:OpenCVRecipeFile -PathType Leaf) -and
+                [IO.File]::ReadAllText($script:OpenCVRecipeFile) -eq $script:OpenCVRecipe -and
+                (Test-Path -LiteralPath $script:OpenCVVersion -PathType Leaf)) {
+                [IO.File]::ReadAllText($script:OpenCVVersion).Trim()
+            }
+        } `
+        -GetAvailableVersion { (Get-MenuOpenCVRelease).Version } `
+        -Install { param($Version) Install-MenuOpenCV $Version } `
+        -Verify {
+            if (-not (Test-SetupBinary $script:OpenCVModule) -or -not (Test-Path -LiteralPath $script:OpenCVLicense -PathType Leaf)) {
+                return $false
+            }
+            $verify = @'
+import sys
+from pathlib import Path
+module = Path(sys.argv[1])
+sys.path.insert(0, str(module.parent))
+import cv2
+assert Path(cv2.__file__).samefile(module) and cv2.dnn.readNetFromONNX and not hasattr(cv2, 'VideoCapture')
+print(cv2.__version__)
+'@
+            try {
+                $actual = Invoke-SetupCommand -FilePath $script:ToolPaths.Python -Arguments @("-I", "-c", $verify, $script:OpenCVModule)
+                return $actual -eq [IO.File]::ReadAllText($script:OpenCVVersion).Trim()
+            }
+            catch { return $false }
+        } `
+        -BuildToolchain "msvc"
+    Invoke-SetupComponent $script:RegisteredComponents["opencv"]
+}
+
 function Initialize-WindowsCompatibilityPython {
     $release = Get-GitHubLatestReleaseAsset -Repository "adang1345/PythonVista" -AssetPattern '^python\.3\.\d+\.\d+\.nupkg$'
     if ($release.Name -ne "python.$($release.Version).nupkg" -or -not $release.Sha256) {
@@ -5472,6 +5589,7 @@ function Invoke-WindowsSetup {
         }
     }
     if ($CompatibilityWorkDirectory) { Invoke-WindowsCompatibilityPackageBuild "python-qt" }
+    if ($Mode -eq "Build") { Initialize-PackagedOpenCV }
     # Use the libsndfile version of the interpreter that will run the packaged worker.
     $script:LibsndfileVersion = Invoke-SetupCommand -FilePath $script:ToolPaths.Python -Arguments @(
         "-c", "import soundfile; print(soundfile.__libsndfile_version__)"

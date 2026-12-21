@@ -14,7 +14,7 @@ from tools.build_ass_extension import VERIFY_ASS_EXTENSION
 from tools.verify_application_assets import verify_application_assets, verify_tsmuxer, verify_udfread
 from tools.windows_native_tools import (
     PE_ARM64, VSEDIT_PROGRAMS, VSEDIT_QT_LIBRARIES, clean_tool_environment, has_pe_machine,
-    WIN7_QT_VERSION, WIN7_QT_SDK_VERSION, runtime_dependencies, verify_mkv_runtime, windows_machine,
+    WIN7_QT_VERSION, WIN7_QT_SDK_VERSION, pe_imports, runtime_dependencies, verify_mkv_runtime, windows_machine,
 )
 from tools.windows_tool_paths import MKV_PROGRAMS
 
@@ -55,6 +55,13 @@ def verify(bundle: Path, work: Path) -> None:
     internal = bundle / "_internal"
     verify_application_assets(internal)
     verify_udfread(internal / "libudfread.dll")
+    opencv = internal / "cv2.pyd"
+    if (list(internal.rglob("cv2*.pyd")) != [opencv] or any(internal.rglob("opencv_videoio*.dll"))
+            or not (internal / "legal/opencv/LICENSE.txt").is_file()):
+        raise RuntimeError("Expected a single OpenCV OCR extension and its licenses without video plugins")
+    for dll in pe_imports(opencv).keys() & {"concrt140.dll", "msvcp140.dll"}:
+        if not (internal / dll).is_file():
+            raise RuntimeError(f"Missing OpenCV runtime {dll} in the bundle root")
     qt = internal / "PyQt6/Qt6"
     if len(list(internal.glob("_bluraysubtitle_ass*.pyd"))) != 1:
         raise RuntimeError("Expected one bundled ASS extension")
