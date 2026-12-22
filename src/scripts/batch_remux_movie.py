@@ -66,7 +66,7 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
     bs = BluraySubtitle(bdmv_folder, [], False, _progress_cb, movie_mode=True, disc_folders=[bdmv_folder])
     bd = Path(bdmv_folder) / 'BDMV'
     chapters, structures, tracks = {}, {}, {}
-    for filename in sorted(disc_files.listdir(bd / 'PLAYLIST')):
+    for filename in disc_files.playlist_names(bd / 'PLAYLIST'):
         if filename.lower().endswith('.mpls'):
             path = str(bd / 'PLAYLIST' / filename)
             chapter, structure, mpls = playlist_metadata(path)
@@ -75,7 +75,7 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
             if structure is not None:
                 structures[structure.name] = structure
     with MenuOCR() as ocr:
-        navigation = read_navigation(bd, ocr=ocr, chapters=chapters, playlists=structures)
+        navigation = read_navigation(bd, ocr=ocr, chapters=chapters, playlists=structures, preferences=app_config.player)
         mains = bs.get_default_main_mpls(bdmv_folder, checked=False, movie_mode=True, navigation=navigation,
                                          chapters={c.file_path: c for c in chapters.values()})
         if not mains and not app_config.remux.keep_sp_by_default:

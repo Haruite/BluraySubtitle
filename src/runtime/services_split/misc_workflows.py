@@ -11,7 +11,7 @@ from src.core import disc_files
 from src.bdmv.auto_selection import bonus_category, compilation_parts, covered_tracks
 from src.bdmv.disc import Playlist, playlist_metadata
 from src.core.disc_options import DiscSelection, sp_default
-from src.runtime.sp_scan import has_output_tracks, movie_commentary_target, scan_extras
+from src.runtime.sp_scan import clip_durations, has_output_tracks, movie_commentary_target, scan_extras
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
 from src.core.app_config import RemuxPreferences
@@ -71,7 +71,7 @@ def _movie_main_duration_by_bdmv_from_mpls_paths(
             continue
         for p in paths or []:
             mp = os.path.normpath(str(p or ''))
-            if not mp or not disc_files.isfile(mp):
+            if not mp or not disc_files.control_exists(mp):
                 continue
             try:
                 out[bi] = float(Chapter(mp).get_total_time())
@@ -186,9 +186,9 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
         mpls_name = str(mpls_file or '').strip()
         playlist_dir = os.path.normpath(
             os.path.join(str(self.bdmv_path or ''), 'BDMV', 'PLAYLIST'))
-        if mpls_name and disc_files.isdir(playlist_dir):
+        if mpls_name:
             mpls_path = os.path.normpath(os.path.join(playlist_dir, mpls_name))
-            if disc_files.isfile(mpls_path):
+            if disc_files.control_exists(mpls_path):
                 try:
                     detail = MediaInfoTrackMappingMixin.m2ts_file_detail_from_mpls_playlist(mpls_path).strip()
                     if detail and m2ts_files:
@@ -304,7 +304,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
         structures = dict(structures or {})
         tracks = dict(tracks or {})
         if not chapters:
-            for filename in sorted(disc_files.listdir(bd / 'PLAYLIST')):
+            for filename in disc_files.playlist_names(bd / 'PLAYLIST'):
                 if filename.lower().endswith('.mpls'):
                     chapter, structure, _ = playlist_metadata(str(bd / 'PLAYLIST' / filename))
                     chapters[Path(filename).stem] = chapter
@@ -335,7 +335,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                                      labels.get(name), (title,) if title else (), groups.get(name))
                 if note.content == 'Combined program':
                     continue
-                data = disc_files.read_bytes(path)
+                data = disc_files.read_bytes(chapter.backup or path)
                 if data in seen:
                     continue
                 seen.add(data)
@@ -354,8 +354,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                                  mpls_tracks=tracks[path] if path in tracks else self._mpls_track_streams(path),
                                  representative=str(bd / 'STREAM' / (longest.stem + '.m2ts')) if longest else '',
                                  startup=not protected and name in navigation.first_play and 0 < seconds <= 60,
-                                 durations={str(bd / 'STREAM' / (i.stem + '.m2ts')): (i.end - i.start) / 90000
-                                            for i in items}))
+                                 durations=clip_durations(bd / 'STREAM', items)))
                 caption = safe_menu_text(title.heading) if title and title.can_name(ocr_threshold) else ''
                 menu = note.menu or note.content == 'Interactive menu'
                 entries.append(dict(bdmv_index=1, bdmv_root=self.bdmv_path, mpls_file=Path(path).name,

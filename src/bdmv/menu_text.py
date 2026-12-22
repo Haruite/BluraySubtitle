@@ -892,6 +892,28 @@ def _numbered_extra(button, page, number, ocr):
             numbered_preview(heading, title, number))
 
 
+def chapter_label_areas(marks, page):
+    """Exclude text inside a thumbnail when numbered captions line up beneath the images."""
+    anchors = {}
+    for button, (name, number) in marks:
+        w, h = button.get("size", (0, 0))
+        if h < 100 or w > 2 * h:
+            continue
+        for line in button_lines(button, page.get("lines", ())):
+            offset = line.top - button["y"]
+            if (offset > .55 * h and line.left < button["x"] + .2 * w
+                    and line.score >= .9 and re.fullmatch(r"[0-9]{1,3}", line.text)
+                    and int(line.text) == number + 1):
+                anchors.setdefault((name, h), {})[number] = offset
+    verified = {key: min(rows.values()) - 4 for key, rows in anchors.items()
+                if len(rows) >= 2 and max(rows.values()) - min(rows.values()) <= 8}
+    for button, target in marks:
+        w, h = button.get("size", (0, 0))
+        if w <= 2 * h and (offset := verified.get((target[0], h))):
+            button = dict(button, y=button["y"] + offset, size=(w, h - offset))
+        yield button, target
+
+
 def chapter_button_text(button, page, ocr):
     """Chapter buttons may legitimately say Opening, Ending or A-Part."""
     boxes = button_lines(button, page.get("lines", ()))

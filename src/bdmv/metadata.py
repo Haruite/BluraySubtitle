@@ -4,12 +4,11 @@ from io import BytesIO
 import locale
 from pathlib import Path
 import re
-from xml.etree import ElementTree as ET
 
 from PIL import Image
 
 from src.core import disc_files
-from src.core.media_language import normalize_track_language
+from .catalog import language as _lang, read_catalog
 
 
 @dataclass(frozen=True)
@@ -106,35 +105,22 @@ def _directory_title(root, disc_label):
     return volume_title(name)
 
 
-def _lang(code):
-    key = code.strip().lower().split("_")[0]
-    return normalize_track_language({"english": "eng", "chinese": "zho", "japanese": "jpn"}.get(key, key))
-
-
-def read_metadata(root, audio_language="", *, artwork=True):
+def read_metadata(root, audio_language="", *, artwork=True, catalog=None):
     root = Path(root)
     folder = root / "BDMV" / "META" / "DL"
-    files = sorted(disc_files.listdir(folder), key=str.casefold) if disc_files.isdir(folder) else []
+    files = sorted(disc_files.listdir(folder), key=str.casefold) if artwork and disc_files.isdir(folder) else []
     entries = []
     referenced = set()
     disc_label = ""
-    for name in files:
-        if not name.lower().endswith(".xml"):
-            continue
-        try:
-            xml = ET.fromstring(disc_files.read_bytes(folder / name))
-        except (OSError, ET.ParseError, LookupError, ValueError):
-            continue
-        text = volume_title(xml.findtext(".//{*}title/{*}name") or xml.findtext(".//{*}name") or "")
-        language = _lang(xml.findtext(".//{*}language") or Path(name).stem.rsplit("_", 1)[-1])
-        # Only match files in META/DL. A disc must never supply an arbitrary host path.
-        names = tuple(Path(node.get("href", "")).name.casefold() for node in xml.findall(".//{*}thumbnail"))
-        referenced.update(names)
-        if _generic(text):
-            if any(c.isdigit() for c in text):
-                disc_label = text
-        elif text:
-            entries.append(Title(text, name, language, names))
+    for label in (catalog or read_catalog(root / "BDMV")).labels:
+        referenced.update(label.thumbnails)
+        for value in dict.fromkeys((label.name, label.alternative)):
+            text = volume_title(value)
+            if _generic(text):
+                if any(c.isdigit() for c in text):
+                    disc_label = text
+            elif text:
+                entries.append(Title(text, label.filename, label.language, label.thumbnails))
     try:
         system = _lang(locale.getlocale()[0] or "")
     except (ValueError, locale.Error):

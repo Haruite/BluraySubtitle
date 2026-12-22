@@ -244,8 +244,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         if labels and 'adjust_time' in labels and self._last_configuration_34:
             # Update the visible ranges without regrouping episodes or resetting chapter edits.
             self._refresh_table2_m2ts_duration_from_widgets(labels)
-            self._refresh_episode_output_names(labels)
-            self.refresh_sp_table(self._last_configuration_34)
+            self._refresh_adjusted_outputs(labels)
 
     def _diff_config_inputs(self, prev: dict[str, object], cur: dict[str, object]) -> tuple[str, int]:
         if prev.get('approx_episode_seconds') != cur.get('approx_episode_seconds'):

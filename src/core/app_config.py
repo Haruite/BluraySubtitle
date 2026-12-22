@@ -21,7 +21,7 @@ from src.core.encode_presets import (
     encode_preset_parameters,
     encode_presets_for_encoder,
 )
-from src.core.disc_options import DiscSelection, selection_keys
+from src.core.disc_options import DiscSelection, PlayerPreferences, selection_keys
 from src.core.i18n import translate_text
 from src.core.tool_paths import MKVTOOLNIX_TOOLS, default_tool_paths, initial_tool_paths, migrate_tool_paths
 from src.core.video_format import CHROMA_FORMATS
@@ -193,6 +193,7 @@ class AppConfig:
     disc_selection: DiscSelection = DiscSelection()
     encode: EncodePreferences = EncodePreferences()
     diy: DiyPreferences = DiyPreferences()
+    player: PlayerPreferences = PlayerPreferences()
 
 
 def default_app_config() -> AppConfig:
@@ -667,6 +668,7 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
             ),
         ),
         disc_selection=DiscSelection(**choices),
+        player=PlayerPreferences.from_config(raw.get("player")),
         remux=RemuxPreferences(
             convert_lossless_audio_to_flac=_boolean_value(
                 remux,

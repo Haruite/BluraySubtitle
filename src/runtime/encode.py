@@ -222,7 +222,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
         selected_playlist_paths: set[str] = set()
         for playlist_root, selected_playlist in request.selected_mpls:
             playlist_path = resolve_playlist_path(playlist_root, selected_playlist)
-            if not disc_files.isfile(playlist_path):
+            if not disc_files.control_exists(playlist_path):
                 raise FileNotFoundError(
                     translate_text('Selected main playlist does not exist: {path}').format(
                         path=playlist_path

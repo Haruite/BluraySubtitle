@@ -11,6 +11,7 @@ from .chapter import Chapter
 from .clpi import CLPI
 from .mpls import MPLS
 from .core import unpack_bytes
+from .control_data import PiP, StaticHDR, extensions as _extensions, playlist_extensions
 from .m2ts import M2TS
 from .navigation import index_objects
 from .structures import MPLSHeader, STNTable, StreamEntry, SubPath
@@ -88,6 +89,8 @@ class Playlist:
     features: frozenset[str]
     mask: int
     source_digest: bytes = field(default=b"", compare=False)
+    hdr: tuple[StaticHDR, ...] = ()
+    pip: tuple[PiP, ...] = ()
 
     @property
     def clips(self):
@@ -260,22 +263,6 @@ def _features(attrs):
         yield "TextST"
 
 
-def _extensions(raw, offset=0):
-    size = unpack_bytes(raw, offset, 4)
-    if not size:
-        return
-    if size < 8 or offset + 4 + size > len(raw):
-        raise ValueError("ExtensionData")
-    count = raw[offset + 11]
-    if 8 + 12 * count > size:
-        raise ValueError("ExtensionData")
-    for i in range(count):
-        group, kind, location, length = struct.unpack_from(">HHII", raw, offset + 12 + 12 * i)
-        if location + length > size + 4:
-            raise ValueError("ExtensionData")
-        yield group, kind, raw[offset + location:offset + location + length]
-
-
 def _clip(disc, name, raw):
     if raw[:4] != b"HDMV":
         raise ValueError("HDMV")
@@ -434,8 +421,14 @@ def playlist_structure(name: str, header: MPLSHeader) -> Playlist:
     if any(item.mask & PG_MASK for item in items):
         features.add("PG UO")
     marks = header["PlayListMark"]["PlayListMarks"]
+    try:
+        hdr, pip = playlist_extensions(extensions)
+    except (ValueError, struct.error):
+        hdr, pip = (), ()
+    if pip:
+        features.add("PiP")
     return Playlist(name, tuple(items), subpaths, sum(m["MarkType"] == 1 for m in marks),
-                    frozenset(features), mask, header.source_digest)
+                    frozenset(features), mask, header.source_digest, hdr, pip)
 
 
 def popup_free_copies(bdmv, playlists, chapters, check_canceled):

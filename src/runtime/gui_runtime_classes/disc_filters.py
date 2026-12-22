@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
     QLabel, QListView, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget,
 )
 
-from src.core.disc_options import CATEGORIES, DiscSelection, language_code
+from src.core.disc_options import CATEGORIES, PLAYER_FIELDS, DiscSelection, PlayerPreferences, language_code
 from .custom_table_widget import StyledComboBox
 from .spin_box import StyledDoubleSpinBox
 
@@ -116,6 +116,46 @@ class LanguageList(QWidget):
         return tuple(self.selection.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.selection.count()))
 
 
+class NavigationSettings(QWidget):
+    """PSR preferences only apply while reading a new disc."""
+
+    def __init__(self, t, common):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        group = QGroupBox(t("Simulated player preferences"))
+        form = QFormLayout(group)
+        layout.addWidget(group)
+        self.fields = {}
+        languages = [(code, common.get(code, name)) for name, code, short in _languages() if short or code in common]
+        languages.sort(key=lambda item: item[0] not in common)
+        countries = sorted((c.alpha_2, c.name) for c in pycountry.countries)
+        for key, label in PLAYER_FIELDS:
+            choices = {"region": [(code, "") for code in "ABC"], "country": countries}.get(key, languages)
+            combo = StyledComboBox(self)
+            combo.addItem(t("Unspecified"), "")
+            for code, name in choices:
+                combo.addItem(f"{code} · {name}" if name else code, code)
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(22)
+            form.addRow(t(label), combo)
+            self.fields[key] = combo
+        hint = QLabel(t("Reload the disc to apply these preferences. Menu language also prefers a matching picture "
+                        "version when the disc identifies one. Audio and subtitle filters are independent."))
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        layout.addStretch()
+
+    def restore(self, options):
+        for key, combo in self.fields.items():
+            code = getattr(options, key)
+            if combo.findData(code) < 0:
+                combo.addItem(code, code)
+            combo.setCurrentIndex(combo.findData(code))
+
+    def selected(self):
+        return PlayerPreferences(**{key: combo.currentData() for key, combo in self.fields.items()})
+
+
 class DiscFilters:
     def __init__(self, tabs, t, keep_sp):
         self.t = t
@@ -126,6 +166,12 @@ class DiscFilters:
         sp = QWidget()
         layout = QVBoxLayout(sp)
         layout.addWidget(keep_sp)
+        self.recognize_content = QCheckBox(t("Recognize bonus content"), sp)
+        self.recognize_content.setToolTip(t(
+            "Sample short clips for notices, black screens and still titles. Turn off for faster loading. "
+            "Menu labels, track selection and still image export remain available."
+        ))
+        layout.addWidget(self.recognize_content)
         categories = self._choices('sp_categories', t('SP categories'), 3)
         keep_sp.toggled.connect(categories.setEnabled)
         categories.setEnabled(keep_sp.isChecked())
@@ -165,6 +211,8 @@ class DiscFilters:
                            + (f" · {short}" if short else ""))
         entries.sort(key=lambda entry: entry[:3] not in common)
         catalogue = QStringListModel(entries, tabs)
+        self.player = NavigationSettings(t, common)
+        tabs.insertTab(1, self.player, t("Disc navigation"))
         for kind, caption in (('audio', t('Audio tracks')), ('subtitle', t('Subtitle tracks'))):
             page = QWidget()
             layout = QVBoxLayout(page)
@@ -211,6 +259,7 @@ class DiscFilters:
         return group
 
     def restore(self, options):
+        self.recognize_content.setChecked(options.recognize_sp_content)
         self.minimum.setValue(options.minimum_seconds)
         self.primary.setChecked(options.primary_audio_language)
         for key, checks in self.checks.items():
@@ -229,5 +278,6 @@ class DiscFilters:
             values[kind + '_languages'] = picker.codes()
             values['all_' + kind + '_languages'] = picker.every.isChecked()
             values['best_' + kind] = self.best[kind].isChecked()
-        return DiscSelection(minimum_seconds=self.minimum.value(), primary_audio_language=self.primary.isChecked(),
+        return DiscSelection(recognize_sp_content=self.recognize_content.isChecked(),
+                             minimum_seconds=self.minimum.value(), primary_audio_language=self.primary.isChecked(),
                              **values)

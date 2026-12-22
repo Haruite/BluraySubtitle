@@ -23,7 +23,7 @@ from src.runtime.gui_runtime_classes.sp_table_items import SP_STANDALONE_TRACKS_
 from src.runtime.gui_runtime_classes.sp_table_scan_worker import SpTableScanWorker
 from src.exports.utils import parse_time_to_seconds, print_exc_terminal
 from src.runtime.sp import SpEntry
-from src.runtime.sp_scan import has_output_tracks, movie_commentary_target
+from src.runtime.sp_scan import clip_durations, has_output_tracks, movie_commentary_target
 from src.runtime.gui_runtime_classes.disc_table_widget import selected_playlist_paths
 from .gui_base import BluraySubtitleGuiBase
 
@@ -241,11 +241,8 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                 longest = max(playlist.chapter.timeline.items, key=lambda part: part.end - part.start, default=None)
                 if longest:
                     row['representative'] = os.path.join(stream_dir, longest.stem + '.m2ts')
-                if row['startup']:
-                    row['durations'] = {
-                        os.path.join(stream_dir, part.stem + '.m2ts'): (part.end - part.start) / 90000
-                        for part in playlist.chapter.timeline.items
-                    }
+                if not protected and 0 < seconds <= 75:
+                    row['durations'] = clip_durations(stream_dir, playlist.chapter.timeline.items)
 
         if not rows:
             self._sp_scan_worker = None

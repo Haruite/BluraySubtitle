@@ -250,6 +250,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 self._apply_window_opacity(dialog)
                 if not dialog.exec():
                     return
+                if dialog.selection == adjustment:
+                    return
                 if dialog.selection is None:
                     self._time_adjustments.pop(key, None)
                 else:
@@ -258,8 +260,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 if self.get_selected_function_id() == 5:
                     self.diy_page.author.rebuild()
                 else:
-                    self._refresh_episode_output_names(labels)
-                    self.refresh_sp_table(self._last_configuration_34)
+                    self._refresh_adjusted_outputs(labels, disc)
             finally:
                 dialog.deleteLater()
 
@@ -867,7 +868,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         if self.get_selected_function_id() not in (3, 4):
             return
         path = mpls_path if str(mpls_path).lower().endswith('.mpls') else f'{mpls_path}.mpls'
-        if not disc_files.isfile(path):
+        if not disc_files.control_exists(path):
             return
         self._remove_table3_auto_chapter_sp_rows(bdmv_index, os.path.basename(path))
         segments, c2m = self._unchecked_segments_from_checkbox_states(path)
@@ -1050,6 +1051,57 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             )
             self.on_configuration(configuration)
 
+    def _refresh_adjusted_outputs(self, labels, disc=None):
+        """Time edits change output coverage, not the SP inventory or its media probes."""
+        self._refresh_episode_output_names(labels)
+        self._sync_main_track_selection(timing_only=True)
+        if not getattr(self, "_sp_scan_in_progress", False):
+            self._apply_table3_uncheck_rows_covered_by_table2(disc)
+            self._recompute_sp_output_names(disc)
+
+    def _sync_main_track_selection(self, *, timing_only=False):
+        track_config = getattr(self, '_track_selection_config', None)
+        if not isinstance(track_config, dict):
+            track_config = {}
+            self._track_selection_config = track_config
+        for main_path in self._get_selected_main_mpls_paths():
+            main_norm = os.path.normcase(os.path.abspath(main_path))
+            info = self._whole_main_match_track_info_by_main.get(main_norm)
+            if timing_only:
+                loaded = self._loaded_playlist(main_path)
+                if not loaded or not any(s.get('_mpls_incompatible_fields') for s in loaded.tracks):
+                    continue
+                if info:
+                    alternates = [s for s in info['streams'] if s.get('_whole_main_alternate_track')]
+                    info['streams'] = self._main_mpls_track_rows(main_path) + alternates
+            visible_streams = list(info['streams']) if info else self._main_mpls_track_rows(main_path)
+            visible_streams.sort(key=lambda row: int(row.get('pid') or 0))
+            main_key = media_track_key('main', main_path)
+            available_tracks = self._cache_available_track_ids(main_key, visible_streams)
+            select_all_tracks = bool(
+                getattr(self, 'select_all_tracks_checkbox', None)
+                and self.select_all_tracks_checkbox.isChecked()
+            )
+            if not select_all_tracks and main_key in self._manual_main_tracks:
+                selected = self._manual_main_tracks[main_key]
+                track_config[main_key] = {
+                    kind: [value for value in selected.get(kind, ()) if value in available]
+                    for kind, available in available_tracks.items()
+                }
+                continue
+            if select_all_tracks:
+                audio = list(available_tracks.get('audio') or [])
+                subtitle = list(available_tracks.get('subtitle') or [])
+            else:
+                audio, subtitle = select_tracks(
+                    visible_streams, self._app_config.disc_selection, self.table1.ocr_threshold,
+                )
+            track_config[main_key] = {
+                'video': list(available_tracks.get('video') or []),
+                'audio': list(audio),
+                'subtitle': list(subtitle),
+            }
+
     def refresh_sp_table(self, configuration: dict[int, dict[str, int | str]]):
         updates = self._build_sp_table(configuration)
         if self._bdmv_table_updates is not None:
@@ -1125,7 +1177,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             movie_mains = {index: paths for index, paths in selected_main_by_bdmv.items()
                            if paths and self._is_movie_mode(index)}
             whole_main_by_detail: dict[int, dict[str, list[str]]] = {}
-            episode_main_by_detail: dict[int, dict[str, list[str]]] = {}
             whole_main_track_info: dict[str, dict[str, object]] = {}
             if function_id in (3, 4):
                 for bdmv_index, main_paths in selected_main_by_bdmv.items():
@@ -1138,12 +1189,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                             detail = ''
                         if detail:
                             whole_main_by_detail.setdefault(bdmv_index, {}).setdefault(
-                                detail, []
-                            ).append(main_path)
-                    for detail, main_path in self._iter_table2_episode_m2ts_details(bdmv_index):
-                        detail = str(detail or '').strip()
-                        if detail:
-                            episode_main_by_detail.setdefault(bdmv_index, {}).setdefault(
                                 detail, []
                             ).append(main_path)
 
@@ -1186,39 +1231,13 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     row['_sp_excluded'] = excluded
                     info['streams'].append(row)
 
-            def _episode_attachment_has_new_tracks(
-                    main_path: str, attachment_chapter: Chapter) -> bool:
-                """Find a physical M2TS/PID relation not already exposed by the episode MPLS.
-
-                Only a complete whole-main match may extend the shared main-track configuration. An episode
-                match contributes tracks to its uniquely matched output during planning.
-                """
-                main_signatures = [
-                    BluraySubtitle._mpls_track_mapping_signature(row)
-                    for row in self._main_mpls_track_rows(main_path)
-                    if str(row.get('codec_type') or '').strip().lower()
-                    in ('audio', 'subtitle', 'subtitles')
-                ]
-                for row in self._main_mpls_track_rows(attachment_chapter.file_path):
-                    if (
-                            str(row.get('codec_type') or '').strip().lower()
-                            not in ('audio', 'subtitle', 'subtitles')
-                            or row.get('_mpls_append_compatible') is False
-                    ):
-                        continue
-                    signature = BluraySubtitle._mpls_track_mapping_signature(row)
-                    if signature and not _has_relation_collision(signature, main_signatures):
-                        return True
-                return False
             for bdmv_index in sorted(disc_root_by_bdmv.keys()):
                 root = disc_root_by_bdmv.get(bdmv_index, '')
                 if not root:
                     continue
                 playlist_dir = os.path.normpath(os.path.join(root, 'BDMV', 'PLAYLIST'))
-                if not disc_files.isdir(playlist_dir):
-                    continue
                 selected_main_paths = list(dict.fromkeys(selected_main_by_bdmv.get(bdmv_index, [])))
-                selected_main_paths = [x for x in selected_main_paths if disc_files.isfile(x)]
+                selected_main_paths = [x for x in selected_main_paths if disc_files.control_exists(x)]
                 selected_main_basename_set = {os.path.basename(x) for x in selected_main_paths}
                 info = self.table1.playlists(bdmv_index - 1)
                 movie_mode = bdmv_index in movie_mains
@@ -1227,7 +1246,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 inventory = self._bdmv_inventory.get(os.path.normpath(root))
                 if inventory is None:
                     try:
-                        playlist_files = sorted(disc_files.listdir(playlist_dir))
+                        playlist_files = disc_files.playlist_names(playlist_dir)
                     except OSError:
                         print_exc_terminal()
                         playlist_files = []
@@ -1296,10 +1315,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     matching_whole_main_paths = whole_main_by_detail.get(
                         bdmv_index, {}
                     ).get(sp_detail_saved, []) if sp_detail_saved else []
-                    matching_episode_main_paths = episode_main_by_detail.get(
-                        bdmv_index, {}
-                    ).get(sp_detail_saved, []) if sp_detail_saved else []
-                    exact_episode_has_new_tracks = False
                     note = getattr(info, 'playlist_notes', {}).get(mpls_file)
                     if note and note.content == 'Combined program':
                         default_selected = False
@@ -1314,22 +1329,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                             )
                         except Exception:
                             print_exc_terminal()
-                    elif len(matching_episode_main_paths) == 1:
-                        matching_main_path = matching_episode_main_paths[0]
-                        try:
-                            exact_episode_has_new_tracks = (
-                                _episode_attachment_has_new_tracks(
-                                    matching_main_path, ch
-                                )
-                            )
-                        except Exception:
-                            print_exc_terminal()
-                        # An exact SP row is useful only when it can append a new physical audio or subtitle track.
-                        default_selected = exact_episode_has_new_tracks
-                        reason = ('Matches one episode and adds audio or subtitle tracks.' if default_selected
-                                  else 'Matches one episode with no additional audio or subtitle tracks found.')
-                        if not default_selected:
-                            exclusion = reason
                     entries.append({
                         'bdmv_index': bdmv_index,
                         'mpls_file': os.path.basename(mpls_file_path),
@@ -1389,43 +1388,9 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         'default_reason': reason,
                     })
 
-            track_config = getattr(self, '_track_selection_config', None)
-            if not isinstance(track_config, dict):
-                track_config = {}
-                self._track_selection_config = track_config
-            # Leaving series mode removes its whole-playlist providers. Reuse the
-            # original streams so an unchecked movie commentary cannot leak into the main selection.
+            # Reset alternate providers when leaving series mode.
             self._whole_main_match_track_info_by_main = whole_main_track_info
-            for main_path in self._get_selected_main_mpls_paths():
-                main_norm = os.path.normcase(os.path.abspath(main_path))
-                info = whole_main_track_info.get(main_norm)
-                visible_streams = list(info['streams']) if info else self._main_mpls_track_rows(main_path)
-                visible_streams.sort(key=lambda row: int(row.get('pid') or 0))
-                main_key = media_track_key('main', main_path)
-                available_tracks = self._cache_available_track_ids(main_key, visible_streams)
-                select_all_tracks = bool(
-                    getattr(self, 'select_all_tracks_checkbox', None)
-                    and self.select_all_tracks_checkbox.isChecked()
-                )
-                if not select_all_tracks and main_key in self._manual_main_tracks:
-                    selected = self._manual_main_tracks[main_key]
-                    track_config[main_key] = {
-                        kind: [value for value in selected.get(kind, ()) if value in available]
-                        for kind, available in available_tracks.items()
-                    }
-                    continue
-                if select_all_tracks:
-                    audio = list(available_tracks.get('audio') or [])
-                    subtitle = list(available_tracks.get('subtitle') or [])
-                else:
-                    audio, subtitle = select_tracks(
-                        visible_streams, self._app_config.disc_selection, self.table1.ocr_threshold,
-                    )
-                track_config[main_key] = {
-                    'video': list(available_tracks.get('video') or []),
-                    'audio': list(audio),
-                    'subtitle': list(subtitle),
-                }
+            self._sync_main_track_selection()
 
             def _sp_entry_sort_key(e: dict[str, object]):
                 return (

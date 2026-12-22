@@ -53,6 +53,51 @@ def caption_image(source, left, top, right, bottom):
     return crop
 
 
+def vertical_chapter(button, background, ocr):
+    """Read an upright, numbered column printed on a menu background."""
+    from PIL import Image
+    import numpy as np
+
+    x, y = button["x"], button["y"]
+    width, height = button["size"]
+    if x + width > background.width or y + height > background.height:
+        return None
+    crop = background.crop((x, y, x + width, y + height))
+    pixels = np.asarray(crop.convert("L"))
+    dark = pixels.mean() < 127
+    ink = pixels > 110 if dark else pixels < 140
+    if not .025 < ink.mean() < .45:
+        return None
+    active = np.flatnonzero(ink.any(axis=1))
+    glyphs = []
+    for run in np.split(active, np.flatnonzero(np.diff(active) > 1) + 1):
+        start, end = int(run[0]), int(run[-1]) + 1
+        if glyphs and end - glyphs[-1][0] <= .85 * width and start - glyphs[-1][1] < .25 * width:
+            glyphs[-1] = (glyphs[-1][0], end)
+        else:
+            glyphs.append((start, end))
+    # The number is separated from the first glyph by a larger gap.
+    if not 2 <= len(glyphs) <= 32 or glyphs[1][0] - glyphs[0][1] < .45 * width:
+        return None
+    color = "black" if dark else "white"
+    strip = Image.new("RGB", (width * len(glyphs) + 8, width + 5), color)
+    for index, (start, end) in enumerate(glyphs):
+        tile = crop.crop((0, start, width, end))
+        span = ink[start:end].any(axis=0).sum()
+        # Long vowel marks and quotation marks change orientation in vertical text.
+        if index and tile.height > .45 * width and span < width * .25:
+            tile = tile.transpose(Image.Transpose.ROTATE_90)
+        elif index and tile.height < .43 * width and span > width * .45:
+            square = Image.new("RGB", (width, width), color)
+            square.paste(tile, (0, (width - tile.height) // 2))
+            tile = square.transpose(Image.Transpose.ROTATE_90)
+        strip.paste(tile, (index * width + 4, (strip.height - tile.height) // 2))
+    result = ocr.read(strip, single_line=True)
+    if len(result) == 1 and any(c.isalpha() for c in result[0].text):
+        return result[0].text, result[0].score, _preview_png(crop)
+    return "", 0, _preview_png(crop)
+
+
 def caption_preview(boxes):
     """Crop the input bitmap, including adjacent pieces of a split heading."""
     if not boxes or not boxes[0].source:
@@ -89,14 +134,19 @@ def numbered_preview(heading, title, number):
 
 
 def _preview_png(crop):
-    crop.thumbnail((700, 160))
+    crop.thumbnail((700, 420 if crop.height >= 3 * crop.width else 160))
     data = BytesIO()
     crop.save(data, format="PNG")
     return b64encode(data.getvalue()).decode("ascii")
 
 
+def recognition_cache_directory():
+    base = os.getenv("LOCALAPPDATA") or os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(base) / "BluraySubtitle"
+
+
 class MenuOCR:
-    """Reuse one pair of networks per scan. Only text and coordinates go to disk."""
+    """Reuse one pair of networks per scan. Only text and coordinates go to the OCR database."""
 
     def __init__(self, check_canceled=None):
         self.check_canceled = check_canceled
@@ -106,10 +156,9 @@ class MenuOCR:
 
     def __enter__(self):
         if self.enabled:
-            cache = Path(os.getenv("LOCALAPPDATA") or os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache")
             try:
                 self.version = b"opencv:1:" + (self.folder / "models.json").read_bytes()
-                folder = cache / "BluraySubtitle"
+                folder = recognition_cache_directory()
                 folder.mkdir(parents=True, exist_ok=True)
                 self.db = sqlite3.connect(folder / "menu-ocr.sqlite", timeout=1)
                 self.db.execute("CREATE TABLE IF NOT EXISTS pages (key BLOB PRIMARY KEY, lines TEXT NOT NULL)")
@@ -124,15 +173,15 @@ class MenuOCR:
         if self.db:
             self.db.close()
 
-    def background(self, bdmv, item):
-        """Inspect a short menu still, including an ISO member, without copying a movie."""
+    def background(self, bdmv, item, *, loop=False):
+        """Read a bounded prefix of a menu still or a verified looping menu background."""
         from PIL import Image
         from src.core import disc_files
         from src.exports.utils import run_command
         clip = item["ClipInformationFileName"]
         ffmpeg = tool_path("FFMPEG_PATH")
         if (not ffmpeg or len(clip) != 5 or not clip.isascii() or not clip.isdigit()
-                or item["OUTTime"] - item["INTime"] > 2 * 45000):
+                or not loop and item["OUTTime"] - item["INTime"] > 2 * 45000):
             return None
         try:
             with disc_files.open_binary(bdmv / "STREAM" / (clip + ".m2ts")) as stream:

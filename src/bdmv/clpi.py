@@ -4,6 +4,7 @@ from pathlib import Path
 
 from src.core import disc_files
 from .core import InfoDict, unpack_bytes
+from .control_data import extensions
 
 
 class CLPI:
@@ -11,6 +12,7 @@ class CLPI:
         self.strict = strict
         self.data = {}
         self._cpi = b""
+        self.backup = ""
         if filename:
             self.load(filename, strict)
 
@@ -40,7 +42,12 @@ class CLPI:
         return info, offset + ln + 1
 
     def load(self, filename, strict):
-        self.parse(disc_files.read_bytes(filename))
+        def parse(data):
+            if data[:4] != b'HDMV' or len(data) < 60:
+                raise ValueError("Invalid CLPI header")
+            self.parse(data)
+        _, source = disc_files.read_control(filename, parse)
+        self.backup = str(source) if os.path.abspath(source) != os.path.abspath(filename) else ''
 
     def parse(self, data: bytes) -> None:
         cpi_start = int.from_bytes(data[16:20], "big")
@@ -83,6 +90,23 @@ class CLPI:
             "ProgramInfo": self.parse_program_info(prog_data),
         }
 
+        self.extents = ()
+        self.mvc_cpi = b""
+        offset = int.from_bytes(data[24:28], "big")
+        if offset:
+            try:
+                for group, kind, block in extensions(data, offset):
+                    if (group, kind) == (2, 4):
+                        count, = struct.unpack_from(">I", block, 4)
+                        if count <= (len(block) - 8) // 4:
+                            self.extents = struct.unpack_from(f">{count}I", block, 8)
+                    elif (group, kind) == (2, 6):
+                        self.mvc_cpi = block[6:]
+            except (ValueError, struct.error):
+                # Optional 3D extensions must not hide usable base stream data.
+                self.extents = ()
+                self.mvc_cpi = b""
+
     @classmethod
     def parse_program_info(cls, prog_data):
         """Parse either the base ProgramInfo or the MVC ProgramInfo_SS extension."""
@@ -114,8 +138,11 @@ class CLPI:
         """Return approximate 90 kHz presentation times and source packet numbers for one PID."""
         return self.parse_access_points(self._cpi, pid)
 
+    def angle_points(self, pid: int):
+        return self.parse_access_points(self._cpi, pid, angle_only=True)
+
     @staticmethod
-    def parse_access_points(table: bytes, pid: int) -> list[tuple[int, int]]:
+    def parse_access_points(table: bytes, pid: int, *, angle_only=False) -> list[tuple[int, int]]:
         if len(table) < 2:
             return []
         for index in range(table[1]):
@@ -132,15 +159,19 @@ class CLPI:
             coarse = [struct.unpack_from(">II", table, address + 4 + i * 8) for i in range(coarse_count)]
             coarse.append((fine_count << 14, 0))
             entries = []
+            processed = 0
             for i in range(coarse_count):
                 reference, packet = coarse[i]
                 first = reference >> 14
                 limit = coarse[i + 1][0] >> 14
-                if first != len(entries) or not first <= limit <= fine_count:
+                if first != processed or not first <= limit <= fine_count:
                     return []
+                processed = limit
                 # Coarse and fine PTS overlap by one bit. The low nine bits come from the PES.
                 for j in range(first, limit):
                     fine = struct.unpack_from(">I", table, fine_start + j * 4)[0]
+                    if angle_only and not fine & 0x80000000:
+                        continue
                     pts = ((reference & 0x3ffe) << 19) | (((fine >> 17) & 0x7ff) << 9)
                     spn = (packet & ~0x1ffff) | (fine & 0x1ffff)
                     entries.append((pts, spn))
@@ -180,7 +211,7 @@ def pid_to_lang_from_clpi_path(clpi_path: str) -> dict[int, str]:
     """Build transport-stream PID -> ISO-639-2 language (or ``und``) from a clip info file (first program)."""
     out: dict[int, str] = {}
     path = os.path.normpath(str(clpi_path or "").strip())
-    if not path or not disc_files.isfile(path):
+    if not path or not disc_files.control_exists(path):
         return out
     try:
         clip = CLPI(path, strict=False)

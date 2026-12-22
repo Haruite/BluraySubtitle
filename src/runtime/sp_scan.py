@@ -4,14 +4,13 @@ from pathlib import Path
 import traceback
 
 from src.core import disc_files
-from src.core.disc_stream import media_input
-from src.core.tool_paths import tool_path
 from src.bdmv import M2TS
 from src.bdmv.auto_selection import annotate_tracks, audio_parameters, select_tracks
-from src.bdmv.extra_content import ExtraContent, extra_content
-from src.exports.utils import print_tb_string_terminal, run_command
+from src.bdmv.extra_content import ExtraContent
+from src.exports.utils import print_tb_string_terminal
 from src.runtime import TaskCancelled
 from src.runtime.diy import video_timeline
+from .sp_video import scan_pictures
 
 
 def prepare_tracks(service, stream_dir, tracks, chapters, main_names, roles, names, navigation, cancel_event):
@@ -52,25 +51,31 @@ def has_output_tracks(payload, chosen, category, options, *, select_all=False):
     return any(chosen.values())
 
 
+def clip_durations(stream_dir, items):
+    """Use the longest occurrence when the same physical clip also provides padding."""
+    durations = {}
+    for item in items:
+        path = os.path.join(stream_dir, item.stem + '.m2ts')
+        durations[path] = max(durations.get(path, 0), (item.end - item.start) / 90000)
+    return durations
+
+
 def scan_extras(rows, options, threshold, ocr, cancel_event):
-    """Yield a media classification and track choices for each source in order."""
+    """Yield one result per row in display order, independent of decoder completion order."""
+    tracks = _track_rows(rows, options, threshold, cancel_event)
+    yield from scan_pictures(tracks, options.recognize_sp_content, ocr, cancel_event)
+
+
+def _track_rows(rows, options, threshold, cancel_event):
     from src.runtime.services import BluraySubtitle
 
     def check_canceled():
         if cancel_event.is_set():
             raise TaskCancelled()
 
-    # These caches belong to one table snapshot. They must not survive a
-    # refresh because source files and visible selection policy can change.
+    # Always apply current track filters. Only visual evidence survives a refresh.
     streams_cache: dict[str, list[dict[str, object]]] = {}
-    still_image_cache: dict[str, bool] = {}
-    content_cache = {}
     profile_cache = {}
-    black_stills = set()
-    # Only retain the current row's decoded frame. A script gallery
-    # can contain hundreds of different source files.
-    sample = None
-    audio_only_cache: dict[str, bool] = {}
 
     def _streams(path: str) -> list[dict[str, object]]:
         key = os.path.normpath(path or '')
@@ -111,75 +116,14 @@ def scan_extras(rows, options, threshold, ocr, cancel_event):
             ],
         }
 
-    def _is_audio_only(path: str) -> bool:
-        key = os.path.normpath(path or '')
-        if key in audio_only_cache:
-            return audio_only_cache[key]
-        try:
-            b = bool(BluraySubtitle._is_audio_only_media(key))
-        except Exception:
-            b = False
-        audio_only_cache[key] = b
-        return b
-
-    def _is_still_image(path: str) -> bool:
-        nonlocal sample
-        key = os.path.normpath(path or '')
-        if key in still_image_cache:
-            return still_image_cache[key]
-        try:
-            video_track = next(
-                (stream for stream in _streams(key) if stream.get('codec_type') == 'video'),
-                None,
-            )
-            if video_track is None:
-                still_image_cache[key] = False
-                return False
-            frame_count = M2TS(key).count_video_frames_up_to(
-                13,
-                video_pid=int(video_track['pid']),
-                codec_name=str(video_track.get('codec_name') or ''),
-                check_canceled=check_canceled,
-            )
-            if frame_count < 1 or frame_count > 12:
-                still_image_cache[key] = False
-                return False
-
-            # Only a source with at most 12 compressed access units reaches
-            # the decoder. Compare at full resolution before scaling.
-            # A second distinct frame rules out lossless still export,
-            # but its first card can still contain a legal notice.
-            with media_input(key) as media_url:
-                result = run_command([
-                    tool_path("FFMPEG_PATH"), '-v', 'error', '-nostdin', '-threads', '2', '-i', media_url,
-                    '-map', '0:v:0', '-an', '-sn', '-dn',
-                    '-vf', 'trim=end_frame=12,mpdecimate=hi=0:lo=0:frac=1,scale=768:432',
-                    '-frames:v', '2', '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24',
-                    '-threads', '1', '-f', 'rawvideo', '-',
-                ], capture_output=True, timeout=15, cancel_event=cancel_event)
-            size = 768 * 432 * 3
-            is_still = result.returncode == 0 and len(result.stdout) == size
-            if result.returncode == 0 and len(result.stdout) in (size, size * 2):
-                sample = result.stdout[:size]
-                if is_still and not sample.translate(None, bytes(range(13))):
-                    black_stills.add(key)
-        except TaskCancelled:
-            raise
-        except Exception:
-            is_still = False
-        still_image_cache[key] = is_still
-        return is_still
-
     for r in rows:
         check_canceled()
-        row = int(r.get('row') or 0)
         m2ts_paths: list[str] = list(r.get('m2ts_paths') or [])
         mpls_path = str(r.get('mpls_path') or '').strip()
         if 'mpls_tracks' in r:
             streams_cache[mpls_path] = r['mpls_tracks']
         sp_key = str(r.get('sp_key') or '').strip()
         force_disabled = bool(r.get('force_disabled') or False)
-        special = ''
         content = ExtraContent()
         tracks_payload: dict[str, list[str]] = {}
         available_tracks: dict[str, list[str]] = {}
@@ -192,7 +136,7 @@ def scan_extras(rows, options, threshold, ocr, cancel_event):
         unavailable_reason = ''
         if not force_disabled:
             if mpls_path:
-                if not disc_files.isfile(mpls_path):
+                if not disc_files.control_exists(mpls_path):
                     unavailable_reason = 'The playlist file is missing.'
                 elif missing := tuple(os.path.basename(p) for p in m2ts_paths if not disc_files.isfile(p)):
                     unavailable_reason = 'Missing source clips'
@@ -240,30 +184,6 @@ def scan_extras(rows, options, threshold, ocr, cancel_event):
                 tracks_payload = {'video': list(available_tracks['video']), 'audio': a, 'subtitle': s}
                 if not mpls_path and not disabled and classified_type in ('audio_only', 'subtitle_only'):
                     standalone_tracks = streams
-                sample = None
-                uniq_m2ts_paths = list(dict.fromkeys(p for p in m2ts_paths if p))
-                # The size cap applies only to a lone clip. Multi-clip menu stills
-                # can be stored in larger files.
-                if (
-                    classified_type == 'video' and not has_audio and uniq_m2ts_paths
-                    and (len(uniq_m2ts_paths) > 1 or disc_files.getsize(uniq_m2ts_paths[0]) <= 10 * 1024 * 1024)
-                    and all(not _is_audio_only(p) and _is_still_image(p) for p in uniq_m2ts_paths)
-                ):
-                    special = 'single_frame' if len(uniq_m2ts_paths) == 1 else 'multi_frame'
-                seconds = float(r.get('duration') or 0)
-                if (special == 'multi_frame' and all(p in black_stills for p in uniq_m2ts_paths)
-                        and all(not any(s.get('codec_type') == 'audio' for s in _streams(p))
-                                for p in uniq_m2ts_paths)):
-                    content = ExtraContent('Black screen', True)
-                elif (not r.get('duplicate') and not r.get('protected') and classified_type == 'video'
-                      and (sample or special == 'single_frame' or r.get('startup')
-                           or 0 < seconds <= 75)):
-                    content = extra_content(
-                        uniq_m2ts_paths, seconds, _streams, ocr, still=special == 'single_frame',
-                        startup=r.get('startup'), durations=r.get('durations'),
-                        cancel=cancel_event, cache=content_cache,
-                        sample=sample if len(uniq_m2ts_paths) == 1 else None,
-                    )
             except TaskCancelled:
                 raise
             except Exception:
@@ -273,7 +193,7 @@ def scan_extras(rows, options, threshold, ocr, cancel_event):
                     disabled = True
                     unavailable_reason = 'The playlist has no readable tracks.'
 
-        yield row, bool(disabled), special, {
+        yield r, bool(disabled), {
             'selection_default': (False, unavailable_reason) if unavailable_reason else None,
             'startup': r.get('startup'), 'duplicate': r.get('duplicate'),
             'duration': r.get('duration', 0),

@@ -5,12 +5,15 @@ from fractions import Fraction
 from functools import partial
 from pathlib import Path
 import re
+import struct
 
 from PyQt6.QtCore import Qt, QThreadPool, QTimer
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QTextBrowser, QToolButton, QVBoxLayout, QWidget
 
 from src.bdmv.m2ts import M2TS
+from src.bdmv.clpi import CLPI, clpi_path_from_m2ts_path
+from .disc_inspection_dialog import technical_lines
 from src.bdmv.track_names import playlist_key
 from src.runtime import TaskCancelled
 from src.core.i18n import translate_text as tr
@@ -26,6 +29,20 @@ def _probe(path, streams, subtitles, cancel):
 
     if streams is None:
         streams = BluraySubtitle._read_media_streams(path, cancel_event=cancel, timeout=12)
+        if clip_path := clpi_path_from_m2ts_path(path):
+            try:
+                clip = CLPI(clip_path)
+                streams = [dict(s) for s in streams]
+                for stream in streams:
+                    check_cancel()
+                    if stream.get('codec_type') != 'video':
+                        continue
+                    pid = BluraySubtitle._stream_service_id(stream)
+                    points = clip.angle_points(pid)
+                    stream['_clip'] = (len(points), tuple(pts for pts, _ in points[:4]),
+                                       len(clip.extents), bool(clip.mvc_cpi), bool(clip.backup))
+            except (OSError, ValueError, IndexError, KeyError, struct.error, AssertionError):
+                pass
     if subtitles:
         pids = {BluraySubtitle._stream_service_id(s) for s in streams if s.get('codec_name') == 'hdmv_pgs_subtitle'}
         if pids:
@@ -48,6 +65,17 @@ def _summary(stream, container):
     if width and height:
         values.append(f'{width} × {height}')
     if kind == 'video':
+        if data := stream.get('_clip'):
+            count, times, extents, mvc, backup = data
+            if count:
+                values.append(tr('Angle change points · {count}').format(count=count))
+                values.append('PTS ' + ', '.join(f'{pts / 90000:.3f}' for pts in times) + ' s' + ('…' if count > len(times) else ''))
+            if extents:
+                values.append(tr('3D extents · {count}').format(count=extents))
+            if mvc:
+                values.append('MVC CPI')
+            if backup:
+                values.append('CLPI · ' + tr('Read from BACKUP'))
         rate = stream.get('avg_frame_rate') or stream.get('r_frame_rate')
         if rate and rate != '0/0':
             try:
@@ -227,6 +255,7 @@ class TrackDetails(QWidget):
         if row.get('_mpls_bucket') == 'DVStreamEntries':
             self.extra.insert(0, tr('Dolby Vision enhancement layer'))
         if row.get('codec_type') == 'video' and note and note.playlist:
+            self.extra.extend(technical_lines(note.playlist, tr))
             formats = [f for f in ('HDR10', 'HDR10+', 'DV', '3D') if f in note.playlist.features]
             if formats:
                 self.extra.insert(0, 'MPLS · ' + ' · '.join(formats))

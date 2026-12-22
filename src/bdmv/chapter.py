@@ -1,4 +1,5 @@
 import os
+import struct
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from functools import cached_property
@@ -6,7 +7,6 @@ from typing import Optional
 
 from src.core import disc_files
 from .clpi import CLPI
-from .core import unpack_bytes
 
 
 def clip_file_range(bdmv_dir: str, clip_name: str) -> tuple[Optional[int], Optional[int]]:
@@ -14,8 +14,6 @@ def clip_file_range(bdmv_dir: str, clip_name: str) -> tuple[Optional[int], Optio
     file_start: Optional[int] = None
     file_end: Optional[int] = None
     clpi_path = os.path.join(bdmv_dir, 'CLIPINF', f'{clip_name}.clpi')
-    if not disc_files.isfile(clpi_path):
-        clpi_path = os.path.join(bdmv_dir, 'BACKUP', 'CLIPINF', f'{clip_name}.clpi')
     try:
         sequence_info = CLPI(clpi_path).data.get('SequenceInfo') or {}
         atc_sequences = sequence_info.get('ATCSequences') or []
@@ -23,7 +21,7 @@ def clip_file_range(bdmv_dir: str, clip_name: str) -> tuple[Optional[int], Optio
         if stc_sequences:
             file_start = int(stc_sequences[0].get('PresentationStartTime'))
             file_end = int(stc_sequences[0].get('PresentationEndTime'))
-    except (AttributeError, OSError, IndexError, KeyError, TypeError, ValueError):
+    except (AttributeError, OSError, IndexError, KeyError, TypeError, ValueError, struct.error):
         file_start = None
         file_end = None
     return file_start, file_end
@@ -118,6 +116,7 @@ class Chapter:
             tuple[tuple[str, int, int, Optional[int], Optional[int]], ...]
         ] = None
 
+        self.backup = getattr(header, 'backup', '')
         if header is not None:
             self.in_out_time = [(p["ClipInformationFileName"], p["INTime"], p["OUTTime"])
                                 for p in header["PlayList"]["PlayItems"]]
@@ -125,38 +124,29 @@ class Chapter:
                 self.mark_info.setdefault(mark["RefToPlayItemID"], []).append(mark["MarkTimeStamp"])
             return
 
-        with disc_files.open_binary(file_path) as mpls_file:
-            mpls_file.seek(8)
-            playlist_start_address = unpack_bytes(mpls_file.read(4), 0, 4)
-            playlist_mark_start_address = unpack_bytes(mpls_file.read(4), 0, 4)
+        (self.in_out_time, self.mark_info), source = disc_files.read_control(file_path, self._timeline_data)
+        if os.path.abspath(source) != os.path.abspath(file_path):
+            self.backup = str(source)
 
-            mpls_file.seek(playlist_start_address)
-            mpls_file.read(6)
-            nb_play_items = unpack_bytes(mpls_file.read(2), 0, 2)
-            mpls_file.read(2)
-            for _ in range(nb_play_items):
-                pos = mpls_file.tell()
-                length = unpack_bytes(mpls_file.read(2), 0, 2)
-                if length != 0:
-                    clip_information_filename = mpls_file.read(5).decode()
-                    mpls_file.read(7)
-                    in_time = unpack_bytes(mpls_file.read(4), 0, 4)
-                    out_time = unpack_bytes(mpls_file.read(4), 0, 4)
-                    self.in_out_time.append((clip_information_filename, in_time, out_time))
-                mpls_file.seek(pos + length + 2)
-
-            mpls_file.seek(playlist_mark_start_address)
-            mpls_file.read(4)
-            nb_playlist_marks = unpack_bytes(mpls_file.read(2), 0, 2)
-            for _ in range(nb_playlist_marks):
-                mpls_file.read(2)
-                ref_to_play_item_id = unpack_bytes(mpls_file.read(2), 0, 2)
-                mark_timestamp = unpack_bytes(mpls_file.read(4), 0, 4)
-                mpls_file.read(6)
-                if ref_to_play_item_id in self.mark_info:
-                    self.mark_info[ref_to_play_item_id].append(mark_timestamp)
-                else:
-                    self.mark_info[ref_to_play_item_id] = [mark_timestamp]
+    @staticmethod
+    def _timeline_data(data):
+        """Read timing even when an optional stream table cannot be decoded."""
+        if data[:4] != b'MPLS':
+            raise ValueError("Invalid MPLS header")
+        start, marks = struct.unpack_from('>II', data, 8)
+        items = []
+        pos = start + 10
+        for _ in range(struct.unpack_from('>H', data, start + 6)[0]):
+            length, name, begin, end = struct.unpack_from('>H5s7xII', data, pos)
+            if length < 20 or pos + length + 2 > len(data):
+                raise ValueError("Invalid PlayItem length")
+            items.append((name.decode('ascii'), begin, end))
+            pos += length + 2
+        table = {}
+        for i in range(struct.unpack_from('>H', data, marks + 4)[0]):
+            ref, pts = struct.unpack_from('>HI', data, marks + 8 + 14 * i)
+            table.setdefault(ref, []).append(pts)
+        return items, table
 
     @cached_property
     def timeline(self) -> PlaylistTimeline:

@@ -1,0 +1,277 @@
+"""Bounded analysis of HDMV navigation instructions. No media or application is executed."""
+from collections import Counter
+from dataclasses import dataclass, field
+from struct import iter_unpack
+from typing import NamedTuple
+
+from src.core.disc_options import PlayerPreferences
+
+
+PSR = 1 << 31
+UINT_MAX = (1 << 32) - 1
+
+
+def _initial(preferences):
+    registers = {PSR + 3: 1}
+    for number, code in enumerate((preferences.audio, preferences.subtitle, preferences.menu, preferences.country), 16):
+        if code:
+            registers[PSR + number] = int.from_bytes(code.encode("ascii"), "big")
+    if preferences.region:
+        registers[PSR + 20] = {"A": 1, "B": 2, "C": 4}[preferences.region]
+    return registers
+
+
+class Playback(NamedTuple):
+    playlist: str
+    item: int | None = None
+    mark: int | None = None
+    audio: int | None = None
+    subtitle: int | None = None
+    angle: int | None = None
+
+
+@dataclass(frozen=True)
+class Route:
+    plays: tuple[Playback, ...] = ()
+    registers: dict = field(default_factory=dict, compare=False, repr=False)
+    uncertain: bool = False
+    disabled: frozenset[int] = frozenset()
+
+    @property
+    def names(self):
+        return tuple(dict.fromkeys(p.playlist for p in self.plays))
+
+
+def _calculate(op, left, right):
+    if op == 1:
+        return right
+    if right is None or op == 8:  # Random numbers must not decide a playlist.
+        return None
+    if op in (6, 7) and not right:
+        return UINT_MAX
+    if op == 9 and right == 0:
+        return 0
+    if left is None:
+        return None
+    if op == 3:
+        return min(UINT_MAX, left + right)
+    if op == 4:
+        return max(0, left - right)
+    if op == 5:
+        return min(UINT_MAX, left * right)
+    if op == 6:
+        return left // right
+    if op == 7:
+        return left % right
+    if op == 9:
+        return left & right
+    if op == 10:
+        return left | right
+    if op == 11:
+        return left ^ right
+    if op == 12:
+        return left | (1 << right) if right < 32 else left
+    if op == 13:
+        return left & ~(1 << right) if right < 32 else left
+    if op == 14:
+        return (left << right) & UINT_MAX if right < 32 else 0
+    if op == 15:
+        return left >> right if right < 32 else 0
+    return None
+
+
+def _system(op, flags, dst, src, registers, disabled, read):
+    if op in (1, 6):
+        # Each stream operand packs two independent immediates or GPR numbers.
+        def part(word, immediate, shift, mask=4095):
+            field = (word >> shift) & 4095
+            value = field if immediate else read(field)
+            return None if value is None else value & mask
+
+        if op == 6:
+            previous = registers.get(PSR + 14)
+            video = part(dst, flags & 128, 0, 255) if dst & PSR else None
+            audio = part(src, flags & 64, 16, 255) if src & PSR else None
+            size = part(dst, flags & 128, 16, 15) if dst & 0x800000 else None
+            if previous is not None:
+                if not dst & PSR:
+                    video = previous >> 8 & 255
+                if not src & PSR:
+                    audio = previous & 255
+                if not dst & 0x800000:
+                    size = previous >> 24 & 15
+            registers[PSR + 14] = None if None in (video, audio, size) else (
+                (dst & 0x40000000) << 1 | (src & 0x40000000) | size << 24 | video << 8 | audio)
+            pg = registers.get(PSR + 2)
+            if pg is not None:
+                secondary = part(src, flags & 64, 0) if src & 0x8000 else pg >> 16 & 4095
+                registers[PSR + 2] = None if secondary is None else (
+                    (src & 0x6000) << 17 | secondary << 16 | pg & 4095)
+            return
+        if dst & PSR:
+            registers[PSR + 1] = part(dst, flags & 128, 16)
+        if src & PSR:
+            registers[PSR] = part(src, flags & 64, 16, 255)
+        if src & 0x8000:
+            registers[PSR + 3] = part(src, flags & 64, 0, 255)
+        current = registers.get(PSR + 2)
+        number = part(dst, flags & 128, 0) if dst & 0x8000 else current
+        registers[PSR + 2] = None if number is None else (
+            (dst & 0x4000) << 17 | ((current or 0) & 0x7ffff000) | (number & 4095))
+    elif op == 3:
+        for number, word, flag, mask in ((10, dst, 128, 65535), (11, src, 64, 255)):
+            if word & PSR:
+                value = word if flags & flag else read(word & 4095)
+                registers[PSR + number] = None if value is None else value & mask
+    elif op in (4, 5):
+        button = dst if flags & 128 else read(dst)
+        if button is not None:
+            if op == 5:
+                disabled.add(button)
+            else:
+                disabled.discard(button)
+    elif op == 2:
+        registers[PSR + 9] = None
+
+
+class HDMV:
+    """Follow calls, branches and player state, keeping only facts shared by possible paths."""
+
+    def __init__(self, titles, objects, preferences=PlayerPreferences(), check=None):
+        self.titles = titles
+        self.objects = [tuple(iter_unpack(">BBBBII", obj)) for obj in objects]
+        self.initial = _initial(preferences)
+        self.check = check
+        self.budget = 500_000
+
+    def trace(self, entry, *, title=None, initial=None, button=None, page=None, stop=None, first=False, reset=False):
+        if isinstance(entry, bytes):
+            commands = tuple(iter_unpack(">BBBBII", entry))
+            entry = -1
+        else:
+            commands = ()
+        if not isinstance(entry, int) or not self.budget:
+            return Route(uncertain=True)
+        values = self.initial | (initial or {})
+        for key, value in ((4, title), (10, button), (11, page)):
+            if value is not None:
+                values[PSR + key] = value
+        # Unknown comparisons fork. Each branch has its own register file, call stack and history.
+        pending = [(entry, 0, values, (), (), set(), Counter())]
+        results = []
+        steps = 0
+        while pending:
+            obj, pc, regs, stack, plays, disabled, visits = pending.pop()
+
+            def read(key):
+                return regs.get(key, 0 if (first or reset) and key < 4096 else None)
+
+            uncertain = False
+            while True:
+                if not -1 <= obj < len(self.objects):
+                    uncertain = True
+                    break
+                code = self.objects[obj] if obj >= 0 else commands
+                if pc >= len(code):
+                    break
+                if self.check and steps % 256 == 0:
+                    self.check()
+                if not self.budget or steps >= 8192 or len(stack) >= 16:
+                    return Route(uncertain=True)
+                self.budget -= 1
+                steps += 1
+                visits[obj, pc] += 1
+                if visits[obj, pc] > 12 or len(plays) >= 64:
+                    uncertain = True
+                    break
+                opcode, flags, compare, action, dst, src = code[pc]
+                pc += 1
+                group, branch = opcode & 31, flags & 15
+                left = dst if flags & 128 else read(dst)
+                right = src if flags & 64 else read(src)
+                if group == 8:
+                    test = compare & 15
+                    if not 1 <= test <= 7:
+                        uncertain = True
+                        break
+                    if left is None or right is None:
+                        if len(pending) + len(results) >= 31:
+                            return Route(uncertain=True)
+                        pending.append((obj, pc + 1, regs.copy(), stack, plays, disabled.copy(), visits.copy()))
+                    elif not (False, right & ~left == 0, left == right, left != right, left >= right,
+                              left > right, left <= right, left < right)[test]:
+                        pc += 1
+                elif group == 16 and not flags & 128 and dst < 4096:
+                    if action == 2 and not flags & 64 and src < 4096:
+                        regs[dst], regs[src] = right, left
+                    else:
+                        regs[dst] = _calculate(action & 31, left, right)
+                elif group == 17:
+                    if action not in range(1, 12):
+                        uncertain = True
+                        break
+                    _system(action, flags, dst, src, regs, disabled, read)
+                    if action == 3 and obj == -1:
+                        break
+                elif group == 0:
+                    if branch == 1 and left is not None:
+                        pc = left
+                    elif branch:
+                        uncertain = branch != 2
+                        break
+                elif group == 1 and branch == 4:
+                    if not stack:
+                        break
+                    obj, pc, saved = stack[-1]
+                    stack = stack[:-1]
+                    regs.update(saved)
+                elif group == 1 and branch <= 3 and left is not None:
+                    if branch in (2, 3):
+                        stack += ((obj, pc, {PSR + k: read(PSR + k) for k in (4, 5, 6, 7, 8, 10, 11)}),)
+                    if branch in (1, 3):
+                        target = self.titles[left] if left < len(self.titles) else None
+                        regs[PSR + 4] = left
+                    else:
+                        target = left
+                    if not isinstance(target, int):
+                        uncertain = True
+                        break
+                    if target == stop:
+                        break
+                    obj, pc = target, 0
+                elif group == 2:
+                    if branch == 3:
+                        break
+                    if branch in (4, 5):
+                        left, right, branch = read(PSR + 6), left, branch - 3
+                    if left is None or left > 99999 or branch > 2:
+                        uncertain = True
+                        break
+                    pg = read(PSR + 2)
+                    play = Playback(f"{left:05d}", right if branch == 1 else None, right if branch == 2 else None,
+                                    read(PSR + 1), pg & 4095 if pg is not None and pg & PSR else None, read(PSR + 3))
+                    if play in plays:
+                        break
+                    plays += (play,)
+                    regs[PSR + 6] = left
+                    regs[PSR + 7] = play.item if branch else 0
+                    regs[PSR + 5] = regs[PSR + 8] = None
+                    if first or obj == -1:
+                        break
+                else:
+                    uncertain = True
+                    break
+            results.append(Route(plays, regs, uncertain, frozenset(disabled)))
+        if len(results) == 1:
+            return results[0]
+        prefix = []
+        for choices in zip(*(r.plays for r in results)):
+            if len({p.playlist for p in choices}) != 1:
+                break
+            prefix.append(Playback(*(v[0] if len(set(v)) == 1 else None for v in zip(*choices))))
+        shared = {}
+        for key in set().union(*(r.registers for r in results)):
+            options = {r.registers.get(key, 0 if (first or reset) and key < 4096 else None) for r in results}
+            shared[key] = options.pop() if len(options) == 1 else None
+        uncertain = any(r.uncertain or r.plays != tuple(prefix) for r in results)
+        return Route(tuple(prefix), shared, uncertain, frozenset.intersection(*(r.disabled for r in results)))

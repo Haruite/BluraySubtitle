@@ -528,7 +528,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             selected_mpls_paths = []
             for _, selected_mpls_no_ext in selected_mpls:
                 mpls_path = selected_mpls_no_ext + '.mpls'
-                if not disc_files.isfile(mpls_path):
+                if not disc_files.control_exists(mpls_path):
                     raise FileNotFoundError(
                         self.t('Selected main playlist does not exist: {path}').format(path=mpls_path)
                     )
@@ -1192,7 +1192,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 raise ValueError(self.t('Subtitle suffix cannot contain path separators'))
             for _folder, selected_mpls_no_ext in selected_mpls:
                 mpls_path = selected_mpls_no_ext + '.mpls'
-                if not disc_files.isfile(mpls_path):
+                if not disc_files.control_exists(mpls_path):
                     raise FileNotFoundError(
                         self.t('Selected main playlist does not exist: {path}').format(path=mpls_path)
                     )

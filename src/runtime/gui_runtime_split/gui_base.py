@@ -270,7 +270,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _apply_start_chapter_constraints(self, labels: list[str]):
         raise NotImplementedError
 
-    def _apply_table3_uncheck_rows_covered_by_table2(self) -> None:
+    def _apply_table3_uncheck_rows_covered_by_table2(self, only_bdmv_index=None) -> None:
         raise NotImplementedError
 
     def _apply_theme(self, mode: str):
@@ -688,6 +688,9 @@ class BluraySubtitleGuiBase(QWidget):
     def _refill_encode_bit_depth_combo(self, tool: str) -> None:
         raise NotImplementedError
 
+    def _refresh_adjusted_outputs(self, labels, disc=None):
+        raise NotImplementedError
+
     def _refresh_all_table_headers(self):
         raise NotImplementedError
 
@@ -935,6 +938,9 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _sync_end_chapter_min_constraints(self, labels: list[str]):
+        raise NotImplementedError
+
+    def _sync_main_track_selection(self, *, timing_only=False):
         raise NotImplementedError
 
     def _sync_sp_table_row_m2ts_column_from_detail(self, row: int) -> None:

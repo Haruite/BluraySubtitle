@@ -16,7 +16,7 @@ from src.core.filenames import episode_prefixes, safe_menu_text
 from src.core import REMUX_LABELS, ENCODE_LABELS, ENCODE_REMUX_LABELS, CURRENT_UI_LANGUAGE, ENCODE_SP_LABELS, \
     MPLS_INFO_LABELS
 from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_ROLE
-from src.runtime.gui_runtime_classes.disc_table_widget import MenuFilename, menu_output_caption
+from src.runtime.gui_runtime_classes.disc_table_widget import MenuFilename, menu_output_caption, selected_playlist_paths
 from src.runtime.gui_runtime_classes.sp_table_items import (
     SP_CHAPTER_WINDOW_ROLE, SP_STANDALONE_TRACKS_ROLE, SpHintItem, SpOutputNameItem, SpSelectionItem,
 )
@@ -29,7 +29,6 @@ from src.runtime.sp import (
     m2ts_file_detail_segments_contained_in,
 )
 from src.runtime.services_split.misc_workflows import (
-    _movie_main_duration_by_bdmv_from_mpls_paths,
     _movie_sp_duration_matches_main,
 )
 from src.core.disc_options import SP_CATEGORIES
@@ -361,7 +360,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             playlist = self._loaded_playlist(mpls_path)
             if playlist is not None:
                 return filter_m2ts_file_detail_by_basenames(playlist.detail, m2ts_files) if m2ts_files else playlist.detail
-            if disc_files.isfile(mpls_path):
+            if disc_files.control_exists(mpls_path):
                 try:
                     detail = BluraySubtitle.m2ts_file_detail_from_mpls_playlist(mpls_path).strip()
                     if detail and m2ts_files:
@@ -415,8 +414,22 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             return ('Its timeline is already covered by the main movie.'
                     if self._sp_covered_by_table2_movie_row(bdmv_index, sp_detail) else '')
         else:
-            candidates = ((path, detail == sp_detail) for detail, path in self._iter_table2_episode_m2ts_details(bdmv_index)
-                          if m2ts_file_detail_segments_contained_in(sp_detail, detail))
+            candidates = [(path, detail == sp_detail) for detail, path in self._iter_table2_episode_m2ts_details(bdmv_index)
+                          if detail == sp_detail or m2ts_file_detail_segments_contained_in(sp_detail, detail)]
+            exact = [path for path, match in candidates if match]
+            if len(exact) == 1 and sp_mpls_path:
+                # A matching episode can provide new tracks only through disjoint physical PID mappings.
+                main_pairs = {pair for stream in self._main_mpls_track_rows(exact[0])
+                              if stream.get('codec_type') in ('audio', 'subtitle', 'subtitles')
+                              for pair in BluraySubtitle._mpls_track_mapping_signature(stream)}
+                for stream in self._main_mpls_track_rows(sp_mpls_path):
+                    if (stream.get('codec_type') in ('audio', 'subtitle', 'subtitles')
+                            and stream.get('_mpls_append_compatible') is not False):
+                        pairs = BluraySubtitle._mpls_track_mapping_signature(stream)
+                        if pairs and main_pairs.isdisjoint(pairs):
+                            break
+                else:
+                    return 'Matches one episode with no additional audio or subtitle tracks found.'
         for main_mpls, exact_match in candidates:
             extra = self._selected_playlist_tracks(sp_mpls_path, sp_track_key)
             main = self._selected_playlist_tracks(main_mpls, media_track_key('main', main_mpls), main=True)
@@ -431,33 +444,19 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         return ''
 
     def _movie_main_duration_map_from_table1(self) -> dict[int, float]:
-        selected_main_by_bdmv: dict[int, list[str]] = {}
-        try:
-            for r in range(self.table1.rowCount()):
-                bdmv_index = int(r + 1)
-                root_item = self.table1.item(r, 0)
-                root = root_item.text().strip() if root_item and root_item.text() else ''
-                if not root or not self._is_movie_mode(bdmv_index):
-                    continue
-                info = self.table1.playlists(r)
-                if not isinstance(info, QTableWidget):
-                    continue
-                paths: list[str] = []
-                for i in range(info.rowCount()):
-                    btn = info.cellWidget(i, MPLS_INFO_LABELS.index('main'))
-                    if not (isinstance(btn, QToolButton) and btn.isChecked()):
-                        continue
-                    it = info.item(i, 0)
-                    mpls_file = it.text().strip() if it and it.text() else ''
-                    if mpls_file:
-                        paths.append(os.path.normpath(os.path.join(root, 'BDMV', 'PLAYLIST', mpls_file)))
-                if paths:
-                    selected_main_by_bdmv[bdmv_index] = paths
-        except Exception:
-            pass
-        return _movie_main_duration_by_bdmv_from_mpls_paths(selected_main_by_bdmv)
+        result = {}
+        for row in range(self.table1.rowCount()):
+            root = self.table1.item(row, 0)
+            if root and root.checkState() == Qt.CheckState.Checked and self._is_movie_mode(row + 1):
+                table = self.table1.playlists(row)
+                if table is not None:
+                    for path in selected_playlist_paths(table, root.text()):
+                        if playlist := self._loaded_playlist(path):
+                            result[row + 1] = playlist.chapter.get_total_time()
+                            break
+        return result
 
-    def _apply_table3_uncheck_rows_covered_by_table2(self) -> None:
+    def _apply_table3_uncheck_rows_covered_by_table2(self, only_bdmv_index=None) -> None:
         """Uncheck auto SP rows whose content is already muxed via a table2 episode row."""
         if not hasattr(self, 'table3') or not self.table3:
             return
@@ -475,11 +474,19 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         main_duration_by_bdmv = self._movie_main_duration_map_from_table1()
         for r in range(self.table3.rowCount()):
             sel_item = self.table3.item(r, sel_col)
-            if not isinstance(sel_item, SpSelectionItem) or not sel_item.default_selected:
+            if not isinstance(sel_item, SpSelectionItem):
                 continue
             try:
                 bdmv_index = int(self.table3.item(r, bdmv_col).text().strip())
             except Exception:
+                continue
+            if only_bdmv_index is not None and bdmv_index != only_bdmv_index:
+                continue
+            if sel_item.uncovered_default is not None:
+                with QSignalBlocker(self.table3):
+                    sel_item.set_default(*sel_item.uncovered_default)
+                sel_item.uncovered_default = None
+            if not sel_item.default_selected:
                 continue
             mpls_item = self.table3.item(r, mpls_col)
             mpls_file = mpls_item.text().strip() if mpls_item and mpls_item.text() else ''
@@ -506,7 +513,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     reason = 'Its duration is close to the main movie.'
             if reason:
                 with QSignalBlocker(self.table3):
-                    sel_item.exclusion = reason
+                    sel_item.uncovered_default = (sel_item.default_selected, sel_item.default_reason)
                     sel_item.set_default(False, reason)
 
     def _attachment_output_names(self, previews: dict[tuple[int, str], str] | None = None
@@ -611,7 +618,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         dit.setText(txt)
 
         extracted: list[str] = []
-        if sp_mpls and disc_files.isfile(sp_mpls):
+        if sp_mpls and disc_files.control_exists(sp_mpls):
             extracted = list(BluraySubtitle.m2ts_file_basenames_from_mpls_playlist(sp_mpls))
         elif not mpls_file:
             m2ts_text = self.table3.item(row, m2_col).text().strip() if self.table3.item(row, m2_col) else ''
@@ -827,7 +834,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 if category in ('part', 'compilation') and (not note or not note.text()):
                     label = SP_CATEGORIES[category]
                 if (category in ('loop', 'music', 'featurette', 'opening', 'ending', 'trailer', 'episode', 'recap')
-                        and not (caption and caption.heading and note and note.text())):
+                        and not (note and note.menu) and not (caption and caption.heading and note and note.text())):
                     label = SP_CATEGORIES[category]
                 self.table3.setItem(r, labels.index('playlist_notes'), SpHintItem(
                     note, label, caption, out_item.menu_preview, references, category))

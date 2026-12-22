@@ -253,7 +253,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     return self._read_mkvinfo_tracks(p)
             if k.startswith('main::'):
                 mpls = k[len('main::'):]
-                if mpls and disc_files.isfile(mpls):
+                if mpls and disc_files.control_exists(mpls):
                     return self._read_mpls_track_info(mpls)
             if k.startswith('sp::'):
                 parts = k.split('::')
@@ -268,7 +268,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                         playlist_dir = self._get_playlist_dir_for_bdmv_index(bdmv_index)
                         if playlist_dir:
                             mpls = os.path.normpath(os.path.join(playlist_dir, os.path.basename(rest)))
-                            if disc_files.isfile(mpls):
+                            if disc_files.control_exists(mpls):
                                 return self._read_mpls_track_info(mpls)
                     elif kind == 'm2ts' and rest:
                         stream_dir = self._get_stream_dir_for_bdmv_index(bdmv_index)
@@ -1822,7 +1822,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                                             self.t('Matching Blu-ray directory not found (bdmv_index={bdmv_index}), cannot locate MPLS file').format(bdmv_index=bdmv_index))
                     return
                 mpls_path = os.path.normpath(os.path.join(playlist_dir, mpls_file))
-                if not disc_files.isfile(mpls_path):
+                if not disc_files.control_exists(mpls_path):
                     AnimatedMessageBox.information(self, " ", self.t('MPLS file not found:\n{mpls_path}').format(mpls_path=mpls_path))
                     return
                 streams = self._read_mpls_track_info(mpls_path)

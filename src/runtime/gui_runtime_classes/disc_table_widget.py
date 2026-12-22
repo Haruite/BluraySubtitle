@@ -27,6 +27,7 @@ from src.core.i18n import translate_text
 from src.runtime.diy import video_timeline
 from .custom_table_widget import CustomTableWidget, PathCellDelegate, StyledComboBox
 from .disc_metadata_dialog import DiscMetadataCell
+from .disc_inspection_dialog import DiscInspectionDialog, playback_target, playlist_sources, technical_lines
 
 
 def _stream_codec(stream):
@@ -53,6 +54,9 @@ class PlaylistNoteItem(QTableWidgetItem):
                  content, titles, relation, related, audio_roles, commentaries, variant=None):
         super().__init__()
         self.chapter = chapter
+        self.sources = ()
+        self.menu_basis = ""
+        self.random_menu = False
         self.captions: dict[int, MenuTitle] = {}
         self.edits: dict[int, str] = {}
         self.filename = Path(chapter.file_path).name
@@ -134,6 +138,7 @@ class PlaylistNoteItem(QTableWidgetItem):
             formats.insert(0, _stream_codec(slots['V1']))
         if formats:
             yield ' · '.join(t(f) for f in formats)
+        yield from technical_lines(playlist, t)
         if 'Multi-angle' in features:
             angles = [len(item.angles) + 1 for item in playlist.items if item.angles]
             yield t('Multi-angle · Maximum angles {angles} · PlayItems {items}').format(
@@ -185,7 +190,9 @@ class PlaylistNoteItem(QTableWidgetItem):
         commentary = next((self.audio_role(slot, threshold) for slot, role in self.audio_roles.items()
                            if role.play_item is not None), None)
         if self.menu:
-            label = t('Top menu')
+            label = t('Likely top menu' if self.content == 'Likely top menu' else 'Top menu')
+        elif self.random_menu:
+            label = t("Random top menu")
         elif self.variant:
             template = ('Episode {number} · Credits on' if self.playlist.name == self.variant.regular
                         else 'Episode {number} · NC version')
@@ -221,6 +228,8 @@ class PlaylistNoteItem(QTableWidgetItem):
             label = f'{label} · {position}' if label else position
         title = self.filename + (' · ' + label if label else '')
         details = list(self._structure_details(t))
+        if self.menu_basis:
+            details.insert(0, t(self.menu_basis))
         if self.variant:
             v = self.variant
             details.insert(0, t('Episode {number} from chapter {chapter} · {regular}.mpls ({original}.m2ts) '
@@ -253,6 +262,10 @@ class PlaylistNoteItem(QTableWidgetItem):
         if self.related:
             titles = [f'{name} ({t(content)})' if content else name for name, content in self.related]
             details.append(t('Matching timelines · {playlists}').format(playlists=', '.join(titles)))
+        if getattr(self.chapter, 'backup', ''):
+            details.append(t('Read from BACKUP'))
+        for source, play in self.sources[:4]:
+            details.append(f"{source} → {playback_target(play, t)}" if play else source)
         self.setText(label)
         self.setToolTip('<qt><b>' + escape(title) + '</b><br>' + '<br>'.join(map(escape, details)) + '</qt>')
 
@@ -311,6 +324,7 @@ def menu_output_caption(table, volume, mpls, start=0, end=0) -> MenuTitle | None
 def playlist_notes(disc, series, t, threshold):
     """Compare ordered source windows, independently of the audio and subtitle slots."""
     nav = disc.navigation
+    sources = playlist_sources(nav.info)
     languages = dict(nav.picture_languages)
     contents = dict(nav.menu_labels)
     group_kinds = compilation_parts(nav.groups, disc.structures)
@@ -370,6 +384,9 @@ def playlist_notes(disc, series, t, threshold):
                                 content=contents.get(name), titles=menu_titles, relation=relations.get(name), variant=variant,
                                 related=[(n, contents.get(n)) for n in group if n != name],
                                 audio_roles=disc.audio_roles.get(name, {}), commentaries=commentaries[name])
+        item.sources = sources.get(name, ())
+        item.menu_basis = nav.menu_basis if item.menu else ""
+        item.random_menu = name in nav.random_menus
         item.group_kind = group_kinds.get(name, '')
         item.track_labels = disc.track_names.get(name, {})
         item.captions = captions_by_playlist.get(name) or captions_by_playlist.get(origin, {})
@@ -398,6 +415,8 @@ class DiscTypeWidget(QWidget):
         self.combo.setSizeAdjustPolicy(StyledComboBox.SizeAdjustPolicy.AdjustToContents)
         self.combo.activated.connect(self._choose)
         layout.addWidget(self.combo)
+        self.disc = disc
+        self.info.cellMenuCreated.connect(self.add_details_action)
         self.title_cell = self.cover_cell = None
         if self.metadata and gui.get_selected_function_id() in (3, 4):
             self.title_cell = DiscMetadataCell(self)
@@ -426,6 +445,14 @@ class DiscTypeWidget(QWidget):
         if self.title_cell is not None:
             self.title_cell.refresh()
             self.cover_cell.refresh()
+
+    def add_details_action(self, menu):
+        menu.addAction(self.gui.t('Disc details')).triggered.connect(self._inspect)
+
+    def _inspect(self):
+        dialog = DiscInspectionDialog(self.gui, self.disc)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _choose(self, index):
         self.override = self.combo.itemData(index)
@@ -648,6 +675,12 @@ class DiscTableWidget(RowDragTable):
         self.verticalHeader().sectionResized.connect(self._remember_row_height)
         self.verticalHeader().sectionHandleDoubleClicked.connect(self._reset_row_height)
         self.itemChanged.connect(self._disc_checked)
+        self.cellMenuCreated.connect(self._disc_context_menu)
+
+    def _disc_context_menu(self, menu, index):
+        source = self.disc_type(index.row())
+        if source is not None:
+            source.add_details_action(menu)
 
     def disc_type(self, row: int) -> DiscTypeWidget | None:
         return self.cellWidget(row, BDMV_LABELS.index('disc_type'))

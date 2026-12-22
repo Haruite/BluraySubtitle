@@ -23,6 +23,7 @@ from src.bdmv.metadata import DiscMetadata, read_metadata
 from src.bdmv.m2ts import M2TSTiming
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
+from src.core.disc_options import PlayerPreferences
 from src.bdmv.selection import DiscProfile, plan_disc
 from src.bdmv.track_names import TrackName, playlist_track_names
 from src.core import disc_files
@@ -86,13 +87,14 @@ class DiscScanWorker(QThread):
 
     def __init__(self, source_folder: str, function_id: int, mode: str,
                  previous_order: list[str], parent=None, *,
-                 episode_seconds: float | None = None):
+                 episode_seconds: float | None = None, player=PlayerPreferences()):
         super().__init__(parent)
         self._context = copy_context()
         self.source_folder = source_folder
         self.function_id = function_id
         self.mode = mode
         self.episode_seconds = episode_seconds
+        self.player = player
         self._previous_positions = {path: index for index, path in enumerate(previous_order)}
         self.cancel_event = threading.Event()
         self.discs: dict[str, DiscInventory] = {}
@@ -143,7 +145,7 @@ class DiscScanWorker(QThread):
         structures = {}
         tracks = {}
         try:
-            names = sorted(name for name in disc_files.listdir(playlist_dir) if name.lower().endswith('.mpls'))
+            names = disc_files.playlist_names(playlist_dir)
         except FileNotFoundError:
             names = []
         if not names:
@@ -170,7 +172,7 @@ class DiscScanWorker(QThread):
                 use_playlist_only = True
         by_name = {Path(p).stem: chapter for p, chapter in chapters.items()}
         navigation = read_navigation(Path(root) / 'BDMV', self.check_canceled, ocr=ocr,
-                                     playlists=structures, chapters=by_name)
+                                     playlists=structures, chapters=by_name, preferences=self.player)
         candidates = service.playlist_candidates(root, use_playlist_only, navigation, chapters, self.check_canceled)
         metadata = None
 
@@ -179,7 +181,8 @@ class DiscScanWorker(QThread):
             playlist = structures.get(Path(path).name)
             language = next((t.stream.language for item in playlist.items for t in item.tracks
                              if t.slot == 'A1' and t.stream.language not in ('', 'und')), '') if playlist else ''
-            metadata = read_metadata(root, language, artwork=self.function_id in (3, 4))
+            metadata = read_metadata(root, language, artwork=self.function_id in (3, 4),
+                                     catalog=navigation.info.catalog)
             return metadata.preferred().text
 
         profile, main = plan_disc(primary_title, root, by_name, navigation, candidates,

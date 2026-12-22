@@ -7,6 +7,7 @@ from unicodedata import normalize
 from src.core.disc_options import AUDIO_FORMATS, SUBTITLE_FORMATS, DiscSelection
 from src.core.media_language import normalize_track_language
 from .menu_text import content_label, menu_vocabulary
+from .project_resources import menu_background
 from .track_names import commentary, slot_id
 
 
@@ -261,6 +262,9 @@ def bonus_category(note, content, special, kind, *, variant, segment, startup, t
         return {'Black screen': 'black', 'First play': 'startup'}.get(content.label, 'notice')
     if note:
         if note.menu:
+            # Do not export hours of repeated background video for a BD-J menu by default.
+            if note.playlist and menu_background(note.playlist):
+                return 'loop'
             return 'menu'
         if note.content == 'Combined program' or note.group_kind == 'compilation':
             return 'compilation'
@@ -271,7 +275,9 @@ def bonus_category(note, content, special, kind, *, variant, segment, startup, t
         labels = {'Clean opening': 'opening', 'Clean ending': 'ending', 'Recap': 'recap',
                   'Promotional video': 'trailer', 'Music video': 'music', 'Script gallery': 'gallery',
                   'Interactive menu': 'interactive', 'OVA': 'episode', 'Audio commentary': 'commentary',
-                  'Alternate menu version': 'variant', 'Separate program': 'program'}
+                  'Alternate menu version': 'variant', 'Separate program': 'program',
+                  'Copyright notice': 'notice', 'Playback notice': 'notice', 'Distributor logo': 'notice',
+                  'Dub credits': 'credits', 'Test patterns': 'test'}
         if note.content in labels:
             return labels[note.content]
     if note and not note.titles and len(note.chapter.in_out_time) > 1:

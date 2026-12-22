@@ -24,6 +24,7 @@ class SpSelectionItem(QTableWidgetItem):
         self.category = ''
         self.exclusion = ''
         self.effective_seconds = None
+        self.uncovered_default = None
         self._allow_default_selection = allow_default_selection
         self.set_default(selected, reason)
 

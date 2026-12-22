@@ -72,6 +72,23 @@ def select_main_playlists(candidates: list[PlaylistCandidate], navigation: Navig
     if navigation.feature:
         buttons = {navigation.feature}
     primary = next((c for c in ranked if c.name in buttons and c.unique_ticks >= longest * 0.75), ranked[0])
+    # Tiny authoring differences in duration and table padding do not make a reduced
+    # STN better. Only compare cuts sharing almost all of the same source video.
+    quality = navigation.info.quality
+    if primary.name in quality:
+        language = navigation.info.preferences.menu
+        localized = {name for name, lang in navigation.picture_languages if language and lang == language}
+        # Localized picture branches can replace the entire credits sequence.
+        preferred = next(iter(localized)) if len(localized) == 1 and navigation.feature == primary.name else ""
+        related = [c for c in ranked if c.name in quality and abs(c.duration - primary.duration) <= 1.0
+                   and abs(c.unique_ticks - primary.unique_ticks) <= 45000
+                   and c.overlap(primary) >= (.75 if c.name == preferred else .9)]
+        commentary = {name for name, label in navigation.menu_labels if label == "Audio commentary"}
+        if related:
+            primary = max(related, key=lambda c: (
+                c.name == preferred, c.name == navigation.feature,
+                c.name != navigation.audio_description and c.name not in commentary and c.name != navigation.alternate,
+                quality[c.name], c.name in buttons, c.score))
     selected = [primary]
     if movie_mode:
         for candidate in ranked:

@@ -48,6 +48,9 @@ class _File:
         if self.size < 0:
             raise OSError(str(path))
 
+    def seekable(self):
+        return True
+
     def tell(self):
         position = self.lib.udfread_file_tell(self.handle)
         if position < 0:

@@ -27,7 +27,7 @@ class ExtraContent:
     missing: tuple[str, ...] = ()
 
 
-def notice_label(lines):
+def notice_label(lines, *, card=False):
     """A copyright date or a studio credit on its own is not a warning."""
     text = "".join(normalize("NFKC", line.text) for line in lines if line.score >= .75)
     compact = "".join(text.split()).casefold()
@@ -45,6 +45,22 @@ def notice_label(lines):
         return "Playback notice"
     if len(compact) >= 60 and (matches("legal_notice_header") or matches("disclaimer")):
         return "Legal notice"
+    if card:
+        # Some translations leave only the heading readable. Require a standalone
+        # heading above other text so a film called "Warning" is not excluded.
+        heading = next((line for line in sorted(lines, key=lambda x: x.top) if line.text.strip()), None)
+        if heading and heading.score >= .92 and any(b.top >= heading.bottom for b in lines if b is not heading):
+            title = "".join(normalize("NFKC", heading.text).casefold().split()).strip("[]!:.-")
+            if re.fullmatch(vocabulary.get("legal_notice_header", r"(?!)"), title):
+                return "Legal notice"
+        if matches("rights_card"):
+            return "Copyright notice"
+        if matches("equipment_card"):
+            return "Playback notice"
+        if matches("classification_card"):
+            return "Rating notice"
+        if matches("opinion_card"):
+            return "Legal notice"
     if re.fullmatch(r"distributedby[a-z0-9.&]{2,32}", compact):
         return "Distributor logo"
     return ""
@@ -215,44 +231,52 @@ def _still_heading(lines, width, height):
         return line
 
 
-def inspect_extra(path, seconds, streams, ocr, *, still=False, startup=False, cancel=None, sample=None):
-    """Probe only bounded sources. Leave the existing selection intact on any uncertainty."""
-    videos = [s for s in streams if s.get("codec_type") == "video"]
-    if len(videos) != 1 or not tool_path("FFMPEG_PATH"):
-        return ExtraContent()
+def inspect_extra(path, seconds, streams, ocr, *, still, startup, cancel, sample, initial, decode):
+    """Use the prefetched first picture, decoding later positions only when needed."""
     try:
-        if disc_files.getsize(path) > 192 * 1024 * 1024:
-            return ExtraContent()
         # Rights cards and logos can share a clip even when the startup route is unknown.
         fractions = (.12, .4, .72) if startup else (.4, .12, .72)
         if sample:
             fractions = (None, *fractions)
         if still or seconds < 10 or not ocr.enabled:
             fractions = fractions[:1]
+        if not still and not sample and 2 <= seconds < 10 and ocr.enabled:
+            # Seeking can land on a black tail when a single frame is held for seconds.
+            fractions += (0,)
         visible = None
         incomplete = False
-        for fraction in fractions:
+        for index, fraction in enumerate(fractions):
+            if fraction == 0 and visible is not None:
+                break
             if fraction is None:
                 from PIL import Image
                 image = Image.frombytes("RGB", (768, 432), sample)
+            elif index == 0:
+                if initial is None:
+                    incomplete = True
+                    continue
+                image = initial
             else:
                 try:
-                    image = _frame(path, 0 if still else seconds, cancel, fraction)
+                    image = decode(_frame, path, seconds, cancel, fraction)
                 except (OSError, ValueError, subprocess.SubprocessError):
                     incomplete = True
                     continue
             if max(hi for _, hi in image.getextrema()) <= 12:
                 continue
             lines = ocr.read(image)
-            if label := notice_label(lines):
+            if label := notice_label(lines, card=still or 0 < seconds <= 15):
                 return ExtraContent(label, True, _preview_png(image))
             if visible is None:
                 visible = image
+        # A failed timestamp may contain the only warning. Retry on the next scan.
+        if incomplete:
+            return ExtraContent()
         if visible is None:
-            if incomplete:
+            if any(s.get("codec_type") == "subtitle" for s in streams):
                 return ExtraContent()
             audio = sum(s.get("codec_type") == "audio" for s in streams)
-            if (still and not audio) or _black_and_silent(path, audio, cancel):
+            if (still and not audio) or decode(_black_and_silent, path, audio, cancel):
                 return ExtraContent("Black screen", True)
             return ExtraContent()
         if still and (line := _still_heading(lines, *visible.size)):
@@ -262,29 +286,16 @@ def inspect_extra(path, seconds, streams, ocr, *, still=False, startup=False, ca
         return ExtraContent()
 
 
-def extra_content(paths, seconds, streams, ocr, *, still=False, startup=False, durations=None, cancel=None,
-                  cache=None, sample=None):
-    """Keep galleries intact. A startup reel can combine logos and warnings."""
-    if not paths or not (still or sample or 0 < seconds <= 75):
-        return ExtraContent()
-    fallback = ExtraContent("First play", True) if startup else ExtraContent()
-    if len(paths) > 1 and (not startup or len(paths) > 4):
-        return fallback
-    durations = durations or {}
-    for path in sorted(paths, key=lambda p: -durations.get(p, 0)):
-        duration = durations.get(path, seconds)
-        key = (path, still, duration, startup)
-        if cache is not None and key in cache:
-            content = cache[key]
-        else:
-            content = inspect_extra(path, duration, streams(path), ocr, still=still, startup=startup,
-                                    cancel=cancel, sample=sample)
-            if cache is not None:
-                cache[key] = content
-        if len(paths) == 1 and (not startup or content.omit):
-            return content
-        if content.omit and content.label != "Black screen":
-            return content
-        if content.preview and not fallback.preview:
-            fallback = ExtraContent(fallback.label, fallback.omit, content.preview)
-    return fallback
+def extra_content(cards, *, startup, count):
+    """A mixed reel is a notice only when all clips are confirmed notices or black padding."""
+    if startup:
+        for card in cards:
+            if card.omit and (count == 1 or card.label != "Black screen"):
+                return card
+        preview = next((card.preview for card in cards if card.preview), "")
+        return ExtraContent("First play", True, preview)
+    if count == 1:
+        return cards[0]
+    if len(cards) == count and all(card.omit for card in cards):
+        return next((card for card in cards if card.label != "Black screen"), cards[0])
+    return ExtraContent()

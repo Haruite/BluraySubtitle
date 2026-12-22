@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src.core import disc_files
+from src.core.disc_options import PlayerPreferences
 from src.bdmv import Chapter, M2TS
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
 from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Disc, Playlist, disc_roots, popup_free_copies, read_disc
@@ -57,11 +58,12 @@ class DiyWorker(QThread):
     verified = pyqtSignal(object)
 
     def __init__(self, request: Path | DiyRequest | AuthorRequest | DiscBatch, parent, *,
-                 mode="auto", episode_seconds=None):
+                 mode="auto", episode_seconds=None, player=PlayerPreferences()):
         super().__init__(parent)
         self.request = request
         self.mode = mode
         self.episode_seconds = episode_seconds
+        self.player = player
         self.context = copy_context()
         self.cancel_event = threading.Event()
         self.error = ""
@@ -105,7 +107,7 @@ class DiyWorker(QThread):
                                 self.check_cancel()
                                 chapters[p.name] = Chapter(str(disc.root / "PLAYLIST" / (p.name + ".mpls")))
                             navigation = read_navigation(disc.root, self.check_cancel, ocr=ocr,
-                                                         playlists=disc.playlists, chapters=chapters)
+                                                         playlists=disc.playlists, chapters=chapters, preferences=self.player)
                             candidates = []
                             for p in ordered:
                                 path = chapters[p.name].file_path
@@ -455,6 +457,7 @@ class DiyPage(QWidget):
 
     def _run(self, request):
         self.worker = DiyWorker(request, self, mode=self.gui._app_config.startup.episode_mode,
+                                player=self.gui._app_config.player,
                                 episode_seconds=self.gui._get_approx_episode_duration_seconds())
         writing = isinstance(request, WRITING)
         if writing:

@@ -1467,6 +1467,7 @@ class SettingsDialog(AnimatedDialog):
         self.compress_pgs_checkbox.setChecked(config.remux.compress_pgs)
         self.keep_sp_checkbox.setChecked(config.remux.keep_sp_by_default)
         self.disc_filters.restore(config.disc_selection)
+        self.disc_filters.player.restore(config.player)
         self._set_combo_data(self.title_source_combo, config.remux.disc_title_source)
         self._set_combo_data(self.title_language_combo, config.remux.disc_title_language)
         self._set_combo_data(self.cover_source_combo, config.remux.disc_cover_source)
@@ -1595,6 +1596,7 @@ class SettingsDialog(AnimatedDialog):
                 ),
             ),
             disc_selection=self.disc_filters.selected(),
+            player=self.disc_filters.player.selected(),
             remux=RemuxPreferences(
                 convert_lossless_audio_to_flac=(
                     self.remux_flac_default_checkbox.isChecked()

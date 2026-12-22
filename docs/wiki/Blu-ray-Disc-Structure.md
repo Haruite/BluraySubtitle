@@ -403,9 +403,25 @@ Descriptors and Blu-ray extensions can refine the meaning. A stream type code al
 | Changing track layout | Follow logical STN tracks across PID changes and gaps |
 | Obfuscated playlist order | Duration and filenames cannot establish the intended cut |
 
+## Inspecting disc navigation
+
+Right-click a disc path or playlist name and choose **Disc details** to see the scan results for that volume. The navigation table lists First Playback, Top Menu and the numbered titles, including hidden entries and restrictions on direct jumps. A destination is the first playback reached from that entry. A button can instead open a page, select a stream or enter a specific PlayItem or mark. PlayItems and marks are displayed starting at 1.
+
+**Settings → Disc parsing → Disc navigation** sets the simulated player's menu, audio and subtitle languages, country and region for the next scan. An unspecified preference remains unknown. The reader follows HDMV comparisons, register operations, calls, returns and playback commands within a fixed instruction budget. When a condition is unknown, only the results shared by the possible paths are reliable. These preferences do not override track filters.
+
+A disc with a BD-J top menu can still contain HDMV titles. The reader checks both, reads BDJO application entries and looks for playlist descriptions in XML and properties files in JAR resources. It checks references against available playlists, including duration, clip order, angles and stream languages when supplied. **Playlist sources** includes rejected records and the reasons. Identifiers alone cannot validate a project left over from another disc. The scanner never executes Java code, so choices generated only at runtime can remain unresolved.
+
+A top menu can depend on register assignments made after the opening clip. The reader follows those commands and checks the destination against interactive graphics. Randomized backgrounds appear together under **Random top menu**. Discs that start the program directly can have a pop-up menu without a separate top menu. Chapter panels may use other playlists. On supported layouts the reader also checks vertical titles printed on the background behind transparent buttons.
+
+For BD-J, the reader checks explicit menu references against the playlist structure. Without a verified reference, a unique long video loop with one soundtrack can be marked **Likely top menu**. This identifies the background with limited confidence. The interactive buttons may still require the BD-J application. Repeated BD-J backgrounds follow the **Looping video backgrounds** selection rule.
+
+`META/DL` can provide volume numbers, alternative names and a table of contents. A title name needs an unambiguous playlist destination. Chapter names in `META/TN` are matched by playlist number and visible chapter count. If a supported control file is missing or malformed, the scanner tries its mirror under `BDMV/BACKUP`. This cannot restore missing M2TS files.
+
+**Video metadata** lists available mastering luminance, MaxCLL, MaxFALL, chromaticity coordinates and picture-in-picture placement. PiP times use the source presentation clock, which can start above zero. **Edit tracks** also shows available CLPI angle-change points and 3D extent counts for the selected clip.
+
 ## How the automatic main-playlist estimate works
 
-The initial selection uses disc navigation when it identifies a plausible main title. For HDMV menus, the reader follows the top menu through `index.bdmv` and `MovieObject.bdmv`, reads the interactive graphics buttons and follows simple playlist and title jumps. Several buttons can start the same playlist at different chapters. Other discs use one playlist per episode and jump to the next title after playback. On BD-J discs, the reader can recognize an explicit default feature in some menu data files without running Java.
+The initial selection uses disc navigation when it identifies a plausible main title. For HDMV menus, the reader follows the top menu through `index.bdmv` and `MovieObject.bdmv`, reads the interactive graphics buttons and follows playlist and title jumps. Several buttons can start the same playlist at different chapters. Other discs use one playlist per episode and jump to the next title after playback. On BD-J discs, the reader can recognize an explicit default feature in some menu data files without running Java.
 
 For conditional HDMV menus, the reader uses register assignments, title targets and the interactive graphics display mode to locate the top menu. When several branches contain always-on buttons, the reader looks for a unique branch with both page links and jumps to playable titles. A script gallery or a return button can occupy a separate branch. If several targets have always-on graphics and none uniquely identifies the top menu, the program labels the verified interactive menus and excludes them from feature scoring. Buttons in a shared pop-up menu can supply missing SP names when their destination is explicit.
 
@@ -435,7 +451,9 @@ score = distinct video duration
         × total size of distinct referenced M2TS files
 ```
 
-Overlapping intervals in one clip count once toward duration. Repeating a short menu hundreds of times also duplicates its marks and stream tables, so the estimate discounts both terms. For otherwise identical timelines, a larger MPLS can indicate a more complete STN. The M2TS size factor is omitted for playlist-only sources. Ties favor the first filename.
+Overlapping intervals in one clip count once toward duration. Repeating a short menu hundreds of times also duplicates its marks and stream tables, so the estimate discounts both terms. The M2TS size factor is omitted for playlist-only sources. Ties favor the first filename.
+
+For nearly identical cuts, the reader compares the predominant video format, lossless and multichannel audio, and the number of audio and subtitle streams. It favors a regular presentation over a reduced commentary or descriptive version. Both playback duration and distinct source duration must agree within one second, with at least 90% shared material. An explicitly labeled picture branch matching the menu language may share as little as 75% with the identified feature to allow for localized footage. If there is no unique match, the normal selection stands.
 
 **Auto-detect** evaluates each disc independently. A bonus label such as `Special Disc` or `特典DISC` in the volume title or folder leaves the main selection empty, even for a long event recording. Episode headings, NC switches and separate episodes in a playback sequence provide series evidence. For a play-all playlist, the reader also checks for several similar episode-length PlayItems covering most of the runtime or regularly spaced 90-second chapter intervals. A single short program can resemble an episode. A feature and a continuous stream containing several episodes can have the same running time, so check uncertain discs in the **Disc type** column.
 
@@ -496,6 +514,7 @@ The task waits for SP scanning, then captures the visible selection, order, sour
 | Recognized bonus episodes, recaps, alternate cuts, clean openings and endings, promos, music and interviews | Selected even when short |
 | Menu video, stills, galleries, audio or subtitle extras | Selected when supported |
 | Menu buttons for a play-all version and matching individual segments | Individual segments selected, compilation unchecked |
+| Dub credits and test patterns identified in disc metadata | Unchecked by default. Enable the corresponding category to include them |
 | Unclassified clips | Selected at 30 seconds or longer by default. Overlapping ranges of the same clip count once |
 | Verified notices, black placeholders, unnamed startup clips, looping backgrounds, interactive menus and IGS images | Unchecked. IGS extraction skips fully black states |
 | Identical playlists and content already covered by the main output | Manual selection |
@@ -505,7 +524,13 @@ The SP **Prompt** column shows the available menu title, type or playlist relati
 
 When several category buttons jump to different positions in the same gallery, the reader looks above the buttons for a gallery heading to name the folder. During export, it reads the heading at the top of each image separately. The category, caption and issue number can form one title on a single line. Images below the OCR confidence threshold use the template for missing titles.
 
-The scanner looks for explicit restrictions and notices on stills and samples several points in short videos, since a warning and a studio logo can share a clip. A copyright year alone is insufficient. It checks a short video for black frames and silent audio before treating it as a black placeholder. Short unnamed clips on the authored first-play route can be skipped even if the precise logo or notice is unknown. Named features and alternate episode cuts take precedence over this heuristic.
+With **Recognize bonus content** enabled, the scanner looks for explicit restrictions and notices on stills and samples several points in short videos, since a warning and a studio logo can share a clip. On Dolby Vision discs the scanner can read the base picture even when the file also carries an enhancement layer. For an ordinary short reel of up to four source clips, each clip must independently qualify as a notice or black padding before the entire reel can be excluded on this basis. A copyright year alone is insufficient. It checks a short video for black frames and silent audio before treating it as a black placeholder. Short unnamed clips on the authored first-play route can be skipped even if the precise logo or notice is unknown. Named features and alternate episode cuts take precedence over this heuristic.
+
+The scanner reuses frames decoded for still image detection. Up to three clips can be decoded concurrently. A separate cache in the user cache directory stores SP classifications and thumbnails. Changes to the source file or ISO size or modification time invalidate the corresponding results. The scanner applies current track and category preferences on each scan.
+
+Turning off **Recognize bonus content** skips optional sampling for notices, black screens and still titles. The scanner can still decode a small number of frames to distinguish PNG and gallery exports from videos. Menu OCR and main output trimming have separate controls.
+
+Changing a main output with **Adjust time** or automatic trimming reuses the current SP results. It updates coverage, track compatibility and attachment names while retaining manual SP choices. Changing the main playlist can change the set of extras and trigger a new scan.
 
 Change these categories or turn off automatic selection under **Settings → Disc parsing → Bonus features (SP)**. Changing a filter preserves manual choices. A play-all match requires the same ordered clips, tracks and timing, allowing a gap of up to 0.1 seconds between adjacent song buttons. A matching episode can still contribute new tracks.
 

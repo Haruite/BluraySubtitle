@@ -590,7 +590,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             table.setEnabled(False)
         worker = DiscScanWorker(
             path, function_id, self._app_config.startup.episode_mode, previous_order, self,
-            episode_seconds=self._get_approx_episode_duration_seconds(),
+            player=self._app_config.player, episode_seconds=self._get_approx_episode_duration_seconds(),
         )
         self._disc_scan_worker = worker
         self._bdmv_load_cancel_event = worker.cancel_event
@@ -947,7 +947,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 folder_path = os.path.normpath(str(folder or '').strip())
                 playlist_path = os.path.normpath(str(mpls_no_extension or '').strip())
                 playlist_file = playlist_path if playlist_path.lower().endswith('.mpls') else f'{playlist_path}.mpls'
-                if not disc_files.isfile(playlist_file):
+                if not disc_files.control_exists(playlist_file):
                     raise FileNotFoundError(
                         self.t('Selected main playlist does not exist: {path}').format(path=playlist_file)
                     )

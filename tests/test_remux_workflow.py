@@ -318,6 +318,18 @@ class DemuxTests(unittest.TestCase):
             dict(format=1, source=self.source.path, timeBase=90000, ranges=ranges)), encoding='utf-8')
         return SimpleNamespace(returncode=2 if failed else 0, stdout='', stderr='')
 
+    def test_backup_report_identifies_the_physical_playlist_only(self):
+        logical = self.source
+        backup = str(self.root / 'BDMV/BACKUP/PLAYLIST/00001.mpls')
+        self.video.update(_mpls_source_path=logical.path, _mpls_backup_path=backup)
+        self.source = replace(logical, path=backup)
+        self.reader.extract_ranges((logical,), self.root / 'backup')
+        lines = (self.root / 'backup/input.meta').read_text(encoding='utf-8').splitlines()
+        self.assertTrue(all(f'"{backup}"' in line for line in lines[1:]))
+        self.source = logical
+        with self.assertRaises(DemuxError):
+            self.reader.extract_ranges((logical,), self.root / 'mismatch')
+
     def test_ranges_keep_slot_identity_and_align_gaps_to_video_preroll(self):
         second = replace(self.source, start=360000, end=720000)
         results = self.reader.extract_ranges((self.source, second), self.root / 'batch')

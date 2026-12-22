@@ -65,8 +65,13 @@ class MPLS:
 
     def load(self, filename, strict):
         self.filename = os.path.abspath(filename)
-        data = disc_files.read_bytes(filename)
-        self.data = MPLSHeader.from_bytes(data, strict=strict)
+        def parse(data):
+            if data[:4] != b'MPLS' or len(data) < 44:
+                raise ValueError("Invalid MPLS header")
+            return MPLSHeader.from_bytes(data, strict=strict)
+
+        self.data, source = disc_files.read_control(filename, parse)
+        self.data.backup = str(source) if os.path.abspath(source) != self.filename else ''
 
     def save(self, destination, overwrite=False):
         self.data.update_constants()
@@ -204,6 +209,7 @@ class MPLS:
                 ),
                 "_mpls_m2ts_pid_pairs": tuple(pairs),
                 "_mpls_source_path": os.path.normpath(self.filename or ''),
+                "_mpls_backup_path": getattr(self.data, 'backup', ''),
                 "_mpls_append_compatible": not incompatible_fields and not unsupported_reason,
                 "_mpls_incompatible_fields": tuple(incompatible_fields),
                 "_mpls_unsupported_reason": unsupported_reason,

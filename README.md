@@ -37,12 +37,14 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 
 In Blu-ray Remux and Encode, click a disc’s **Title** or **Cover** to edit the title, replace the image or choose **No cover**. **Settings → Disc parsing** controls title and cover sources, the preferred title language, the OCR confidence threshold and opening logo trimming. Manual edits take priority.
 
+Right-click the disc path or a playlist name and choose **Disc details** to check menu destinations, title names, video metadata and missing files. **Settings → Disc parsing → Disc navigation** lets you simulate a player’s language, country and region. Reload the disc to apply changes. A matching menu language can select a localized picture version. Track filters remain separate. Disc scanning requires no Java.
+
 In **Edit tracks**, select a row to see its stream parameters and menu evidence. For tracks spanning multiple clips, choose a PlayItem to compare them. Remux and Encode write the selected track names to the output MKV.
 
 - **Allow partially missing non-video tracks** is off by default. When enabled, audio or subtitle clips that still fail after individual retries leave gaps. Missing video or a whole selected track still fails. See [missing-track handling](docs/development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback).
 - **Settings → General → Save a Blu-ray error log** is off by default. Enable it to write `disc-errors-*.log` in the output folder during Blu-ray Remux or Encode. Checking audio that would otherwise be copied takes extra time. An audio track that ends early keeps its actual length. See [disc diagnostics](docs/development/media-pipeline-and-tool-selection.md#blu-ray-error-log).
 - Disc extraction automatically attempts to [repair damaged audio](docs/development/media-pipeline-and-tool-selection.md#audio-repair-and-authored-gaps). The completion report lists repaired, recovered, silence-padded and unfilled units per affected track. Authored gaps stay in place.
-- **Automatically trim extra content** applies to movies and episodes as soon as you toggle it. It removes [recognized silent clips](docs/wiki/Blu-ray-Disc-Structure.md#automatic-episode-trimming) at either end. Use **Adjust time** to review the images and reasons or change the cuts.
+- **Automatically trim extra content** applies to movies and episodes as soon as you toggle it. It removes [recognized silent clips](docs/wiki/Blu-ray-Disc-Structure.md#automatic-episode-trimming) at either end. Use **Adjust time** to review the images and reasons or change the cuts. Time edits update SP coverage and filenames without rescanning the media.
 - Selected external subtitles are soft-muxed into the main MKV.
 - By default, Remux and Encode skip zlib compression for PGS subtitles to speed up muxing. To reduce file size, enable **Compress PGS subtitles with zlib** under **Settings → Advanced → Matroska muxing**. Batch Remux uses the same setting.
 - **Mux Dolby Vision** converts MEL to profile 8.1 and retains profile 7 for FEL or unrecognized enhancement layers; disabling it excludes the enhancement layer. See [Dolby Vision layer handling](docs/wiki/Media-Formats-and-Dolby-Vision.md#profile-81-in-this-project).
@@ -79,7 +81,9 @@ For parameters, filters, preview, and metadata limitations, see [Video Encoding 
 
 ### SP management
 
-In **Settings → Disc parsing**, choose which **Bonus features (SP)** to select automatically for Blu-ray Remux and Encode. Recognized items follow their category. Only unclassified clips use the minimum duration, which defaults to 30 seconds.
+In **Settings → Disc parsing → Bonus features (SP)**, choose which categories to select automatically for Blu-ray Remux and Encode. Recognized items follow their category. Only unclassified clips use the minimum duration, which defaults to 30 seconds.
+
+**Recognize bonus content** is on by default. Turn it off for faster loading if you prefer to check notices, black screens and still image titles yourself. Menu labels, track filters and still image export remain available.
 
 Use **Audio tracks** and **Subtitle tracks** to add languages and filter tracks by purpose and format. Audio also supports channel layout. You can keep one track per language. Manual track edits take priority over the filters.
 

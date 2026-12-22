@@ -162,13 +162,16 @@ class DiscDemuxer:
         if self.ffmpeg and any(s['type'] == 'audio' for s in slots):
             flags.append(f'--ffmpeg="{self.ffmpeg}"')
         lines = [' '.join(flags)]
+        # All slots share one physical playlist. Keep the logical path for job identity.
+        playlist = next((s['_mpls_backup_path'] for s in slots if s.get('_mpls_backup_path')
+                         and Path(s['_mpls_source_path']) == Path(source.path)), source.path)
         for slot in slots:
             codec = DISC_CODECS.get(slot['codec_name'])
             if not codec or slot.get('_mpls_append_compatible') is False:
                 raise ValueError(translate_text('tsMuxer cannot extract this Blu-ray stream type.'))
             selector = _selector(slot)
             key = 'stn' if ':' in selector else 'track'
-            fields = [codec, f'"{source.path}"', f'{key}={selector}']
+            fields = [codec, f'"{playlist}"', f'{key}={selector}']
             if codec == 'A_LPCM':
                 fields.append('w64')
             if codec == 'S_HDMV/PGS':
@@ -198,7 +201,7 @@ class DiscDemuxer:
                 raise DemuxError(str(doc['sourceErrors']))
             rows = doc['ranges']
             windows = windows or [(0, doc['duration'])]
-            if (doc['format'] != 1 or doc['timeBase'] != PTS_HZ or Path(doc['source']) != Path(source.path)
+            if (doc['format'] != 1 or doc['timeBase'] != PTS_HZ or Path(doc['source']) != Path(playlist)
                     or [(r['start'], r['end']) for r in rows] != windows):
                 raise ValueError
             failed = False

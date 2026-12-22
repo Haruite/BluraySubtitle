@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import struct
 import threading
 
 from .udf import UdfImage
@@ -33,7 +34,11 @@ def sources(folder, check_cancel=None, *, include_images=True):
             yield os.fspath(folder)
         return
     folder = os.path.normpath(folder)
-    if os.path.basename(folder).upper() == "BDMV" and os.path.isdir(os.path.join(folder, "PLAYLIST")):
+
+    def has_playlists(path):
+        return os.path.isdir(os.path.join(path, "PLAYLIST")) or os.path.isdir(os.path.join(path, "BACKUP", "PLAYLIST"))
+
+    if os.path.basename(folder).upper() == "BDMV" and has_playlists(folder):
         yield os.path.dirname(folder) or "."
         return
 
@@ -44,7 +49,7 @@ def sources(folder, check_cancel=None, *, include_images=True):
         if check_cancel:
             check_cancel()
         dirs.sort()
-        if "BDMV" in dirs and os.path.isdir(os.path.join(base, "BDMV", "PLAYLIST")):
+        if "BDMV" in dirs and has_playlists(os.path.join(base, "BDMV")):
             yield base
             dirs.remove("BDMV")
         if include_images:
@@ -130,6 +135,51 @@ def getsize(path) -> int:
         return os.path.getsize(path)
     with session(image) as volume, volume.open(Path(path).absolute()) as stream:
         return stream.size
+
+
+def backup_path(path):
+    """Only authored control files have a mirror. Media and user files never fall back."""
+    path = Path(path)
+    folder = path.parent
+    if path.name.lower() not in ('index.bdmv', 'movieobject.bdmv', 'sound.bdmv') and path.suffix.lower() not in (
+            '.mpls', '.clpi', '.bdjo'):
+        return None
+    if folder.name.upper() in ('PLAYLIST', 'CLIPINF', 'BDJO', 'AUXDATA'):
+        base = folder.parent
+    else:
+        base = folder
+    if base.name.upper() == 'BDMV':
+        return base / 'BACKUP' / path.relative_to(base)
+    return None
+
+
+def read_control(path, parse):
+    """Keep the logical disc path for associations, returning the actual source for extraction."""
+    path = Path(path)
+    errors = (OSError, ValueError, TypeError, KeyError, IndexError, struct.error, AssertionError)
+    try:
+        return parse(read_bytes(path)), path
+    except errors as primary:
+        backup = backup_path(path)
+        if backup is None or not isfile(backup):
+            raise
+        try:
+            return parse(read_bytes(backup)), backup
+        except errors as error:
+            raise primary from error
+
+
+def control_exists(path):
+    return isfile(path) or bool((backup := backup_path(path)) and isfile(backup))
+
+
+def playlist_names(folder):
+    folder = Path(folder)
+    names = set()
+    for location in (folder, folder.parent / 'BACKUP' / 'PLAYLIST'):
+        if isdir(location):
+            names.update(name for name in listdir(location) if name.lower().endswith('.mpls'))
+    return sorted(names)
 
 
 def signature(path) -> tuple[int, int]:

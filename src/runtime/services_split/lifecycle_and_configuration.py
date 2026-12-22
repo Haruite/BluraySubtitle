@@ -177,7 +177,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         candidates = []
         playlist_paths = chapters if chapters is not None else (
             os.path.join(mpls_folder, name)
-            for name in sorted(disc_files.listdir(mpls_folder)) if name.lower().endswith('.mpls')
+            for name in disc_files.playlist_names(mpls_folder)
         )
         stream_sizes: dict[str, int | None] = {}
         menus = {navigation.menu, *(name for name, label in navigation.menu_labels if label == "Interactive menu")}
@@ -206,7 +206,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
                     else:
                         print(f'\033[31mError, m2ts file ｢{m2ts_file}｣ in ｢{mpls_file_path}｣ not found\033[0m')
             candidates.append(PlaylistCandidate.from_chapter(
-                mpls_file_path, chapter, disc_files.getsize(mpls_file_path), total_size,
+                mpls_file_path, chapter, disc_files.getsize(getattr(chapter, 'backup', '') or mpls_file_path), total_size,
             ))
         return candidates
 
@@ -246,14 +246,15 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
                 cp = os.path.normpath(cand)
             except Exception:
                 continue
-            if disc_files.isfile(cp):
+            if disc_files.control_exists(cp):
                 mpls_path = cp
                 break
         if not mpls_path:
             mpls_path = os.path.normpath(
                 os.path.join(root, 'BDMV', 'PLAYLIST', f'{stem}.mpls') if root else f'{stem}.mpls')
         playlist_dir = os.path.normpath(os.path.join(os.path.dirname(mpls_path), '..'))
-        if disc_files.isdir(os.path.join(playlist_dir, 'PLAYLIST')):
+        if (disc_files.isdir(os.path.join(playlist_dir, 'PLAYLIST'))
+                or disc_files.isdir(os.path.join(playlist_dir, 'BACKUP', 'PLAYLIST'))):
             bdmv_dir = playlist_dir
         elif root and disc_files.isdir(os.path.join(root, 'BDMV')):
             bdmv_dir = os.path.normpath(os.path.join(root, 'BDMV'))

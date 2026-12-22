@@ -102,12 +102,17 @@ def _mpls_play_rows_cached(mpls_path: str) -> list:
     """Cache playlist rows for detail views only while the MPLS file is unchanged."""
     key = _normalized_media_path(mpls_path)
     try:
+        if not disc_files.isfile(key):
+            return list(Chapter(key).in_out_time)
         signature = disc_files.signature(key)
         cached = _MPLS_PLAY_ROWS_CACHE.get(key)
         if cached and cached[0] == signature:
             return cached[1]
-        rows = list(Chapter(key).in_out_time or [])
-    except (OSError, ValueError, TypeError, KeyError, IndexError, AssertionError):
+        chapter = Chapter(key)
+        rows = list(chapter.in_out_time or [])
+        if chapter.backup:
+            return rows
+    except (OSError, ValueError, TypeError, KeyError, IndexError, struct.error, AssertionError):
         _MPLS_PLAY_ROWS_CACHE.pop(key, None)
         return []
     _MPLS_PLAY_ROWS_CACHE[key] = (signature, rows)
@@ -922,7 +927,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         raw = str(conf.get('selected_mpls') or '').strip()
         if not raw:
             return ''
-        if disc_files.isfile(raw):
+        if disc_files.control_exists(raw):
             return os.path.normpath(raw)
         if not folder:
             return raw if raw.lower().endswith('.mpls') else f'{raw}.mpls'
@@ -940,7 +945,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
     def _probe_m2ts_for_remux_source(source_path: str) -> tuple[str, str]:
         """Return ``(first_play_item_m2ts, mpls_path_or_empty)`` for remux identify checks."""
         src = os.path.normpath(str(source_path or ''))
-        if not src or not disc_files.isfile(src):
+        if not src or not disc_files.control_exists(src):
             return '', ''
         if src.lower().endswith('.m2ts'):
             return src, ''
@@ -1008,7 +1013,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         During a disc scan, collect stream timings by basename for reuse across playlists.
         """
         mp = str(mpls_path or '').strip()
-        if not mp.lower().endswith('.mpls') or (chapter is None and not disc_files.isfile(mp)):
+        if not mp.lower().endswith('.mpls') or (chapter is None and not disc_files.control_exists(mp)):
             return ''
         playlist_dir = os.path.dirname(os.path.normpath(mp))
         stream_dir = os.path.normpath(os.path.join(playlist_dir, '..', 'STREAM'))
@@ -1055,7 +1060,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         from the tuple's clip-information filename (first field).
         """
         mp = str(mpls_path or '').strip()
-        if not mp or not mp.lower().endswith('.mpls') or not disc_files.isfile(mp):
+        if not mp or not mp.lower().endswith('.mpls') or not disc_files.control_exists(mp):
             return []
         try:
             rows = list(Chapter(mp).in_out_time or [])
@@ -1086,7 +1091,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         if w1 <= w0 + overlap_tolerance:
             return ''
         mp = str(mpls_path or '').strip()
-        if not mp.lower().endswith('.mpls') or (chapter is None and not disc_files.isfile(mp)):
+        if not mp.lower().endswith('.mpls') or (chapter is None and not disc_files.control_exists(mp)):
             return ''
         playlist_dir = os.path.dirname(os.path.normpath(mp))
         stream_dir = os.path.normpath(os.path.join(playlist_dir, '..', 'STREAM'))

@@ -11,7 +11,7 @@ SP_CATEGORIES = {
     "menu": "Top menu", "gallery": "Image gallery", "still": "Still image",
     "audio": "Audio only", "subtitle": "Subtitles only", "segment": "Excluded chapters",
     "unknown": "Unclassified clips", "interactive": "Interactive menu", "igs": "IGS menu",
-    "part": "Individual segments", "compilation": "Play-all compilations",
+    "credits": "Dub credits", "test": "Test patterns", "part": "Individual segments", "compilation": "Play-all compilations",
     "loop": "Looping video backgrounds", "startup": "First play", "notice": "Notices and distributor logos", "black": "Black screen",
 }
 AUDIO_FORMATS = {
@@ -26,10 +26,38 @@ SUBTITLE_ROLES = {"main": "Regular subtitles", "forced": "Forced subtitles",
                   "sdh": "Hearing impaired", "commentary": "Commentary subtitles", "secondary": "Secondary subtitles"}
 
 
+PLAYER_FIELDS = (("menu", "Menu language"), ("audio", "Audio language"), ("subtitle", "Subtitle language"),
+                 ("country", "Player country"), ("region", "Blu-ray region"))
+
+
+@dataclass(frozen=True)
+class PlayerPreferences:
+    menu: str = ""
+    audio: str = ""
+    subtitle: str = ""
+    country: str = ""
+    region: str = ""
+
+    @classmethod
+    def from_config(cls, values):
+        if not isinstance(values, dict):
+            return cls()
+
+        def code(key, length):
+            value = values.get(key)
+            if isinstance(value, str) and len(value.strip()) == length and value.strip().isascii() and value.strip().isalpha():
+                return value.strip().lower()
+            return ""
+
+        region = code("region", 1).upper()
+        return cls(*(code(key, 3) for key in ("menu", "audio", "subtitle")),
+                   code("country", 2).upper(), region if region in ("A", "B", "C") else "")
+
+
 @dataclass(frozen=True)
 class DiscSelection:
     sp_categories: tuple[str, ...] = tuple(
-        key for key in SP_CATEGORIES if key not in ("compilation", "interactive", "igs", "loop", "startup", "notice", "black")
+        key for key in SP_CATEGORIES if key not in ("credits", "test", "compilation", "interactive", "igs", "loop", "startup", "notice", "black")
     )
     minimum_seconds: float = 30.0
     audio_enabled: bool = True
@@ -46,6 +74,7 @@ class DiscSelection:
     audio_roles: tuple[str, ...] = ("main", "commentary")
     subtitle_formats: tuple[str, ...] = tuple(SUBTITLE_FORMATS)
     subtitle_roles: tuple[str, ...] = tuple(SUBTITLE_ROLES)
+    recognize_sp_content: bool = True
 
 
 CATEGORIES = {

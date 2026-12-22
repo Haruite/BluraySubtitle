@@ -10,13 +10,18 @@ from unicodedata import normalize
 import pycountry
 
 from src.core import disc_files
+from src.core.disc_options import PlayerPreferences
 from src.core.media_language import normalize_track_language
 from .chapter import PTS_HZ
+from .hdmv import PSR
+from .inspection import CONTROL_ERRORS, DiscInfo, MenuAction, index_objects, inspect_disc
+from .project_resources import label_role, menu_background
 from .m2ts import M2TS
 from .mpls import MPLS
-from .menu_ocr import Line, caption_preview, numbered_preview
+from .menu_ocr import Line, caption_preview, numbered_preview, vertical_chapter
 from .menu_text import (
-    button_lines, button_preview, button_text, chapter_banner, chapter_button_text, check_ordinal, episode_headings,
+    button_lines, button_preview, button_text, chapter_banner, chapter_button_text, chapter_label_areas,
+    check_ordinal, episode_headings,
     episode_tiles, item_heading,
     menu_vocabulary, ordinal_heading, panel_headings, program_caption, read_button_title, text_rows,
 )
@@ -81,31 +86,16 @@ class Navigation:
     chapter_titles: tuple[MenuTitle, ...] = ()
     track_buttons: tuple[tuple[str, str, TrackName], ...] = ()
 
+    info: DiscInfo = field(default_factory=DiscInfo, compare=False, repr=False)
+    menu_basis: str = ""
+    random_menus: tuple[str, ...] = ()
+
     def episode_sequence(self, name: str) -> tuple[str, ...]:
         for source in (self.sequences, self.groups):
             matches = [group for group in source if name in group]
             if matches:
                 return max(matches, key=len)
         return ()
-
-
-def index_objects(raw: bytes) -> tuple[int | str | None, ...]:
-    """Return First Playback, Top Menu (title 0), then the numbered titles."""
-    if raw[:4] != b"INDX":
-        raise ValueError("INDX")
-    start, = struct.unpack_from(">I", raw, 8)
-    count, = struct.unpack_from(">H", raw, start + 28)
-    objects = []
-    for pos in (start + 4, start + 16, *range(start + 30, start + 30 + 12 * count, 12)):
-        kind = raw[pos] >> 6
-        if kind == 1:
-            number, = struct.unpack_from(">H", raw, pos + 6)
-            objects.append(number if number != 0xffff else None)
-        elif kind == 2:
-            objects.append(raw[pos + 6:pos + 11].decode("ascii"))
-        else:
-            objects.append(None)
-    return tuple(objects)
 
 
 def _route(commands, titles):
@@ -163,23 +153,6 @@ def _startup_prefix(commands):
         else:
             break
     return ()
-
-
-def _object_commands(raw, check_canceled):
-    if raw[:4] != b"MOBJ":
-        raise ValueError("MOBJ")
-    count, = struct.unpack_from(">H", raw, 48)
-    pos = 50
-    for _ in range(count):
-        if check_canceled:
-            check_canceled()
-        size, = struct.unpack_from(">H", raw, pos + 2)
-        pos += 4
-        end = pos + 12 * size
-        if end > len(raw):
-            raise ValueError("MOBJ")
-        yield raw[pos:end]
-        pos = end
 
 
 def _mark_target(button, titles, objects, switch, chapters=None):
@@ -725,12 +698,13 @@ def _read_menu_buttons(stream, pids, check_canceled, ocr=None):
                     if not bitmap or len(bitmap) != width * height:
                         continue
                     pictures[obj_id] = width, height, bitmap
+                    for button, _ in buttons:
+                        button["size"] = width, height
                     if width < 12 or height < 9 or height > 320:
                         continue
                     captions = {}
                     fallback = None
                     for button, palette in buttons:
-                        button["size"] = width, height
                         if palette in palettes and palette not in captions:
                             captions[palette] = read_caption(bitmap.translate(palettes[palette][3::4]), width, height)
                         text, label = captions.get(palette, ("", ""))
@@ -758,10 +732,13 @@ def _read_menu_buttons(stream, pids, check_canceled, ocr=None):
     return model["pages"]
 
 
-def _menu_pages(bdmv, main, item, check_canceled, ocr):
+def _menu_pages(bdmv, main, item, check_canceled, ocr, language=""):
     # IG can be multiplexed with the menu background or stored on a SubPath.
     sources = {}
-    for row in item["STNTable"]["PrimaryIGStreamEntries"]:
+    rows = item["STNTable"]["PrimaryIGStreamEntries"]
+    if language:
+        rows = [r for r in rows if normalize_track_language(r["StreamAttributes"].get("LanguageCode", "")) == language] or rows
+    for row in rows:
         entry = row["StreamEntry"]
         clip = item["ClipInformationFileName"]
         if "RefToSubPathID" in entry:
@@ -782,6 +759,21 @@ def _menu_pages(bdmv, main, item, check_canceled, ocr):
                 for page in pages:
                     page["source"] = (background, 0, 0)
                     page["lines"] = lines
+        if ocr and ocr.enabled and pages and not any(page.get("lines") for page in pages):
+            # A transparent normal state may supply bounds only. The chapter names
+            # are printed on the still or on the loop following a brief intro.
+            for page in pages:
+                columns = [b for group in page["bogs"] for b in group["buttons"]
+                           if b.get("size") and 16 <= b["size"][0] <= 90 and b["size"][1] >= 3 * b["size"][0]]
+                if len(columns) < 2:
+                    continue
+                items = main["PlayItems"]
+                loop = len(items) > 2 and items[-1]["ClipInformationFileName"] == items[-2]["ClipInformationFileName"]
+                background = ocr.background(bdmv, items[-1] if loop else item, loop=loop)
+                if background is not None:
+                    page["source"] = (background, 0, 0)
+                    for button in columns:
+                        button["vertical_caption"] = vertical_chapter(button, background, ocr)
         yield from pages
 
 
@@ -934,7 +926,15 @@ def _gallery_titles(pages, playlists, objects, menu_titles):
 
 def _page_targets(buttons, titles, objects, switch=None, chapters=None):
     """Resolve each mark once. Distinguish a track list from a chapter selector."""
-    marks = [(b, target) for b in buttons if (target := _mark_target(b, titles, objects, switch, chapters))]
+    marks = []
+    traced = {target[0] for b in buttons if (target := b.get("chapter")) and target[1]}
+    for button in buttons:
+        target = _mark_target(button, titles, objects, switch, chapters)
+        # A title shortcut can enter the first chapter without being a chapter selector.
+        if not target and button.get("chapter") and button["chapter"][0] in traced:
+            target = button["chapter"]
+        if target:
+            marks.append((button, target))
     starts = {}
     if not switch and len(marks) > 1 and all(mark == 0 for _, (_, mark) in marks):
         for button, (name, _) in marks:
@@ -942,7 +942,7 @@ def _page_targets(buttons, titles, objects, switch=None, chapters=None):
             route, obj = _route(button["commands"], titles)
             if obj is not None and obj < len(objects):
                 route, _ = _route(objects[obj], titles)
-            if route == (name,):
+            if (route or button.get("destination")) == (name,):
                 starts[button["id"]] = name
     return marks, starts if len(set(starts.values())) > 1 else {}
 
@@ -954,10 +954,10 @@ def _chapter_buttons(page, marks, chapters, ocr):
     targets = {}
     for _, (name, number) in marks:
         targets.setdefault(name, set()).add(number)
-    for button, (name, number) in marks:
+    for button, (name, number) in chapter_label_areas(marks, page):
         if len(targets[name]) < 2 or name not in chapters or not 0 <= number < len(chapters[name].timeline.marks):
             continue
-        reading = chapter_button_text(button, page, ocr)
+        reading = button.get("vertical_caption") or chapter_button_text(button, page, ocr)
         if reading is None:
             continue
         text, score, preview = reading
@@ -1055,13 +1055,12 @@ def _popup_titles(bdmv, playlists, known, titles, objects, check_canceled, ocr, 
             continue
 
 
-def _quick_start_description(bdmv, titles, check_canceled):
+def _quick_start_description(titles, commands_by_object):
     # In this Quick Start template the accessibility button launches a dedicated
     # HDMV title. SetStream selects its audio slot, even when the disc was reauthored.
     objects = {title for title in titles if isinstance(title, int)}
-    raw = disc_files.read_bytes(bdmv / "MovieObject.bdmv")
     choices = set()
-    for number, commands in enumerate(_object_commands(raw, check_canceled)):
+    for number, commands in enumerate(commands_by_object):
         if number not in objects or len(commands) != 36:
             continue
         select, play, jump = struct.iter_unpack(">III", commands)
@@ -1077,7 +1076,7 @@ def _quick_start_description(bdmv, titles, check_canceled):
     return Navigation()
 
 
-def _bdj_feature(bdmv, titles, check_canceled):
+def _bdj_feature(bdmv, titles, check_canceled, objects):
     # The menu names the default feature separately from localized picture
     # branches. Audio track order and the release market cannot identify them.
     folder = bdmv / "JAR"
@@ -1124,7 +1123,7 @@ def _bdj_feature(bdmv, titles, check_canceled):
         menu = folder / "00001"
         if disc_files.isdir(menu) and any(name.endswith("_QuickStart_Composite1_bt2020_HDR.png")
                                         for name in disc_files.listdir(menu)):
-            return _quick_start_description(bdmv, titles, check_canceled)
+            return _quick_start_description(titles, objects)
     return Navigation(feature=feature, picture_languages=pictures, audio_description=description)
 
 
@@ -1165,6 +1164,23 @@ def _branch_menus(bdmv, commands, playlists, check_canceled, titles, objects):
                 break
     menu = _choose_menu_branch(verified, titles, objects) if candidates else ""
     return menu, tuple(verified)
+
+
+def _random_menu_targets(commands, branches):
+    """Match RND / conditional register assignments / PlayPL to verified menu clips."""
+    randoms, choices, guarded = set(), {}, False
+    for op, dst, src in struct.iter_unpack(">III", commands):
+        if op == 0x50400008:
+            randoms.add(dst)
+        elif op == 0x48400200 and dst in randoms:
+            guarded = True
+            continue
+        elif op == 0x50400001 and guarded:
+            choices.setdefault(dst, set()).add(f"{src:05d}")
+        elif op == 0x22000000 and len(branches) > 1 and choices.get(dst) == set(branches):
+            return tuple(branches)
+        guarded = False
+    return ()
 
 
 def _choose_menu_branch(verified, titles, objects):
@@ -1228,17 +1244,160 @@ def _unique_caption(values):
         return MenuTitle(best.playlist, "", best.start, best.end, usable=False, preview=best.preview)
 
 
-def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None, chapters=None) -> Navigation:
-    """Missing or unsupported navigation leaves playlist estimation available."""
+def _trace_buttons(vm, pages, top, entry, menu, chapters):
+    """Each button starts in the same menu state. Never carry its choices over to another button."""
+    actions = []
+    state = entry.registers | {PSR + 6: int(menu)}
+    for page in pages:
+        for group in page["bogs"]:
+            for button in group["buttons"]:
+                if not button["commands"] or button["id"] in entry.disabled:
+                    continue
+                route = vm.trace(button["commands"], title=0, initial=state, page=page["id"],
+                                 button=button["id"], stop=top)
+                if (not route.uncertain and len(route.names) > 1 and menu not in route.names
+                        and all(name in chapters for name in route.names)):
+                    # A song, feature or extra often returns via a brief copyright card.
+                    durations = [chapters[name].get_total_time() for name in route.names]
+                    if min(durations) >= 180 and min(durations) >= .9 * max(durations):
+                        button["sequence"] = route.names
+                if route.plays and route.plays[0].playlist != menu:
+                    play = route.plays[0]
+                    name = play.playlist
+                    button["destination"] = (name,)
+                    chapter = chapters.get(name)
+                    mark = play.mark
+                    if chapter and play.item is not None and 0 <= play.item < len(chapter.timeline.items):
+                        start = chapter.timeline.items[play.item].start
+                        if start in chapter.timeline.marks:
+                            mark = chapter.timeline.marks.index(start)
+                    if chapter and mark is not None and 0 <= mark < len(chapter.timeline.marks):
+                        button["chapter"] = name, mark
+                # Only a stream set by the button itself is a label for a track.
+                slots = set()
+                for op, dst, _ in struct.iter_unpack(">III", button["commands"]):
+                    if op & 0xff00001f != 0x51000001:
+                        continue
+                    if dst & PSR:
+                        slots.add(("A", PSR + 1))
+                    if dst & 0xc000 == 0xc000:
+                        slots.add(("PG", PSR + 2))
+                if len(slots) == 1 and not route.uncertain:
+                    prefix, key = slots.pop()
+                    value = route.registers.get(key)
+                    if value and 0 < value & 4095 < 255:
+                        button["slot"] = prefix + str(value & 4095)
+                target = route.registers.get(PSR + 11)
+                play = route.plays[0] if button.get("destination") else None
+                if target == page["id"]:
+                    target = None
+                if play or target is not None or button.get("slot"):
+                    actions.append(MenuAction(menu, page["id"], button["id"], play, button.get("slot", ""), target))
+    return tuple(actions)
+
+
+def _merge_metadata(nav, info, chapters, playlists):
+    """Require a single title-to-playlist binding before using metadata for names or selection."""
+    available = set(playlists) | set(chapters)
+    labels = dict(nav.menu_labels)
+    features = set()
+    menus = set()
+    aliases = {}
+    for entry in info.titles:
+        if entry.number > 0 and entry.label and len(entry.route.names) == 1:
+            name = entry.route.names[0]
+            if name in available:
+                aliases.setdefault(name, set()).add(entry.label)
+    for resource in info.resources:
+        if not resource.reason:
+            if resource.role == "Top menu":
+                menus.add(resource.name)
+            else:
+                aliases.setdefault(resource.name, set()).add(resource.text)
+    titles = list(nav.menu_titles)
+    known = {t.playlist for t in titles}
+    for name, values in aliases.items():
+        if len(values) != 1:
+            continue
+        text = next(iter(values))
+        role = label_role(text)
+        if role == "Main feature":
+            features.add(name)
+        elif role == "Top menu":
+            menus.add(name)
+        elif role:
+            labels.setdefault(name, role)
+        # Internal production IDs can be inspected but make poor filenames.
+        if (name not in known and name != nav.menu and role not in ("Main feature", "Top menu")
+                and not re.fullmatch(r"[A-Z_0-9.-]+", text) and not text.startswith(("_", "MT_"))
+                and (role or (name in playlists and playlists[name].duration >= 30 * PTS_HZ
+                              and (" " in text or not text.isascii())))):
+            titles.append(MenuTitle(name, text))
+    names = {(t.playlist, t.start): t for t in nav.chapter_titles}
+    preferred = info.preferences.menu
+    for key, _, texts in sorted(info.catalog.chapters, key=lambda x: (x[1] != preferred, x[1] != "eng")):
+        if key not in chapters:
+            continue
+        marks = list(chapters[key].visible_marks())
+        if len(texts) != len(marks):
+            continue
+        for (number, _, _), text in zip(marks, texts):
+            if text:
+                previous = names.get((key, number))
+                if previous is None or previous.confidence_percent is not None or not previous.text:
+                    names[key, number] = MenuTitle(key, text, number, number + 1,
+                                                   preview=previous.preview if previous else "")
+    feature = nav.feature or (features.pop() if len(features) == 1 else "")
+    menu, basis = nav.menu, nav.menu_basis
+    if not menu and len(menus) == 1 and feature not in menus:
+        menu = next(iter(menus))
+        basis = "Menu identified by disc metadata"
+    if not menu and not menus and len(info.titles) > 1 and isinstance(info.titles[1].target, str) and info.java:
+        choices = [name for name, p in playlists.items() if name not in (feature, nav.audio_description)
+                   and name not in labels and menu_background(p)]
+        if len(choices) == 1:
+            menu = choices[0]
+            basis = "Only one repeated video background with a soundtrack was found for the BD-J menu."
+            labels[menu] = "Likely top menu"
+    first = nav.first_play
+    if not first and info.titles and len(info.titles[0].route.names) == 1:
+        start = info.titles[0].route.names[0]
+        if start not in (menu, feature) and start in playlists and playlists[start].duration <= 90 * PTS_HZ:
+            first = (start,)
+    return replace(nav, menu=menu, feature=feature, first_play=first, info=info, menu_basis=basis,
+                   menu_labels=tuple(labels.items()),
+                   menu_titles=tuple(titles), chapter_titles=tuple(names.values()))
+
+
+def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None, chapters=None,
+                    preferences=PlayerPreferences()) -> Navigation:
+    """Parse both title types, even on discs with a BD-J top menu and HDMV playback."""
+    playlists = playlists or {}
+    chapters = chapters or {}
+    info, first, titles, objects, vm = inspect_disc(bdmv, playlists, chapters, preferences, check_canceled)
+    nav = Navigation()
+    if isinstance(titles[0], int) and titles[0] < len(objects):
+        nav = _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, objects, vm, info)
+        if nav.info.buttons or nav.menu_basis:
+            info = nav.info
+    if any(isinstance(target, str) for target in (first, *titles)):
+        try:
+            java = _bdj_feature(bdmv, titles, check_canceled, objects)
+            available = set(chapters) | set(playlists)
+            nav = replace(nav, feature=nav.feature or (java.feature if not available or java.feature in available else ""),
+                          picture_languages=tuple((k, lang) for k, lang in java.picture_languages
+                                                  if not available or k in available),
+                          audio_description=java.audio_description if not available or java.audio_description in available else "",
+                          description_slot=java.description_slot)
+        except CONTROL_ERRORS:
+            pass
+    return _merge_metadata(nav, info, chapters, playlists)
+
+
+def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, objects, vm, info):
     try:
-        first, *titles = index_objects(disc_files.read_bytes(bdmv / "index.bdmv"))
         top = titles[0]
-        if isinstance(top, str):
-            return _bdj_feature(bdmv, titles, check_canceled)
-        if top is None:
-            return Navigation()
-        raw = disc_files.read_bytes(bdmv / "MovieObject.bdmv")
-        objects = list(_object_commands(raw, check_canceled))
+        entry = info.titles[1].route
         routes = [_route(commands, titles) for commands in objects]
 
         def follow(route, seen):
@@ -1255,15 +1414,48 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
         startup = ()
         if isinstance(first, int) and first < len(routes) and first != top:
             startup = follow(routes[first], {first, top}) or _startup_prefix(objects[first])
+        basis = ""
+        branches = random_menus = ()
         top_playlists = follow(routes[top], {top})
         if len(top_playlists) == 1:
             menu = top_playlists[0]
         else:
             menu, branches = _branch_menus(bdmv, objects[top], playlists or {}, check_canceled, titles, objects)
+            if len(entry.names) == 1 and entry.names[0] in branches and (
+                    not menu or any(vars(info.preferences).values())):
+                menu = entry.names[0]
+            if not menu and isinstance(first, int) and first != top:
+                # A title can initialize GPRs *after* the first splash has finished.
+                # Stop as soon as it enters Top Menu, then resolve that entry only.
+                boot = vm.trace(first, title=65535, reset=True, stop=top)
+                if not boot.uncertain and boot.registers.get(PSR + 4) == 0:
+                    reached = vm.trace(top, title=0, initial=boot.registers, first=True)
+                    if len(reached.names) == 1 and reached.names[0] in branches:
+                        menu = reached.names[0]
+                        entry = reached
+                        basis = "Top menu reached after first playback"
+                        top_entry = replace(info.titles[1], route=entry)
+                        info = replace(info, titles=(info.titles[0], top_entry, *info.titles[2:]))
+                if (not branches and not boot.uncertain and boot.names and boot.names[-1] in playlists
+                        and not any(t.slot.startswith("IG") for p in playlists.values() for x in p.items for t in x.tracks)):
+                    feature = boot.names[-1]
+                    if playlists[feature].duration > 60 * 45000 and all(
+                            p.duration <= 60 * 45000 for k, p in playlists.items() if k != feature):
+                        return Navigation(first_play=boot.names[:-1], feature=feature, program="direct")
             if not menu:
-                return Navigation(first_play=startup, menu_labels=tuple((k, "Interactive menu") for k in branches))
+                random_menus = _random_menu_targets(objects[top], branches)
+                if not random_menus:
+                    return Navigation(first_play=startup, menu_labels=tuple((k, "Interactive menu") for k in branches))
+                # Use a representative only to parse buttons. No single choice is the default.
+                menu = random_menus[0]
         main = MPLS(bdmv / "PLAYLIST" / (menu + ".mpls"), strict=False).data["PlayList"]
-        pages = list(_menu_pages(bdmv, main, main["PlayItems"][0], check_canceled, ocr))
+        pages = []
+        for item in main["PlayItems"]:
+            if item["STNTable"]["PrimaryIGStreamEntries"]:
+                pages = list(_menu_pages(bdmv, main, item, check_canceled, ocr, info.preferences.menu))
+                if pages:
+                    break
+        actions = _trace_buttons(vm, pages, top, entry, menu, chapters)
         direct = False
         # A menu-less disc can forward Top Menu and First Playback to the very
         # same title. Its pop-up track selects chapters while the feature plays.
@@ -1285,6 +1477,25 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
         grids = []
         programs = []
         chapter_buttons = []
+        if basis or random_menus:
+            # Some authoring tools make an entire chapter panel a separate menu
+            # playlist. Keep page numbers local to their original background.
+            for branch in branches:
+                if branch == menu:
+                    continue
+                try:
+                    other = MPLS(bdmv / "PLAYLIST" / (branch + ".mpls"), strict=False).data["PlayList"]
+                    item = next((i for i in other["PlayItems"] if i["STNTable"]["PrimaryIGStreamEntries"]), None)
+                    if item is None:
+                        continue
+                    panels = list(_menu_pages(bdmv, other, item, check_canceled, ocr, info.preferences.menu))
+                    actions += _trace_buttons(vm, panels, top, entry, branch, chapters)
+                    for panel in panels:
+                        buttons = [b for bog in panel["bogs"] for b in bog["buttons"]]
+                        marks, _ = _page_targets(buttons, titles, objects, switch, chapters)
+                        chapter_buttons.extend(_chapter_buttons(panel, marks, chapters, ocr))
+                except CONTROL_ERRORS:
+                    continue
 
         def remember(caption):
             key = caption.playlist, caption.start
@@ -1315,17 +1526,22 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
             for button in buttons:
                 if check_canceled:
                     check_canceled()
-                sequence = follow(_route(button["commands"], titles), {top})
+                sequence = follow(_route(button["commands"], titles), {top}) or button.get("sequence")
                 if sequence:
                     choices.append((button["y"], button["x"], sequence[0]))
                 else:
                     # Resolved bonus buttons provide captions, never a new episode group.
-                    sequence = _title_playlist(button, titles, objects)
+                    sequence = _title_playlist(button, titles, objects) or button.get("destination")
                 if sequence:
                     name = sequence[0]
                     if len(sequence) == 1 and starts.get(button["id"]) == name and page.get("source"):
                         programs.append((name, button, page))
                     mark = targets.get(button["id"])
+                    # Keep the original SP button preview on mixed pages. A dedicated
+                    # chapter page supplies chapter images only.
+                    if mark == (name, 0) and button.get("chapter") == mark and any(
+                            b.get("destination") and b["destination"] != (name,) for b in buttons):
+                        remember(MenuTitle(name, "", usable=False, preview=button_preview(button, page)))
                     if (mark and mark[1] == 0 and button["commands"][-12:-8] == struct.pack(">I", 0x22050000)
                             and chapters and name in chapters and not _episode_items(chapters[name].timeline)):
                         mark = None
@@ -1356,7 +1572,7 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
         # A SetStream followed by JumpTitle addresses that playlist, not necessarily the main one.
         selections = []
         for button, slot, label in menu_track_buttons(pages, ocr):
-            route = follow(_route(button["commands"], titles), {top})
+            route = follow(_route(button["commands"], titles), {top}) or button.get("destination", ())
             if len(route) == 1:
                 selections.append((route[0], slot, label))
             elif not any(op >> 24 & 31 in (1, 2) for op, _, _ in struct.iter_unpack(">III", button["commands"])):
@@ -1364,6 +1580,7 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
         track_buttons = tuple(selections)
         if direct:
             return Navigation(feature=menu, program="direct", track_buttons=track_buttons,
+                              info=replace(info, buttons=actions),
                               first_play=tuple(n for n in startup if n != menu),
                               chapter_titles=tuple(_chapter_captions(chapters, chapter_buttons, ())))
         if ocr and ocr.enabled and playlists:
@@ -1389,6 +1606,7 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
                 text, score, preview = program_caption(button, page, ocr, pages)
                 remember(MenuTitle.from_ocr(name, text, score, preview))
         menu_labels = tuple((name, next(iter(values))) for name, values in labels.items() if len(values) == 1)
+        menu_labels += tuple((k, "Interactive menu") for k in branches if (random_menus or k != menu) and k not in labels)
         menu_titles = tuple(t for _, values in sorted(captions.items()) if (t := _unique_caption(values)))
         # An extras page may be the only group of unconditional playlist jumps.
         # Prefer the unique target of the episode headings in that case.
@@ -1418,8 +1636,10 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
                               if t.playlist not in named)
             menu_titles += galleries
             menu_labels += tuple((t.playlist, "Script gallery") for t in galleries)
-        return Navigation(menu, tuple(dict.fromkeys(sequences)), tuple(dict.fromkeys(groups)), feature=feature,
-                          first_play=startup, program=_menu_program(pages),
+        return Navigation("" if random_menus else menu, tuple(dict.fromkeys(sequences)), tuple(dict.fromkeys(groups)),
+                          feature=feature, random_menus=random_menus,
+                          first_play=startup, program=_menu_program(pages), info=replace(info, buttons=actions),
+                          menu_basis=basis,
                           chapter_titles=tuple(_chapter_captions(chapters or {}, chapter_buttons, menu_titles)),
                           menu_labels=menu_labels, menu_titles=menu_titles, variant=variant,
                           track_buttons=track_buttons,

@@ -294,7 +294,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                 if sm:
                     mpls_path = sm if sm.lower().endswith('.mpls') else sm + '.mpls'
                     mpls_path = os.path.normpath(mpls_path)
-                    if disc_files.isfile(mpls_path):
+                    if disc_files.control_exists(mpls_path):
                         labels = self.table2.property('columnKeys')
                         detail = self.table2.item(row_index, labels.index('m2ts_file_detail'))
                         self._play_mpls_path(mpls_path, detail.data(Qt.ItemDataRole.UserRole) if detail else None)
@@ -326,7 +326,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                                             self.t('Matching Blu-ray directory not found (bdmv_index={bdmv_index}), cannot locate MPLS file').format(bdmv_index=bdmv_index))
                     return
                 mpls_path = os.path.normpath(os.path.join(playlist_dir, mpls_file))
-                if disc_files.isfile(mpls_path):
+                if disc_files.control_exists(mpls_path):
                     self._play_mpls_path(mpls_path, output.data(SP_CHAPTER_WINDOW_ROLE) if output else None)
                     return
                 AnimatedMessageBox.information(self, " ", self.t('MPLS file not found:\n{mpls_path}').format(mpls_path=mpls_path))

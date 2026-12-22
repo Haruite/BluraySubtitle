@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QApplication, QTableWidget, QTableWidgetItem, QToolB
 
 from src.bdmv.chapter import PTS_HZ, PlaylistTimeline
 from src.bdmv.disc import PlayItem, Stream, Track
-from src.bdmv.extra_content import notice_label
+from src.bdmv.extra_content import ExtraContent, extra_content, notice_label
 from src.bdmv.menu_ocr import Line
 from src.bdmv.menu_text import episode_tiles
 from src.bdmv.menu_versions import credit_switch, replacement_episode
@@ -19,7 +19,8 @@ from src.bdmv.navigation import Navigation, _chapter_page, _choose_menu_branch, 
 from src.bdmv.selection import PlaylistCandidate, plan_disc, series_identity
 from src.bdmv.track_names import TrackName, playlist_track_names
 from src.core.filenames import DiscBatchNames, FilenamePreferences
-from src.core import BDMV_LABELS, MPLS_INFO_LABELS, REMUX_LABELS
+from src.core import BDMV_LABELS, ENCODE_SP_LABELS, MPLS_INFO_LABELS, REMUX_LABELS
+from src.runtime.gui_runtime_classes.sp_table_items import SpSelectionItem
 from src.runtime.gui_runtime_classes.disc_table_widget import DiscTableWidget
 from src.runtime.gui_runtime_split.configuration_and_modes import ConfigurationModesMixin
 from src.runtime.gui_runtime_split.output_and_tracks import OutputTracksMixin
@@ -68,6 +69,48 @@ class DiscSelectionTests(unittest.TestCase):
         self.assertEqual(classify("THIS MOTION PICTURE HAS BEEN RATED", "PG"), "Rating notice")
         self.assertEqual(classify("Copyright 2025", "Making of the film", "All rights reserved"), "")
         self.assertEqual(classify("Copyright Notice", score=.21), "")
+
+    def test_warning_cards_require_evidence_across_the_entire_extra(self):
+        heading = Line("WARNING!", .99, 30, 0, 220, 30)
+        body = Line("?", .22, 30, 50, 240, 90)
+        self.assertEqual(notice_label([heading, body], card=True), "Legal notice")
+        self.assertFalse(notice_label([heading], card=True))
+        self.assertFalse(notice_label([heading, body]))
+        self.assertFalse(notice_label([replace(heading, text="Warning signs"), body], card=True))
+        self.assertEqual(notice_label([replace(heading, text="Piracy is not a victimless crime.")], card=True),
+                         "Copyright notice")
+        clips = {"warning": ExtraContent("Copyright notice", True, "sample"),
+                 "pad": ExtraContent("Black screen", True), "interview": ExtraContent(preview="interview")}
+        self.assertEqual(extra_content([clips["pad"], clips["warning"]], startup=False, count=2), clips["warning"])
+        self.assertFalse(extra_content([clips["warning"], clips["interview"]], startup=False, count=2).omit)
+
+    def test_movie_time_cuts_reverse_coverage_but_preserve_manual_sp_selection(self):
+        table = QTableWidget(1, len(ENCODE_SP_LABELS))
+        select = SpSelectionItem(True, "Included", disc_root="movie", allow_default_selection=True)
+        table.setItem(0, ENCODE_SP_LABELS.index("select"), select)
+        for key, text in (("bdmv_index", "1"), ("m2ts_file", "00004.m2ts"),
+                          ("m2ts_file_detail", "00004.m2ts(00:00:00.000-00:00:03.000)")):
+            table.setItem(0, ENCODE_SP_LABELS.index(key), QTableWidgetItem(text))
+        owner = SimpleNamespace(table3=table, get_selected_function_id=lambda: 3, _is_movie_mode=lambda _: True,
+                                _movie_main_duration_map_from_table1=lambda: {})
+        owner._sp_coverage_reason = lambda *args: OutputTracksMixin._sp_coverage_reason(owner, *args)
+        owner._sp_covered_by_table2_movie_row = lambda *a: OutputTracksMixin._sp_covered_by_table2_movie_row(owner, *a)
+
+        def trim(start):
+            owner._iter_table2_episode_m2ts_details = lambda _: [
+                (f"00004.m2ts(00:00:0{start}.000-00:00:10.000)", "movie.mpls")]
+            OutputTracksMixin._apply_table3_uncheck_rows_covered_by_table2(owner, 1)
+
+        trim(0)
+        self.assertFalse(select.default_selected)
+        trim(4)
+        self.assertTrue(select.default_selected)
+        self.assertEqual(select.default_reason, "Included")
+        select.apply_selection(True)
+        trim(0)
+        self.assertFalse(select.default_selected)
+        self.assertEqual(select.checkState(), Qt.CheckState.Checked)
+        table.deleteLater()
 
     def test_mixed_names_keep_seasons_distinct_and_follow_the_movie_output(self):
         formats = FilenamePreferences()

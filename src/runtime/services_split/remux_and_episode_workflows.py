@@ -243,7 +243,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     translate_text('Selected main playlist is duplicated: {path}').format(path=selected_path)
                 )
             selected_paths.add(selected_norm)
-            if not disc_files.isfile(selected_path):
+            if not disc_files.control_exists(selected_path):
                 raise FileNotFoundError(
                     translate_text('Selected main playlist does not exist: {path}').format(path=selected_path)
                 )
@@ -445,7 +445,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
 
             if entry.mpls_file:
                 source_path = os.path.abspath(os.path.join(playlist_folder, entry.mpls_file))
-                if not disc_files.isfile(source_path):
+                if not disc_files.control_exists(source_path):
                     raise FileNotFoundError(
                         translate_text('SP source does not exist in row {row}: {path}').format(
                             row=entry_index,

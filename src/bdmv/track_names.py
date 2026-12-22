@@ -66,7 +66,7 @@ def _language(text):
 
 
 def _set_stream(button):
-    """Only immediate primary stream assignments, excluding off, registers and mixed selections."""
+    """Prefer immediate assignments, then a verified register-based stream choice."""
     targets = set()
     for op, arg, _ in struct.iter_unpack(">III", button["commands"]):
         if op not in (0x51800001, 0x51c00001):
@@ -75,7 +75,7 @@ def _set_stream(button):
             targets.add(f"A{n}")
         if arg & 0xc000 == 0xc000 and (n := arg & 0xfff):
             targets.add(f"PG{n}")
-    return next(iter(targets)) if len(targets) == 1 else ""
+    return next(iter(targets)) if len(targets) == 1 else button.get("slot", "") if not targets else ""
 
 
 def menu_track_buttons(pages, ocr):

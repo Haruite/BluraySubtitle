@@ -1,0 +1,206 @@
+"""Combine independent control files into a read-only inventory for a disc scan."""
+from dataclasses import dataclass, field
+import re
+import struct
+
+from src.core import disc_files
+from src.core.disc_options import PlayerPreferences
+from .catalog import Catalog, read_catalog
+from .control_data import JavaObject, extensions, parse_bdjo, sound_index
+from .hdmv import HDMV, Playback, Route
+from .project_resources import ResourceTitle, playlist_resources
+
+
+CONTROL_ERRORS = (OSError, ValueError, IndexError, KeyError, struct.error, AssertionError)
+
+
+def index_objects(raw: bytes) -> tuple[int | str | None, ...]:
+    """Return First Playback, Top Menu (title 0), then the numbered titles."""
+    if raw[:4] != b"INDX":
+        raise ValueError("INDX")
+    start, = struct.unpack_from(">I", raw, 8)
+    count, = struct.unpack_from(">H", raw, start + 28)
+    if start + 30 + 12 * count > len(raw):
+        raise ValueError('Truncated title list')
+    objects = []
+    for pos in (start + 4, start + 16, *range(start + 30, start + 30 + 12 * count, 12)):
+        kind = raw[pos] >> 6
+        if kind == 1:
+            number, = struct.unpack_from(">H", raw, pos + 6)
+            objects.append(number if number != 0xffff else None)
+        elif kind == 2:
+            objects.append(raw[pos + 6:pos + 11].decode("ascii"))
+        else:
+            objects.append(None)
+    return tuple(objects)
+
+
+def _object_commands(raw, check_canceled):
+    if raw[:4] != b"MOBJ":
+        raise ValueError("MOBJ")
+    count, = struct.unpack_from(">H", raw, 48)
+    pos = 50
+    for _ in range(count):
+        if check_canceled:
+            check_canceled()
+        size, = struct.unpack_from(">H", raw, pos + 2)
+        pos += 4
+        end = pos + 12 * size
+        if end > len(raw):
+            raise ValueError("MOBJ")
+        yield raw[pos:end]
+        pos = end
+
+
+@dataclass(frozen=True)
+class Title:
+    number: int
+    target: int | str | None
+    access: int
+    playback: int
+    label: str
+    route: Route
+
+
+@dataclass(frozen=True)
+class MenuAction:
+    playlist: str
+    page: int
+    button: int
+    play: Playback | None
+    slot: str
+    target_page: int | None
+
+
+@dataclass(frozen=True)
+class DiscInfo:
+    catalog: Catalog = Catalog()
+    preferences: PlayerPreferences = PlayerPreferences()
+    version: str = ""
+    video: int = 0
+    rate: int = 0
+    flags: tuple[str, ...] = ()
+    titles: tuple[Title, ...] = ()
+    java: tuple[JavaObject, ...] = ()
+    resources: tuple[ResourceTitle, ...] = ()
+    sounds: tuple = ()
+    backups: tuple[str, ...] = ()
+    issues: tuple[str, ...] = ()
+    quality: dict = field(default_factory=dict, compare=False, repr=False)
+    missing: tuple[str, ...] = ()
+    buttons: tuple[MenuAction, ...] = ()
+
+
+def _index(data):
+    targets = index_objects(data)
+    start, extra = struct.unpack_from(">II", data, 8)
+    layout = []
+    for n, target in enumerate(targets, -1):
+        pos = start + (16 + 12 * n if n <= 0 else 30 + 12 * (n - 1))
+        layout.append((n, target, data[pos] >> 4 & 3 if n > 0 else 0, data[pos + 4] >> 6))
+    flags = []
+    if len(data) >= 46 and start >= 46 and data[44] & 32:
+        flags.append("3D")
+    if extra:
+        try:
+            for group, kind, block in extensions(data, extra):
+                if (group, kind) == (3, 1) and len(block) >= 8:
+                    for bit, tag in ((block[4] & 1, "4K"), (block[6] & 3, "HDR"),
+                                     (block[6] & 16, "HDR10+"), (block[6] & 4, "Dolby Vision")):
+                        if bit:
+                            flags.append(tag)
+        except CONTROL_ERRORS:
+            pass  # Optional UHD flags must not invalidate a usable title table.
+    return layout, data[4:8].decode("ascii", "replace"), data[45] if start >= 46 else 0, tuple(flags)
+
+
+def _quality(playlist):
+    """Compare the sustained presentation of each cut, ignoring short inserts and logos."""
+    counts = {}
+    for item in playlist.items:
+        audio = [t.stream for t in item.tracks if t.slot.startswith("A")]
+        pg = sum(t.slot.startswith("PG") for t in item.tracks)
+        lossless = any(s.coding in (0x80, 0x83, 0x86) for s in audio)
+        surround = any(s.audio_format in (6, 12) for s in audio)
+        video = max(({0x24: 3, 0x1b: 2, 0xea: 2, 2: 1}.get(t.stream.coding, 0)
+                     for t in item.tracks if t.slot.startswith("V")), default=0)
+        rank = (bool(video), bool(audio), video, lossless, surround, len(audio), pg)
+        counts[rank] = counts.get(rank, 0) + item.end - item.start
+    return max(counts, key=counts.get, default=())
+
+
+def inspect_disc(bdmv, playlists, chapters, preferences, check):
+    backups = [chapter.backup for chapter in chapters.values() if getattr(chapter, "backup", "")]
+    issues = []
+
+    def control(name, parse, default):
+        path = bdmv / name
+        try:
+            result, actual = disc_files.read_control(path, parse)
+            if actual != path:
+                backups.append(str(actual))
+            return result
+        except CONTROL_ERRORS:
+            issues.append(name)
+            return default
+
+    try:
+        catalog = read_catalog(bdmv)
+    except CONTROL_ERRORS:
+        catalog = Catalog()
+        issues.append("META")
+    layout, version, video, flags = control("index.bdmv", _index, ([], "", 0, ()))
+    first, *titles = [entry[1] for entry in layout] or [None, None]
+    objects = control("MovieObject.bdmv", lambda raw: list(_object_commands(raw, check)), []) if any(
+        isinstance(target, int) for target in (first, *titles)) else []
+    java = {}
+    for target in dict.fromkeys((first, *titles)):
+        if not isinstance(target, str) or not re.fullmatch("[0-9]{5}", target):
+            continue
+        if check:
+            check()
+        obj = control("BDJO/" + target + ".bdjo", lambda raw: parse_bdjo(raw, target), None)
+        if obj:
+            java[target] = obj
+    sound = "AUXDATA/sound.bdmv"
+    sounds = control(sound, sound_index, ()) if disc_files.control_exists(bdmv / sound) else ()
+    vm = HDMV(titles, objects, preferences, check)
+    startup = vm.trace(first, title=65535, first=True)
+    toc = catalog.titles(preferences.menu)
+    entries = []
+    for number, target, access, playback in layout:
+        if check:
+            check()
+        if isinstance(target, str):
+            obj = java.get(target)
+            route = (Route((Playback(obj.playlists[0]),)) if obj and obj.auto_start and obj.playlists
+                     else Route(uncertain=True))
+        elif number < 0:
+            route = startup
+        else:
+            route = vm.trace(target, title=number, initial=startup.registers, first=True,
+                             stop=titles[0] if number else None)
+        # Only the top-menu state is needed after resolving the title list.
+        if number != 0:
+            route = Route(route.plays, uncertain=route.uncertain)
+        entries.append(Title(number, target, access, playback, toc.get(number, ""), route))
+    try:
+        resources = playlist_resources(bdmv, java.values(), playlists, check)
+    except CONTROL_ERRORS:
+        issues.append("JAR")
+        resources = ()
+    quality = {name: _quality(p) for name, p in playlists.items()}
+    missing = ()
+    streams = bdmv / "STREAM"
+    if playlists:
+        try:
+            present = {name.lower() for name in disc_files.listdir(streams)}
+        except OSError:
+            present = set()
+        referenced = {clip + ".m2ts" for p in playlists.values() for clip in p.clips}
+        referenced.update(clip + ".m2ts" for p in playlists.values() for _, windows in p.subpaths
+                          for clip, *_ in windows)
+        missing = tuple(sorted(referenced - present))
+    info = DiscInfo(catalog, preferences, version, video >> 4, video & 15, flags, tuple(entries),
+                    tuple(java.values()), resources, sounds, tuple(backups), tuple(issues), quality, missing)
+    return info, first, titles, objects, vm
