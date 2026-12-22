@@ -547,11 +547,24 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     (entry.bdmv_index, entry.m2ts_file_detail.strip()), []
                 )
                 if not bool(getattr(self, 'movie_mode', False))
-                and entry.m2ts_file_detail.strip()
+                and entry.chapter_window is None and entry.m2ts_file_detail.strip()
                 else []
             )
-            episode_linked = len(matching_episode_targets) == 1
-            if episode_linked:
+            if entry.commentary_main:
+                # The GUI captured one exact, same-disc movie match before trimming.
+                # Only a checked commentary row can contribute its selected tracks.
+                movies = [job for job in main_jobs if job.movie and job.bdmv_index == entry.bdmv_index
+                          and os.path.basename(job.mpls_path) == entry.commentary_main
+                          and os.path.normcase(os.path.abspath(os.path.dirname(job.mpls_path)))
+                          == os.path.normcase(playlist_folder)]
+                if (not entry.mpls_file or len(movies) != 1 or len(movies[0].final_outputs) != 1
+                        or os.path.normcase(os.path.abspath(movies[0].final_outputs[0])) != normalized_output):
+                    raise ValueError(translate_text(
+                        'SP row {row} does not match the movie timeline or output: {path}'
+                    ).format(row=entry_index, path=output_path))
+                episode_main_mpls_path = movies[0].mpls_path
+                entry = replace(entry, chapter_window=movies[0].windows[0])
+            elif len(matching_episode_targets) == 1:
                 target_output, episode_main_mpls_path = matching_episode_targets[0]
                 visible_output_name = os.path.normcase(os.path.normpath(
                     entry.output_name.replace('/', os.sep)
@@ -624,7 +637,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
         dst_folder, jobs = self._prepare_remux_main_jobs(request)
         sp = self._prepare_sp_jobs(request.sp_entries, dst_folder, jobs,
                                    request.track_selection_config, request.track_language_config or {})
-        plans = plan_outputs(jobs, sp)
+        plans = plan_outputs(jobs, sp, chapter_titles=request.chapter_titles, track_names=request.track_names)
         validate_remux_tools(request)
         if request.save_audio_gaps:
             for output in plans:
@@ -662,7 +675,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             try:
                 if plan.image:
                     target = work / output.name
-                    self._export_sp_images(plan.image, str(target))
+                    self._export_sp_images(plan.image, str(target), cancel_event=cancel_event)
                     if output.exists():
                         raise FileExistsError(output)
                     target.rename(output)
@@ -1266,7 +1279,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     work = Path(tempfile.mkdtemp(prefix='.disc-', dir=os.path.dirname(row.output_path)))
                     if job.image:
                         target = work / Path(row.output_path).name
-                        row_service._export_sp_images(job.image, str(target))
+                        row_service._export_sp_images(job.image, str(target), cancel_event=cancel_event)
                         if os.path.exists(row.output_path):
                             raise FileExistsError(row.output_path)
                         target.rename(row.output_path)
@@ -1476,7 +1489,8 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
         sp_jobs = self._prepare_sp_jobs(
             sp_entries, folder, main_jobs, request.track_selection_config, request.track_language_config or {},
         )
-        plans = plan_outputs(main_jobs, sp_jobs, main_rows=request.main_rows, sp_rows=request.sp_rows)
+        plans = plan_outputs(main_jobs, sp_jobs, main_rows=request.main_rows, sp_rows=request.sp_rows,
+                             chapter_titles=request.chapter_titles, track_names=request.track_names)
         return self._encode_rows(
             request, list(request.main_rows), list(request.sp_rows), cancel_event, disc_jobs=plans,
         )

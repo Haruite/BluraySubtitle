@@ -1774,3 +1774,29 @@ Windows GUI checks covered 15 discs across three series. All 65 Remux and Encode
 The navigation reader follows chapter and PlayItem jumps, including episode buttons that open a separate chapter page. Verified play-all intervals can inherit titles from individual playlists. The OCR reader checks split captions and uses small glyph samples to distinguish outlined letters. Filename generation preserves fractional labels without advancing the regular episode counter.
 
 A Windows Remux GUI scan of 115 discs produced 318 series rows with matching output intervals and menu previews. At a 90% threshold, 243 rows used episode titles and 75 used the printed ordinal alone. Checks of two series confirmed the transitions from 3.5 to 4 and 18.5 to 19.
+
+## Menu evidence and SP selection
+
+The working tree updates disc scanning, SP defaults and image export. HDMV navigation now recognizes both conditional chapter-link layouts and follows explicit extra buttons on shared pop-up pages. A chaptered leading logo can precede a complete episode index. A verified pair of broadcast and video edits keeps separate headings. Music programs can remain whole, and explicitly labelled bonus collections no longer receive a main playlist.
+
+Automatic still selection previously overrode exclusions based on content. The SP worker now reuses decoded samples for OCR and checks notices, blank placeholders, duplicate playlists and missing clips before applying defaults. Movie batch planning shares the content filter. Interactive requests retain the visible checkboxes. The bilingual guides and translations describe the SP prompt, manual selection and image naming. Gallery and IGS exports share filename sanitization with menu captions.
+
+Windows checks covered 435 readable Blu-ray sources and 5 skipped images. The scan matched menu artwork to 806 series ranges. Focused Remux and Encode checks covered original title previews, manual overrides, and restoration of scan defaults. Temporary PNG exports verified IGS states and gallery headings. Automated checks covered chapter alignment, notice recognition, the unit suite, translations and split contracts. Full-length playback and exhaustive manual OCR review remain unverified. Java menu execution and ambiguous title assignments remain outside this change.
+
+## Movie commentary and trimming
+
+The working tree extends the shared Remux and Encode attachment plan to explicitly selected movie commentary. An exact match to one selected movie reuses its output and time range. Removing a series-mode provider also removes stale track selections for that provider. The trim control now applies to movie ranges, including external track placement in Blu-ray DIY. Selection status and its reason appear on the SP checkbox. The bilingual standards, guides and interface text describe the matching and selection rules.
+
+Windows checks covered mixed input, changes of disc type and two commentary playlists for one movie. A temporary Remux sample retained both original audio streams with matching decoded checksums. Encode checks covered the output plan. A full movie encode was not run.
+
+## Menu chapter titles and batch export
+
+Chapter captions use the original playlist and mark number independently of episode selection. The reader can also match a track playlist to the source interval of a chapter in a play-all program. Workers receive the accepted titles, template and manual edits without carrying menu images. Disc Remux, Encode and standalone chapter export share the same mapping from cut intervals to named chapters. Template numbering restarts after each split, while manual edits remain keyed to the original chapter.
+
+Windows checks covered navigation on 435 discs and both export scopes across four volumes. MKVToolNix accepted the OGM TXT and Matroska XML exports. A 30-second Remux sample retained a manual chapter title and the menu label at the next mark. Encode checks covered the output plan.
+
+## Disc track names
+
+The working tree connects menu evidence to the track editor and the shared disc muxer. HDMV stream commands, commentary shortcuts and supported static BD-J resource layouts supply candidate names. Names follow the source playlist and STN slot through attachments and conversion. Scoped commentary names follow the matching episode intervals. The GUI keeps the images and sends only accepted names, intervals and edits to the worker. The muxer verifies the resulting track names. The bilingual guides and interface describe review and editing.
+
+Windows checks covered disc metadata, the track editor, Remux and Encode plans, and MKV readback of short samples with manual names, attached commentary and converted audio. Tests cover conflicting menu labels, provider identity and episode boundaries. Unresolved menu assignments remain available for manual review. The reader does not execute BD-J code. Full-length encodes were outside this check.

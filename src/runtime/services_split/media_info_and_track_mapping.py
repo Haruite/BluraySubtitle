@@ -122,13 +122,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
 
     @staticmethod
     def _detect_sp_looping_mpls(mpls_path: str) -> int:
-        """Keep one cycle of a repeated one- or two-clip menu."""
-        items = Chapter(mpls_path).in_out_time
-        if len(items) < 2:
-            return 0
-        if all(item == items[0] for item in items):
-            return 1
-        return 2 if all(item in items[:2] for item in items) else 0
+        return Chapter(mpls_path).loop_clip_count()
 
     @staticmethod
     def mkvinfo_dolby_vision_track_id(mkv_path: str) -> Optional[int]:

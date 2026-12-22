@@ -1,11 +1,16 @@
 """Play-item intersections, manual intervals, and chapter-based splitting."""
 
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
+from xml.etree import ElementTree as ET
 
-from src.bdmv.chapter import PlaylistTimeline, PTS_HZ
+from src.bdmv.chapter import PlayInterval, PlaylistTimeline, PTS_HZ
 from src.bdmv.episodes import episode_plan
-from src.bdmv.navigation import MenuTitle
+from src.bdmv.navigation import MenuTitle, _chapter_captions
+from src.core.filenames import ChapterNames, chapter_title
+from src.runtime.chapter_files import chapter_document, chapter_entries, plan_chapter_files, write_chapter_files
 from src.runtime.remux import main_windows
 
 
@@ -37,6 +42,15 @@ class ChapterTimelineTests(unittest.TestCase):
         # An incomplete menu cannot override the three chapter-aligned items.
         self.assertEqual(episode_plan(timeline, (last,)).starts, (1, 3, 5))
 
+    def test_menu_index_after_a_chaptered_logo_must_match_the_trim_boundary(self):
+        lengths = [1400, 1400, 1400, 1800, 1400, 1750]
+        timeline = _timeline([20, *lengths], {0: [0, 10], **{n: [0] for n in range(1, 7)}})
+        titles = tuple(MenuTitle("00001", "Cut", i, i + 1) for i in range(3, 9))
+        plan = episode_plan(timeline, titles)
+        self.assertEqual(plan.starts, (1, 4, 5, 6, 7, 8))
+        self.assertEqual([w.seconds for w in plan.windows], lengths)
+        self.assertIsNone(episode_plan(timeline, titles[1:]))
+
     def test_short_episodes_require_supported_chapter_boundaries(self):
         short = _timeline([672, 672, 8], {0: [0, 90], 1: [0, 90]})
         self.assertEqual(episode_plan(short, ()).seconds, 672)
@@ -60,6 +74,53 @@ class ChapterTimelineTests(unittest.TestCase):
         rows[0]['cut_end_pts'] = 92 * PTS_HZ
         with self.assertRaises(ValueError):
             main_windows(timeline, rows, False)
+
+    def test_chapter_names_follow_source_clocks_and_survive_an_adjusted_cut(self):
+        full = _timeline([120, 8], {0: [0, 60]})
+        single = _timeline([60], {0: [0]})
+        # The second song is a range of the same clip, ending two frames early.
+        single.items[0] = PlayInterval('00000', 0, 60 * PTS_HZ - 6006, 70 * PTS_HZ)
+        chapters = {'main': SimpleNamespace(timeline=full), 'song': SimpleNamespace(timeline=single)}
+        titles = list(_chapter_captions(chapters, [], [MenuTitle('song', 'Part <2> & coda')]))
+        names = {title.start: title.text for title in titles if title.playlist == 'main'}
+        self.assertEqual(names, {2: 'Part <2> & coda'})
+        cuts = chapter_entries(full, 62 * PTS_HZ, 120 * PTS_HZ, ChapterNames('{title}', names))
+        self.assertEqual(cuts, ((0, 'Part <2> & coda'),))
+        self.assertEqual(ET.fromstring(chapter_document(cuts, 'xml')).findtext('.//ChapterString'), names[2])
+        self.assertIn('CHAPTER01NAME=Part <2> & coda', chapter_document(cuts, 'txt'))
+        # Equal durations and positions on a different clip cannot establish a match.
+        single.items[0] = PlayInterval('00001', 0, 60 * PTS_HZ, 70 * PTS_HZ)
+        self.assertFalse(any(t.playlist == 'main' for t in _chapter_captions(chapters, [], [MenuTitle('song', 'Other')])))
+
+    def test_chapter_template_restarts_per_output_and_preserves_manual_text(self):
+        timeline = _timeline([120], {0: [0, 30, 60, 90]})
+        names = ChapterNames('{index:02d} - {title}', {1: 'Introduction', 3: 'OP: A & B', 4: 'ED'},
+                             {4: 'Edited {index}'})
+        first = chapter_entries(timeline, 0, 60 * PTS_HZ, names)
+        second = chapter_entries(timeline, 65 * PTS_HZ, 120 * PTS_HZ, names)
+        self.assertEqual(first, ((0, '01 - Introduction'), (30 * PTS_HZ, '02')))
+        self.assertEqual(second, ((0, '01 - OP: A & B'), (25 * PTS_HZ, 'Edited {index}')))
+        self.assertIn('CHAPTER01NAME=01 - OP: A & B', chapter_document(second, 'txt'))
+        self.assertEqual(ET.fromstring(chapter_document(second, 'xml')).findtext('.//ChapterString'), '01 - OP: A & B')
+        self.assertFalse(chapter_entries(timeline, 30 * PTS_HZ, 60 * PTS_HZ, names, omit_empty=True))
+        self.assertEqual(chapter_title('Chapter {index:02d}', 2, 'Opening'), 'Chapter 02')
+        for invalid in ('{title.upper}', '{ep}', '{index:99999d}', '{title!r}', '{', ''):
+            with self.assertRaises(ValueError):
+                chapter_title(invalid, 1, 'Intro')
+
+    def test_chapter_export_checks_the_batch_and_keeps_named_singletons(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            rows = [('01.mpls', ((0, ''),)), ('02.mpls', ((0, 'Overture'),))]
+            target = root / 'Disc' / 'Chapters'
+            plan = plan_chapter_files(folder, 'txt', rows, destination=target)
+            self.assertFalse(target.exists())
+            self.assertEqual(list(write_chapter_files(plan, 'txt')), [target / '02.txt'])
+            with self.assertRaises(FileExistsError):
+                plan_chapter_files(folder, 'txt', [('03.mpls', ((0, 'First'),)), *rows], destination=target)
+            self.assertFalse((target / '03.txt').exists())
+            with self.assertRaises(ValueError):
+                plan_chapter_files(folder, 'xml', [('../outside.mkv', ((0, 'Part'),))], destination=target)
 
     def test_movie_chapter_bounds_limit_the_adjusted_window(self):
         timeline = _timeline([120], {0: [0, 30, 90]})

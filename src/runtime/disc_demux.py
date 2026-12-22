@@ -12,6 +12,7 @@ from src.bdmv.m2ts import DISC_CODECS, M2TS
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path, tool_path
 from src.exports.utils import run_command_with_progress
+from src.runtime.chapter_files import ChapterEntries
 from src.runtime.disc_errors import DiscErrorLog
 
 _RATES = {1: '24000/1001', 2: '24', 3: '25', 4: '30000/1001', 6: '50', 7: '60000/1001'}
@@ -75,13 +76,14 @@ class Track:
     audio_runs: tuple[tuple[float, float], ...] = ()
     order: int = 0
     early_end_ticks: int = 0
+    name: str = ""
 
 
 @dataclass(frozen=True)
 class DiscMedia:
     tracks: tuple[Track, ...]
     duration: int
-    chapters: tuple[int, ...] = ()
+    chapters: ChapterEntries = ()
     cover: str = ''
     fps: str = ''
     enhancement: str = ''
@@ -325,7 +327,7 @@ class DiscDemuxer:
                                 target=slot.get('target', ''), profile=' '.join(dict.fromkeys(p.get('profile', '') for p in parts)),
                                 channels=first.get('channels', 0), bits=first.get('bitsPerSample', 0),
                                 enhancement=enhancement, order=slot.get('order', i),
-                                early_end_ticks=parts[-1].get('earlyEndTicks', 0)))
+                                early_end_ticks=parts[-1].get('earlyEndTicks', 0), name=slot.get('track_name', '')))
         return DiscMedia(tuple(tracks), row['end'] - row['start'], fps=fps, warnings=tuple(warnings),
                          video_clips=tuple(video))
 

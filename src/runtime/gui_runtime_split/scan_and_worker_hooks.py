@@ -20,6 +20,7 @@ from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_R
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
 from src.runtime.gui_runtime_classes.sp_table_items import SP_STANDALONE_TRACKS_ROLE, SpSelectionItem
 from src.runtime.gui_runtime_classes.sp_table_scan_worker import SpTableScanWorker
+from src.exports.utils import parse_time_to_seconds
 from src.runtime.sp import SpEntry
 from .gui_base import BluraySubtitleGuiBase
 
@@ -214,11 +215,31 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             # Skip truly empty rows to avoid unnecessary scan/progress popup.
             if (not force_disabled) and (not mpls_path) and (not m2ts_paths):
                 continue
-            rows.append({'row': r, 'm2ts_paths': m2ts_paths, 'mpls_path': mpls_path, 'sp_key': sp_key,
-                         'force_disabled': force_disabled})
+            source = self.table1.playlists(bdmv_index - 1)
+            name = os.path.splitext(mpls_file)[0]
+            note = getattr(source, 'playlist_notes', {}).get(mpls_file)
+            output = self.table3.item(r, ENCODE_SP_LABELS.index('output_name'))
+            duration = self.table3.item(r, ENCODE_SP_LABELS.index('duration'))
+            seconds = parse_time_to_seconds(duration.text()) if duration else 0
+            # Explicit menu titles, chapter windows and track attachments take
+            # precedence over generic video samples and startup heuristics.
+            protected = bool(getattr(output, 'variant', None) or hasattr(output, 'menu_chapters') or
+                             note and (note.menu or note.content or note.titles or note.audio_roles
+                                       or note.audio_description or note.variant))
+            duplicate = bool(note and note.relation and note.relation[0] == 'Identical to {playlist}')
+            startup = name in getattr(source, 'first_play', ()) and 0 < seconds <= 60
+            row = {'row': r, 'm2ts_paths': m2ts_paths, 'mpls_path': mpls_path, 'sp_key': sp_key,
+                   'force_disabled': force_disabled, 'duration': seconds, 'protected': protected,
+                   'startup': startup and not protected, 'duplicate': duplicate}
+            rows.append(row)
             playlist = self._loaded_playlist(mpls_path) if mpls_path else None
             if playlist is not None:
-                rows[-1]['mpls_tracks'] = playlist.tracks
+                row['mpls_tracks'] = playlist.tracks
+                if row['startup']:
+                    row['durations'] = {
+                        os.path.join(stream_dir, part.stem + '.m2ts'): (part.end - part.start) / 90000
+                        for part in playlist.chapter.timeline.items
+                    }
 
         if not rows:
             self._sp_scan_worker = None
@@ -321,6 +342,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                 sel_item.apply_selection(None)
             out_item = self.table3.item(row, out_col)
             if out_item:
+                out_item.content = payload.get('content') if isinstance(payload, dict) else None
                 out_item.setData(Qt.ItemDataRole.UserRole + 2, str(special or ''))
                 selected = sel_item.checkState() == Qt.CheckState.Checked
                 out_item.setData(

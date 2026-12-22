@@ -170,7 +170,12 @@ def _story_arc(title: str, root: str) -> str:
     return ""
 
 
-def is_bonus_disc(title: str, root: str) -> bool:
+def is_bonus_disc(title: str, root: str, navigation: Navigation, primary: str) -> bool:
+    if navigation.program == "bonus":
+        return True
+    # A CD bonus disc can itself be authored as one directly playable feature.
+    if navigation.program == "direct" and navigation.feature == Path(primary).stem:
+        return False
     folder = _release_folder(root)
     label = _volume_text(folder.stem if folder.suffix.lower() == ".iso" else folder.name)
     bonus = menu_vocabulary().get("bonus_disc")
@@ -182,11 +187,13 @@ def disc_profile(title: str, root: str, chapters: dict[str, Chapter], navigation
     """Use positive bonus labels, authored episodes, then the structure of the primary timeline."""
     arc = _story_arc(title, root)
     identity = series_identity(arc or title, root)
-    if not series_main or is_bonus_disc(title, root):
+    if not series_main or is_bonus_disc(title, root, navigation, series_main[0]):
         return DiscProfile(title, "bonus", identity)
     main = Path(series_main[0]).stem
     captions = [t for t in navigation.menu_titles if t.playlist == main]
-    titles = [t for t in captions if t.start]
+    titles = [t for t in captions if t.start and t.heading]
+    if navigation.program == "music" and not any(t.episode for t in titles):
+        return DiscProfile(title, "movie", identity)
     # A single extended episode can look like a short film. The subtitle
     # after the slash must also appear as the disc's program button.
     single_story = arc and any(t.usable and _volume_text(t.text) == _volume_text(title).partition("/")[2].strip()

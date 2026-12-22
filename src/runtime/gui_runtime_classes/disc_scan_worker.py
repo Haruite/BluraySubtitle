@@ -6,20 +6,21 @@ import struct
 import threading
 import traceback
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
 from types import MappingProxyType
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from src.bdmv import Chapter, MPLS
+from src.bdmv import Chapter
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
-from src.bdmv.disc import Playlist, playlist_structure, popup_free_copies
+from src.bdmv.disc import Playlist, playlist_metadata, popup_free_copies
 from src.bdmv.m2ts import M2TSTiming
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
 from src.bdmv.selection import DiscProfile, plan_disc
+from src.bdmv.track_names import TrackName, playlist_track_names
 from src.core import disc_files
 from src.core.i18n import translate_text
 from src.exports.utils import get_folder_size
@@ -63,6 +64,7 @@ class DiscPlaylists:
     audio_roles: dict[str, dict[str, AudioRole]]
     popup_free: dict[str, str]
     profile: DiscProfile
+    track_names: dict[str, dict[str, TrackName]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -144,16 +146,9 @@ class DiscScanWorker(QThread):
         for number, name in enumerate(names, start=1):
             self.check_canceled()
             playlist_path = os.path.normpath(os.path.join(playlist_dir, name))
-            # Some discs have readable chapter windows but unsupported STN or 3D extensions.
-            # Keep the chapter-only path available when the optional structure cannot be parsed.
-            mpls = None
-            try:
-                mpls = MPLS(playlist_path, strict=False)
-                stem = Path(name).stem
-                structures[stem] = playlist_structure(stem, mpls.data)
-            except (ValueError, TypeError, KeyError, IndexError, struct.error, AssertionError):
-                pass
-            chapters[playlist_path] = Chapter(playlist_path, header=mpls.data if mpls else None)
+            chapters[playlist_path], structure, mpls = playlist_metadata(playlist_path)
+            if structure is not None:
+                structures[structure.name] = structure
             if self.function_id in (3, 4) and mpls is not None:
                 tracks[playlist_path] = service._mpls_track_streams(playlist_path, mpls=mpls)
             if monotonic() >= next_update:
@@ -176,13 +171,17 @@ class DiscScanWorker(QThread):
         # The source table displays filenames, but the episode planner follows the playback chain.
         if len(main) > 1:
             chapters = {path: chapters[path] for path in main} | chapters
-        roles = playlist_audio_roles(Path(root) / 'BDMV', navigation, structures, {Path(p).stem for p in main},
+        main_names = {Path(p).stem for p in main}
+        roles = playlist_audio_roles(Path(root) / 'BDMV', navigation, structures, main_names,
                                      by_name, self.check_canceled)
+        track_names = {}
+        if self.function_id in (3, 4):
+            track_names = playlist_track_names(Path(root) / 'BDMV', navigation, structures, main_names, roles, ocr)
         popup_free = popup_free_copies(Path(root) / 'BDMV', structures, by_name, self.check_canceled)
         size = iso_size if iso_size is not None else get_folder_size(root, check_canceled=self.check_canceled)
         # Show the playlist metadata while the worker reads stream timing.
         disc = DiscPlaylists(root, size, MappingProxyType(chapters), frozenset(main), navigation,
-                             MappingProxyType(structures), roles, popup_free, profile)
+                             MappingProxyType(structures), roles, popup_free, profile, track_names)
         self.playlists_ready.emit(index - 1, disc)
         playlists = self._read_playlists(chapters, tracks)
         standalone = self._read_standalone_streams(stream_dir, playlists) if self.function_id in (3, 4) else {}

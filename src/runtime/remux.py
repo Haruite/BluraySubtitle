@@ -8,8 +8,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from src.bdmv.chapter import PlaylistTimeline
+from src.bdmv.track_names import OutputTrackName
 from src.core import disc_files
-from src.core.filenames import DiscBatchNames, FilenamePreferences
+from src.core.filenames import ChapterNames, DiscBatchNames, FilenamePreferences
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.runtime.audio_conversion import AudioEncodingSettings, validate_audio_cleanup_tools
@@ -71,6 +72,8 @@ class RemuxRequest:
     save_audio_gaps: bool = False
     compress_pgs: bool = False
     save_disc_error_log: bool = False
+    chapter_titles: dict[str, ChapterNames] | None = None
+    track_names: dict[str, dict[str, OutputTrackName]] | None = None
 
 
 def validate_remux_tools(request: RemuxRequest) -> None:

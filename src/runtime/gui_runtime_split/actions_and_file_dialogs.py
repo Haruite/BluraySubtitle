@@ -45,6 +45,7 @@ from src.runtime.encode_codex import encode_mcp_supported
 from src.runtime.encode_command import default_cpu_encode_command, format_encoder_command
 from src.runtime.remux import remux_output_directory
 from src.runtime.sp import SpEntry, media_track_key
+from src.runtime.gui_runtime_classes.chapter_dialog import ChapterDialog
 from src.runtime.gui_runtime_classes.encode_assistant import EncodeAssistant
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.file_dialog import choose_path
@@ -571,6 +572,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             bdmv_path=self.bdmv_folder_path.text().strip(),
             mkv_targets=tuple(targets),
             selected_mpls=tuple(selected_mpls_paths),
+            chapter_titles=self.table1.chapter_titles(),
             edit_original=edit_original,
         )
         cancel_event = threading.Event()
@@ -1076,6 +1078,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 sp_rows=tuple(sp_rows),
                 settings=encode_settings,
                 selected_mpls=selected_mpls,
+                chapter_titles=self.table1.chapter_titles() if input_mode == 'bdmv' else None,
+                track_names=self.table1.track_names() if input_mode == 'bdmv' else None,
                 movie_mode=self._is_movie_mode(),
                 mux_dolby_vision=bool(
                     dolby_vision_checkbox is None or dolby_vision_checkbox.isChecked()
@@ -1804,120 +1808,34 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         else:
             is_main = self._is_mpls_currently_main(mpls_path)
 
-        class ChapterWindow(MediaDetailsDialog):
-            def __init__(this):
-                super(ChapterWindow, this).__init__(self)
-                this.setWindowTitle(f"{self.t('Chapters')}: {mpls_path}")
-                layout = QVBoxLayout()
-                this.table_widget = SelectionTableWidget(this)
-                this.table_widget.setObjectName('chapterTable')
-                self._set_compact_table(this.table_widget, row_height=20, header_height=20)
-                this.table_widget.setColumnCount(4)
-                self._set_table_headers(this.table_widget, ['select', 'start', 'end', 'file'])
-                chapter = Chapter(mpls_path)
-                this.chapter = chapter
-                mark_info = chapter.mark_info
-                in_out_time = chapter.in_out_time
-                mpls_duration = chapter.get_total_time()
-
-                offs = []
-                offset = 0
-                chapter_to_m2ts = {}
-                ch_idx = 1
-                for ref_to_play_item_id in range(len(in_out_time)):
-                    mark_timestamps = mark_info.get(ref_to_play_item_id) or []
-                    m2ts = in_out_time[ref_to_play_item_id][0] + '.m2ts'
-                    for mark_timestamp in mark_timestamps:
-                        off = offset + (mark_timestamp - in_out_time[ref_to_play_item_id][1]) / 45000
-                        if mpls_duration - off >= 0.001:
-                            offs.append(off)
-                            chapter_to_m2ts[ch_idx] = m2ts
-                            ch_idx += 1
-                    offset += (in_out_time[ref_to_play_item_id][2] - in_out_time[ref_to_play_item_id][1]) / 45000
-
-                this.chapter_to_m2ts = chapter_to_m2ts
-                this.table_widget.setRowCount(len(offs))
-
-                # Get saved checkbox states for this mpls_path
-                saved_states = self._chapter_checkbox_states.get(mpls_path, [])
-
-                for i, off in enumerate(offs):
-                    item = QTableWidgetItem(f'Chapter {i + 1:02d} - {get_time_str(off)}')
-                    this.table_widget.setItem(i, 1, item)
-                    item = QTableWidgetItem()
-                    if is_main:
-                        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-                        # Restore saved state or default to Checked
-                        if i < len(saved_states):
-                            item.setCheckState(Qt.CheckState.Checked if saved_states[i] else Qt.CheckState.Unchecked)
-                        else:
-                            item.setCheckState(Qt.CheckState.Checked)
-                    else:
-                        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
-                        item.setCheckState(Qt.CheckState.Unchecked)
-                    this.table_widget.setItem(i, 0, item)
-                    this.table_widget.setItem(i, 3, QTableWidgetItem(chapter_to_m2ts.get(i + 1, '')))
-                for i in range(len(offs) - 1):
-                    this.table_widget.setItem(i, 2,
-                                              QTableWidgetItem(f'Chapter {i + 2:02d} - {get_time_str(offs[i + 1])}'))
-                if offs:
-                    this.table_widget.setItem(len(offs) - 1, 2,
-                                              QTableWidgetItem(f'Ending - {get_time_str(mpls_duration)}'))
-                table = this.table_widget
-                self._resize_table_columns_for_language(table)
-                metrics = table.fontMetrics()
-                for column in range(1, table.columnCount()):
-                    text_width = max((
-                        metrics.horizontalAdvance(table.item(row, column).text())
-                        for row in range(table.rowCount())
-                    ), default=0)
-                    table.setColumnWidth(column, max(table.columnWidth(column), text_width + 16))
-                layout.addWidget(table)
-
-                # Add OK and Cancel buttons
-                button_layout = QHBoxLayout()
-                select_all_button = QPushButton(self.t('Select all'))
-                ok_button = QPushButton(self.t('OK') if is_main else self.t('Close'))
-                cancel_button = QPushButton(self.t('Cancel'))
-                select_all_button.setEnabled(bool(is_main))
-                select_all_button.clicked.connect(this.select_all_chapters)
-                button_layout.addWidget(select_all_button)
-                ok_button.clicked.connect(this.accept)
-                cancel_button.clicked.connect(this.reject)
-                if not is_main:
-                    cancel_button.setVisible(False)
-                button_layout.addWidget(ok_button)
-                button_layout.addWidget(cancel_button)
-                layout.addLayout(button_layout)
-
-                this.setLayout(layout)
-                available = self.screen().availableGeometry()
-                width = this.table_widget.horizontalHeader().length() + 64
-                height = this.table_widget.verticalHeader().length() + 120
-                this.resize(min(max(500, width), available.width() - 40),
-                            min(max(200, height), available.height() - 80))
-                table.horizontalHeader().setStretchLastSection(True)
-
-            def select_all_chapters(this):
-                for row in range(this.table_widget.rowCount()):
-                    item = this.table_widget.item(row, 0)
-                    if not item:
-                        continue
-                    if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-                        item.setCheckState(Qt.CheckState.Checked)
-
-        chapter_window = ChapterWindow()
+        if not bdmv_index:
+            bdmv_index = self._bdmv_index_for_table1_folder_norm(self._bdmv_root_from_mpls_path(mpls_path))
+        source = self.table1.playlists(bdmv_index - 1)
+        note = source.playlist_notes[os.path.basename(mpls_path)]
+        variant_sp = False
+        if (note.variant and not is_main and self.get_selected_function_id() in (3, 4)
+                and not self._is_movie_mode(bdmv_index)):
+            variant = note.variant
+            partner = variant.regular if note.filename == variant.alternate + '.mpls' else variant.alternate
+            variant_sp = self._is_mpls_currently_main(os.path.join(os.path.dirname(mpls_path), partner + '.mpls'))
+        chapter_window = ChapterDialog(self, note, is_main or variant_sp, variant_sp=variant_sp)
         self._apply_window_opacity(chapter_window)
-        result = chapter_window.exec()
-        if result == QDialog.DialogCode.Accepted:
-            if not is_main or not self._is_mpls_currently_main(mpls_path):
+        try:
+            if chapter_window.exec() != QDialog.DialogCode.Accepted:
                 return
-            # Save checkbox states for this mpls_path
-            states = []
-            for row in range(chapter_window.table_widget.rowCount()):
-                item = chapter_window.table_widget.item(row, 0)
-                if item:
-                    states.append(item.checkState() == Qt.CheckState.Checked)
+            states = chapter_window.save(note)
+            if variant_sp:
+                selection = None if tuple(states) == chapter_window.default_selection else tuple(states)
+                if selection != note.variant_selection:
+                    note.variant_selection = selection
+                    self.refresh_sp_table(self._last_configuration_34)
+                return
+        finally:
+            chapter_window.deleteLater()
+        if is_main and self._is_mpls_currently_main(mpls_path):
+            previous = self._chapter_checkbox_states.get(mpls_path, [True] * len(states))
+            if previous == states:
+                return
             self._chapter_checkbox_states[mpls_path] = states
             if diy:
                 self.diy_page.author.apply_chapter_edit()
@@ -2044,7 +1962,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     source.refresh()
                 break
         if self.get_selected_function_id() in (3, 4):
-            self._update_auto_trim_checkbox_for_episode_movie_mode()
             self._refresh_track_selection_config_for_selected_main()
             self._resync_episode_tables_from_main_mpls_selection()
 

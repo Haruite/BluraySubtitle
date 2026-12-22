@@ -28,6 +28,33 @@ class EpisodeVariant:
     window: tuple[int, int]
     title: str
 
+    def default_selection(self, chapter):
+        start, end = self.window
+        return tuple(start <= tick < end for _, tick, _ in chapter.visible_marks())
+
+    def selected_windows(self, chapter, selection):
+        """Keep one SP per contiguous selection, using the exact replacement clip boundary."""
+        if selection is None:
+            return (self.window,)
+        marks = list(chapter.visible_marks())
+        windows = []
+        first = None
+        for index, (_, tick, _) in enumerate(marks):
+            if not selection[index]:
+                continue
+            if first is None:
+                first = tick if index else 0
+            if index + 1 < len(marks) and selection[index + 1]:
+                continue
+            end = marks[index + 1][1] if index + 1 < len(marks) else chapter.timeline.duration
+            # The next mark may fall several seconds into a shared end card.
+            if tick < self.window[1] < end:
+                end = self.window[1]
+            if first < end:
+                windows.append((first, end))
+            first = None
+        return tuple(windows)
+
 
 def credit_switch(pages, first, titles, objects):
     """Follow only an explicit ON/OFF pair and its corresponding two-way JumpTitle."""

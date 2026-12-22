@@ -35,12 +35,12 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 
 ### Remux controls
 
-Choose video, audio, and subtitles in **Edit tracks**. The program builds the mux command from the selected tracks and output ranges.
+Blu-ray Remux and Encode write the selected track names to the output MKV.
 
 - **Allow partially missing non-video tracks** is off by default. When enabled, audio or subtitle clips that still fail after individual retries leave gaps. Missing video or a whole selected track still fails. See [missing-track handling](docs/development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback).
 - **Settings → General → Save a Blu-ray error log** is off by default. Enable it to write `disc-errors-*.log` in the output folder during Blu-ray Remux or Encode. Checking audio that would otherwise be copied takes extra time. An audio track that ends early keeps its actual length. See [disc diagnostics](docs/development/media-pipeline-and-tool-selection.md#blu-ray-error-log).
 - Disc extraction automatically attempts to [repair damaged audio](docs/development/media-pipeline-and-tool-selection.md#audio-repair-and-authored-gaps). The completion report lists repaired, recovered, silence-padded and unfilled units per affected track. Authored gaps stay in place.
-- **Automatically trim extra content** trims up to 30 seconds from each end of an episode at M2TS boundaries. Review the [trimming rules](docs/wiki/Blu-ray-Disc-Structure.md#automatic-episode-trimming) and use [Adjust time](docs/wiki/Interface-Guide.md#adjust-time) to preview or change the cuts.
+- **Automatically trim extra content** applies to movies and episodes as soon as you toggle it. It trims up to 30 seconds from each end at M2TS boundaries. Review the [trimming rules](docs/wiki/Blu-ray-Disc-Structure.md#automatic-episode-trimming) and use **Adjust time** to preview or change the cuts.
 - Selected external subtitles are soft-muxed into the main MKV.
 - By default, Remux and Encode skip zlib compression for PGS subtitles to speed up muxing. To reduce file size, enable **Compress PGS subtitles with zlib** under **Settings → Advanced → Matroska muxing**. Batch Remux uses the same setting.
 - **Mux Dolby Vision** converts MEL to profile 8.1 and retains profile 7 for FEL or unrecognized enhancement layers; disabling it excludes the enhancement layer. See [Dolby Vision layer handling](docs/wiki/Media-Formats-and-Dolby-Vision.md#profile-81-in-this-project).
@@ -78,7 +78,7 @@ For parameters, filters, preview, and metadata limitations, see [Video Encoding 
 ### SP management
 
 **Settings → General → Keep SP (bonus features) during Remux** is enabled by default. Turn it off to load discs in Blu-ray Remux or Blu-ray Encode with all SP rows unchecked by default.
-Review the SP table after selecting main playlists and episode ranges, then adjust the checked rows. To Remux only SPs, deselect all main playlists and keep the desired SP rows selected. Track edits update output names and formats. Matching commentary tracks can join the main content. See [SP selection, naming, and attachment rules](docs/wiki/Blu-ray-Disc-Structure.md#main-content-and-sp-in-this-project).
+Review the SP table after selecting main playlists and episode ranges, then adjust the checked rows. To Remux only SPs, deselect all main playlists and keep the desired SP rows selected. Track edits update output names and formats. In movie mode, check a matching commentary SP to add its tracks to the movie. See [SP selection, naming, and attachment rules](docs/wiki/Blu-ray-Disc-Structure.md#main-content-and-sp-in-this-project).
 
 ## Requirements
 
@@ -136,89 +136,6 @@ python src/main.py
 On desktop, BluraySubtitle runs in a separate process so you can close the launching terminal. Add `--foreground` when starting it from a terminal to see output there too.
 
 On desktops with a system tray, closing the main window sends it to the tray by default and lets tasks continue. Click the tray icon or launch the same installation again to restore the window. Choose **Exit** in the main window or the tray icon’s context menu to quit. You can turn this off under **Settings → General → Minimize to the system tray when closing the main window**.
-
----
-
-## Usage by mode
-
-**Merge Subtitles**, **Blu-ray Remux** and **Blu-ray Encode** accept a BDMV folder, a single ISO via **Select ISO**, or [a folder containing both](docs/wiki/Interface-Guide.md#mixed-disc-folders-and-iso-images). Images open read-only without mounting or extraction. For ISO playlist previews, use mpv with Blu-ray support.
-
-**Auto-detect** chooses series or movie playback for each disc. Use the **Disc type** column to check or change each selection. A checked disc with no main playlist contributes only bonus features. Episode length defaults to **Auto-detect**. To regroup a series manually, enter minutes such as `11.2` and press Enter. Review the [suggested playlists and order](docs/wiki/Blu-ray-Disc-Structure.md#how-the-automatic-main-playlist-estimate-works) before matching subtitles.
-
-Movie outputs start with the full playlist. Change the start and end chapters to keep a shorter range. For a folder containing multiple titles, check the [filename formats](docs/wiki/Interface-Guide.md#output-filenames) under **Settings → Filenames**.
-
-## 1) Merge Subtitles
-
-Typical flow:
-
-1. Load the Blu-ray sources.
-2. Load subtitle folder.
-3. Check paths / duration / chapter mapping.
-4. Reorder rows if needed.
-5. Run merge.
-
-Notes:
-
-- If mapping fails, check **main MPLS** first.
-- If subtitle order is wrong, **click the filename column header** to sort, or drag rows to reorder.
-- If a subtitle duration looks impossible, fix the subtitle file first (right-click **edit** prioritizes lines with the latest end times; fix ends or delete bad lines).
-- SRT, ASS, SSA, and SUP are supported. Subtitle formats cannot be mixed within one merged output.
-- Each main playlist produces a separate subtitle beside the disc folder or ISO. With multiple selections on one disc, the name includes the playlist number. A directory source also gets a copy beside the playlist.
-- Existing or duplicate output paths stop the merge before any files are written.
-
-## 2) Add Chapters To MKV
-
-Typical flow:
-
-1. Load the Blu-ray chapter source.
-2. Load target MKV folder.
-3. Verify main MPLS.
-4. Run chapter write.
-
-Behavior:
-
-- The Blu-ray source can be a complete BDMV directory or a folder containing only the playlists. Keep the original directory structure. When downloading a disc in qBittorrent, you can select only the `PLAYLIST` folder.
-- MKVs are matched to main-playlist chapters in table order; check the order first.
-- **Edit Original File Directly** writes to the source MKV; otherwise, results go to the source directory's `output` subfolder.
-- Incomplete chapter matching or existing outputs stop the operation before writing.
-
-## 3) Blu-ray Remux
-
-Typical flow:
-
-1. Load the Blu-ray sources.
-2. (Optional) Load subtitle folder.
-3. Verify main MPLS and chapter span.
-4. Review each output range with **Adjust time**.
-5. Choose output folder and run.
-
-Check [Remux settings](#remux-controls) and output names before running. Existing or duplicate outputs stop the task without overwriting files.
-
-## 4) Blu-ray Encode
-
-Typical flow:
-
-1. Choose input source (**Blu-ray / Remux**).
-2. Configure the enabled encoding devices, choose a device for each video, and review VPy and subtitle packaging.
-3. (Optional) Edit tracks / **select all tracks**.
-4. For Blu-ray input, select the chapter range and use **Adjust time** to check the first and last frames.
-5. Run encode.
-
-Blu-ray input rejects existing outputs. Remux input skips completed main/SP, external-subtitle, and companion outputs and continues the remaining work, allowing interrupted encodes to resume. Empty main/SP files cause an error and must be addressed first.
-
----
-
-## 5) Blu-ray DIY
-
-Blu-ray DIY lets you add, replace, delete and reorder subtitles and primary audio tracks in one new disc folder. The source stays unchanged. Allow space for a full copy of every selected volume and temporary files.
-
-1. Open a BDMV folder, its parent or an ISO. Use **Disc preflight** to inspect each volume and play it in mpv. Identical video timelines share external files. Playlists that share only part of the video cannot be processed together.
-2. Select volumes and view tracks under **Disc episodes**. In **Subtitle DIY** and **Audio DIY**, match files by playlist or episode. Drag track rows to set the output order.
-3. Use 48 kHz AC-3 or DTS core audio, including tracks from MKV or MKA files. Match one file per PlayItem. Press F8 in the preview to switch between disc and external audio.
-4. For SRT, select a TextST font from the list under **Settings → Blu-ray DIY**. Keep **Blu-ray player compatibility** enabled for hardware playback.
-5. Choose a new folder outside the source disc and click **Start Blu-ray DIY**. You can also **Run DIY preflight** separately.
-
-See the [Blu-ray DIY guide](docs/wiki/Blu-ray-DIY.md) for supported formats, shared tracks and BD-J subtitle selection.
 
 ---
 
@@ -317,14 +234,6 @@ res = res.std.Trim(first=0, length=720)
 ```
 
 Set `720` to the frame count you need. This trims only video: getnative and audio conversion still process the complete source, and audio, soft subtitles, and chapters remain untrimmed. HDR10+ is omitted, and this is unsuitable for validating a complete Dolby Vision workflow. To test the whole Encode workflow, use a short MKV with video, audio, subtitles, chapters, and dynamic metadata cut together.
-
-### Why is remux larger than the original disc?
-
-Usually **duplicated bonus clips** across playlists. Check each MPLS and **View chapters**; if a playlist overlaps the main one, set that MPLS as **main MPLS**, open **View chapters**, uncheck overlapping segments, then **uncheck** the matching rows in the **SP** table below. See the illustrated [Hana-Kimi example](docs/wiki/Interface-Guide.md#example-avoiding-remux-growth-from-duplicated-clips).
-
-### Does encode tag chapters as OP/ED?
-
-Add OP and ED labels manually. Remux the disc first, then select **Remux** as the source in Blu-ray Encode and use **Edit chapters** to set the titles.
 
 ### Why does getnative report different native resolutions per episode?
 

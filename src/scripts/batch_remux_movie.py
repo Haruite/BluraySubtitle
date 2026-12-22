@@ -18,6 +18,7 @@ if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
 from src.core import disc_files, settings
+from src.core.filenames import ChapterNames
 from src.core.app_config import AppConfig, app_config_path, load_app_config
 from src.core.i18n import translate_text
 from src.core.tool_paths import resolve_tool_paths, using_tool_paths
@@ -51,16 +52,44 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
     from src.runtime.audio_conversion import AudioEncodingSettings
     from src.runtime.remux import RemuxRequest, remux_output_directory
     from src.runtime.services import BluraySubtitle
+    from src.bdmv.disc import playlist_metadata
+    from src.bdmv.menu_ocr import MenuOCR
+    from src.bdmv.navigation import read_navigation
     from src.runtime.sp import SpEntry
 
     bs = BluraySubtitle(bdmv_folder, [], False, _progress_cb, movie_mode=True, disc_folders=[bdmv_folder])
-    mains = bs.get_default_main_mpls(bdmv_folder, checked=False, movie_mode=True)
+    bd = Path(bdmv_folder) / 'BDMV'
+    chapters, structures = {}, {}
+    for filename in sorted(disc_files.listdir(bd / 'PLAYLIST')):
+        if filename.lower().endswith('.mpls'):
+            chapter, structure, _ = playlist_metadata(str(bd / 'PLAYLIST' / filename))
+            chapters[Path(filename).stem] = chapter
+            if structure is not None:
+                structures[structure.name] = structure
+    with MenuOCR() as ocr:
+        navigation = read_navigation(bd, ocr=ocr, chapters=chapters, playlists=structures)
+    mains = bs.get_default_main_mpls(bdmv_folder, checked=False, movie_mode=True, navigation=navigation,
+                                     chapters={c.file_path: c for c in chapters.values()})
     if not mains and not app_config.remux.keep_sp_by_default:
         return
     selected = [(bdmv_folder, path) for path in mains]
     configuration, names = bs.build_movie_mode_configuration(selected, app_config.filenames)
     remux = app_config.remux
-    extras = bs.build_movie_mode_sp_entries(configuration, app_config.filenames) if remux.keep_sp_by_default else []
+    extras = bs.build_movie_mode_sp_entries(
+        configuration, app_config.filenames, navigation=navigation, ocr_threshold=remux.ocr_confidence_threshold,
+        chapters=chapters,
+    ) if remux.keep_sp_by_default else []
+
+    recognized = {}
+    for caption in navigation.chapter_titles:
+        if caption.heading and caption.can_name(remux.ocr_confidence_threshold):
+            recognized.setdefault(caption.playlist, {})[caption.start] = caption.heading
+    chapter_titles = {
+        os.path.normcase(os.path.normpath(chapter.file_path)):
+            ChapterNames(app_config.filenames.chapter_title, recognized.get(name, {}),
+                         untitled_template=app_config.filenames.chapter_title_untitled)
+        for name, chapter in chapters.items()
+    }
 
     # The service appends the disc name itself. Only mirror its parent directories here.
     relative = Path(bdmv_folder).relative_to(movie_root)
@@ -72,7 +101,10 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
         output_folder=str(parent),
         configuration=configuration,
         selected_mpls=tuple(selected),
-        sp_entries=tuple(SpEntry.from_mapping(entry) for entry in extras if entry['selected']),
+        chapter_titles=chapter_titles,
+        sp_entries=tuple(SpEntry.from_mapping(dict(entry, filenames=app_config.filenames,
+                                                    ocr_threshold=remux.ocr_confidence_threshold))
+                         for entry in extras if entry['selected']),
         episode_output_names=tuple(names),
         episode_subtitle_languages=('',) * len(names),
         language_code=app_config.ui.language,

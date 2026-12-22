@@ -7,6 +7,8 @@ import os
 import re
 from typing import Mapping
 
+from src.core.app_config import RemuxPreferences
+from src.core.filenames import FilenamePreferences
 from src.exports.utils import parse_time_to_seconds
 
 _M2TS_DETAIL_SEGMENT_RE = re.compile(r'^(.+?)\(([^)]+)-([^)]+)\)\s*$')
@@ -79,6 +81,11 @@ class SpEntry:
     output_name: str
     selected: bool
     chapter_window: tuple[int, int] | None = None
+    ocr_threshold: float = RemuxPreferences.ocr_confidence_threshold
+    # Basename of the unique movie MPLS sharing this commentary's full authored timeline.
+    commentary_main: str = ""
+    filenames: FilenamePreferences = FilenamePreferences()
+    menu_images: bool = False
 
     @classmethod
     def from_mapping(cls, entry: Mapping[str, object]) -> 'SpEntry':
@@ -102,6 +109,10 @@ class SpEntry:
             output_name=str(entry.get('output_name') or '').strip(),
             selected=bool(entry.get('selected', True)),
             chapter_window=entry.get('chapter_window'),
+            commentary_main=str(entry.get('commentary_main') or ''),
+            ocr_threshold=float(entry.get('ocr_threshold', RemuxPreferences.ocr_confidence_threshold)),
+            filenames=entry.get('filenames', cls.filenames),
+            menu_images=bool(entry.get('menu_images')),
         )
 
     @property

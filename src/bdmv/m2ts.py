@@ -4,6 +4,8 @@ import sys
 from typing import Optional, BinaryIO, Callable
 
 from src.core import disc_files
+from src.core.app_config import RemuxPreferences
+from src.core.filenames import FilenamePreferences
 from src.core.disc_stream import media_input
 from .core import unpack_bytes
 from src.core.i18n import sp_debug_log, translate_text
@@ -902,7 +904,7 @@ class M2TS:
         png.extend(chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)))
         png.extend(chunk(b"IDAT", zlib.compress(bytes(raw), level=6)))
         png.extend(chunk(b"IEND", b""))
-        with open(path, "wb") as f:
+        with open(path, "xb") as f:
             f.write(png)
 
     @staticmethod
@@ -1341,7 +1343,7 @@ class M2TS:
                         })
                         p = end
                     bogs.append({"buttons": buttons})
-                pages.append({"id": page_id, "palette": palette, "bogs": bogs})
+                pages.append({"id": page_id, "palette": palette, "bogs": bogs, "popup": bool(flags & 0x40)})
             return {"width": width, "height": height, "pages": pages}
         except (IndexError, struct.error):
             return None
@@ -1432,6 +1434,9 @@ class M2TS:
         max_bytes: Optional[int] = 512 * 1024 * 1024,
         max_frames: int = 1000,
         debug: bool = False,
+        ocr_threshold: float = RemuxPreferences.ocr_confidence_threshold,
+        filenames: FilenamePreferences = FilenamePreferences(),
+        check_canceled: Optional[Callable[[], None]] = None,
     ) -> list[str]:
         """
         Extract IGS menu pages as PNG files (close to igstools output style).
@@ -1477,17 +1482,21 @@ class M2TS:
         if not igs_pids:
             return out_files
 
-        with disc_files.open_binary(self.filename) as stream:
+        from .menu_ocr import MenuOCR, page_lines
+        from .menu_text import igs_page_names
+
+        with disc_files.open_binary(self.filename) as stream, MenuOCR(check_canceled) as ocr:
             # Per-PID state follows the igstools model while PSI/PID discovery stays shared with track parsing.
-            palettes_by_pid: dict[int, list[dict[int, tuple[int, int, int, int]]]] = {pid: [] for pid in igs_pids}
-            pictures_by_pid: dict[int, dict[int, dict[str, object]]] = {pid: {} for pid in igs_pids}
+            palettes_by_pid = {pid: {} for pid in igs_pids}
+            pictures_by_pid = {pid: {} for pid in igs_pids}
             pic_pending = {pid: {} for pid in igs_pids}
             menu_model_by_pid: dict[int, dict[str, object]] = {}
 
-            for pid, seg_type, body in self.iter_igs_segments(stream, igs_pids, m2ts=m2ts, max_bytes=max_bytes):
+            for pid, seg_type, body in self.iter_igs_segments(
+                    stream, igs_pids, m2ts=m2ts, max_bytes=max_bytes, check_canceled=check_canceled):
                 if seg_type == 0x14 and len(body) >= 2:
-                    # Palette segment: igstools treats first 2 bytes as unknown.
-                    pal: dict[int, tuple[int, int, int, int]] = {}
+                    # The first byte is the authored palette ID, not its arrival order.
+                    pal = bytearray(256 * 4)
                     i = 2
                     while i + 5 <= len(body):
                         idx = body[i]
@@ -1495,16 +1504,16 @@ class M2TS:
                         cr = body[i + 2]
                         cb = body[i + 3]
                         a = body[i + 4]
-                        pal[idx] = M2TS._ycbcr_to_rgba(y, cb, cr, a)
+                        pal[idx * 4:idx * 4 + 4] = bytes(M2TS._ycbcr_to_rgba(y, cb, cr, a))
                         i += 5
-                    palettes_by_pid[pid].append(pal)
+                    palettes_by_pid[pid][body[0]] = bytes(pal)
                 elif seg_type == 0x15:
                     picture = self.collect_igs_picture(pic_pending[pid], body)
                     if picture is not None:
                         obj_id, w, h, rle = picture
                         pix = M2TS._decode_pgs_rle(rle, w, h)
                         if pix is not None:
-                            pictures_by_pid[pid][obj_id] = {"w": w, "h": h, "pix": pix}
+                            pictures_by_pid[pid][obj_id] = (w, h, pix)
                 elif seg_type == 0x18:
                     # Button segment holds page/button topology/state mapping.
                     model = self.parse_igs_buttons(body)
@@ -1524,14 +1533,31 @@ class M2TS:
                 height = int(model.get("height") or 0)
                 if width <= 0 or height <= 0:
                     continue
-                palettes = palettes_by_pid.get(pid, [])
+                palettes = palettes_by_pid[pid]
                 pictures = pictures_by_pid.get(pid, {})
                 pages = model.get("pages") or []
+                # Read the normal state once. Highlighted and activated states
+                # keep the same page name, PID and unique page/state suffixes.
+                names = {}
+                if ocr.enabled and width <= 1920 and height <= 1080:
+                    for page in pages:
+                        for bog in page["bogs"]:
+                            for button in bog["buttons"]:
+                                picture = pictures.get(button["states"]["normal"]["start"])
+                                if picture:
+                                    button["size"] = picture[:2]
+                        page["lines"] = page_lines(page, pictures, palettes, ocr, (width, height))
+                    names = igs_page_names(pages, ocr_threshold)
                 for page in pages:
                     page_id = int(page.get("id") or 0)
                     pal_idx = int(page.get("palette") or 0)
-                    pal = palettes[pal_idx] if 0 <= pal_idx < len(palettes) else {}
+                    pal = palettes.get(pal_idx)
+                    if not pal:
+                        continue
+                    title = names.get(page_id, "")[:48]
                     for state1, state2 in states:
+                        if check_canceled:
+                            check_canceled()
                         canvas = bytearray(width * height * 4)
                         for bog in (page.get("bogs") or []):
                             for btn in (bog.get("buttons") or []):
@@ -1547,18 +1573,10 @@ class M2TS:
                                         break
                                 if chosen_id is None:
                                     continue
-                                pic = pictures[chosen_id]
-                                pw = int(pic["w"])
-                                ph = int(pic["h"])
-                                pix = pic["pix"]
+                                pw, ph, pix = pictures[chosen_id]
                                 rgba = bytearray(pw * ph * 4)
-                                for i_px, idx in enumerate(pix):
-                                    r, g, b, a = pal.get(idx, (0, 0, 0, 0))
-                                    o = i_px * 4
-                                    rgba[o] = r
-                                    rgba[o + 1] = g
-                                    rgba[o + 2] = b
-                                    rgba[o + 3] = a
+                                for channel in range(4):
+                                    rgba[channel::4] = pix.translate(pal[channel::4])
                                 overlay_rgba(canvas, width, height, bytes(rgba), pw, ph, int(btn.get("x") or 0), int(btn.get("y") or 0))
                         if len(out_files) >= max_frames:
                             return out_files
@@ -1570,7 +1588,8 @@ class M2TS:
                                 break
                         if is_fully_black:
                             continue
-                        name = f"igs_pid{pid:04x}_page{page_id:03d}_{state1}_{state2}.png"
+                        name = filenames.image_name(len(out_files) + 1, title, page=page_id,
+                                                    state=f"{state1}_{state2}", pid=f"{pid:04x}")
                         out_path = os.path.join(output_dir, name)
                         M2TS._write_rgba_png(out_path, width, height, bytes(canvas))
                         out_files.append(out_path)

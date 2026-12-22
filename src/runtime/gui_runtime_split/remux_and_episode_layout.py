@@ -548,7 +548,6 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             self._retire_sp_table_scan()
             function_id = self.get_selected_function_id()
             if function_id in (3, 4):
-                self._update_auto_trim_checkbox_for_episode_movie_mode()
                 self._align_output_rows_to_selected_discs()
                 self._refresh_track_selection_config_for_selected_main()
                 self._full_refresh_remux_encode_tables_for_mode()
@@ -772,7 +771,6 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             self._resize_table_columns_for_language(self.table1)
             self._scroll_table_to_primary_column(self.table1)
             self.table1.sync_selection()
-            self._update_auto_trim_checkbox_for_episode_movie_mode()
             self.altered = True
             if has_discs and function_id in (3, 4):
                 yield
@@ -911,10 +909,16 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         table_widget = SelectionTableWidget()
         table_widget.setObjectName('playlistTable')
         # These annotations belong to the visible source and outlive the temporary scan inventory.
-        table_widget.playlist_audio_roles = {}
         table_widget.menu_titles = {}
         table_widget.episode_plans = {}
         table_widget.menu_playlist = disc.navigation.menu
+        table_widget.first_play = disc.navigation.first_play
+        table_widget.playlist_notes = {}
+        table_widget.subpath_sources = {}
+        for name, structure in disc.structures.items():
+            for _, windows in structure.subpaths:
+                for clip, *_ in windows:
+                    table_widget.subpath_sources.setdefault(clip, set()).add(name)
         table_widget.episode_variant = disc.navigation.variant
         table_widget.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self._set_compact_table(table_widget, row_height=20, header_height=20)
@@ -939,8 +943,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             table_widget.item(mpls_n, 0).setData(Qt.ItemDataRole.UserRole, mpls_path)
             table_widget.setItem(mpls_n, 1, QTableWidgetItem(get_time_str(chapter.get_total_time())))
             table_widget.setItem(mpls_n, info_headers.index('playlist_notes'), note)
-            if note.audio_roles:
-                table_widget.playlist_audio_roles[os.path.normcase(os.path.abspath(mpls_path))] = note.audio_roles
+            table_widget.playlist_notes[mpls_file] = note
             table_widget.episode_plans[os.path.normpath(mpls_path[:-5])] = episode_plan(
                 chapter.timeline, note.titles, standalone=bool(note.position and mpls_path in disc.main_playlists),
             )
@@ -1066,6 +1069,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 output_folder=output_folder,
                 configuration=copy.deepcopy(configuration),
                 selected_mpls=tuple(normalized_selected_mpls),
+                chapter_titles=self.table1.chapter_titles(),
+                track_names=self.table1.track_names(),
                 sp_entries=tuple(sp_entries),
                 episode_output_names=tuple(episode_output_names),
                 episode_subtitle_languages=tuple(episode_subtitle_languages),

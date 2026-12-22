@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import QDialog, QVBoxLayout, QPlainTextEdit, QWidget, QHBox
     QLabel, QTableWidget, QLineEdit, QTableWidgetItem, QToolButton, QHeaderView, QComboBox
 
 from src.bdmv.structures import STNTable
+from src.bdmv.track_names import playlist_key, slot_id
 from src.core import disc_files
 from src.core import get_mkvtoolnix_ui_language, ENCODE_SP_LABELS
 from src.core.tool_paths import tool_path
@@ -1073,7 +1074,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             cols.append('extract')
         elif is_mpls_pid_rows:
             cols = [
-                'select', 'logical_track', 'pid', 'language', 'codec_type',
+                'select', 'logical_track', 'track_name', 'pid', 'language', 'codec_type',
                 'codec_name', 'track_status',
             ]
             if show_audio_convert_col:
@@ -1088,6 +1089,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             cols.append('language_from_pmt_descriptor')
         if read_only:
             cols.remove('select')
+            cols.remove('track_name')
             table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table.setColumnCount(len(cols))
         self._set_table_headers(table, cols)
@@ -1102,20 +1104,17 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         selected = selected_indexes or set()
         pid_to_lang = pid_lang or {}
         original_languages: list[str] = []
-        audio_roles = {}
-        if is_mpls_pid_rows:
-            for i in range(self.table1.rowCount()):
-                audio_roles.update(getattr(self.table1.playlists(i), 'playlist_audio_roles', {}))
+        providers = self.table1.track_providers() if is_mpls_pid_rows else {}
+        name_cells = []
         for r, s in enumerate(streams):
             idx_text = str(s.get('index', ''))
             codec_type = str(s.get('codec_type') or '')
             append_compatible = s.get('_mpls_append_compatible') is not False
-            audio_role = None
-            if s.get('_mpls_bucket') == 'PrimaryAudioStreamEntries' and s.get('_mpls_source_path'):
-                # A combined main dialog can contain slots from several provider playlists.
-                source = os.path.normcase(os.path.abspath(s['_mpls_source_path']))
-                slot = f"A{int(s['_mpls_slot_index']) + 1}"
-                audio_role = audio_roles.get(source, {}).get(slot)
+            # A combined main dialog can contain slots from several provider playlists.
+            source = s.get('_mpls_source_path')
+            note = providers.get(playlist_key(source)) if source else None
+            slot = slot_id(s) if note else ''
+            audio_role = note.audio_role(slot, self.table1.ocr_threshold) if note else None
             mpls_presentation = (
                 _mpls_logical_track_presentation(s, self.t, read_only=read_only, audio_role=audio_role)
                 if is_mpls_pid_rows else {}
@@ -1135,6 +1134,31 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 table.setCellWidget(r, cols.index('select'), select_btn)
             for c, key in enumerate(cols):
                 if key == 'select':
+                    continue
+                if key == 'track_name':
+                    editable = bool(note and slot and append_compatible and
+                                    (slot == 'V1' or codec_type in ('audio', 'subtitle', 'subtitles')))
+                    item = QTableWidgetItem()
+                    if editable:
+                        accepted = note.track_name(slot, self.table1.ocr_threshold)
+                        initial = accepted.text if accepted else ''
+                        item.setText(initial)
+                        name_cells.append((item, note, slot, initial))
+                        label = note.track_labels.get(slot)
+                        if label:
+                            value = self.t(label.text) if label.confidence is None and not label.preview else label.text
+                            details = [value, self.t(label.evidence)]
+                            if label.confidence is not None:
+                                details.append(f'OCR {label.confidence:.2f}%')
+                            if label.episodes:
+                                details.append(self.t('Only matching episode ranges receive this name.'))
+                            if accepted is None:
+                                details.append(self.t('Check the menu image before entering a name.'))
+                                mpls_presentation['status'] = self.t('Review name') + ' · ' + mpls_presentation['status']
+                                mpls_presentation['tooltip'] = '\n'.join(details) + '\n' + mpls_presentation['tooltip']
+                            item.setToolTip('\n'.join(details))
+                            item.menu_preview = label.preview
+                    table.setItem(r, c, item, editable=editable)
                     continue
                 if key == 'audio_convert':
                     if not self._is_lossless_audio_stream_dict(s):
@@ -1227,6 +1251,9 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     item.setBackground(alternate_mpls_color)
         self._set_compact_table(table, header_height=64 if 'language_from_pmt_descriptor' in cols else 28)
         table.resizeColumnsToContents()
+        if 'track_name' in cols:
+            column = cols.index('track_name')
+            table.setColumnWidth(column, max(235, min(420, table.columnWidth(column) + 16)))
         if not is_mkvinfo:
             try:
                 stream_type_col = cols.index('stream_type')
@@ -1258,6 +1285,10 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         status_label.setVisible(False)
 
         def apply_and_accept():
+            if any(any(ord(c) < 32 for c in item.text()) for item, *_ in name_cells):
+                status_label.setText(self.t('Track names cannot contain control characters.'))
+                status_label.show()
+                return
             language_selected_map: dict[str, str] = {}
             lossless_audio_map_out: dict[str, str] = {}
             if 'audio_convert' in cols:
@@ -1383,12 +1414,18 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 + table.verticalScrollBar().sizeHint().width()
                 + 32
             )
-            dlg.resize(max(760, min(1060, content_width)), 460)
+            available = self.screen().availableGeometry()
+            dlg.resize(min(max(760, content_width), int(available.width() * .93)),
+                       min(max(460, table.verticalHeader().length() + 140), int(available.height() * .82)))
         else:
             dlg.resize(980, 460)
         self._apply_window_opacity(dlg)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return None
+        for item, note, slot, initial in name_cells:
+            if item.text() != initial:
+                # A deliberate blank suppresses automatic naming for this slot.
+                note.track_edits[slot] = item.text()
         selected_after: set[str] = set()
         for r, s in enumerate(streams):
             if s.get('_mpls_append_compatible') is False:

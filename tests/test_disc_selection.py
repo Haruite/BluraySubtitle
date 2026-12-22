@@ -10,12 +10,14 @@ from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtWidgets import QApplication, QTableWidget, QTableWidgetItem, QToolButton
 
 from src.bdmv.chapter import PTS_HZ, PlaylistTimeline
-from src.bdmv.disc import PlayItem
+from src.bdmv.disc import PlayItem, Stream, Track
+from src.bdmv.extra_content import notice_label
 from src.bdmv.menu_ocr import Line
 from src.bdmv.menu_text import episode_tiles
 from src.bdmv.menu_versions import credit_switch, replacement_episode
 from src.bdmv.navigation import Navigation, _chapter_page, _choose_menu_branch, _grid_chapters, _linked_headings, _printed_chapters
 from src.bdmv.selection import PlaylistCandidate, plan_disc, series_identity
+from src.bdmv.track_names import TrackName, playlist_track_names
 from src.core.filenames import DiscBatchNames, FilenamePreferences
 from src.core import BDMV_LABELS, MPLS_INFO_LABELS, REMUX_LABELS
 from src.runtime.gui_runtime_classes.disc_table_widget import DiscTableWidget
@@ -28,6 +30,19 @@ class DiscSelectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_track_names_require_agreement_with_menu_and_stream(self):
+        tracks = tuple(Track(f'A{index}', 4351 + index, Stream(0x81, 'eng', 3), ('00001',), None)
+                       for index in range(1, 4))
+        main = SimpleNamespace(name='00001', items=[SimpleNamespace(tracks=tracks)])
+        label = TrackName('English 2.0', 'Menu stream command', 95)
+        nav = Navigation(track_buttons=(('', 'A1', label), ('', 'A2', replace(label, text='French 2.0')),
+                                        ('', 'A3', label), ('', 'A3', replace(label, text='Commentary'))))
+        names = playlist_track_names(None, nav, {main.name: main}, {main.name}, {}, None)[main.name]
+        self.assertTrue(names['A1'].accepted(95))
+        self.assertFalse(names['A1'].accepted(96))
+        self.assertFalse(names['A2'].accepted(0))
+        self.assertFalse(names['A3'].accepted(0))
 
     def test_play_all_and_bonus_discs_can_be_as_long_as_films(self):
         def choose(title, lengths):
@@ -44,6 +59,15 @@ class DiscSelectionTests(unittest.TestCase):
         self.assertEqual(choose("Special Disc", [5760]), ("bonus", []))
         self.assertEqual(choose("Film", [5760]), ("movie", ["00001.mpls"]))
         self.assertEqual(choose("Show Vol.1", [1440] * 4), ("series", ["00001.mpls"]))
+
+    def test_disc_notices_require_explicit_restrictions_or_a_rating_card(self):
+        def classify(*lines, score=.99):
+            return notice_label([Line(text, score, 0, 0, 0, 0) for text in lines])
+
+        self.assertEqual(classify("Warning", "Unauthorized", "reproduction is prohibited."), "Copyright notice")
+        self.assertEqual(classify("THIS MOTION PICTURE HAS BEEN RATED", "PG"), "Rating notice")
+        self.assertEqual(classify("Copyright 2025", "Making of the film", "All rights reserved"), "")
+        self.assertEqual(classify("Copyright Notice", score=.21), "")
 
     def test_mixed_names_keep_seasons_distinct_and_follow_the_movie_output(self):
         formats = FilenamePreferences()
@@ -113,6 +137,17 @@ class DiscSelectionTests(unittest.TestCase):
         result = replacement_episode(switch, captions, discs, discs)
         self.assertEqual(result.clips, ('00004', '00003'))
         self.assertEqual(result.window, (120 * PTS_HZ, 240 * PTS_HZ))
+        # The final mark starts late in a shared end card. Keep its leading seconds
+        # out of the changed episode, even when the user selects just its final chapter.
+        alternate = discs['00006']
+        alternate.visible_marks = lambda: [(i, t * PTS_HZ, '') for i, t in enumerate((0, 60, 120, 180, 248), 1)]
+        default = result.default_selection(alternate)
+        self.assertEqual(default, (False, False, True, True, False))
+        self.assertEqual(result.selected_windows(alternate, default), (result.window,))
+        self.assertEqual(result.selected_windows(alternate, (True, False, False, True, False)),
+                         ((0, 60 * PTS_HZ), (180 * PTS_HZ, 240 * PTS_HZ)))
+        self.assertEqual(result.selected_windows(alternate, (True,) * 5), ((0, 249 * PTS_HZ),))
+        self.assertFalse(result.selected_windows(alternate, (False,) * 5))
         self.assertIsNone(replacement_episode(replace(switch, episode=8), captions, discs, discs))
         discs['00006'].timeline.marks[2] += 1
         self.assertIsNone(replacement_episode(switch, captions, discs, discs))

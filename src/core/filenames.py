@@ -1,7 +1,7 @@
-"""Filename stems for main outputs and standalone bonus features."""
+"""User-defined formats for filenames and chapter titles."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import accumulate
 from string import Formatter
 from unicodedata import normalize
@@ -19,10 +19,72 @@ class FilenamePreferences:
     movie_sp: str = "{sp}"
     mixed_series_sp: str = "{disc}_{sp}"
     mixed_movie_sp: str = "{main}_{sp}"
+    chapter_title: str = "{title}"
+    chapter_title_untitled: str = "Chapter {index:02d}"
+    gallery_image: str = "{index:02d} {title}"
+    gallery_image_untitled: str = "{index:02d}"
+    menu_image: str = "{index:02d} {title} {state}"
+    menu_image_untitled: str = "{index:02d} {state}"
 
     def validate(self) -> None:
         for key, template in vars(self).items():
             filename_example(key, template)
+
+    def image_name(self, index: int, title: str, *, page: int | None = None, state="", pid="") -> str:
+        """Each gallery or menu directory owns its own image sequence."""
+        title = safe_menu_text(title)
+        if page is None:
+            template = self.gallery_image if title else self.gallery_image_untitled
+        else:
+            template = self.menu_image if title else self.menu_image_untitled
+        return _image_filename(template, index, title, page, state, pid)
+
+
+_NUMBER_FORMATS = ("d", "01d", "02d", "03d", "04d", "05d", "06d")
+
+
+def chapter_title(template: str, index: int, title: str) -> str:
+    """Keep original punctuation and format only the per-output number and recognized text."""
+    try:
+        if not template.strip() or any(ord(c) < 32 for c in template):
+            raise ValueError
+        parts = []
+        missing = False
+        for literal, key, spec, conversion in Formatter().parse(template):
+            parts.append(literal)
+            if key is None:
+                continue
+            if conversion is not None:
+                raise ValueError
+            if key == "index" and (not spec or spec in _NUMBER_FORMATS):
+                parts.append(format(index, spec))
+            elif key == "title" and not spec:
+                parts.append(title)
+                missing = not title
+            else:
+                raise ValueError
+        text = "".join(parts).strip()
+        if missing:
+            text = text.strip(" -_:|·–—")
+        return text or f"Chapter {index:02d}"
+    except ValueError:
+        raise ValueError(translate_text("Invalid chapter title format: {template}").format(template=template)) from None
+
+
+@dataclass(frozen=True)
+class ChapterNames:
+    """Plain source-indexed strings. Render only once the output chapter number is known."""
+    template: str
+    recognized: dict[int, str]
+    edits: dict[int, str] = field(default_factory=dict)
+    untitled_template: str = ""
+
+    def resolve(self, source: int, index: int) -> str:
+        if source in self.edits:
+            return self.edits[source]
+        title = self.recognized.get(source, "")
+        template = self.template if title else self.untitled_template or self.template
+        return chapter_title(template, index, title)
 
 
 def filename_stem(template: str, **values) -> str:
@@ -37,8 +99,7 @@ def filename_stem(template: str, **values) -> str:
                 raise ValueError
             value = str(values[field])
             if spec:
-                if field not in ("vol", "ep", "index", "number") or spec not in (
-                        "d", "01d", "02d", "03d", "04d", "05d", "06d"):
+                if field not in ("vol", "ep", "index", "number", "page") or spec not in _NUMBER_FORMATS:
                     raise ValueError
                 whole, dot, fraction = value.partition(".") if field == "ep" else (value, "", "")
                 value = format(int(whole), spec) + dot + fraction
@@ -52,6 +113,17 @@ def filename_stem(template: str, **values) -> str:
         return stem
     except ValueError:
         raise ValueError(translate_text("Invalid filename format: {template}").format(template=template)) from None
+
+
+def safe_menu_text(text):
+    # Disc text is a filename component. It must never supply a directory or extension.
+    text = ' '.join(text.split())
+    safe = ''.join(chr(ord(c) + 0xfee0) if c in '<>:"/\\|?*' else c for c in text if c.isprintable())
+    # A punctuation-only title may follow an episode label containing a decimal point.
+    prefix, space, last = safe.rpartition(' ')
+    if not any(c.isalnum() for c in last):
+        return prefix + space + last.replace('.', chr(0xff0e))
+    return safe.strip(' .')
 
 
 def episode_prefixes(ordinals: list[str], *, mixed: bool) -> list[str]:
@@ -74,7 +146,26 @@ def episode_prefixes(ordinals: list[str], *, mixed: bool) -> list[str]:
     return numbers
 
 
+def _image_filename(template, index, title, page, state, pid):
+    values = {"index": index}
+    if title:
+        values["title"] = title
+    if page is not None:
+        values.update(page=page, state=state, pid=pid)
+    if template.rstrip().lower().endswith(".png"):
+        raise ValueError(translate_text("Invalid filename format: {template}").format(template=template))
+    return filename_stem(template, **values) + ".png"
+
+
 def filename_example(key: str, template: str) -> str:
+    kind = key.removesuffix("_untitled")
+    title = "Opening" if key == kind else ""
+    if kind == "chapter_title":
+        return chapter_title(template, 2, title)
+    if kind == "gallery_image":
+        return _image_filename(template, 2, title, None, "", "")
+    if kind == "menu_image":
+        return _image_filename(template, 2, title, 1, "normal_start", "1400")
     movie = "movie" in key
     values = dict(disc="Film" if movie else "Series Vol.2", vol="002", mpls="00001", title="Opening")
     if key.endswith("_sp"):
@@ -83,7 +174,7 @@ def filename_example(key: str, template: str) -> str:
         values.update(name="Film", index="1")
     else:
         values.update(name="Series Vol.2 - Opening", ep="04", index="001")
-    return filename_stem(template, **values)
+    return ("SPs/" if key.endswith("_sp") else "") + filename_stem(template, **values) + ".mkv"
 
 
 @dataclass(frozen=True)

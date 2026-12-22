@@ -19,6 +19,7 @@ from src.exports.utils import print_terminal_line, run_command, system_tool_envi
 from src.runtime.desktop_integration import supports_desktop_entries
 from src.runtime.mpv_environment import read_desktop_runtime
 from src.runtime.mpv_menu import mpv_language_options
+from src.runtime.gui_runtime_classes.sp_table_items import SP_CHAPTER_WINDOW_ROLE
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedInputDialog, AnimatedMessageBox
 from .gui_base import BluraySubtitleGuiBase
 
@@ -318,7 +319,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             mpls_item = self.table3.item(row_index, mpls_col)
             mpls_file = (mpls_item.text().strip() if mpls_item and mpls_item.text() else '')
             output = self.table3.item(row_index, ENCODE_SP_LABELS.index('output_name'))
-            if mpls_file and not getattr(output, 'variant', None):
+            if mpls_file:
                 playlist_dir = self._get_playlist_dir_for_bdmv_index(bdmv_index)
                 if not playlist_dir:
                     AnimatedMessageBox.information(self, " ",
@@ -326,7 +327,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                     return
                 mpls_path = os.path.normpath(os.path.join(playlist_dir, mpls_file))
                 if disc_files.isfile(mpls_path):
-                    self._play_mpls_path(mpls_path)
+                    self._play_mpls_path(mpls_path, output.data(SP_CHAPTER_WINDOW_ROLE) if output else None)
                     return
                 AnimatedMessageBox.information(self, " ", self.t('MPLS file not found:\n{mpls_path}').format(mpls_path=mpls_path))
                 return

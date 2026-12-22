@@ -158,7 +158,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
 
     def _apply_episode_mode_to_table2(self):
         function_id = self.get_selected_function_id()
-        self._update_auto_trim_checkbox_for_episode_movie_mode()
         if function_id == 5:
             self.diy_page.author.update_mode()
             return
@@ -171,19 +170,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         if function_id not in (3, 4) or (function_id == 4 and self._encode_input_mode == 'remux'):
             return
         self._full_refresh_remux_encode_tables_for_mode()
-
-    def _update_auto_trim_checkbox_for_episode_movie_mode(self) -> None:
-        """Movie mode: trim checkbox off and disabled. Series mode: restore last series choice (default on)."""
-        cb = getattr(self, 'auto_trim_checkbox', None)
-        if not cb or self.get_selected_function_id() not in (3, 4, 5):
-            return
-        movie = self._is_movie_mode()
-        if movie == cb.isEnabled():
-            with QSignalBlocker(cb):
-                if movie:
-                    self._auto_trim_last_series_checked = cb.isChecked()
-                cb.setEnabled(not movie)
-                cb.setChecked(not movie and getattr(self, '_auto_trim_last_series_checked', True))
 
     def _collect_config_inputs(self) -> dict[str, object]:
         labels = ENCODE_LABELS if self.get_selected_function_id() == 4 else REMUX_LABELS
@@ -251,15 +237,12 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         }
 
     def _on_auto_trim_toggled(self, _checked: bool = False) -> None:
-        if self._is_movie_mode() or not self.auto_trim_checkbox.isEnabled():
-            return
-        self._auto_trim_last_series_checked = _checked
         if self.get_selected_function_id() == 5:
             self.diy_page.author.refresh_intervals()
             return
         labels = self._table2_labels_for_current_mode()
         if labels and 'adjust_time' in labels and self._last_configuration_34:
-            # Trimming only changes the extent of existing episodes, never their grouping.
+            # Update the visible ranges without regrouping episodes or resetting chapter edits.
             self._refresh_table2_m2ts_duration_from_widgets(labels)
             self._refresh_episode_output_names(labels)
             self.refresh_sp_table(self._last_configuration_34)
@@ -1041,7 +1024,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             self.exe_button.setEnabled(True)
         self.label2_container.setVisible(function_id != 5)
         if function_id == 5:
-            self._update_auto_trim_checkbox_for_episode_movie_mode()
             self.label1_container.hide()
             self.merge_options_row.hide()
             self.encode_box.hide()
@@ -1085,10 +1067,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
 
         if function_id in (3, 4):
             try:
-                try:
-                    self._update_auto_trim_checkbox_for_episode_movie_mode()
-                except Exception:
-                    pass
                 if self.table1.columnCount() != len(BDMV_LABELS):
                     self.table1.setColumnCount(len(BDMV_LABELS))
                     self._set_table_headers(self.table1, BDMV_LABELS)

@@ -15,7 +15,8 @@ from src.bdmv import Chapter, MPLS
 from src.bdmv.episodes import EpisodePlan
 from src.bdmv.m2ts import M2TSTiming
 from src.bdmv.navigation import Navigation
-from src.core.filenames import FilenamePreferences
+from src.core.app_config import RemuxPreferences
+from src.core.filenames import ChapterNames, FilenamePreferences
 from src.core.video_format import OutputResolution
 from src.runtime.audio_conversion import AudioEncodingSettings
 from src.runtime.remux import RemuxMainJob, RemuxRequest
@@ -94,7 +95,7 @@ class BluraySubtitleServiceBase:
     def _enrich_configuration_chapter_bounds(configuration: dict[int, dict[str, int | str]]) -> None:
         raise NotImplementedError
 
-    def _export_sp_images(self, job: SpJob, output_path: str) -> None:
+    def _export_sp_images(self, job: SpJob, output_path: str, *, cancel_event: Optional[threading.Event]=None) -> None:
         raise NotImplementedError
 
     def _extract_sample_images(self, video_path: str, temp_dir: str, max_total: int=100, score_map: Optional[dict[str, float]]=None, *, cancel_event: Optional[threading.Event]=None) -> list[str]:
@@ -209,13 +210,13 @@ class BluraySubtitleServiceBase:
     def _volume_configuration_no_sub_files(self, volume_selected: list[tuple[str, str]], cancel_event: Optional[threading.Event]=None, episode_plans: dict[str, EpisodePlan] | None=None) -> dict[int, dict[str, int | str]]:
         raise NotImplementedError
 
-    def add_chapters_to_mkv(self, mkv_targets: list[tuple[str, str]], selected_mpls: list[str], edit_original: bool, cancel_event: Optional[threading.Event]=None) -> None:
+    def add_chapters_to_mkv(self, mkv_targets: list[tuple[str, str]], selected_mpls: list[str], edit_original: bool, cancel_event: Optional[threading.Event]=None, chapter_titles: dict[str, ChapterNames] | None=None) -> None:
         raise NotImplementedError
 
     def build_movie_mode_configuration(self, selected_mpls: list[tuple[str, str]], formats: FilenamePreferences=FilenamePreferences()) -> tuple[dict[int, dict[str, int | str]], list[str]]:
         raise NotImplementedError
 
-    def build_movie_mode_sp_entries(self, configuration: dict[int, dict[str, int | str]], formats: FilenamePreferences=FilenamePreferences()) -> list[dict[str, int | str]]:
+    def build_movie_mode_sp_entries(self, configuration: dict[int, dict[str, int | str]], formats: FilenamePreferences=FilenamePreferences(), *, navigation: Navigation | None=None, ocr_threshold: float=RemuxPreferences.ocr_confidence_threshold, chapters: dict[str, Chapter] | None=None) -> list[dict[str, int | str]]:
         raise NotImplementedError
 
     def completion(self):

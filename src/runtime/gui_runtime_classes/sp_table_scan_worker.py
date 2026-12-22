@@ -9,6 +9,8 @@ from src.core import disc_files
 from src.core.disc_stream import media_input
 from src.core.tool_paths import tool_path
 from src.bdmv import M2TS
+from src.bdmv.extra_content import ExtraContent, extra_content
+from src.bdmv.menu_ocr import MenuOCR
 from src.exports.utils import print_tb_string_terminal, run_command
 from src.runtime import TaskCancelled
 from src.runtime.services import BluraySubtitle
@@ -47,15 +49,24 @@ class SpTableScanWorker(QObject):
         }
 
     def run(self):
-        self._context.run(self._run)
+        self._context.run(self._scan)
 
-    def _run(self):
+    def _scan(self):
+        with MenuOCR(self._check_canceled) as ocr:
+            self._run(ocr)
+
+    def _run(self, ocr):
         """Scan rows in visible order and emit exactly one result for each row."""
         try:
             # These caches belong to one table snapshot. They must not survive a
             # refresh because source files and visible selection policy can change.
             streams_cache: dict[str, list[dict[str, object]]] = {}
             still_image_cache: dict[str, bool] = {}
+            content_cache = {}
+            black_stills = set()
+            # Only retain the current row's decoded frame. A script gallery
+            # can contain hundreds of different source files.
+            sample = None
             audio_only_cache: dict[str, bool] = {}
 
             def _streams(path: str) -> list[dict[str, object]]:
@@ -109,6 +120,7 @@ class SpTableScanWorker(QObject):
                 return b
 
             def _is_still_image(path: str) -> bool:
+                nonlocal sample
                 key = os.path.normpath(path or '')
                 if key in still_image_cache:
                     return still_image_cache[key]
@@ -131,22 +143,23 @@ class SpTableScanWorker(QObject):
                         return False
 
                     # Only a source with at most 12 compressed access units reaches
-                    # the decoder. Zero-threshold mpdecimate emits a second checksum
-                    # as soon as any decoded frame differs from the first one.
+                    # the decoder. Compare at full resolution before scaling.
+                    # A second distinct frame rules out lossless still export,
+                    # but its first card can still contain a legal notice.
                     with media_input(key) as media_url:
                         result = run_command([
-                            tool_path("FFMPEG_PATH"), '-v', 'error', '-nostdin', '-i', media_url,
+                            tool_path("FFMPEG_PATH"), '-v', 'error', '-nostdin', '-threads', '2', '-i', media_url,
                             '-map', '0:v:0', '-an', '-sn', '-dn',
-                            '-vf', 'trim=end_frame=12,mpdecimate=hi=0:lo=0:frac=1',
-                            '-frames:v', '2', '-f', 'framemd5', '-',
-                        ], capture_output=True, text=True, encoding='utf-8', errors='ignore', timeout=15,
-                            cancel_event=self._cancel_event)
-                    decoded_images = [
-                        line
-                        for line in (result.stdout or '').splitlines()
-                        if line and not line.startswith('#') and ',' in line
-                    ]
-                    is_still = result.returncode == 0 and len(decoded_images) == 1
+                            '-vf', 'trim=end_frame=12,mpdecimate=hi=0:lo=0:frac=1,scale=768:432',
+                            '-frames:v', '2', '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24',
+                            '-threads', '1', '-f', 'rawvideo', '-',
+                        ], capture_output=True, timeout=15, cancel_event=self._cancel_event)
+                    size = 768 * 432 * 3
+                    is_still = result.returncode == 0 and len(result.stdout) == size
+                    if result.returncode == 0 and len(result.stdout) in (size, size * 2):
+                        sample = result.stdout[:size]
+                        if is_still and not sample.translate(None, bytes(range(13))):
+                            black_stills.add(key)
                 except TaskCancelled:
                     raise
                 except Exception:
@@ -164,6 +177,7 @@ class SpTableScanWorker(QObject):
                 sp_key = str(r.get('sp_key') or '').strip()
                 force_disabled = bool(r.get('force_disabled') or False)
                 special = ''
+                content = ExtraContent()
                 tracks_payload: dict[str, list[str]] = {}
                 available_tracks: dict[str, list[str]] = {}
                 m2ts_type = ''
@@ -176,6 +190,9 @@ class SpTableScanWorker(QObject):
                     if mpls_path:
                         if not disc_files.isfile(mpls_path):
                             unavailable_reason = 'The playlist file is missing.'
+                        elif missing := tuple(os.path.basename(p) for p in m2ts_paths if not disc_files.isfile(p)):
+                            unavailable_reason = 'Missing source clips'
+                            content = ExtraContent(unavailable_reason, True, missing=missing)
                         elif not _streams(mpls_path):
                             unavailable_reason = 'The playlist has no readable tracks.'
                     elif not m2ts_paths or not disc_files.isfile(m2ts_paths[0]):
@@ -253,13 +270,13 @@ class SpTableScanWorker(QObject):
                                     dict(stream, profile=profiles.get(BluraySubtitle._stream_service_id(stream), ''))
                                     for stream in streams
                                 ]
+                        sample = None
                         uniq_m2ts_paths = list(dict.fromkeys(p for p in m2ts_paths if p))
                         # The size cap applies only to a lone clip. Multi-clip menu stills
                         # can be stored in larger files.
                         if (
                             selection_default is None
                             and uniq_m2ts_paths
-                            and all(disc_files.isfile(p) for p in uniq_m2ts_paths)
                             and (len(uniq_m2ts_paths) > 1 or disc_files.getsize(uniq_m2ts_paths[0]) <= 10 * 1024 * 1024)
                             and all(not _is_audio_only(p) and _is_still_image(p) for p in uniq_m2ts_paths)
                         ):
@@ -269,6 +286,24 @@ class SpTableScanWorker(QObject):
                             else:
                                 special = 'multi_frame'
                                 selection_default = (True, 'The scan detected a sequence of still images.')
+                        seconds = float(r.get('duration') or 0)
+                        if (special == 'multi_frame' and all(p in black_stills for p in uniq_m2ts_paths)
+                                and all(not any(s.get('codec_type') == 'audio' for s in _streams(p))
+                                        for p in uniq_m2ts_paths)):
+                            content = ExtraContent('Black screen', True)
+                            selection_default = (False, content.label)
+                        elif r.get('duplicate'):
+                            selection_default = (False, 'An identical playlist is already listed.')
+                        elif (not r.get('protected') and classified_type == 'video'
+                              and (sample or special == 'single_frame' or r.get('startup') or 30 <= seconds <= 75)):
+                            content = extra_content(
+                                uniq_m2ts_paths, seconds, _streams, ocr, still=special == 'single_frame',
+                                startup=r.get('startup'), durations=r.get('durations'),
+                                cancel=self._cancel_event, cache=content_cache,
+                                sample=sample if len(uniq_m2ts_paths) == 1 else None,
+                            )
+                            if content.omit:
+                                selection_default = (False, content.label)
                     except TaskCancelled:
                         raise
                     except Exception:
@@ -276,6 +311,7 @@ class SpTableScanWorker(QObject):
 
                 self.result.emit(row, bool(disabled), str(special or ''), {
                     'selection_default': selection_default,
+                    'content': content,
                     'sp_key': sp_key,
                     'tracks': tracks_payload,
                     'available_tracks': available_tracks,

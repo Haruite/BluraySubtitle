@@ -1,5 +1,6 @@
 """Auto-generated split target: subtitle_and_chapter_pipeline."""
 
+from io import BytesIO
 import os
 import shutil
 import tempfile
@@ -7,6 +8,8 @@ import threading
 from typing import Optional
 
 from src.bdmv import Chapter, M2TS
+from src.bdmv.menu_ocr import MenuOCR, gallery_heading
+from src.core.filenames import ChapterNames
 from src.core import disc_files
 from src.core.disc_stream import media_input
 from src.core.i18n import translate_text
@@ -164,6 +167,7 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
             selected_mpls: list[str],
             edit_original: bool,
             cancel_event: Optional[threading.Event] = None,
+            chapter_titles: dict[str, ChapterNames] | None = None,
     ) -> None:
         """Match ordered MKVs to ordered playlists and apply the resulting chapter documents."""
         if not mkv_targets:
@@ -197,6 +201,8 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
             if not mpls_path.lower().endswith('.mpls'):
                 mpls_path += '.mpls'
             chapter = Chapter(mpls_path)
+            titles = (chapter_titles or {}).get(os.path.normcase(os.path.normpath(mpls_path)))
+            source_chapter = 0
             current_duration = durations[target_index]
             play_item_duration = 0.0
             completed_episode_duration = 0.0
@@ -228,11 +234,13 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
                         chapter_lines = []
                         relative_time = 0.0
 
+                    source_chapter += 1
                     chapter_number += 1
                     append_ogm_chapter_lines(
                         chapter_lines,
                         chapter_number,
                         max(0.0, float(relative_time)),
+                        titles.resolve(source_chapter, chapter_number) if titles else '',
                     )
                 play_item_duration += (out_time - in_time) / 45000
 
@@ -294,7 +302,12 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
                         os.mkdir(os.path.join(bdmv, item))
             print_terminal_line(self.t('[BluraySubtitle] Blu-ray folder layout completed.'))
 
-    def _export_sp_images(self, job: SpJob, output_path: str) -> None:
+    def _export_sp_images(self, job: SpJob, output_path: str, *, cancel_event: Optional[threading.Event] = None) -> None:
+        def check_canceled():
+            if cancel_event and cancel_event.is_set():
+                raise TaskCancelled()
+
+        check_canceled()
         entry = job.entry
         image_sources = [
             os.path.join(os.path.dirname(job.first_m2ts_path), filename)
@@ -313,7 +326,7 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
                 result = run_command([
                     tool_path("FFMPEG_PATH"), '-y', '-i', media_url,
                     '-frames:v', '1', '-update', '1', output_path,
-                ])
+                ], cancel_event=cancel_event)
             if result.returncode != 0 or not os.path.isfile(output_path):
                 raise RuntimeError(
                     translate_text('SP processing failed in row {row}: {path}').format(
@@ -326,7 +339,10 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
                 print_terminal_line(translate_text(
                     'Extracting IGS menu: {source} -> {output}'
                 ).format(source=image_sources[0], output=output_path))
-                M2TS(image_sources[0]).extract_igs_menu_png(output_path)
+                M2TS(image_sources[0]).extract_igs_menu_png(
+                    output_path, filenames=entry.filenames, ocr_threshold=entry.ocr_threshold,
+                    check_canceled=check_canceled,
+                )
                 if not any(os.scandir(output_path)):
                     raise RuntimeError(
                         translate_text('SP processing failed in row {row}: {path}').format(
@@ -334,21 +350,26 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
                         )
                     )
             else:
-                width = max(2, len(str(len(image_sources))))
-                for image_index, image_source in enumerate(image_sources, start=1):
-                    image_name = (
-                        f'{str(image_index).zfill(width)}-'
-                        f'{os.path.splitext(os.path.basename(image_source))[0]}.png'
-                    )
-                    image_output = os.path.join(output_path, image_name)
-                    with media_input(image_source) as media_url:
-                        result = run_command([
-                            tool_path("FFMPEG_PATH"), '-y', '-i', media_url,
-                            '-frames:v', '1', '-update', '1', image_output,
-                        ])
-                    if result.returncode != 0 or not os.path.isfile(image_output):
-                        raise RuntimeError(
-                            translate_text('SP processing failed in row {row}: {path}').format(
-                                row=job.entry_index, path=image_source,
-                        )
-                    )
+                with MenuOCR(check_canceled) as ocr:
+                    for index, source in enumerate(image_sources, 1):
+                        check_canceled()
+                        with media_input(source) as media_url:
+                            result = run_command([
+                                tool_path("FFMPEG_PATH"), '-nostdin', '-v', 'error', '-i', media_url,
+                                '-map', '0:v:0', '-frames:v', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1',
+                            ], capture_output=True, cancel_event=cancel_event)
+                        if result.returncode or not result.stdout:
+                            raise RuntimeError(
+                                translate_text('SP processing failed in row {row}: {path}').format(
+                                    row=job.entry_index, path=source,
+                                )
+                            )
+                        # Decode only once. Never rename over another image with the same printed title.
+                        title = gallery_heading(BytesIO(result.stdout), ocr, entry.ocr_threshold)
+                        if entry.menu_images:
+                            name = entry.filenames.image_name(index, title, page=index, state="background")
+                        else:
+                            name = entry.filenames.image_name(index, title)
+                        check_canceled()
+                        with open(os.path.join(output_path, name), 'xb') as image:
+                            image.write(result.stdout)

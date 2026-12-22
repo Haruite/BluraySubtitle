@@ -1,11 +1,15 @@
 """Target module for table/layout/header methods of `BluraySubtitleGUI`."""
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QFontMetrics, QPainter, QPalette, QPen
-from PyQt6.QtWidgets import QTableWidget, QComboBox, QDialog, QHeaderView, QGroupBox, QLabel, QVBoxLayout, QSizePolicy, QAbstractItemView, QWidget
+from PyQt6.QtWidgets import (
+    QAbstractItemView, QComboBox, QDialog, QGroupBox, QHeaderView, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+    QTableWidget, QVBoxLayout, QWidget,
+)
 
 from src.core import BDMV_LABELS, SUBTITLE_LABELS, MKV_LABELS, REMUX_LABELS, \
     ENCODE_REMUX_SP_LABELS, ENCODE_SP_LABELS, CURRENT_UI_LANGUAGE, \
     MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
+from src.runtime.gui_runtime_classes.chapter_dialog import export_chapters
 from .gui_base import BluraySubtitleGuiBase
 
 
@@ -338,7 +342,15 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         hint = QLabel(self.t(description), section)
         hint.setWordWrap(True)
         hint.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-        layout.addWidget(hint)
+        if table is self.table1:
+            header = QHBoxLayout()
+            header.addWidget(hint, 1)
+            export = QPushButton(self.t('Export all chapter files'), section)
+            export.clicked.connect(lambda: export_chapters(self))
+            header.addWidget(export)
+            layout.addLayout(header)
+        else:
+            layout.addWidget(hint)
         layout.addWidget(table)
         workspace = self if table.objectName() in ('table1', 'table2', 'table3') else None
         table.height_handle = _TableHeightHandle(table, self.t('Drag to adjust table height'), initial_height, workspace)

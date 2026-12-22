@@ -40,7 +40,13 @@
     "series_sp": "BD_Vol_{vol}_{sp}",
     "movie_sp": "{sp}",
     "mixed_series_sp": "{disc}_{sp}",
-    "mixed_movie_sp": "{main}_{sp}"
+    "mixed_movie_sp": "{main}_{sp}",
+    "chapter_title": "{title}",
+    "chapter_title_untitled": "Chapter {index:02d}",
+    "gallery_image": "{index:02d} {title}",
+    "gallery_image_untitled": "{index:02d}",
+    "menu_image": "{index:02d} {title} {state}",
+    "menu_image_untitled": "{index:02d} {state}"
   },
   "paths": {
     "remux_output": "",

@@ -175,13 +175,14 @@ def format_ogm_chapter_timestamp(seconds: float) -> str:
     return '00:00:00.000' if ts == '0' else ts
 
 
-def append_ogm_chapter_lines(lines: list[str], chapter_index: int, time_seconds: float) -> None:
+def append_ogm_chapter_lines(lines: list[str], chapter_index: int, time_seconds: float, title: str = '') -> None:
     """Append one chapter entry: ``CHAPTER01=00:00:00.000`` and ``CHAPTER01NAME=Chapter 01`` (1-based index)."""
     n = max(1, int(chapter_index))
     sid = f'{n:02d}'
     ts = format_ogm_chapter_timestamp(time_seconds)
     lines.append(f'CHAPTER{sid}={ts}')
-    lines.append(f'CHAPTER{sid}NAME=Chapter {sid}')
+    name = title or f'Chapter {sid}'
+    lines.append(f'CHAPTER{sid}NAME={name}')
 
 def get_index_to_m2ts_and_offset(chapter) -> tuple[dict[int, str], dict[int, float]]:
     """

@@ -72,7 +72,7 @@ mark_info: dict[int, list[int]]
 
 `get_total_time()` sums `(out_time - in_time) / 45000`.
 
-`chapter_play_item_file_ranges()` supplies CLPI presentation ranges for the timing view. `Chapter.timeline` maps PlayItems and chapter marks to 90 kHz playlist ticks. Episode grouping uses the authored marks. The GUI captures the [trimmed or manually selected interval](Interface-Guide.md#adjust-time) as `[cut_start_pts, cut_end_pts)` and computes the duration and M2TS details from it.
+`chapter_play_item_file_ranges()` supplies CLPI presentation ranges for the timing view. `Chapter.timeline` maps PlayItems and chapter marks to 90 kHz playlist ticks. Episode grouping uses the authored marks. The GUI captures the [trimmed or manually selected interval](Blu-ray-Disc-Structure.md#automatic-episode-trimming) as `[cut_start_pts, cut_end_pts)` and computes the duration and M2TS details from it.
 
 ### CLPI
 

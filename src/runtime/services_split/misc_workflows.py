@@ -1,12 +1,17 @@
 """Auto-generated split target: misc_workflows."""
 import os
+from pathlib import Path
 import threading
 from typing import Optional
 
 from src.bdmv import Chapter
 from src.bdmv.episodes import EpisodePlan
 from src.core import disc_files
-from src.core.filenames import DiscBatchNames, FilenamePreferences
+from src.bdmv.extra_content import extra_content
+from src.bdmv.menu_ocr import MenuOCR
+from src.bdmv.navigation import Navigation, read_navigation
+from src.core.app_config import RemuxPreferences
+from src.core.filenames import DiscBatchNames, FilenamePreferences, safe_menu_text
 from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS
 from src.exports.utils import get_time_str
 from src.runtime.remux import movie_output_names
@@ -259,7 +264,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                     continue
                 stem = f'SP{sp_no}' if mpls_file else os.path.splitext(os.path.basename(m2ts_files[0]))[0]
                 _, name = batch.sp_names(formats, bdmv_index, main_names.get(bdmv_index),
-                                         os.path.splitext(mpls_file)[0] or stem, sp_no, stem, '', '')
+                                         os.path.splitext(mpls_file)[0] or stem, sp_no, stem, '', e.get('title', ''))
                 if mpls_file:
                     e['output_name'] = f'SPs/{name}.mkv'
                     continue
@@ -276,6 +281,8 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
 
     def build_movie_mode_sp_entries(
         self, configuration: dict[int, dict[str, int | str]], formats: FilenamePreferences = FilenamePreferences(),
+        *, navigation: Navigation | None = None, ocr_threshold: float = RemuxPreferences.ocr_confidence_threshold,
+        chapters: dict[str, Chapter] | None = None,
     ) -> list[dict[str, int | str]]:
         """Default table3 SP rows for movie remux (same rules as GUI refresh_sp_table)."""
         playlist_dir = os.path.join(self.bdmv_path, 'BDMV', 'PLAYLIST')
@@ -294,13 +301,16 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
             os.path.basename(p) for paths in selected_main_by_bdmv.values() for p in paths
         }
         all_mpls_m2ts: set[str] = set()
+        chapters = dict(chapters or {})
+        standalone_seconds = {}
         for mpls_file in sorted(disc_files.listdir(playlist_dir)):
             if not str(mpls_file).lower().endswith('.mpls'):
                 continue
             mpls_file_path = os.path.join(playlist_dir, mpls_file)
             try:
-                ch = Chapter(mpls_file_path)
-                m2ts_files = list(MediaInfoTrackMappingMixin.m2ts_file_basenames_from_mpls_playlist(mpls_file_path))
+                ch = chapters.get(Path(mpls_file).stem) or Chapter(mpls_file_path)
+                m2ts_files = list(dict.fromkeys(f'{stem}.m2ts' for stem, _, _ in ch.in_out_time))
+                chapters[Path(mpls_file).stem] = ch
             except Exception:
                 continue
             for bn in m2ts_files:
@@ -356,6 +366,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                         dur = MediaInfoTrackMappingMixin._m2ts_duration_90k(m2ts_path) / 90000.0
                     except Exception:
                         dur = 0.0
+                standalone_seconds[sf] = dur
                 orphan_selected = False
                 if dur >= 30.0:
                     try:
@@ -387,5 +398,53 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                     'bdmv_root': str(self.bdmv_path or ''),
                 })
 
+        # Batch Remux builds defaults here. Interactive jobs already carry the
+        # user's final checkbox state and must never re-run the content filter.
+        with MenuOCR() as ocr:
+            if navigation is None:
+                navigation = read_navigation(Path(self.bdmv_path) / 'BDMV', ocr=ocr, chapters=chapters)
+            titles = {t.playlist: t for t in navigation.menu_titles if not t.start}
+            labels = dict(navigation.menu_labels)
+            seen_playlists = set()
+            cache = {}
+            for entry in entries:
+                if not entry['selected']:
+                    continue
+                name = Path(entry['mpls_file']).stem
+                paths = [os.path.join(stream_folder, s) for s in entry['m2ts_file'].split(',') if s]
+                if not all(disc_files.isfile(path) for path in paths):
+                    entry['selected'] = False
+                    continue
+                if labels.get(name) == 'Audio commentary':
+                    entry['selected'] = False
+                    continue
+                if name:
+                    # Identical clip timelines can still expose different tracks.
+                    # Suppress a repeat only when the complete playlist bytes match.
+                    data = disc_files.read_bytes(Path(playlist_dir) / entry['mpls_file'])
+                    if data in seen_playlists:
+                        entry['selected'] = False
+                        continue
+                    seen_playlists.add(data)
+                if name and (name == navigation.menu or labels.get(name) == 'Interactive menu'):
+                    entry['title'] = 'Menu'
+                    continue
+                if name in titles:
+                    if titles[name].can_name(ocr_threshold):
+                        entry['title'] = safe_menu_text(titles[name].heading)
+                    continue
+                if name in labels or (name and name == navigation.audio_description):
+                    continue
+                chapter = chapters.get(name)
+                seconds = chapter.get_total_time() if chapter else standalone_seconds.get(entry['m2ts_file'], 0)
+                if not 0 < seconds <= 75:
+                    continue
+                durations = {os.path.join(stream_folder, stem + '.m2ts'): (end - start) / 45000
+                             for stem, start, end in chapter.in_out_time} if chapter else {}
+                hint = extra_content(paths, seconds, MediaInfoTrackMappingMixin._m2ts_track_streams, ocr,
+                                     startup=name in navigation.first_play and seconds <= 60,
+                                     durations=durations, cache=cache)
+                if hint.omit:
+                    entry['selected'] = False
         self._assign_movie_sp_output_names(entries, configuration, formats)
         return [dict(e) for e in entries]

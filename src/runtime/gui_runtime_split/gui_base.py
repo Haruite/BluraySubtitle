@@ -288,6 +288,9 @@ class BluraySubtitleGuiBase(QWidget):
     def _apply_window_opacity(self, window: QWidget | None=None):
         raise NotImplementedError
 
+    def _attachment_output_names(self, previews: dict[tuple[int, str], str] | None=None) -> dict[tuple[int, str], str | None]:
+        raise NotImplementedError
+
     def _automatic_episode_plans(self, selected_mpls):
         raise NotImplementedError
 
@@ -427,9 +430,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _ensure_default_track_config_for_sp_mpls(self, bdmv_index: int, mpls_file: str, sp_key: str) -> None:
-        raise NotImplementedError
-
-    def _episode_output_names_by_detail(self, previews: dict[tuple[int, str], str] | None=None) -> dict[tuple[int, str], str | None]:
         raise NotImplementedError
 
     def _exit_application(self) -> None:
@@ -974,9 +974,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _unchecked_segments_from_checkbox_states(self, mpls_path: str) -> tuple[list[tuple[int, int]], dict[int, str]]:
-        raise NotImplementedError
-
-    def _update_auto_trim_checkbox_for_episode_movie_mode(self) -> None:
         raise NotImplementedError
 
     def _update_builtin_vpy_strength(self, name: str, value: float) -> None:

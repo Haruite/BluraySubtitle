@@ -1,7 +1,9 @@
 """Table items for SP selection and output naming."""
 
+from html import escape
 import os
 
+from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QTableWidgetItem
 
@@ -46,6 +48,46 @@ class SpSelectionItem(QTableWidgetItem):
                 status = translate_text('Unchecked by default')
             return f'{status}\n{translate_text(self.default_reason)}'
         return super().data(role)
+
+
+class SpHintItem(QTableWidgetItem):
+    """Keep the explanation and original image visible even on unchecked rows."""
+
+    def __init__(self, note, label, caption, preview, references):
+        super().__init__()
+        self.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+        self.note = note
+        self.label = label
+        self.caption = caption
+        self.preview = preview
+        self.references = references
+
+    def data(self, role):
+        if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
+            return super().data(role)
+        text = translate_text(self.label) if self.label else ''
+        # Playlists already own translated details for commentary, alternate
+        # tracks, identical timelines, and menu button titles.
+        note = self.note if self.note is not None and not sip.isdeleted(self.note) else None
+        if note is not None:
+            text = text or note.text()
+        if text == translate_text('Menu title') and self.caption and self.caption.heading:
+            title = self.caption.heading
+            text = title if len(title) <= 14 else title[:13] + chr(0x2026)
+        if role == Qt.ItemDataRole.DisplayRole:
+            return text
+        details = [escape(text)] if text else []
+        if self.references:
+            details.append(escape(', '.join(self.references)))
+        if self.caption and self.caption.heading:
+            details.append(escape(self.caption.heading))
+            if self.caption.confidence_percent is not None:
+                details.append(f'OCR {self.caption.confidence_percent:.2f}%')
+        if self.preview:
+            details.append(f'<img src="data:image/png;base64,{self.preview}">')
+        if note is not None:
+            details.append(note.toolTip().removeprefix('<qt>').removesuffix('</qt>'))
+        return '<qt>' + '<br>'.join(filter(None, details)) + '</qt>'
 
 
 class SpOutputNameItem(QTableWidgetItem):

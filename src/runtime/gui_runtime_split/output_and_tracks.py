@@ -8,14 +8,16 @@ from typing import Optional
 from PyQt6.QtCore import QModelIndex, QSignalBlocker, Qt
 from PyQt6.QtWidgets import QComboBox, QTableWidgetItem, QTableWidget, QToolButton
 
+from src.bdmv.navigation import MenuTitle
 from src.core import disc_files
-from src.core.filenames import episode_prefixes
+from src.bdmv.track_names import commentary
+from src.core.filenames import episode_prefixes, safe_menu_text
 from src.core import REMUX_LABELS, ENCODE_LABELS, ENCODE_REMUX_LABELS, CURRENT_UI_LANGUAGE, ENCODE_SP_LABELS, \
     MPLS_INFO_LABELS
 from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_ROLE
-from src.runtime.gui_runtime_classes.disc_table_widget import MenuFilename, menu_output_caption, safe_menu_text
+from src.runtime.gui_runtime_classes.disc_table_widget import MenuFilename, menu_output_caption
 from src.runtime.gui_runtime_classes.sp_table_items import (
-    SP_CHAPTER_WINDOW_ROLE, SP_STANDALONE_TRACKS_ROLE, SpOutputNameItem, SpSelectionItem,
+    SP_CHAPTER_WINDOW_ROLE, SP_STANDALONE_TRACKS_ROLE, SpHintItem, SpOutputNameItem, SpSelectionItem,
 )
 from src.runtime.services import BluraySubtitle
 from src.exports.utils import parse_time_to_seconds
@@ -32,7 +34,7 @@ from src.runtime.services_split.misc_workflows import (
 from .gui_base import BluraySubtitleGuiBase
 
 
-_SP_EPISODE_OUTPUT_KEY_ROLE = Qt.ItemDataRole.UserRole + 5
+_SP_MAIN_OUTPUT_KEY_ROLE = Qt.ItemDataRole.UserRole + 5
 
 
 class OutputTracksMixin(BluraySubtitleGuiBase):
@@ -95,6 +97,9 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 detail = self.table2.item(sub_index, detail_column)
                 start, end = getattr(detail, 'menu_chapters', (start, end))
             caption = menu_output_caption(self.table1, bdmv_index, playlist, 0 if movie else start, end)
+            # A commentary shortcut to the movie is a track label, not a title for the entire film.
+            if movie and caption and commentary(caption.heading):
+                caption = None
             rows.append((sub_index, bdmv_index, movie, playlist, caption))
             if not movie:
                 ordinals.append(caption.output_ordinal if caption else '')
@@ -191,12 +196,18 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 det_txt = dit.text().strip() if dit and dit.text() else ''
         except Exception:
             det_txt = ''
+        hint = self.table3.item(row, ENCODE_SP_LABELS.index('playlist_notes'))
+        note = getattr(hint, 'note', None)
         return {
             'bdmv_index': bi,
             'mpls_file': mpls_item.text().strip() if mpls_item and mpls_item.text() else '',
             'm2ts_file': m2ts_item.text().strip() if m2ts_item and m2ts_item.text() else '',
             'm2ts_file_detail': det_txt,
             'chapter_window': out_item.data(SP_CHAPTER_WINDOW_ROLE) if out_item else None,
+            'commentary_main': getattr(out_item, 'commentary_main', ''),
+            'ocr_threshold': self.table1.ocr_threshold,
+            'filenames': self.table1.filenames,
+            'menu_images': bool(note and (note.menu or note.content == 'Interactive menu')),
             'm2ts_type': type_item.text().strip() if type_item and type_item.text() else '',
             'output_name': out_item.text().strip() if out_item and out_item.text() else '',
             'selected': bool(
@@ -560,11 +571,11 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 with QSignalBlocker(self.table3):
                     sel_item.set_default(False, reason)
 
-    def _episode_output_names_by_detail(self, previews: dict[tuple[int, str], str] | None = None
-                                        ) -> dict[tuple[int, str], str | None]:
-        """Use the same disc and full-detail identity as the SP attachment planner."""
+    def _attachment_output_names(self, previews: dict[tuple[int, str], str] | None = None
+                                 ) -> dict[tuple[int, str], str | None]:
+        """Key movies by the matched playlist and episodes by the visible source interval."""
         labels = self._table2_labels_for_current_mode()
-        if not labels or 'm2ts_file_detail' not in labels or self._is_movie_mode():
+        if not labels or 'm2ts_file_detail' not in labels:
             return {}
         detail_col = labels.index('m2ts_file_detail')
         disc_col = labels.index('bdmv_index')
@@ -579,7 +590,10 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             except ValueError:
                 continue
             detail = detail_item.text().strip()
-            if disc > 0 and detail and not self._is_movie_mode(disc):
+            if self._is_movie_mode(disc):
+                stem = os.path.basename(str(disc_item.data(Qt.ItemDataRole.UserRole) or ''))
+                detail = stem.removesuffix('.mpls') + '.mpls' if stem else ''
+            if disc > 0 and detail:
                 key = (disc, detail)
                 name = output_name.strip()
                 if name and not name.lower().endswith('.mkv'):
@@ -607,13 +621,13 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                if (item := self.table2.item(row, labels.index('bdmv_index'))) is not None):
             self._recompute_sp_output_names()
             return
-        names = self._episode_output_names_by_detail()
+        names = self._attachment_output_names()
         if not names:
             return
         sp_output_col = ENCODE_SP_LABELS.index('output_name')
         for row in range(self.table3.rowCount()):
             item = self.table3.item(row, sp_output_col)
-            if item is not None and (name := names.get(item.data(_SP_EPISODE_OUTPUT_KEY_ROLE))) is not None:
+            if item is not None and (name := names.get(item.data(_SP_MAIN_OUTPUT_KEY_ROLE))) is not None:
                 item.setText(name)
 
     def _refresh_table3_m2ts_file_detail(self, only_bdmv_index: Optional[int] = None):
@@ -721,19 +735,22 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         if only_bdmv_index is not None:
             rows_by_vol = {k: v for k, v in rows_by_vol.items() if int(k) == int(only_bdmv_index)}
 
-        episode_previews = {}
-        episode_names = self._episode_output_names_by_detail(episode_previews)
+        main_previews = {}
+        attachment_names = self._attachment_output_names(main_previews)
         audio_only_cache: dict[tuple[int, str], bool] = {}
         single_audio_ext_cache: dict[tuple[int, str, str], str] = {}
         single_sub_ext_cache: dict[tuple[int, str, str], str] = {}
         for bdmv_index, rows in rows_by_vol.items():
-            linked_episode_keys: dict[int, tuple[int, str]] = {}
+            linked_keys: dict[int, tuple[int, str]] = {}
             standalone_count = 0
             for r in rows:
                 detail_item = self.table3.item(r, detail_col)
-                episode_key = (bdmv_index, detail_item.text().strip() if detail_item else '')
-                if episode_names.get(episode_key) is not None:
-                    linked_episode_keys[r] = episode_key
+                output = self.table3.item(r, out_col)
+                target = getattr(output, 'commentary_main', '')
+                attachment_key = (bdmv_index, target or (detail_item.text().strip() if detail_item else ''))
+                if ((output is None or output.data(SP_CHAPTER_WINDOW_ROLE) is None)
+                        and attachment_names.get(attachment_key) is not None):
+                    linked_keys[r] = attachment_key
                     continue
                 it = self.table3.item(r, sel_col)
                 if it and it.flags() & Qt.ItemFlag.ItemIsEnabled and it.checkState() == Qt.CheckState.Checked:
@@ -751,13 +768,13 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 can_select = bool(sel_it and sel_it.flags() & Qt.ItemFlag.ItemIsEnabled)
                 selected = can_select and sel_it.checkState() == Qt.CheckState.Checked
                 out_item.setData(READ_ONLY_HINT_ROLE, 'Select this item first.' if can_select and not selected else None)
-                episode_key = linked_episode_keys.get(r)
-                episode_name = episode_names[episode_key] if episode_key is not None else None
-                out_item.setData(_SP_EPISODE_OUTPUT_KEY_ROLE, None)
+                attachment_key = linked_keys.get(r)
+                linked_name = attachment_names[attachment_key] if attachment_key is not None else None
+                out_item.setData(_SP_MAIN_OUTPUT_KEY_ROLE, None)
                 out_item.menu_filename = None
-                out_item.menu_preview = episode_previews.get(episode_key, '') if episode_name is not None else ''
+                out_item.menu_preview = main_previews.get(attachment_key, '') if linked_name is not None else ''
                 flags = out_item.flags() & ~Qt.ItemFlag.ItemIsEditable
-                if selected and episode_name is None:
+                if selected and linked_name is None:
                     flags |= Qt.ItemFlag.ItemIsEditable
                 out_item.setFlags(flags)
                 special = str(out_item.data(Qt.ItemDataRole.UserRole + 2) or '')
@@ -771,7 +788,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 def _set_sp_out(rel: str):
                     if not rel:
                         path = ''
-                    elif episode_name is None:
+                    elif linked_name is None:
                         edited_name = out_item.data(Qt.ItemDataRole.UserRole)
                         path = f'SPs/{rel}'
                         if caption:
@@ -782,50 +799,97 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                         if edited_name is not None:
                             path = edited_name
                     else:
-                        out_item.setData(_SP_EPISODE_OUTPUT_KEY_ROLE, episode_key)
-                        path = episode_name
+                        out_item.setData(_SP_MAIN_OUTPUT_KEY_ROLE, attachment_key)
+                        path = linked_name
                     out_item.setText(path)
                     if function_id == 4:
                         self._update_encode_device_cell(self.table3, r)
                         self._sync_encode_row_vpy(self.table3, r)
 
-                if not selected:
-                    _set_sp_out('')
-                    continue
                 m2ts_files = [x.strip() for x in m2ts_text.split(',') if x.strip()]
                 m2ts_files_unique = list(dict.fromkeys(m2ts_files))
 
-                if episode_name is None:
+                if selected and linked_name is None:
                     seq += 1
                 sp_no = str(seq).zfill(digits)
                 base_name = f'SP{sp_no}'
-                if not mpls_file and m2ts_files:
-                    base_name = os.path.splitext(os.path.basename(m2ts_files[0]))[0]
+                clip_name = os.path.splitext(os.path.basename(m2ts_files[0]))[0] if m2ts_files else ''
+                if not mpls_file and clip_name and not special and m2ts_type != 'igs_menu':
+                    base_name = clip_name
                 caption = None
                 menu_title = fallback_title = ''
+                source = self.table1.playlists(bdmv_index - 1)
+                note = getattr(source, 'playlist_notes', {}).get(mpls_file)
+                content = getattr(out_item, 'content', None)
+                label = content.label if content else ''
+                references = content.missing if content else ()
+                if content and content.preview:
+                    out_item.menu_preview = content.preview
                 variant = getattr(out_item, 'variant', None)
                 if variant:
-                    number = self.t('Episode {number}').format(number=variant.number)
-                    label = 'NC' if mpls_file == variant.alternate + '.mpls' else self.t('Credits on')
-                    fallback_title = f'{number} {label}'
-                    caption = menu_output_caption(self.table1, bdmv_index, variant.regular, variant.chapter)
-                    if caption:
-                        menu_title = safe_menu_text(f'{caption.episode_label or number} {variant.title} {label}')
+                    start, end = variant.window
+                    original_start, original_end = note.variant.window
+                    version = 'NC' if mpls_file == variant.alternate + '.mpls' else self.t('Credits on')
+                    if variant.window != note.variant.window:
+                        first, after = note.chapter.timeline.covered_chapters(start, end)
+                        label = (self.t('Ch. {number}').format(number=first) if after == first + 1 else
+                                 self.t('Chapters {first}–{last}').format(first=first, last=after - 1))
+                        if start < original_end and end > original_start:
+                            label = f'{version} · {label}'
+                        caption = menu_output_caption(self.table1, bdmv_index, mpls_file, first, after)
+                        fallback_title = label
+                        menu_title = safe_menu_text(f'{caption.heading} {label}') if caption else label
                     else:
-                        menu_title = fallback_title
-                elif mpls_file and episode_name is None:
+                        label = version
+                        number = self.t('Episode {number}').format(number=variant.number)
+                        fallback_title = f'{number} {label}'
+                        caption = menu_output_caption(self.table1, bdmv_index, variant.regular, variant.chapter)
+                        menu_title = (safe_menu_text(f'{caption.episode_label or number} {variant.title} {label}')
+                                      if caption else fallback_title)
+                elif mpls_file and (linked_name is None or getattr(out_item, 'commentary_main', '')):
                     bounds = getattr(out_item, 'menu_chapters', ())
-                    source = self.table1.playlists(bdmv_index - 1)
-                    if getattr(source, 'menu_playlist', '') == os.path.splitext(mpls_file)[0]:
+                    if (getattr(source, 'menu_playlist', '') == os.path.splitext(mpls_file)[0]
+                            or note and note.content == 'Interactive menu'):
                         menu_title = 'Menu'
                     else:
                         caption = menu_output_caption(self.table1, bdmv_index, mpls_file, *bounds)
                         if caption:
                             menu_title = safe_menu_text(caption.heading)
                 elif not mpls_file and m2ts_type == 'igs_menu':
-                    menu_title = 'Menu'
+                    parents = sorted(getattr(source, 'subpath_sources', {}).get(clip_name, ()))
+                    references = [name + '.mpls' for name in parents]
+                    top = getattr(source, 'menu_playlist', '')
+                    if top and top in parents:
+                        label, menu_title = 'Top menu', 'Top Menu'
+                    elif references:
+                        label, menu_title = 'Pop-up menu', 'Pop-up Menu'
+                    else:
+                        label, menu_title = 'IGS menu', 'Menu'
+                if not caption and content and content.title:
+                    caption = MenuTitle.from_ocr('', content.title, content.confidence, content.preview)
+                    menu_title = safe_menu_text(caption.heading)
                 if caption:
-                    out_item.menu_preview = caption.preview
+                    out_item.menu_preview = caption.preview or out_item.menu_preview
+                if note and note.content == 'Script gallery':
+                    fallback_title = 'Script'
+                    label = note.content
+                if not menu_title and note and note.content:
+                    menu_title = safe_menu_text(self.t(note.content))
+                if not label and special and not (caption and caption.heading and note and note.text()):
+                    label = 'Still image' if special == 'single_frame' else 'Image gallery'
+                if not label and not (note and note.text()):
+                    if m2ts_type in ('audio_only', 'subtitle_only', 'audio_with_subtitle'):
+                        label = {'audio_only': 'Audio only', 'subtitle_only': 'Subtitles only',
+                                 'audio_with_subtitle': 'Audio with subtitles'}[m2ts_type]
+                    elif can_select:
+                        duration_item = self.table3.item(r, dur_col)
+                        seconds = parse_time_to_seconds(duration_item.text()) if duration_item else 0
+                        label = 'Video only' if video_only else 'Short clip' if 0 < seconds < 30 else 'Video clip'
+                self.table3.setItem(r, labels.index('playlist_notes'), SpHintItem(
+                    note, label, caption, out_item.menu_preview, references))
+                if not selected:
+                    _set_sp_out('')
+                    continue
                 fallback, base_with_suffix = batch.sp_names(
                     self.table1.filenames, bdmv_index, main_names.get(bdmv_index),
                     os.path.splitext(mpls_file)[0] or base_name, sp_no, base_name + name_suffix,

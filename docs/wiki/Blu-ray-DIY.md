@@ -24,7 +24,7 @@ Click **view tracks** on a playlist to inspect the original track order, PIDs, l
 - **Automatically trim extra content** excludes short leading and trailing clips using the [Remux trimming rules](Blu-ray-Disc-Structure.md#automatic-episode-trimming). Manual cuts in **Adjust time** take priority. Episode file assignments use these intervals. The original chapters and video remain unchanged.
 - The M2TS column lists clips covered by the current interval. **Play** opens a single file directly or prompts you to choose among multiple files. Use **Preview** under **Subtitle DIY** to check external subtitles and offsets.
 
-Choose **Movie mode** in the **Disc type** column to start with the whole playlist. You can change the start and end chapters. Movie rows skip automatic trimming.
+Choose **Movie mode** in the **Disc type** column to start with the whole playlist. You can adjust the start and end chapters. Toggling **Automatically trim extra content** also updates movie intervals for external audio and subtitles.
 
 ## Subtitle DIY
 

@@ -1,7 +1,7 @@
 """Disc selection and row moves that retain embedded playlist editors."""
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html import escape
 import os
 from pathlib import Path
@@ -17,9 +17,10 @@ from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Playlist
 from src.bdmv.episodes import EpisodePlan
 from src.bdmv.m2ts import M2TS
 from src.bdmv.navigation import MenuTitle
+from src.bdmv.track_names import OutputTrackName, TrackName, playlist_key
 from src.core import BDMV_LABELS, MPLS_INFO_LABELS
 from src.core.app_config import RemuxPreferences
-from src.core.filenames import DiscBatchNames, FilenamePreferences
+from src.core.filenames import ChapterNames, DiscBatchNames, FilenamePreferences
 from src.core.i18n import translate_text
 from src.runtime.diy import video_timeline
 from .custom_table_widget import CustomTableWidget, PathCellDelegate, StyledComboBox
@@ -48,21 +49,58 @@ class PlaylistNoteItem(QTableWidgetItem):
     def __init__(self, chapter, playlist: Playlist | None, *, menu, audio_description, language, position,
                  content, titles, relation, related, audio_roles, commentaries, variant=None):
         super().__init__()
+        self.chapter = chapter
+        self.captions: dict[int, MenuTitle] = {}
+        self.edits: dict[int, str] = {}
         self.filename = Path(chapter.file_path).name
         self.menu = menu
         self.audio_description = audio_description
         self.audio_roles = audio_roles
+        self.track_labels: dict[str, TrackName] = {}
+        self.track_edits: dict[str, str] = {}
         self.commentaries = commentaries
         self.language = language
         self.position = position
         self.content = content
         self.titles = titles
         self.variant = variant
+        self.variant_selection: tuple[bool, ...] | None = None
         self.relation = relation
         self.related = related
         self.items = len(chapter.in_out_time)
         self.marks = sum(map(len, chapter.mark_info.values()))
         self.playlist = playlist
+
+    def audio_role(self, slot, threshold):
+        role = self.audio_roles.get(slot)
+        label = self.track_labels.get(slot)
+        if (role and role.play_item is not None and label and label.accepted(threshold)
+                and label.evidence == "Commentary playlist button"):
+            return replace(role, label="Audio commentary")
+        return role
+
+    def track_name(self, slot, threshold):
+        if slot in self.track_edits:
+            return OutputTrackName(self.track_edits[slot])
+        label = self.track_labels.get(slot)
+        if not label or not label.accepted(threshold):
+            return None
+        windows = ()
+        if label.episodes:
+            matches = [t for t in self.titles if t.start and t.episode in label.episodes and t.can_name(threshold)]
+            if Counter(t.episode for t in matches) != Counter(label.episodes):
+                return None
+            windows = tuple(self.chapter.timeline.chapter_range(t.start, t.end) for t in matches)
+        text = label.text
+        if label.evidence == "Audio description playlist" and not label.preview:
+            text = translate_text(text)
+        return OutputTrackName(text, windows)
+
+    def chapter_names(self, table):
+        names = {number: caption.heading for number, caption in self.captions.items()
+                 if caption.heading and caption.can_name(table.ocr_threshold)}
+        return ChapterNames(table.filenames.chapter_title, names, dict(self.edits),
+                            table.filenames.chapter_title_untitled)
 
     def _structure_details(self, t):
         playlist = self.playlist
@@ -140,7 +178,8 @@ class PlaylistNoteItem(QTableWidgetItem):
 
     def retranslate(self, t, threshold):
         features = self.playlist.features if self.playlist else ()
-        commentary = next((role for role in self.audio_roles.values() if role.play_item is not None), None)
+        commentary = next((self.audio_role(slot, threshold) for slot, role in self.audio_roles.items()
+                           if role.play_item is not None), None)
         if self.menu:
             label = t('Top menu')
         elif self.variant:
@@ -265,17 +304,6 @@ def menu_output_caption(table, volume, mpls, start=0, end=0) -> MenuTitle | None
     return matches[0] if len(matches) == 1 else None
 
 
-def safe_menu_text(text):
-    # Disc text is a filename component. It must never supply a directory or extension.
-    text = ' '.join(text.split())
-    safe = ''.join(chr(ord(c) + 0xfee0) if c in '<>:"/\\|?*' else c for c in text if c.isprintable())
-    # A punctuation-only title may follow an episode label containing a decimal point.
-    prefix, space, last = safe.rpartition(' ')
-    if not any(c.isalnum() for c in last):
-        return prefix + space + last.replace('.', chr(0xff0e))
-    return safe.strip(' .')
-
-
 def playlist_notes(disc, series, t, threshold):
     """Compare ordered source windows, independently of the audio and subtitle slots."""
     nav = disc.navigation
@@ -286,6 +314,9 @@ def playlist_notes(disc, series, t, threshold):
     titles = defaultdict(list)
     for title in nav.menu_titles:
         titles[title.playlist].append(title)
+    captions_by_playlist = defaultdict(dict)
+    for title in nav.chapter_titles:
+        captions_by_playlist[title.playlist][title.start] = title
     # In these localized BD-J projects the unqualified main feature is the
     # English presentation unless English has its own explicit branch.
     if nav.feature and languages and 'eng' not in languages.values():
@@ -334,6 +365,8 @@ def playlist_notes(disc, series, t, threshold):
                                 content=contents.get(name), titles=menu_titles, relation=relations.get(name), variant=variant,
                                 related=[(n, contents.get(n)) for n in group if n != name],
                                 audio_roles=disc.audio_roles.get(name, {}), commentaries=commentaries[name])
+        item.track_labels = disc.track_names.get(name, {})
+        item.captions = captions_by_playlist.get(name) or captions_by_playlist.get(origin, {})
         item.retranslate(t, threshold)
         yield path, chapter, item
 
@@ -582,6 +615,26 @@ class DiscTableWidget(RowDragTable):
 
     def playlists(self, row: int) -> QTableWidget | None:
         return self.cellWidget(row, BDMV_LABELS.index('info'))
+
+    def track_providers(self):
+        return {playlist_key(note.chapter.file_path): note
+                for row in range(self.rowCount()) if (source := self.playlists(row)) is not None
+                for note in source.playlist_notes.values()}
+
+    def track_names(self) -> dict[str, dict[str, OutputTrackName]]:
+        names = {}
+        for path, note in self.track_providers().items():
+            for slot in note.track_labels.keys() | note.track_edits.keys():
+                value = note.track_name(slot, self.ocr_threshold)
+                if value and value.text:
+                    names.setdefault(path, {})[slot] = value
+        return names
+
+    def chapter_titles(self) -> dict[str, ChapterNames]:
+        """Capture the format and source strings, without passing GUI items or menu images."""
+        return {os.path.normcase(os.path.normpath(note.chapter.file_path)): note.chapter_names(self)
+                for row in range(self.rowCount()) if (source := self.playlists(row)) is not None
+                for note in source.playlist_notes.values()}
 
     def episode_plans(self, selected_mpls) -> dict[str, EpisodePlan]:
         """Only borrow durations from selected volumes of the same series."""

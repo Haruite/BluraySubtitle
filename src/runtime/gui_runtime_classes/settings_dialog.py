@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QDialogButtonBox,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -251,7 +252,7 @@ class SettingsDialog(AnimatedDialog):
         ocr_label = QLabel(self.t("OCR confidence threshold"), tab)
         ocr_label.setBuddy(self.ocr_confidence_spin)
         ocr_hint = self.t(
-            "Use menu titles at or above this confidence for automatic filenames in Remux and Encode. "
+            "Use menu text at or above this confidence for filenames and chapter titles. "
             "Applying the setting preserves manual edits and menu previews."
         )
         ocr_label.setToolTip(ocr_hint)
@@ -665,21 +666,51 @@ class SettingsDialog(AnimatedDialog):
             "mixed_series_sp": self.t("Series SP (mixed)"),
             "mixed_movie_sp": self.t("Movie SP (mixed)"),
         }
-        for key, label in labels.items():
+
+        def template_fields(key):
             edit = QLineEdit(tab)
             self.filename_edits[key] = edit
             preview = QLabel(tab)
             preview.setTextFormat(Qt.TextFormat.PlainText)
             preview.setWordWrap(True)
             previews[key] = preview
+            return edit, preview
+
+        for key, label in labels.items():
+            edit, preview = template_fields(key)
             form.addRow(label, edit)
             form.addRow("", preview)
+
+        grid = QGridLayout()
+        layout.addLayout(grid)
+        for column, heading in enumerate((self.t("With menu title"), self.t("Without menu title")), 1):
+            grid.setColumnStretch(column, 1)
+            grid.addWidget(QLabel(heading, tab), 0, column)
+        for row, (key, label) in enumerate((
+            ("chapter_title", self.t("Chapter title naming")),
+            ("gallery_image", self.t("Gallery images")),
+            ("menu_image", self.t("Menu images")),
+        )):
+            grid.addWidget(QLabel(label, tab), 2 * row + 1, 0)
+            for column, field in enumerate((key, key + "_untitled"), 1):
+                edit, preview = template_fields(field)
+                grid.addWidget(edit, 2 * row + 1, column)
+                grid.addWidget(preview, 2 * row + 2, column)
+
+        for text in (
+            self.t("{index} starts at 1 in each file or image folder. Use {index:02d} for two digits. "
+                   "{title} inserts recognized text. Manual chapter titles take priority."),
+            self.t("Menu images also support {page}, {state} and {pid} (hexadecimal IGS PID). "
+                   "Keep {index} to distinguish images with the same title."),
+        ):
+            hint = QLabel(text, tab)
+            hint.setWordWrap(True)
+            layout.addWidget(hint)
 
         def update_examples():
             for key, edit in self.filename_edits.items():
                 try:
-                    example = filename_example(key, edit.text())
-                    previews[key].setText(("SPs/" if key.endswith("_sp") else "") + example + ".mkv")
+                    previews[key].setText(filename_example(key, edit.text()))
                 except ValueError as error:
                     previews[key].setText(str(error))
 

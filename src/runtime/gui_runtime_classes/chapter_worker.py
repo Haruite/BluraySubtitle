@@ -6,6 +6,7 @@ from typing import Optional
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+from src.core.filenames import ChapterNames
 from src.core.i18n import translate_text
 from src.exports.utils import mkvmerge_cancellation_scope, print_terminal_line, print_tb_string_terminal
 from src.runtime import TaskCancelled
@@ -18,6 +19,7 @@ class AddChaptersRequest:
     mkv_targets: tuple[tuple[str, str], ...]
     selected_mpls: tuple[str, ...]
     edit_original: bool
+    chapter_titles: dict[str, ChapterNames] | None = None
 
 
 class ChapterWorker(QObject):
@@ -60,6 +62,7 @@ class ChapterWorker(QObject):
                     list(request.selected_mpls),
                     request.edit_original,
                     cancel_event=self.cancel_event,
+                    chapter_titles=request.chapter_titles,
                 )
             if self.cancel_event.is_set():
                 raise TaskCancelled()

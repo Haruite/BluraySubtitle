@@ -162,6 +162,25 @@ class Chapter:
     def timeline(self) -> PlaylistTimeline:
         return PlaylistTimeline(self)
 
+    def loop_clip_count(self) -> int:
+        """Keep one cycle of a repeated one- or two-clip menu."""
+        items = self.in_out_time
+        if len(items) < 2:
+            return 0
+        if all(item == items[0] for item in items):
+            return 1
+        return 2 if all(item in items[:2] for item in items) else 0
+
+    def visible_marks(self):
+        """Yield original one-based chapter numbers, playlist ticks and the referenced clip."""
+        number = 0
+        for index, item in enumerate(self.timeline.items):
+            for _ in self.mark_info.get(index, ()):
+                start = self.timeline.marks[number]
+                number += 1
+                if self.timeline.duration - start >= PTS_HZ // 1000:
+                    yield number, start, item.stem + ".m2ts"
+
     def get_total_time(self):
         return sum(map(lambda x: (x[2] - x[1]) / 45000, self.in_out_time))
 

@@ -63,6 +63,32 @@ def caption_preview(boxes):
         return ""
     if all(low == high for low, high in crop.convert("RGB").getextrema()):
         return ""
+    return _preview_png(crop)
+
+
+def numbered_preview(heading, title, number):
+    """Include the original title and only the selected number in a shared row."""
+    from PIL import Image
+
+    def region(line):
+        return caption_image(line.source, line.left, line.top, line.right, line.bottom)
+
+    body, index = region(title), region(number)
+    if body is None or index is None:
+        return caption_preview([number])
+    header = region(heading) if heading else None
+    width = max(body.width + index.width, header.width if header else 0)
+    top = header.height + 4 if header else 0
+    image = Image.new("RGB", (width, top + max(body.height, index.height)), body.getpixel((0, 0)))
+    if header:
+        image.paste(header, ((width - header.width) // 2, 0))
+    left = (width - body.width - index.width) // 2
+    image.paste(body, (left, top))
+    image.paste(index, (left + body.width, top))
+    return _preview_png(image)
+
+
+def _preview_png(crop):
     crop.thumbnail((700, 160))
     data = BytesIO()
     crop.save(data, format="PNG")
@@ -158,6 +184,95 @@ class MenuOCR:
                 self.db.close()
                 self.db = None
         return [Line(*line, source=(image, 0, 0)) for line in response]
+
+
+def _banner_heading(band, height, ocr, threshold) -> str | None:
+    """Isolate light lettering on a colored strip, even over a horizontal gradient."""
+    import cv2
+    import numpy as np
+
+    pixels = np.asarray(band)
+    colored = (np.ptp(pixels, axis=2) > 20).mean(axis=1) > .55
+    rows = np.flatnonzero(colored)
+    strips = [run for run in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1)
+              if height * .022 < len(run) < height * .08]
+    if len(strips) != 1 or not strips[0][0] or strips[0][-1] == band.height - 1:
+        return None
+    top = int(strips[0][0]) + 2
+    bottom = int(strips[0][-1]) - 1
+    if bottom <= top:
+        return None
+    light = pixels[top:bottom].min(axis=2).astype(np.float32)
+    base = np.median(light, axis=0)
+    contrast = (light - base) / np.maximum(255 - base, 10)
+    ink = (contrast > .38) & (light > 206) & (base < 210)
+    ys = np.flatnonzero(ink.sum(axis=1) > 2)
+    xs = np.flatnonzero(ink.any(axis=0))
+    if not len(ys) or not len(xs):
+        return None
+    size = int(ys[-1] - ys[0] + 1)
+    if not max(4, height * .016) <= size < len(light) or xs[-1] - xs[0] < size:
+        return None
+
+    # A pair of small, diagonally separated ornaments before the line can be
+    # misread as its first character. Keep anything touching the lettering.
+    gaps = np.flatnonzero(np.diff(xs) > size * .32)
+    first = xs[:gaps[0] + 1] if len(gaps) else xs
+    if len(first) < len(xs) and first[-1] - first[0] < size:
+        symbol = ink[:, first[0]:first[-1] + 1].astype(np.uint8)
+        count, _, stats, _ = cv2.connectedComponentsWithStats(symbol)
+        if (count == 3 and stats[1, 2] <= stats[2, 0] and stats[1, 1] + stats[1, 3] <= stats[2, 1]
+                and stats[1, 4] > stats[2, 4]):
+            xs = xs[len(first):]
+
+    # Separate the category, caption and issue number by actual gaps in the
+    # ink. Recognition of one long line otherwise tends to omit whole words.
+    spans = np.split(xs, np.flatnonzero(np.diff(xs) > size * .9) + 1)
+    parts = []
+    for span in spans:
+        lines = []
+        # A little more space helps with fine strokes. Retry uncertain words
+        # with a tighter margin so the strip edges do not get read as text.
+        for pad in (round(size * .375), round(size * .2)):
+            box = (int(span[0]) - pad, top + int(ys[0]) - pad,
+                   int(span[-1]) + 1 + pad, top + int(ys[-1]) + 1 + pad)
+            lines.extend(ocr.read(band.crop(box), single_line=True))
+            if lines and lines[0].score >= max(.97, threshold / 100):
+                break
+        best = max(lines, key=lambda line: line.score, default=None)
+        if not best or best.score * 100 < threshold:
+            return ""
+        parts.append(best.text.strip())
+    title = " ".join(parts)
+    return title if 2 <= len(title) <= 64 and any(c.isalpha() for c in title) else ""
+
+
+def gallery_heading(source, ocr, threshold):
+    """Read a single heading above the artwork, ignoring page counters and body text."""
+    if not ocr.enabled:
+        return ""
+    from PIL import Image
+    from .menu_text import text_rows
+    try:
+        with Image.open(source) as image:
+            width, height = image.size
+            band = image.crop((0, 0, width, round(height * .13))).convert("RGB")
+        # Only fall back if no title strip was found. A low-confidence word
+        # must not turn the rest of a multi-part heading into a partial name.
+        title = _banner_heading(band, height, ocr, threshold)
+        if title is not None:
+            return title
+        rows = list(text_rows(line for line in ocr.read(band) if any(c.isalpha() for c in line.text)))
+        if len(rows) == 1:
+            row = rows[0]
+            title = " ".join(line.text.strip() for line in row)
+            if (2 <= len(title) <= 64 and all(line.score * 100 >= threshold and
+                    line.bottom - line.top >= height * .022 and line.bottom < band.height for line in row)
+                    and all(0 <= b.left - a.right <= (a.bottom - a.top) * 3 for a, b in zip(row, row[1:]))):
+                return title
+    except (ImportError, OSError, ValueError):
+        pass
+    return ""
 
 
 def page_lines(page, pictures, palettes, ocr, size):

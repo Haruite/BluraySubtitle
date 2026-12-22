@@ -7,7 +7,9 @@ import os
 import struct
 
 from . import bdj
+from .chapter import Chapter
 from .clpi import CLPI
+from .mpls import MPLS
 from .core import unpack_bytes
 from .m2ts import M2TS
 from .navigation import index_objects
@@ -350,6 +352,17 @@ def _stereo_tracks(data, items, paths):
             sources = tuple(w[0] for w in paths[ref][1] if w[3] == number)
             yield number, Track(f"MVC{index}", entry["RefToStreamPID"], Stream(coding), sources, ref)
         pos = end
+
+
+def playlist_metadata(path: str) -> tuple[Chapter, Playlist | None, MPLS | None]:
+    """Read the header once. Optional STN or 3D data can fail on a readable chapter list."""
+    mpls = structure = None
+    try:
+        mpls = MPLS(path, strict=False)
+        structure = playlist_structure(Path(path).stem, mpls.data)
+    except (ValueError, TypeError, KeyError, IndexError, struct.error, AssertionError):
+        pass
+    return Chapter(path, header=mpls.data if mpls else None), structure, mpls
 
 
 def playlist_structure(name: str, header: MPLSHeader) -> Playlist:

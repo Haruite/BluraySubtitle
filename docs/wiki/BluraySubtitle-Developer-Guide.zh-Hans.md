@@ -72,7 +72,7 @@ mark_info: dict[int, list[int]]
 
 `get_total_time()` 对 `(out_time - in_time) / 45000` 求和。
 
-`chapter_play_item_file_ranges()` 为时间查看界面提供 CLPI 呈现范围。`Chapter.timeline` 把播放项和章节点映射到 90 kHz 的播放列表时间轴。分集仍使用原盘章节点。界面将[自动裁剪或手动选定的区间](Interface-Guide.zh-Hans.md#调整时间)记录为 `[cut_start_pts, cut_end_pts)`，并据此计算时长和 M2TS 明细。
+`chapter_play_item_file_ranges()` 为时间查看界面提供 CLPI 呈现范围。`Chapter.timeline` 把播放项和章节点映射到 90 kHz 的播放列表时间轴。分集仍使用原盘章节点。界面将[自动裁剪或手动选定的区间](Blu-ray-Disc-Structure.zh-Hans.md#分集自动裁剪)记录为 `[cut_start_pts, cut_end_pts)`，并据此计算时长和 M2TS 明细。
 
 ### CLPI
 

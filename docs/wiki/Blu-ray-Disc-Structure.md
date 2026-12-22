@@ -57,7 +57,7 @@ An HDMV menu is commonly composed from separate planes:
 
 IGS is therefore not an ordinary subtitle and not necessarily a complete menu image by itself. A representative extracted button-state PNG is useful for inspection or preservation, but it does not reproduce the HDMV virtual machine, BD-J application, user-operation masks, sound effects, or all state transitions.
 
-BluraySubtitle classifies an M2TS containing IGS without video as `igs_menu`. For supported SP output it reconstructs page/state images from palette, object, and composition segments. This preserves inspectable graphics, not interactive disc navigation.
+BluraySubtitle classifies an M2TS containing IGS without video as `igs_menu`. For supported SP output it reconstructs page/state images from palette, object, and composition segments. The PNG names keep the stream PID, page number, button state and frame position. A unique incoming button label or episode heading can add a page name. The exported files preserve graphics for inspection.
 
 ### Still pictures and one-frame video
 
@@ -301,7 +301,7 @@ The project uses this information when repairing or reconstructing playlist stre
 
 The **Characteristic Point Information** index maps presentation times to source-packet numbers at usable access points. A player or demuxer can use it to seek near the requested playlist time without scanning the entire M2TS.
 
-For [Adjust time](Interface-Guide.md#adjust-time), BluraySubtitle uses the primary video's CPI entry-point map to locate source packets. It reads the PES presentation timestamp at each indexed position and checks the first AVC or HEVC slice header to distinguish IDRs from other access points.
+For **Adjust time**, BluraySubtitle uses the primary video's CPI entry-point map to locate source packets. It reads the PES presentation timestamp at each indexed position and checks the first AVC or HEVC slice header to distinguish IDRs from other access points.
 
 ## M2TS binary layout
 
@@ -403,19 +403,27 @@ Descriptors and Blu-ray extensions can refine the meaning. A stream type code al
 | Changing track layout | Follow logical STN tracks across PID changes and gaps |
 | Obfuscated playlist order | Duration and filenames cannot establish the intended cut |
 
-The [interface examples](Interface-Guide.md) show how to inspect these cases using chapters, M2TS timing, and track selection.
-
 ## How the automatic main-playlist estimate works
 
 The initial selection uses disc navigation when it identifies a plausible main title. For HDMV menus, the reader follows the top menu through `index.bdmv` and `MovieObject.bdmv`, reads the interactive graphics buttons and follows simple playlist and title jumps. Several buttons can start the same playlist at different chapters. Other discs use one playlist per episode and jump to the next title after playback. On BD-J discs, the reader can recognize an explicit default feature in some menu data files without running Java.
 
-For conditional HDMV menus, the reader uses register assignments, title targets and the interactive graphics display mode to locate the top menu. When several branches contain always-on buttons, the reader looks for a unique branch with both page links and jumps to playable titles. A script gallery or a return button can occupy a separate branch.
+For conditional HDMV menus, the reader uses register assignments, title targets and the interactive graphics display mode to locate the top menu. When several branches contain always-on buttons, the reader looks for a unique branch with both page links and jumps to playable titles. A script gallery or a return button can occupy a separate branch. If several targets have always-on graphics and none uniquely identifies the top menu, the program labels the verified interactive menus and excludes them from feature scoring. Buttons in a shared pop-up menu can supply missing SP names when their destination is explicit.
+
+On some concert discs, First Playback and Top Menu both jump directly to the performance. If the title has only pop-up graphics or no interactive graphics, the performance remains eligible as the main playlist even when the volume is named “Bonus Disc”. On a track list, several buttons can all request mark zero while targeting different playlists. Each button can name its own SP. A Play All button can use the name of the link that opened the track list.
+
+Chapter titles follow the mark targeted by each button. A concert menu can omit interludes, so the fifth song button may jump to chapter seven. For a play-all playlist with separate track playlists, the reader compares the source clip and exact in-point of each chapter. A track may end up to 100 ms early but may never cross the next boundary. Matching keeps the original chapter times. A chapter panel takes priority over a shortcut to the same episode. An episode heading can supply a missing title for its first chapter. Conflicting labels and OCR below the configured threshold use the **Without menu title** template.
 
 Chapter buttons sometimes calculate their target mark from the current button number. An episode name can appear above a group of chapters or on the button that opens its chapter page. For an episode index with multiple columns, the reader checks button order, episode numbering and the chapter boundaries of consecutive PlayItems. Ambiguous indexes cannot supply names. Index labels alone never select the main playlist or a creditless version.
 
 Menu text can span multiple buttons. The reader assembles the normal graphics at their authored coordinates and runs PP-OCRv6 detection and recognition with OpenCV on the CPU. Built-in glyph matching is also available. When buttons contain only highlights, FFmpeg can read a short background still. If the detector finds an episode number but misses a short title below it, the reader can retry that region separately to recognize punctuation such as `？`. When the number and title occupy separate boxes, the title's confidence determines whether it can supply a filename. Chapter jumps can identify the corresponding image even when the text is unreadable. The disk cache stores text, positions and confidence scores. The original menu crops stay in memory for filename tooltips.
 
+When a full-page scan merges several extras into one line or misses a title, the reader retries each unmatched playback button separately. If only a number such as #01 is clickable, the reader checks the text immediately to its left and the heading above the group. Numbers separated by a slash can share a title. When several columns have a heading above numbered buttons, the reader matches each number or range to an unambiguous heading for a clean opening, clean ending or preview. It uses the button command to identify the playlist. This lets the scanner skip video sampling for a named preview. The filename tooltip shows the relevant lettering and the selected number. The lowest confidence among the matched parts determines whether the title is used automatically.
+
 Identifying an NC episode requires agreement between the credit switch, playback branches, episode heading and chapter marks. The playlists must have equal durations and chapter marks, with a single PlayItem replaced for a full episode. The SP uses that item's start and end on the playlist clock, preserving the selected tracks and chapter marks within the interval. The entire playlist remains available for review if the reader identifies only an alternate branch.
+
+A chaptered logo can precede the first episode button. The menu index is usable when its first jump coincides with the automatic trim boundary and its remaining ranges form a continuous sequence. Separate broadcast and video edits retain their own titles and chapter ranges when the paired buttons agree with the sequence of source clips.
+
+A bonus-disc banner or a menu explicitly identifying a recording-session collection can identify a bonus disc. Concert set lists and music video programs use movie mode to keep the program together.
 
 The top menu itself is excluded when identified. A menu choice must cover at least 75% of the longest distinct video duration on the disc to take priority over the estimate below. If several choices qualify, their scores decide. Missing or ambiguous navigation falls back to the same estimate.
 
@@ -435,7 +443,7 @@ A checked disc with all main playlists deselected is a bonus disc. Its playlists
 
 In **Series mode**, the reader follows the longest playback sequence containing the primary playlist. If the menu offers independent buttons only, it reads them from top to bottom, then left to right within each row. Without a usable sequence it looks for other episodes only if the primary duration is within 20% of the manual estimate or the 24-minute fallback in automatic mode. Additional playlists must be within 10% of the primary duration and share less than half the shorter distinct video timeline with each selected playlist. Check the resulting order before matching subtitles.
 
-In **Movie mode**, an alternate cut needs at least half the primary score. The shorter duration must be at least 75% of the longer one, and at least 75% of the shorter distinct video timeline must overlap the primary. Each additional cut must differ from every selected runtime by at least 60 seconds and at least 1% of the longer duration. See [movie cuts and localized picture variants](Interface-Guide.md#example-two-movie-versions-on-one-disc).
+In **Movie mode**, an alternate cut needs at least half the primary score. The shorter duration must be at least 75% of the longer one, and at least 75% of the shorter distinct video timeline must overlap the primary. Each additional cut must differ from every selected runtime by at least 60 seconds and at least 1% of the longer duration.
 
 ## Episodic layouts and MPLS-based slicing
 
@@ -467,11 +475,11 @@ Enter a duration in minutes to use timing instead of automatic boundaries. When 
 
 ### Automatic episode trimming
 
-**Automatically trim extra content** runs after episode grouping in Blu-ray Remux and Encode. For each episode, it moves the start to the last PlayItem boundary within the first 30 seconds and the end to the earliest boundary within the last 30 seconds. The 30-second limit applies to the total removed at each end. If the resulting interval would be empty or reversed, the original range is retained.
+In Blu-ray Remux and Encode, toggling **Automatically trim extra content** immediately updates the selected ranges for movies and episodes. Manual cuts take priority. For each range, the program moves the start to the last PlayItem boundary within the first 30 seconds and the end to the earliest boundary within the last 30 seconds. The 30-second limit applies to the total removed at each end. If the resulting interval would be empty or reversed, the original range is retained.
 
-Only the part used by this episode counts. For example, when an episode ends 1.001 seconds into the next M2TS, trimming can drop those 1.001 seconds even if that file also contains the next episode. The chapter selectors and the next episode's start stay unchanged.
+Only the portion within the selected range counts. For example, when an episode ends 1.001 seconds into the next M2TS, trimming can drop those 1.001 seconds even if that file also contains the next episode. The chapter selectors and the next episode's start stay unchanged.
 
-The rule uses playlist structure. It can remove a short scene and cannot detect black frames embedded within a long PlayItem. Check the first and last frames in [Adjust time](Interface-Guide.md#adjust-time) before accepting the cuts.
+The rule uses playlist structure. It can remove a short scene and cannot detect black frames embedded within a long PlayItem. Check the first and last frames in **Adjust time** before accepting the cuts.
 
 ## Main content and SP in this project
 
@@ -486,8 +494,15 @@ The task waits for SP scanning, then captures the visible selection, order, sour
 | MPLS/M2TS shorter than 30 seconds | Visible but unchecked; repeated MPLS clip names count once toward duration |
 | MPLS with at least three distinct files | Checked |
 | Each involved M2TS has 1–12 decoded frames, all identical within that file | Checked as still content |
-| IGS menu, including zero-duration menus | Available but unchecked; fully black extracted states are omitted |
+| IGS menu, including zero-duration menus | Unchecked. Fully black states are omitted during extraction |
+| Identical playlist data, a short unnamed startup reel, or a verified warning, disclaimer, rating card or black placeholder | Unchecked. The row remains available for manual selection |
 | Unreadable or unsupported layout | Disabled |
+
+The SP **Prompt** column shows the available menu title, type or playlist relationship. Hover over it to see playlist details and any available image, including on unchecked rows. Hover over the checkbox in **Select** to see the default state and its reason.
+
+When several category buttons jump to different positions in the same gallery, the reader looks above the buttons for a gallery heading to name the folder. During export, it reads the heading at the top of each image separately. The category, caption and issue number can form one title on a single line. Images below the OCR confidence threshold use the template for missing titles.
+
+The scanner looks for explicit restrictions and notices on stills and samples several points in short videos, since a warning and a studio logo can share a clip. A copyright year alone is insufficient. It checks a short video for black frames and silent audio before treating it as a black placeholder. Short unnamed clips on the authored first-play route can be skipped even if the precise logo or notice is unknown. Named features and alternate episode cuts take precedence over this heuristic.
 
 Still content and MPLS files with at least three distinct clips are exempt from the short-content rule. Exact main/episode matches use the attachment rules below. Content fully covered by the main selection remains visible but is unchecked by default unless it contributes new tracks through those rules.
 
@@ -500,16 +515,26 @@ Still content and MPLS files with at least three distinct clips are exempt from 
 | Multiple subtitle tracks | `.mks` |
 | IGS menu | Extracted state images |
 | One still clip | `.png` |
-| Several still clips in one MPLS | Directory containing `{n}-{m2ts_name}.png` |
+| Several still clips in one MPLS | Folder of PNG images numbered in playback order |
 | No selected audio/subtitle and no implicit video | Empty name; intentional skip |
 
 Other supported container layouts use `.mkv`. Uncovered M2TS discovery distinguishes video, audio-only, subtitle-only, audio-with-subtitle, IGS, private/other, mixed non-video, and unknown layouts before choosing or disabling output.
 
-Standalone SPs are numbered per disc. For one series the default prefix is `BD_Vol_001_` on the first disc. A single movie omits the volume prefix. Mixed input uses the volume title or movie filename. A standalone M2TS keeps its clip number in place of the SP number. Rows supplying tracks to an episode follow that episode's filename. See [output filenames](Interface-Guide.md#output-filenames).
+Standalone SPs are numbered per disc. For one series the default prefix is `BD_Vol_001_` on the first disc. A single movie omits the volume prefix. Mixed input uses the volume title or movie filename. Standalone video, audio and subtitle M2TS files use the clip number in place of the SP number. Rows supplying tracks to a movie or episode use that output's filename.
 
-MPLS container outputs replace existing chapters with playlist-generated chapters, removing the tail marker and omitting a lone zero-time chapter. Edited languages are applied and verified for `.mkv`, `.mka`, and `.mks`, including appended tracks. Raw streams and images cannot store those language settings, so such a configuration is rejected.
+Gallery images default to `{index:02d} {title}` or just the number if the title is missing. Menu image names also include the state `{state}`, such as `normal_start`. Menu templates support the page number `{page}` and the hexadecimal IGS stream ID `{pid}`. For separate menu backgrounds, the page number is the image index, the state is `background` and the stream ID is empty.
+
+MPLS container outputs replace existing chapters with playlist-generated chapters, removing the tail marker and omitting a lone unnamed zero-time chapter. Edited languages are applied and verified for `.mkv`, `.mka`, and `.mks`, including appended tracks. Raw streams and images cannot store those language settings, so such a configuration is rejected.
 
 Every selected row with a non-empty output must complete. A source or captured selection that becomes unavailable after scanning is an error. Remux failure and append verification are described in the [developer guide](BluraySubtitle-Developer-Guide.md#sp-pipeline).
+
+### Menus and track names
+
+An HDMV button can select an audio or subtitle stream directly or select a stream before jumping to another playlist. For supported BD-J layouts, the reader inspects button layouts, text tables and image regions without running the disc application. The menu language may differ from the audio or subtitle language. For example, a menu can distinguish Taiwanese Mandarin and Cantonese even when both tracks are tagged as Chinese 5.1.
+
+Names follow the source MPLS, STN category and ordinal when tracks from different playlists share an output. If the menu limits a commentary to specific episodes, its automatic name applies only to the corresponding output ranges. A separate commentary playlist can take its audio track name from its menu button.
+
+OCR confidence measures text recognition. A reauthored disc can retain obsolete menu commands. If the menu conflicts with the tracks, the match is ambiguous or the OCR score falls below the threshold, the tooltip shows the candidate for review. Manual edits take priority while the disc is loaded. Clearing the name suppresses automatic naming for that track.
 
 ### SP tracks and MPLS-hidden tracks
 
@@ -522,7 +547,9 @@ Series mode compares complete, ordered M2TS names and effective source windows t
 
 An SP spanning several episodes but not matching a complete selected main MPLS remains an independent output.
 
-Matching requires identical clip names, order, and time ranges, not just duration or M2TS names. Movie-mode SP outputs are always independent.
+Matching requires identical clip names, order and time ranges.
+
+In movie mode, commentary playlists start unchecked. Selecting one adds its distinct audio and subtitle tracks to a single matching movie on the same disc. The full playlists must have identical ordered clips, clock IDs, angles and IN/OUT times. Chapter marks may differ. The commentary follows the movie's chapter selection and time adjustments. If the match is ambiguous or absent, the selected commentary remains a separate SP. Other movie SPs also remain separate.
 
 Some commentary editions of *The Seven Deadly Sins: Four Knights of the Apocalypse* are on bonus discs separate from their main episodes, so they remain independent SP outputs.
 
@@ -530,4 +557,4 @@ On *Witch Craft Works Blu-ray BOX* DISC3, aggregate playlists use some M2TS clip
 
 ## Validation checklist for a playlist
 
-Use the [interface workflow](Interface-Guide.md#suggested-workflow) to check the intended MPLS, chapter windows, tracks, and remaining SP content.
+Confirm the main MPLS, check chapter ranges and clip order, then review the selected tracks and SP outputs.

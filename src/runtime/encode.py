@@ -6,7 +6,9 @@ import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from src.bdmv.track_names import OutputTrackName
 from src.core import disc_files
+from src.core.filenames import ChapterNames
 from src.core.i18n import translate_text
 from src.core.tool_paths import ENCODER_PATH_NAMES, require_tool_path, tool_path
 from src.core.video_format import CHROMA_FORMATS, OutputResolution
@@ -106,6 +108,8 @@ class EncodeRequest:
     main_alternate_mpls: dict[str, tuple[str, ...]] | None = None
     compress_pgs: bool = False
     save_disc_error_log: bool = False
+    chapter_titles: dict[str, ChapterNames] | None = None
+    track_names: dict[str, dict[str, OutputTrackName]] | None = None
 
 
 def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -> EncodeRequest:

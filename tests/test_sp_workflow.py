@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from src.bdmv.track_names import OutputTrackName, playlist_key
 from src.runtime.disc_pipeline import plan_outputs
 from src.runtime.remux import RemuxMainJob
 from src.runtime.sp import SpEntry, SpJob
@@ -213,7 +214,7 @@ class SpPlanningTests(unittest.TestCase):
 
             self.assertEqual(jobs[0].episode_main_mpls_path, '')
 
-    def test_movie_mode_never_links_an_exact_sp_detail(self) -> None:
+    def test_movie_mode_only_attaches_selected_commentary_to_its_matching_cut(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory) / 'Disc'
             _disc(root)
@@ -226,11 +227,44 @@ class SpPlanningTests(unittest.TestCase):
             )
 
             self.assertEqual(jobs[0].episode_main_mpls_path, '')
-            jobs = _plan_sp_jobs(root, destination, (entry,), [replace(main_job, movie=True)])
+            movie = replace(main_job, movie=True, windows=((9000, 81000),))
+            jobs = _plan_sp_jobs(root, destination, (entry,), [movie])
             self.assertEqual(jobs[0].episode_main_mpls_path, '')
+
+            commentary = replace(entry, commentary_main='00001.mpls', output_name='EP01.mkv')
+            self.assertFalse(_plan_sp_jobs(root, destination, (replace(commentary, selected=False),), [movie]))
+            linked, = _plan_sp_jobs(root, destination, (commentary,), [movie])
+            self.assertEqual(linked.output_path, movie.final_outputs[0])
+            self.assertEqual(linked.entry.chapter_window, movie.windows[0])
+            with self.assertRaises(ValueError):
+                _plan_sp_jobs(root, destination, (commentary,), [replace(movie, bdmv_index=2)])
+
+            # An equal duration cannot hide a changed physical clip at execution time.
+            def chapter(path):
+                clip = SimpleNamespace(stem=Path(path).stem, start=0, end=90000)
+                return SimpleNamespace(timeline=SimpleNamespace(items=[clip], duration=90000))
+
+            with patch('src.runtime.disc_pipeline.Chapter', side_effect=chapter), self.assertRaises(ValueError):
+                plan_outputs([movie], [linked])
 
 
 class TrackAlignmentTests(unittest.TestCase):
+    def test_menu_names_follow_the_source_slot_and_episode_even_when_pids_match(self):
+        main = _main_job(Path('Disc'), Path('Output'))
+        alternate = str(Path(main.mpls_path).with_name('00002.mpls'))
+        slot = {'type': 'audio', 'pid': 4352, 'index': '4352', '_mpls_bucket': 'PrimaryAudioStreamEntries',
+                '_mpls_slot_index': 0}
+        main = replace(main, configuration_keys=(0, 1), windows=((0, 90000), (90000, 180000)),
+                       final_outputs=('one.mkv', 'two.mkv'),
+                       slots=(slot, dict(slot, _mpls_source_path=alternate)))
+        names = {playlist_key(main.mpls_path): {'A1': OutputTrackName('Original')},
+                 playlist_key(alternate): {'A1': OutputTrackName('Commentary', ((90000, 180000),))}}
+        timeline = SimpleNamespace(items=[], chapter_offsets=lambda *_: [])
+        with patch('src.runtime.disc_pipeline.Chapter', return_value=SimpleNamespace(timeline=timeline)):
+            jobs = plan_outputs([main], [], track_names=names)
+        self.assertEqual([[source.slots[0]['track_name'] for source in job.sources] for job in jobs.values()],
+                         [['Original', ''], ['Original', 'Commentary']])
+
     def test_full_match_selection_deduplicates_shared_physical_relations(self) -> None:
         main_mpls = os.path.abspath(os.path.join('disc', 'BDMV', 'PLAYLIST', '00001.mpls'))
         alternate_mpls = os.path.abspath(os.path.join('disc', 'BDMV', 'PLAYLIST', '00002.mpls'))

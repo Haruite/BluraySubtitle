@@ -1066,6 +1066,7 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
             'language': 'Language',
             'lang': 'Language',
             'logical_track': 'Logical track',
+            'track_name': 'Track name',
             'pid': 'PID',
             'track_status': 'Status',
             'select': 'Select',

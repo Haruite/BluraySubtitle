@@ -10,11 +10,13 @@ from pathlib import Path
 from typing import Callable
 
 from src.bdmv.chapter import Chapter, PTS_HZ
+from src.bdmv.track_names import playlist_key, slot_id
 from src.core import disc_files
 from src.core.i18n import translate_text
 from src.core.media_language import normalize_track_language
 from src.core.tool_paths import require_tool_path
-from src.exports.utils import append_ogm_chapter_lines, run_command, run_command_with_progress
+from src.exports.utils import run_command, run_command_with_progress
+from src.runtime.chapter_files import ChapterEntries, chapter_document, chapter_entries
 from src.runtime.audio_conversion import (
     _identify_tracks, audio_gap_sidecar_path, pgs_compression_args, write_audio_gap_sidecar,
 )
@@ -31,21 +33,23 @@ MATROSKA_SUFFIXES = ('.mkv', '.mka', '.mks')
 class DiscJob:
     sources: tuple[Source, ...]
     output: str
-    chapters: tuple[int, ...] = ()
+    chapters: ChapterEntries = ()
     cover: str = ''
     image: SpJob | None = None
 
 
-def _sources(path, slots, start, end, choices, languages, *, include_video, first_order=0):
+def _sources(path, slots, start, end, choices, languages, *, include_video, first_order=0, track_names=None):
     providers = {}
     for order, slot in enumerate(slots, start=first_order):
         if slot['type'] == 'video' and not include_video:
             continue
         provider = str(slot.get('_mpls_source_path') or path)
         key, pid = str(slot.get('_mpls_selection_key') or slot['index']), str(slot['pid'])
+        title = (track_names or {}).get(playlist_key(provider), {}).get(slot_id(slot))
         providers.setdefault(provider, []).append(dict(
             slot, order=order, target=choices.get(key, choices.get(pid, '')),
             language=languages.get(key) or languages.get(pid) or slot.get('language') or 'und',
+            track_name=title.for_range(start, end) if title else '',
         ))
     return [Source(provider, tuple(rows), start, end) for provider, rows in providers.items()]
 
@@ -100,7 +104,7 @@ def _shared_inputs(sources, timeline_for) -> tuple[Source, ...]:
     return tuple(combined)
 
 
-def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=()) -> dict[str, DiscJob]:
+def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles=None, track_names=None) -> dict[str, DiscJob]:
     """Resolve attached tracks before decoding or writing any media."""
     jobs = {}
     main_by_key = {int(row.configuration_key): row for row in main_rows}
@@ -113,6 +117,10 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=()) -> dict[str, D
     def timeline_for(path):
         return Chapter(path).timeline
 
+    def chapters_for(path, start, end, *, omit_empty=False):
+        names = (chapter_titles or {}).get(os.path.normcase(os.path.normpath(path)))
+        return chapter_entries(timeline_for(path), start, end, names, omit_empty=omit_empty)
+
     def choices(row):
         return dict(zip(map(str, row.audio_tracks), row.audio_codec_choices, strict=True)) if row else {}
 
@@ -122,6 +130,11 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=()) -> dict[str, D
         start, end = 0, 0
         if job.entry.mpls_file:
             timeline = timeline_for(job.source_path)
+            if job.entry.commentary_main and timeline.items != timeline_for(job.episode_main_mpls_path).items:
+                # Chapter marks can differ. The ordered clip windows must still be identical.
+                raise ValueError(translate_text(
+                    'SP row {row} does not match the movie timeline or output: {path}'
+                ).format(row=job.entry_index, path=job.source_path))
             end = timeline.duration
             if job.entry.chapter_window is not None:
                 start, end = job.entry.chapter_window
@@ -132,21 +145,20 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=()) -> dict[str, D
                 end = timeline.items[job.maximum_clips - 1].end
         return _sources(job.source_path, job.slots, start, end, choices(row), dict(job.track_language_overrides),
                         include_video=ext == '.mkv' and not job.episode_main_mpls_path,
-                        first_order=first_order)
+                        first_order=first_order, track_names=track_names)
 
     for job in main_jobs:
-        timeline = timeline_for(job.mpls_path)
         for key, name, (start, end) in zip(job.configuration_keys, job.final_outputs, job.windows, strict=True):
             row = main_by_key.get(key)
             sources = _sources(job.mpls_path, job.slots, start, end, choices(row),
-                               dict(job.track_language_overrides), include_video=True)
+                               dict(job.track_language_overrides), include_video=True, track_names=track_names)
             # One logical track can have zero, one, or several physical PID relations.
             next_order = len(job.slots)
             for sp in linked.get(os.path.normcase(os.path.abspath(name)), ()):
                 sources.extend(sp_sources(sp, next_order))
                 next_order += len(sp.slots)
             output = row.output_path if row else name
-            jobs[output] = DiscJob(tuple(sources), output, tuple(timeline.chapter_offsets(start, end)), job.cover_path)
+            jobs[output] = DiscJob(tuple(sources), output, chapters_for(job.mpls_path, start, end), job.cover_path)
 
     for job in sp_jobs:
         if job.episode_main_mpls_path:
@@ -159,10 +171,7 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=()) -> dict[str, D
         sources = sp_sources(job)
         chapters = ()
         if job.entry.mpls_file and sources:
-            timeline = timeline_for(job.source_path)
-            chapters = tuple(timeline.chapter_offsets(sources[0].start, sources[0].end))
-            if chapters == (0,):
-                chapters = ()
+            chapters = chapters_for(job.source_path, sources[0].start, sources[0].end, omit_empty=True)
         jobs[output] = DiscJob(tuple(sources), output, chapters)
     for job in jobs.values():
         if not job.image and not job.sources:
@@ -341,10 +350,7 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
         args = [require_tool_path('MKV_MERGE_PATH'), '-o', str(temporary)]
         if media.chapters:
             chapter = work / 'chapters.txt'
-            lines = []
-            for n, mark in enumerate(media.chapters, 1):
-                append_ogm_chapter_lines(lines, n, (mark + media.shift) / PTS_HZ)
-            chapter.write_text('\n'.join(lines) + '\n', encoding='utf-8-sig')
+            chapter.write_text(chapter_document(media.chapters, 'txt', media.shift), encoding='utf-8-sig')
             args.extend(['--chapters', str(chapter)])
         if media.cover:
             args.extend(['--attachment-name', 'Cover.jpg', '--attach-file', media.cover])
@@ -381,6 +387,8 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
                 else:
                     delay = round((piece.timeline_start + media.shift) / 90)
                 inputs += ['--no-chapters', '--language', f'0:{track.language}']
+                if track.name:
+                    inputs += ['--track-name', f'0:{track.name}']
                 if track.codec == 'pgs':
                     inputs.extend(pgs_compression_args(compress_pgs))
                 if encoded:
@@ -406,6 +414,8 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
             raise RuntimeError(translate_text('Final track verification failed: {path}').format(path=output))
         for row, track in zip(actual, tracks):
             props = row['properties']
+            if track.name and props.get('track_name') != track.name:
+                raise RuntimeError(translate_text('Final track name verification failed: {path}').format(path=output))
             if normalize_track_language(track.language) not in {
                     normalize_track_language(props.get(k) or 'und') for k in ('language', 'language_ietf')}:
                 raise RuntimeError(translate_text('Final track language verification failed: {path}').format(path=output))

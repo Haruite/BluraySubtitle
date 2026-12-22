@@ -165,7 +165,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         candidates = self.playlist_candidates(bluray_folder, checked, navigation, chapters, check_canceled)
         episode_seconds = getattr(self, 'approx_episode_duration_seconds', DEFAULT_APPROX_EPISODE_DURATION_SECONDS)
         main = select_main_playlists(candidates, navigation, movie_mode, episode_seconds, check_canceled)
-        if main and is_bonus_disc(self._resolve_disc_output_name(main[0][:-5]), bluray_folder):
+        if main and is_bonus_disc(self._resolve_disc_output_name(main[0][:-5]), bluray_folder, navigation, main[0]):
             return []
         return main
 
@@ -180,10 +180,11 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
             for name in sorted(disc_files.listdir(mpls_folder)) if name.lower().endswith('.mpls')
         )
         stream_sizes: dict[str, int | None] = {}
+        menus = {navigation.menu, *(name for name, label in navigation.menu_labels if label == "Interactive menu")}
         for mpls_file_path in playlist_paths:
             if check_canceled is not None:
                 check_canceled()
-            if os.path.splitext(os.path.basename(mpls_file_path))[0] == navigation.menu:
+            if os.path.splitext(os.path.basename(mpls_file_path))[0] in menus:
                 continue
             chapter = chapters[mpls_file_path] if chapters is not None else Chapter(mpls_file_path)
             if checked:

@@ -27,9 +27,16 @@ class EpisodePlan:
 
 
 def _menu_starts(timeline, titles):
-    entries = sorted((t for t in titles if t.start), key=lambda t: t.start)
-    if not entries or entries[0].start != 1 or len(entries) == 1 and not entries[0].episode:
+    entries = sorted((t for t in titles if t.start and t.heading), key=lambda t: t.start)
+    if not entries or len(entries) == 1 and not entries[0].episode:
         return ()
+    if entries[0].start != 1:
+        # An episode index may start immediately after a chaptered distributor logo.
+        # Keep the original first chapter in the UI and trim it only once at output.
+        left, _ = timeline.trim_edges(0, timeline.duration)
+        if not (0 < left <= 30 * PTS_HZ and 1 < entries[0].start <= len(timeline.marks)
+                and timeline.marks[entries[0].start - 1] == left):
+            return ()
     # An incomplete page, conflicting jump or missing episode must not merge its neighbours.
     numbers = [t.episode for t in entries if t.episode]
     if len(set(numbers)) != len(numbers) or any(a.end != b.start for a, b in zip(entries, entries[1:])):
@@ -39,7 +46,7 @@ def _menu_starts(timeline, titles):
     _, end = timeline.chapter_range(entries[-1].start, entries[-1].end)
     if timeline.duration - end > 30 * PTS_HZ:
         return ()
-    return tuple(t.start for t in entries)
+    return (1, *(t.start for t in entries[1:]))
 
 
 def _item_starts(timeline: PlaylistTimeline, left: int, right: int) -> tuple[int, ...]:

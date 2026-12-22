@@ -1,0 +1,245 @@
+"""Associate printed track labels with the owning playlist's logical STN slots."""
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field, replace
+import os
+import re
+import struct
+from unicodedata import normalize
+
+from src.core.media_language import normalize_track_language
+from .menu_ocr import caption_preview, numbered_preview
+from .menu_text import _read_strip, button_lines, chapter_button_text, menu_vocabulary, text_rows
+from .structures import STNTable
+
+
+def slot_id(row):
+    """Never use a displayed PID or a combined editor row number as identity."""
+    from .disc import STN_GROUPS
+    bucket = row.get("_mpls_bucket")
+    if bucket not in STNTable.stream_names:
+        return ""
+    group = STN_GROUPS[STNTable.stream_names.index(bucket)]
+    return f"{group}{int(row['_mpls_slot_index']) + 1}"
+
+
+def playlist_key(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+@dataclass(frozen=True)
+class TrackName:
+    text: str
+    evidence: str
+    confidence: float | None = None
+    preview: str = field(default="", repr=False)
+    uncertain: bool = False
+    episodes: tuple[int, ...] = ()
+
+    def accepted(self, threshold):
+        return not self.uncertain and (self.confidence is None or self.confidence >= threshold)
+
+
+@dataclass(frozen=True)
+class OutputTrackName:
+    """Only accepted text and applicable playlist intervals cross the worker boundary."""
+    text: str
+    windows: tuple[tuple[int, int], ...] = ()
+
+    def for_range(self, start, end):
+        if self.windows and not any(begin < end and start < after for begin, after in self.windows):
+            return ""
+        return self.text
+
+
+def commentary(text):
+    pattern = menu_vocabulary().get("track_commentary")
+    return bool(pattern and re.search(pattern, normalize("NFKC", text), re.I))
+
+
+def _language(text):
+    # Prefer a specific Asian language to an incidental word such as "English" in a bilingual label.
+    for lang, pattern in menu_vocabulary().get("track_languages", {}).items():
+        if re.search(pattern, text, re.I):
+            return lang
+    return ""
+
+
+def _set_stream(button):
+    """Only immediate primary stream assignments, excluding off, registers and mixed selections."""
+    targets = set()
+    for op, arg, _ in struct.iter_unpack(">III", button["commands"]):
+        if op not in (0x51800001, 0x51c00001):
+            continue
+        if arg & 0x80000000 and (n := (arg >> 16) & 0xfff):
+            targets.add(f"A{n}")
+        if arg & 0xc000 == 0xc000 and (n := arg & 0xfff):
+            targets.add(f"PG{n}")
+    return next(iter(targets)) if len(targets) == 1 else ""
+
+
+def menu_track_buttons(pages, ocr):
+    """Read only buttons whose destination is a stream, without changing navigation choices."""
+    vocabulary = menu_vocabulary()
+    seen = set()
+    for page in pages:
+        if not page.get("source"):
+            continue
+        lines = page.get("lines", ())
+        headings = [line for line in lines if commentary(line.text)]
+        for group in page["bogs"]:
+            for button in group["buttons"]:
+                slot = _set_stream(button)
+                key = page["id"], button["x"], button["y"], slot, bytes(button["commands"])
+                if not slot or key in seen or not button.get("size"):
+                    continue
+                seen.add(key)
+                boxes = button_lines(button, lines)
+                # An ON/OFF pair can share a single graphic. The heading, not the switch, is the name.
+                if (slot == "A2" and len(headings) == 1 and
+                        {b.text.upper() for b in boxes} in ({"ON"}, {"ON", "OFF"}) and
+                        any(_set_stream(b) == "A1" for g in page["bogs"] for b in g["buttons"])):
+                    heading = headings[0]
+                    numbers = [b for b in lines if re.fullmatch(vocabulary.get("episode", ""), b.text, re.I)
+                               and b.score >= .92 and b.right <= button["x"] and
+                               abs(b.top - button["y"]) <= b.bottom - b.top]
+                    episode = re.findall(r"\d+", numbers[0].text) if len(numbers) == 1 else []
+                    if len(episode) == 1:
+                        text = f"{numbers[0].text} {heading.text}"
+                        preview = numbered_preview(None, numbers[0], heading)
+                        score = min(numbers[0].score, heading.score)
+                    else:
+                        text, score, preview = heading.text, heading.score, caption_preview([heading])
+                    yield button, slot, TrackName(text, "Commentary switch", round(score * 100, 2),
+                                                  preview, episodes=tuple(map(int, episode)))
+                    continue
+                result = chapter_button_text(button, page, ocr)
+                if not result:
+                    continue
+                text, score, preview = result
+                text = " ".join(text.split())
+                if not text or re.fullmatch(vocabulary.get("track_none", ""), text, re.I):
+                    continue
+                if not (commentary(text) or _language(text) or
+                        re.search(vocabulary.get("track_audio_label", r"(?!)"), text, re.I)):
+                    continue
+                episodes = ()
+                if commentary(text):
+                    # An isolated final stroke or circled digit can be outside the detector box.
+                    rows = list(text_rows(boxes))
+                    if rows and len(rows) > 1:
+                        first = rows[0]
+                        pad = min(first[0].bottom - first[0].top,
+                                  button["x"] + button["size"][0] - first[-1].right)
+                        line = _read_strip(ocr, first, right_pad=max(0, pad))
+                        if line and line.score >= .92 and line.text.startswith(first[0].text):
+                            if len(first) == 1 or line.text.endswith(first[-1].text):
+                                boxes = [line, *(b for row in rows[1:] for b in row)]
+                                text = " ".join(b.text for b in boxes)
+                                score = min(b.score for b in boxes)
+                                preview = caption_preview(boxes)
+                    match = re.search(r"\((#\d+(?:\s*,\s*#\d+)*)\)", normalize("NFKC", text))
+                    if match:
+                        episodes = tuple(map(int, re.findall(r"\d+", match[1])))
+                yield button, slot, TrackName(text, "Menu stream command", round(score * 100, 2), preview,
+                                              episodes=episodes)
+
+
+def _compatible(text, stream):
+    """A reauthored menu may still contain the old studio's language or codec labels."""
+    text = normalize("NFKC", text)
+    lang = _language(text)
+    actual = normalize_track_language(stream.language)
+    if lang and actual not in ("", "und", lang):
+        return False
+    if stream.coding in (0x90, 0x92):
+        return True
+    if re.search(r"\b(?:L?PCM|LINEAR PCM)\b", text, re.I) and stream.coding != 0x80:
+        return False
+    if re.search(r"\bdts", text, re.I) and stream.coding not in (0x82, 0x85, 0x86):
+        return False
+    if re.search(r"dolby|atmos", text, re.I) and stream.coding not in (0x81, 0x83, 0x84):
+        return False
+    if stream.audio_format == 3 and re.search(r"[57]\.1", text):
+        return False
+    if stream.audio_format == 6 and "2.0" in text:
+        return False
+    return True
+
+
+def _combine(values):
+    # Multiple states of a button can repeat a caption. Disagreement is a hint only.
+    best = max(values, key=lambda v: (not v.uncertain, v.confidence if v.confidence is not None else 100))
+    if len({normalize("NFKC", v.text).casefold().replace(" ", "") for v in values}) > 1:
+        return replace(best, uncertain=True)
+    return best
+
+
+def playlist_track_names(bdmv, nav, playlists, mains, roles, ocr):
+    """Scope global menu buttons to one feature. A separate commentary keeps its own provider."""
+    result = defaultdict(dict)
+    primary = [playlists[name] for name in mains if name in playlists and playlists[name].items]
+    by_playlist = defaultdict(list)
+    for target, slot, label in nav.track_buttons:
+        if target in playlists:
+            by_playlist[target].append((slot, label))
+        elif not target and len(primary) == 1:
+            by_playlist[primary[0].name].append((slot, label))
+    if len(primary) == 1 and ocr and ocr.enabled and not nav.menu:
+        from .bdj_tracks import bdj_track_buttons
+        main = primary[0]
+        descriptions = {slot for slot, role in roles.get(main.name, {}).items() if role.label == "Audio description"}
+        by_playlist[main.name].extend(bdj_track_buttons(bdmv, main, descriptions, ocr))
+    for name, buttons in by_playlist.items():
+        main = playlists[name]
+        candidates = defaultdict(list)
+        slots = defaultdict(list)
+        for item in main.items:
+            for track in item.tracks:
+                if track.subpath is None:
+                    slots[track.slot].append(track.stream)
+        for slot, label in buttons:
+            if slot not in slots:
+                continue
+            # One incorrect language tag in a seamless branch must not change an entire title.
+            counts = Counter(slots[slot])
+            stream, n = counts.most_common(1)[0]
+            if n * 2 <= len(slots[slot]) or not _compatible(label.text, stream):
+                label = replace(label, uncertain=True)
+            candidates[slot].append(label)
+        for slot, values in candidates.items():
+            result[main.name][slot] = _combine(values)
+
+    labels = dict(nav.menu_labels)
+    for title in nav.menu_titles:
+        if title.start or title.playlist not in playlists:
+            continue
+        name = title.playlist
+        if not (commentary(title.heading) or labels.get(name) == "Audio commentary"):
+            continue
+        audio = {t.slot for item in playlists[name].items for t in item.tracks if t.slot.startswith("A")}
+        if not title.heading:
+            continue
+        if name not in mains and audio == {"A1"}:
+            result[name]["A1"] = TrackName(title.heading, "Commentary playlist button", title.confidence_percent,
+                                           title.preview, not title.usable and title.confidence_percent is None)
+        elif (name in mains and len(audio) > 1 and
+              not any(commentary(v.text) for v in result[name].values())):
+            # A director commentary shortcut can still select a dubbing track after reauthoring.
+            # An unlabelled remaining track is worth reviewing, never an automatic assignment.
+            missing = audio - result[name].keys()
+            if len(missing) == 1:
+                result[name][missing.pop()] = TrackName(title.heading, "Unconfirmed commentary shortcut",
+                                                       title.confidence_percent, title.preview, True)
+
+    for name, audio in roles.items():
+        for slot, role in audio.items():
+            if role.label == "Audio description":
+                result[name].setdefault(slot, TrackName("Audio description", "Audio description playlist"))
+            elif role.label == "Likely audio commentary":
+                title = next((t for t in nav.menu_titles if t.playlist == name and not t.start and t.preview), None)
+                result[name].setdefault(slot, TrackName(title.heading if title and title.heading else role.label,
+                                                        "Matching episode with alternate audio",
+                                                        title.confidence_percent if title else None,
+                                                        title.preview if title else "", uncertain=True))
+    return dict(result)
