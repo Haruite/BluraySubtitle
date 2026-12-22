@@ -31,6 +31,9 @@ class M2tsDetailTests(unittest.TestCase):
         self.assertFalse(m2ts_file_detail_segments_contained_in(outside, episode))
         self.assertFalse(m2ts_file_detail_segments_contained_in(wrong_clip, episode))
         self.assertFalse(m2ts_file_detail_segments_contained_in("", episode))
+        still = "00002.m2ts(00:00:00.000-00:00:00.042)"
+        self.assertFalse(m2ts_file_detail_segments_contained_in(still, episode))
+        self.assertTrue(m2ts_file_detail_segments_contained_in(still, still))
 
 
 if __name__ == "__main__":

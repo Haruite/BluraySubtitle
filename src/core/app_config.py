@@ -21,6 +21,7 @@ from src.core.encode_presets import (
     encode_preset_parameters,
     encode_presets_for_encoder,
 )
+from src.core.disc_options import DiscSelection, selection_keys
 from src.core.i18n import translate_text
 from src.core.tool_paths import MKVTOOLNIX_TOOLS, default_tool_paths, initial_tool_paths, migrate_tool_paths
 from src.core.video_format import CHROMA_FORMATS
@@ -32,6 +33,8 @@ CONFIG_SCHEMA_VERSION = 1
 MAX_BACKGROUND_BLUR = 40
 MAX_LOG_LINE_LIMIT = 100_000
 MIN_OCR_CONFIDENCE = 50
+TABLE_HEIGHT_RANGE = (96, 4096)
+PLAYLIST_ROWS_RANGE = (1, 100)
 UI_SCALE_PERCENTAGES = (0, 62.5, 75, 87.5, 100, 125, 150, 175, 200)
 FUNCTION_PAGES = (
     ("bluray_remux", 3, "Blu-ray Remux"),
@@ -58,6 +61,14 @@ class FontPreferences:
 
 
 @dataclass(frozen=True)
+class TablePreferences:
+    sources_height: int = 480
+    main_height: int = 360
+    sp_height: int = 360
+    playlist_rows: int = 10
+
+
+@dataclass(frozen=True)
 class UiPreferences:
     language: str = "en"
     theme: str = "light"
@@ -75,6 +86,7 @@ class UiPreferences:
     log_background_opacity: int = 20
     log_background_blur: int = 0
     fonts: FontPreferences = FontPreferences()
+    tables: TablePreferences = TablePreferences()
     scale_percent: int | float = 0
     suppress_mpv_output: bool = True
 
@@ -121,6 +133,10 @@ class RemuxPreferences:
     keep_sp_by_default: bool = True
     compress_pgs: bool = False
     ocr_confidence_threshold: float = 92.0
+    disc_title_language: str = "auto"
+    disc_title_source: str = "auto"
+    disc_cover_source: str = "auto"
+    trim_opening_logos: bool = False
 
 
 @dataclass(frozen=True)
@@ -174,6 +190,7 @@ class AppConfig:
     tools: dict[str, str] = field(default_factory=default_tool_paths)
     audio: AudioPreferences = AudioPreferences()
     remux: RemuxPreferences = RemuxPreferences()
+    disc_selection: DiscSelection = DiscSelection()
     encode: EncodePreferences = EncodePreferences()
     diy: DiyPreferences = DiyPreferences()
 
@@ -456,6 +473,7 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
     window = _object_section(raw, "window")
     ui = _object_section(raw, "ui")
     fonts = _object_section(ui, "fonts")
+    tables = _object_section(ui, "tables")
     startup = _object_section(raw, "startup")
     filename_settings = _object_section(raw, "filenames")
     filenames = FilenamePreferences(**{
@@ -470,7 +488,25 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
     if aac_encoder not in ("fdkaac", "qaac", "ffmpeg"):
         raise ValueError(translate_text("Unknown AAC encoder: {encoder}").format(encoder=aac_encoder))
     diy = _object_section(raw, "diy")
+    disc = _object_section(raw, "disc_selection")
+    choices = {}
+    for key, default in vars(DiscSelection()).items():
+        if isinstance(default, tuple):
+            choices[key] = selection_keys(key, disc.get(key, default))
+        elif isinstance(default, bool):
+            choices[key] = _boolean_value(disc, key, default)
+        else:
+            choices[key] = _number_value(disc, key, default, 0, 86400)
     remux = _object_section(raw, "remux")
+    title_language = _string_value(remux, "disc_title_language", "auto")
+    if title_language not in ("auto", "jpn", "eng", "zho"):
+        raise ValueError(translate_text("Unsupported disc title language · {value}").format(value=title_language))
+    title_source = _string_value(remux, "disc_title_source", "auto")
+    if title_source not in ("auto", "folder"):
+        raise ValueError(translate_text("Unsupported disc title source · {value}").format(value=title_source))
+    cover_source = _string_value(remux, "disc_cover_source", "auto")
+    if cover_source not in ("auto", "external", "disc", "none"):
+        raise ValueError(translate_text("Unsupported disc cover source · {value}").format(value=cover_source))
     encode = _object_section(raw, "encode")
 
     language = _string_value(ui, "language", "en")
@@ -559,6 +595,12 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
             log_background_blur=_integer_value(
                 ui, "log_background_blur", UiPreferences.log_background_blur, 0, MAX_BACKGROUND_BLUR,
             ),
+            tables=TablePreferences(
+                sources_height=_integer_value(tables, "sources_height", TablePreferences.sources_height, *TABLE_HEIGHT_RANGE),
+                main_height=_integer_value(tables, "main_height", TablePreferences.main_height, *TABLE_HEIGHT_RANGE),
+                sp_height=_integer_value(tables, "sp_height", TablePreferences.sp_height, *TABLE_HEIGHT_RANGE),
+                playlist_rows=_integer_value(tables, "playlist_rows", TablePreferences.playlist_rows, *PLAYLIST_ROWS_RANGE),
+            ),
             fonts=FontPreferences(
                 interface=_string_value(fonts, "interface", ""),
                 table=_string_value(fonts, "table", ""),
@@ -622,6 +664,7 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
                 60.0,
             ),
         ),
+        disc_selection=DiscSelection(**choices),
         remux=RemuxPreferences(
             convert_lossless_audio_to_flac=_boolean_value(
                 remux,
@@ -642,6 +685,10 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
             save_disc_error_log=_boolean_value(remux, "save_disc_error_log", False),
             compress_pgs=_boolean_value(remux, "compress_pgs", RemuxPreferences.compress_pgs),
             keep_sp_by_default=_boolean_value(remux, "keep_sp_by_default", RemuxPreferences.keep_sp_by_default),
+            disc_title_language=title_language,
+            disc_title_source=title_source,
+            disc_cover_source=cover_source,
+            trim_opening_logos=_boolean_value(remux, "trim_opening_logos", False),
             ocr_confidence_threshold=_number_value(
                 remux, "ocr_confidence_threshold", RemuxPreferences.ocr_confidence_threshold, MIN_OCR_CONFIDENCE, 100,
             ),
@@ -829,6 +876,7 @@ __all__ = [
     "PathPreferences",
     "RemuxPreferences",
     "StartupPreferences",
+    "TablePreferences",
     "UiPreferences",
     "UserEncodePreset",
     "WindowPreferences",

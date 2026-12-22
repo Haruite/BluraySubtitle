@@ -184,6 +184,12 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
             self.opacity_slider.blockSignals(False)
         if previous is None or ui.font_size != previous.font_size or ui.fonts != previous.fonts:
             self._apply_ui_font_size(ui.font_size)
+        if previous is None or ui.tables != previous.tables:
+            self.table1.playlist_rows = ui.tables.playlist_rows
+            self.table1.fit_disc_rows()
+            self.table1.height_handle.set_default_height(ui.tables.sources_height)
+            self.table2.height_handle.set_default_height(ui.tables.main_height)
+            self.table3.height_handle.set_default_height(ui.tables.sp_height)
         if previous is None or ui.theme != previous.theme:
             self._apply_theme(ui.theme)
         elif ui.log_theme != previous.log_theme:
@@ -296,9 +302,20 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
                         self._restore_output_folder_for_function(function_id)
             if selected.diy != previous.diy:
                 self.diy_page.author.apply_defaults(previous.diy, selected.diy)
-            if (selected.remux.ocr_confidence_threshold != previous.remux.ocr_confidence_threshold
+            if (selected.remux.disc_title_source != previous.remux.disc_title_source
+                    or selected.remux.disc_cover_source != previous.remux.disc_cover_source
+                    or selected.remux.disc_title_language != previous.remux.disc_title_language
+                    or selected.remux.ocr_confidence_threshold != previous.remux.ocr_confidence_threshold
                     or selected.filenames != previous.filenames):
                 self._apply_filename_preferences()
+            rules_changed = (selected.disc_selection != previous.disc_selection
+                             or selected.remux.keep_sp_by_default != previous.remux.keep_sp_by_default
+                             or selected.remux.ocr_confidence_threshold != previous.remux.ocr_confidence_threshold)
+            if selected.remux.trim_opening_logos != previous.remux.trim_opening_logos:
+                self._on_auto_trim_toggled()
+            elif (rules_changed and self._bdmv_source_state_path and self.get_selected_function_id() in (3, 4)
+                  and not (self.get_selected_function_id() == 4 and self._encode_input_mode == 'remux')):
+                self.refresh_sp_table(self._last_configuration_34)
             self._apply_saved_ui_preferences(previous_ui)
             self._apply_window_opacity(dialog)
             if selected.ui.scale_percent != previous.ui.scale_percent:

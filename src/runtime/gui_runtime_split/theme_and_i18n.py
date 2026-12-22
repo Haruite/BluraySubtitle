@@ -1060,6 +1060,8 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
         header_text = {
             'disc_path': 'Disc path',
             'disc_type': 'Disc type',
+            'title': 'Title',
+            'cover': 'Cover',
             'm2ts_file_detail': 'm2ts detail',
             'adjust_time': 'Adjust time',
             'warning': 'Prompt',

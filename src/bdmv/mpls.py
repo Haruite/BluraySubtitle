@@ -11,6 +11,36 @@ from .structures.mpls_header import MPLSHeader
 from .structures.stn_table import STNTable
 
 
+def tracks_for_windows(rows, timeline, windows):
+    """Preserve slot identity. Ignore format changes confined to excluded PlayItems."""
+    if not windows or not any(row.get('_mpls_incompatible_fields') for row in rows):
+        return rows
+    groups = [tuple(i for i, item in enumerate(timeline.items) if item.start < end and start < item.end)
+              for start, end in windows]
+    result = []
+    for row in rows:
+        conflicts = row.get('_mpls_incompatible_fields')
+        occurrences = row.get('_mpls_occurrences', ())
+        if conflicts and len(occurrences) == len(timeline.items) and not row.get('_mpls_unsupported_reason'):
+            parts = [[occurrences[i] for i in indices if occurrences[i]] for indices in groups]
+            active = [item for part in parts for item in part]
+            # A single demux request uses one codec selector. PCM rates can differ between
+            # separate outputs but may never change inside an individual output.
+            if active and len({s['codec_name'] for s in active}) == 1:
+                fields = tuple(key for key in conflicts
+                               if any(len({s.get(key) for s in part}) > 1 for part in parts))
+                first = active[0]
+                codec = first['codec_name']
+                unsupported = unsupported_disc_stream(codec)
+                row = dict(row, codec_name=codec, stream_type=first['stream_type'],
+                           language=first['language'], lang=first['language'],
+                           _mpls_append_compatible=not fields and not unsupported,
+                           _mpls_unsupported_reason=unsupported, _mpls_incompatible_fields=fields,
+                           _mpls_excluded_fields=tuple(k for k in conflicts if k not in fields))
+        result.append(row)
+    return result
+
+
 class MPLS:
     _TRACK_PARAMETER_FIELDS = {
         "video": (

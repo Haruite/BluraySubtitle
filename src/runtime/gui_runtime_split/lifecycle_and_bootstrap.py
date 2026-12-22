@@ -477,7 +477,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             self.table1, 'Sources and playlists',
             'Check the discs to process. Drag the row numbers or disc paths to set episode order. '
             'Review regenerated outputs after changing the selection or order.',
-            480,
+            self._app_config.ui.tables.sources_height,
         )
         v_layout.addWidget(self.table1_section)
         bdmv_top.addWidget(bdmv_body, 1)
@@ -574,12 +574,12 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.table2_section, self.table2_description = self._create_table_section(
             self.table2, 'Main outputs',
             'One row per main output. Adjust chapter ranges, output names and optional subtitles.',
-            360,
+            self._app_config.ui.tables.main_height,
         )
         self.table3_section, self.table3_description = self._create_table_section(
             self.table3, 'Bonus features (SP)',
             'Select the bonus features to output, then review their names and tracks. Encode also offers VPy editing and preview.',
-            360,
+            self._app_config.ui.tables.sp_height,
         )
         self._sp_selection_row = QWidget(self.table3_section)
         self._sp_selection_row.setObjectName('spSelectionRow')
@@ -697,6 +697,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
 
         self.setLayout(outer_layout)
         self._available_track_selection_config: dict[str, dict[str, list[str]]] = {}
+        self._manual_main_tracks = {}
+        self._manual_sp_tracks = {}
         self._track_selection_config: dict[str, dict[str, list[str]]] = {}
         self._track_lossless_audio_config: dict[str, dict[str, str]] = {}
         self._track_language_config: dict[str, dict[str, str]] = {}

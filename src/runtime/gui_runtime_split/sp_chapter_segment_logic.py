@@ -10,6 +10,9 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QTableWidgetItem, QToolButton, QComboBox, QTableWidget, QHeaderView
 
 from src.bdmv.chapter import Chapter, PTS_HZ
+from src.bdmv.auto_selection import bonus_category, select_tracks
+from src.core.disc_options import sp_default
+from src.bdmv.extra_content import confirmed_trim
 from src.core import disc_files
 from src.core import ENCODE_SP_LABELS, SUBTITLE_LABELS, MKV_LABELS, ENCODE_LABELS, REMUX_LABELS, MPLS_INFO_LABELS
 from src.exports.utils import (
@@ -24,107 +27,10 @@ from src.runtime.gui_runtime_classes.time_adjustment import TimeAdjustmentDialog
 from src.runtime.gui_runtime_classes.disc_scan_worker import SP_ORPHAN_M2TS_SKIP_DURATION_BYTES
 from src.runtime.gui_runtime_classes.sp_table_items import SP_CHAPTER_WINDOW_ROLE, SpOutputNameItem, SpSelectionItem
 from src.runtime.sp import SpEntry, media_track_key, parse_m2ts_file_detail_segments
-from src.runtime.services_split.misc_workflows import (
-    _movie_main_duration_by_bdmv_from_mpls_paths,
-    _movie_sp_duration_matches_main,
-)
 from .gui_base import BluraySubtitleGuiBase
-
-def _playlist_sp_default(clip_count: int, duration: float) -> tuple[bool, str]:
-    if clip_count >= 3:
-        return True, 'The playlist contains at least three distinct clips.'
-    if duration >= 30.0:
-        return True, 'The playlist meets the 30-second duration threshold.'
-    return False, 'The playlist has fewer than three distinct clips and is shorter than 30 seconds.'
 
 
 class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
-    def _add_or_update_table3_mpls_as_sp(self, bdmv_index: int, mpls_path: str):
-        if not hasattr(self, 'table3') or not self.table3:
-            return
-        if self.table3.columnCount() != len(ENCODE_SP_LABELS):
-            self.table3.setColumnCount(len(ENCODE_SP_LABELS))
-            self._set_table_headers(self.table3, ENCODE_SP_LABELS)
-        try:
-            chapter = Chapter(mpls_path)
-            m2ts_files = list(BluraySubtitle.m2ts_file_basenames_from_mpls_playlist(mpls_path))
-            duration = float(chapter.get_total_time())
-        except Exception:
-            return
-        mpls_file = os.path.basename(mpls_path)
-        default_selected, reason = _playlist_sp_default(len(set(m2ts_files)), duration)
-
-        sel_col = ENCODE_SP_LABELS.index('select')
-        bdmv_col = ENCODE_SP_LABELS.index('bdmv_index')
-        mpls_col = ENCODE_SP_LABELS.index('mpls_file')
-        m2ts_col = ENCODE_SP_LABELS.index('m2ts_file')
-        det_col = ENCODE_SP_LABELS.index('m2ts_file_detail')
-        type_col = ENCODE_SP_LABELS.index('m2ts_type')
-        dur_col = ENCODE_SP_LABELS.index('duration')
-        out_col = ENCODE_SP_LABELS.index('output_name')
-        tracks_col = ENCODE_SP_LABELS.index('tracks')
-        play_col = ENCODE_SP_LABELS.index('play')
-
-        target_key = (int(bdmv_index), str(mpls_file), ','.join(m2ts_files))
-        target_row = -1
-        for r in range(self.table3.rowCount()):
-            try:
-                b = int(self.table3.item(r, bdmv_col).text().strip()) if self.table3.item(r, bdmv_col) else 0
-            except Exception:
-                b = 0
-            mf = self.table3.item(r, mpls_col).text().strip() if self.table3.item(r, mpls_col) else ''
-            m2 = self.table3.item(r, m2ts_col).text().strip() if self.table3.item(r, m2ts_col) else ''
-            if (b, mf, m2) == target_key:
-                target_row = r
-                break
-        if target_row < 0:
-            target_row = self._find_table3_insert_row_for_entry(int(bdmv_index), str(mpls_file), ','.join(m2ts_files))
-            self.table3.insertRow(target_row)
-
-        try:
-            self._updating_sp_table = True
-            sel_item = self.table3.item(target_row, sel_col)
-            if isinstance(sel_item, SpSelectionItem):
-                sel_item.setFlags(sel_item.flags() | Qt.ItemFlag.ItemIsEnabled)
-                sel_item.set_default(default_selected, reason)
-            else:
-                self.table3.setItem(target_row, sel_col, SpSelectionItem(
-                    default_selected, reason,
-                    disc_root=self._get_disc_root_for_bdmv_index(bdmv_index),
-                    allow_default_selection=self._app_config.remux.keep_sp_by_default,
-                ))
-            self.table3.setItem(target_row, bdmv_col, QTableWidgetItem(str(bdmv_index)))
-            self.table3.setItem(target_row, mpls_col, QTableWidgetItem(mpls_file))
-            self.table3.setItem(target_row, m2ts_col, QTableWidgetItem(','.join(m2ts_files)))
-            self.table3.setItem(target_row, det_col, QTableWidgetItem(''))
-            self.table3.setItem(target_row, type_col, QTableWidgetItem(''))
-            self.table3.setItem(target_row, dur_col, QTableWidgetItem(get_time_str(duration)))
-            if not self.table3.item(target_row, out_col):
-                self.table3.setItem(target_row, out_col, SpOutputNameItem(''))
-            self.table3.setItem(target_row, tracks_col, None)
-            btn_tracks = QToolButton(self.table3)
-            btn_tracks.setText(self.t('edit tracks'))
-            btn_tracks.clicked.connect(partial(self.on_edit_tracks_from_sp_table, -1))
-            self.table3.setCellWidget(target_row, tracks_col, btn_tracks)
-            self.table3.setItem(target_row, play_col, None)
-            btn_play = QToolButton(self.table3)
-            btn_play.setText(self.t('play'))
-            btn_play.clicked.connect(self._on_play_sp_table_row_clicked)
-            self.table3.setCellWidget(target_row, play_col, btn_play)
-        finally:
-            self._updating_sp_table = False
-
-        sp_entry = {
-            'bdmv_index': int(bdmv_index),
-            'mpls_file': mpls_file,
-            'm2ts_file': ','.join(m2ts_files),
-            'output_name': '',
-        }
-        self._ensure_default_track_config_for_sp_mpls(
-            int(bdmv_index), mpls_file, SpEntry.from_mapping(sp_entry).track_key,
-        )
-        self._recompute_sp_output_names(only_bdmv_index=bdmv_index)
-
     def _add_sp_entries_for_unchecked_segments(self, mpls_path: str, segments: list[tuple[int, int]], bdmv_index: int,
                                                chapter_to_m2ts: dict = None):
         timeline = Chapter(mpls_path).timeline
@@ -233,15 +139,14 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     tracks_col = ENCODE_SP_LABELS.index('tracks')
                     play_col = ENCODE_SP_LABELS.index('play')
 
-                    default_selected = duration >= 30.0
-                    reason = ('This segment was excluded from the main output and is at least 30 seconds long.'
-                              if default_selected else
-                              'This segment was excluded from the main output and is shorter than 30 seconds.')
+                    default_selected = 'segment' in self._app_config.disc_selection.sp_categories
+                    reason = 'Chapters excluded from the main output.'
                     self.table3.setItem(row, sel_col, SpSelectionItem(
                         default_selected, reason,
                         disc_root=self._get_disc_root_for_bdmv_index(bdmv_index),
                         allow_default_selection=self._app_config.remux.keep_sp_by_default,
                     ))
+                    self.table3.item(row, sel_col).category = 'segment'
 
                     self.table3.setItem(row, bdmv_col, QTableWidgetItem(str(bdmv_index)))
                     self.table3.setItem(row, mpls_col, QTableWidgetItem(os.path.basename(mpls_path)))
@@ -301,8 +206,11 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         movie = self._is_movie_mode(disc)
         bounds = timeline.chapter_range(first, after)
         default = bounds
+        removed = ()
         if 'adjust_time' in labels and self.auto_trim_checkbox.isChecked():
-            default = timeline.trim_edges(*bounds)
+            source = self.table1.disc_type(disc - 1)
+            default, removed = confirmed_trim(timeline, bounds, source.edge_cards,
+                                              self._app_config.remux.trim_opening_logos)
         key = (os.path.normcase(os.path.abspath(chapter.file_path)), movie, *bounds)
         adjustment = self._time_adjustments.get(key) if 'adjust_time' in labels else None
         start, end = adjustment[:2] if adjustment else default
@@ -337,7 +245,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         self.table2.setCellWidget(row, labels.index('adjust_time'), button)
 
         def adjust():
-            dialog = TimeAdjustmentDialog(self, chapter, bounds, default, adjustment)
+            dialog = TimeAdjustmentDialog(self, chapter, bounds, default, adjustment, removed)
             try:
                 self._apply_window_opacity(dialog)
                 if not dialog.exec():
@@ -349,7 +257,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 self._set_output_time(row, labels, chapter, first, after)
                 if self.get_selected_function_id() == 5:
                     self.diy_page.author.rebuild()
-                elif not movie:
+                else:
                     self._refresh_episode_output_names(labels)
                     self.refresh_sp_table(self._last_configuration_34)
             finally:
@@ -705,42 +613,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         marks = list(chapter.visible_marks())
         return [n for n, _, _ in marks], {row: clip for row, (_, _, clip) in enumerate(marks, 1)}
 
-    def _find_table3_insert_row_for_entry(self, bdmv_index: int, mpls_file: str, m2ts_file: str) -> int:
-        if not hasattr(self, 'table3') or not self.table3:
-            return 0
-        if self.table3.columnCount() != len(ENCODE_SP_LABELS):
-            return self.table3.rowCount()
-        try:
-            bdmv_col = ENCODE_SP_LABELS.index('bdmv_index')
-            mpls_col = ENCODE_SP_LABELS.index('mpls_file')
-            m2ts_col = ENCODE_SP_LABELS.index('m2ts_file')
-        except Exception:
-            return self.table3.rowCount()
-
-        def _row_sort_key(row_bdmv: int, row_mpls: str, row_m2ts: str):
-            return (
-                int(row_bdmv or 0),
-                1 if not str(row_mpls or '').strip() else 0,
-                str(row_mpls or ''),
-                str(row_m2ts or ''),
-            )
-
-        target = _row_sort_key(int(bdmv_index), str(mpls_file), str(m2ts_file))
-        for r in range(self.table3.rowCount()):
-            try:
-                rb = int(self.table3.item(r, bdmv_col).text().strip()) if self.table3.item(r, bdmv_col) else 0
-            except Exception:
-                rb = 0
-            rm = self.table3.item(r, mpls_col).text().strip() if self.table3.item(r, mpls_col) else ''
-            r2 = self.table3.item(r, m2ts_col).text().strip() if self.table3.item(r, m2ts_col) else ''
-            if _row_sort_key(rb, rm, r2) > target:
-                return r
-        return self.table3.rowCount()
-
-    def _get_first_m2ts_for_mpls(self, mpls_path: str) -> str:
-        first_m2ts, _ = BluraySubtitle._probe_m2ts_for_remux_source(mpls_path)
-        return first_m2ts
-
     def _has_subtitle_in_table2(self) -> bool:
         try:
             function_id = self.get_selected_function_id()
@@ -898,7 +770,10 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             return
         if self._sp_scan_cancel_event.is_set() or self._close_pending:
             return
+        if self._sp_scan_error:
+            return
         try:
+            self._apply_table3_uncheck_rows_covered_by_table2()
             if self._bdmv_load_dialog is None:
                 self._recompute_sp_output_names()
         except Exception as error:
@@ -1249,11 +1124,9 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             entries: list[dict[str, object]] = []
             movie_mains = {index: paths for index, paths in selected_main_by_bdmv.items()
                            if paths and self._is_movie_mode(index)}
-            main_duration_by_bdmv = _movie_main_duration_by_bdmv_from_mpls_paths(movie_mains)
             whole_main_by_detail: dict[int, dict[str, list[str]]] = {}
             episode_main_by_detail: dict[int, dict[str, list[str]]] = {}
             whole_main_track_info: dict[str, dict[str, object]] = {}
-            previous_providers = getattr(self, '_whole_main_match_track_info_by_main', {}) or {}
             if function_id in (3, 4):
                 for bdmv_index, main_paths in selected_main_by_bdmv.items():
                     if bdmv_index in movie_mains:
@@ -1282,7 +1155,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 return bool(relations) and any(relations.intersection(other) for other in existing)
 
             def _register_whole_main_match_tracks(
-                    main_path: str, alternate_chapter: Chapter) -> None:
+                    main_path: str, alternate_chapter: Chapter, note) -> None:
                 """Expose non-duplicate logical tracks from a full-timeline MPLS provider."""
                 main_norm = os.path.normcase(os.path.abspath(main_path))
                 info = whole_main_track_info.get(main_norm)
@@ -1300,11 +1173,17 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     signature for row in info['streams']
                     if (signature := BluraySubtitle._mpls_track_mapping_signature(row))
                 ]
+                category = bonus_category(note, None, '', '', variant=False, segment=False, startup=False,
+                                          threshold=self.table1.ocr_threshold)
+                excluded = (category in ('commentary', 'description')
+                            and (not keep_sp_by_default or category not in self._app_config.disc_selection.sp_categories))
                 for row in self._main_mpls_track_rows(alternate_chapter.file_path):
                     signature = BluraySubtitle._mpls_track_mapping_signature(row)
                     if _has_relation_collision(signature, signatures):
                         continue
+                    # Keep every provider in the editor even when its category is disabled.
                     row['_whole_main_alternate_track'] = True
+                    row['_sp_excluded'] = excluded
                     info['streams'].append(row)
 
             def _episode_attachment_has_new_tracks(
@@ -1403,9 +1282,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         dur_for_select = float(ch.get_total_time_no_repeat())
                     except Exception:
                         dur_for_select = float(dur)
-                    default_selected, reason = _playlist_sp_default(len(set(m2ts_files)), dur_for_select)
-                    if not default_selected and dur >= 30.0:
-                        reason = 'The playlist is shorter than 30 seconds when repeated clips are counted once.'
+                    default_selected, reason = sp_default('unknown', self._app_config.disc_selection, dur_for_select)
+                    exclusion = ''
                     if playlist is not None:
                         sp_detail_saved = playlist.detail
                     else:
@@ -1422,27 +1300,17 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         bdmv_index, {}
                     ).get(sp_detail_saved, []) if sp_detail_saved else []
                     exact_episode_has_new_tracks = False
-                    commentary_main = ''
-                    note = getattr(info, 'playlist_notes', {}).get(mpls_file) if movie_mode else None
-                    if note and (note.content == 'Audio commentary' or any(
-                            role.label == 'Likely audio commentary' for role in note.audio_roles.values())):
-                        # Related playlists share the exact ordered clips, clocks, angles and IN/OUT ticks.
-                        # Keep commentary opt-in, even when the movie's visible interval is trimmed.
-                        matches = [name + '.mpls' for name, _ in note.related
-                                   if name + '.mpls' in selected_main_basename_set]
+                    note = getattr(info, 'playlist_notes', {}).get(mpls_file)
+                    if note and note.content == 'Combined program':
                         default_selected = False
-                        if len(matches) == 1:
-                            commentary_main = matches[0]
-                            reason = 'Select to add the commentary tracks to the matching movie.'
-                        else:
-                            reason = 'No unique movie timeline matches this commentary. Select to export separately.'
+                        exclusion = reason = 'Separate programs are available with compatible audio.'
                     elif len(matching_whole_main_paths) == 1:
                         # Only complete series matches extend the shared main track editor.
                         default_selected = False
-                        reason = 'Matches a complete main playlist. Additional tracks are handled in the main remux.'
+                        exclusion = reason = 'Matches a complete main playlist. Additional tracks are handled in the main remux.'
                         try:
                             _register_whole_main_match_tracks(
-                                matching_whole_main_paths[0], ch,
+                                matching_whole_main_paths[0], ch, note,
                             )
                         except Exception:
                             print_exc_terminal()
@@ -1460,35 +1328,16 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         default_selected = exact_episode_has_new_tracks
                         reason = ('Matches one episode and adds audio or subtitle tracks.' if default_selected
                                   else 'Matches one episode with no additional audio or subtitle tracks found.')
-                    main_dur = main_duration_by_bdmv.get(bdmv_index)
-                    if (default_selected and movie_mode and main_dur is not None
-                            and _movie_sp_duration_matches_main(float(dur), main_dur)):
-                        default_selected = False
-                        reason = 'Its duration is close to the main movie.'
-                    if default_selected and not exact_episode_has_new_tracks:
-                        try:
-                            sp_entry = {
-                                'bdmv_index': bdmv_index,
-                                'mpls_file': os.path.basename(mpls_file_path),
-                                'm2ts_file': ','.join(m2ts_files),
-                                'output_name': '',
-                            }
-                            sp_key = SpEntry.from_mapping(sp_entry).track_key
-                            if self._sp_covered_by_table2_episode_row(
-                                bdmv_index, sp_detail_saved, sp_key, sp_mpls_path=mpls_file_path,
-                            ):
-                                default_selected = False
-                                reason = ('Its timeline is already covered by the main movie.' if movie_mode else
-                                          'Its timeline and selected tracks are already covered by a main output.')
-                        except Exception:
-                            pass
+                        if not default_selected:
+                            exclusion = reason
                     entries.append({
                         'bdmv_index': bdmv_index,
                         'mpls_file': os.path.basename(mpls_file_path),
                         'm2ts_files': m2ts_files,
                         'm2ts_file_detail': sp_detail_saved,
-                        'commentary_main': commentary_main,
                         'duration': dur,
+                        'effective_seconds': dur_for_select,
+                        'exclusion': exclusion,
                         'default_selected': bool(default_selected),
                         'default_reason': reason,
                     })
@@ -1529,33 +1378,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         orphan_detail = self._sp_m2ts_detail_for_entry(bdmv_index, '', [sf])
                     else:
                         dur, orphan_detail, reason = timing
-                    orphan_selected = dur >= 30.0
-                    if orphan_selected:
-                        reason = 'This standalone M2TS is at least 30 seconds long.'
-                    elif dur > 0.0:
-                        reason = 'This standalone M2TS is shorter than 30 seconds.'
-                    main_dur = main_duration_by_bdmv.get(bdmv_index)
-                    if (orphan_selected and movie_mode and main_dur is not None
-                            and _movie_sp_duration_matches_main(float(dur), main_dur)):
-                        orphan_selected = False
-                        reason = 'Its duration is close to the main movie.'
-                    if orphan_selected:
-                        try:
-                            sp_entry = {
-                                'bdmv_index': bdmv_index,
-                                'mpls_file': '',
-                                'm2ts_file': sf,
-                                'output_name': '',
-                            }
-                            sp_key = SpEntry.from_mapping(sp_entry).track_key
-                            if self._sp_covered_by_table2_episode_row(
-                                bdmv_index, orphan_detail, sp_key, sp_mpls_path='',
-                            ):
-                                orphan_selected = False
-                                reason = ('Its timeline is already covered by the main movie.' if movie_mode else
-                                          'Its timeline and selected tracks are already covered by a main output.')
-                        except Exception:
-                            pass
+                    orphan_selected, reason = sp_default('unknown', self._app_config.disc_selection, dur)
                     entries.append({
                         'bdmv_index': bdmv_index,
                         'mpls_file': '',
@@ -1566,10 +1389,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         'default_reason': reason,
                     })
 
-            manual_main_keys = getattr(self, '_manual_main_track_selection_keys', None)
-            if not isinstance(manual_main_keys, set):
-                manual_main_keys = set()
-                self._manual_main_track_selection_keys = manual_main_keys
             track_config = getattr(self, '_track_selection_config', None)
             if not isinstance(track_config, dict):
                 track_config = {}
@@ -1577,28 +1396,30 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             # Leaving series mode removes its whole-playlist providers. Reuse the
             # original streams so an unchecked movie commentary cannot leak into the main selection.
             self._whole_main_match_track_info_by_main = whole_main_track_info
-            for main_norm, info in (previous_providers | whole_main_track_info).items():
-                main_path = info['main_path']
-                visible_streams = [row for row in info['streams']
-                                   if main_norm in whole_main_track_info or not row.get('_whole_main_alternate_track')]
+            for main_path in self._get_selected_main_mpls_paths():
+                main_norm = os.path.normcase(os.path.abspath(main_path))
+                info = whole_main_track_info.get(main_norm)
+                visible_streams = list(info['streams']) if info else self._main_mpls_track_rows(main_path)
                 visible_streams.sort(key=lambda row: int(row.get('pid') or 0))
                 main_key = media_track_key('main', main_path)
                 available_tracks = self._cache_available_track_ids(main_key, visible_streams)
-                if main_key in manual_main_keys and main_key in track_config:
-                    selected = track_config[main_key]
-                    for kind, available in available_tracks.items():
-                        selected[kind] = [value for value in selected.get(kind, ()) if value in available]
-                    continue
                 select_all_tracks = bool(
                     getattr(self, 'select_all_tracks_checkbox', None)
                     and self.select_all_tracks_checkbox.isChecked()
                 )
+                if not select_all_tracks and main_key in self._manual_main_tracks:
+                    selected = self._manual_main_tracks[main_key]
+                    track_config[main_key] = {
+                        kind: [value for value in selected.get(kind, ()) if value in available]
+                        for kind, available in available_tracks.items()
+                    }
+                    continue
                 if select_all_tracks:
                     audio = list(available_tracks.get('audio') or [])
                     subtitle = list(available_tracks.get('subtitle') or [])
                 else:
-                    audio, subtitle = BluraySubtitle._default_track_selection_from_streams(
-                        visible_streams, self._pid_lang_from_streams(visible_streams),
+                    audio, subtitle = select_tracks(
+                        visible_streams, self._app_config.disc_selection, self.table1.ocr_threshold,
                     )
                 track_config[main_key] = {
                     'video': list(available_tracks.get('video') or []),
@@ -1669,6 +1490,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         disc_root=disc_root_by_bdmv[bdmv_index],
                         allow_default_selection=keep_sp_by_default,
                     )
+                    sel_item.exclusion = e.get('exclusion', '')
+                    sel_item.effective_seconds = e.get('effective_seconds')
                     key = (sel_item.disc_root, mpls_file or m2ts_text, e.get('variant'))
                     previous = row_cache.get(key, {})
                     manual_selection = previous.get('manual_selection')
@@ -1685,7 +1508,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     self.table3.setItem(i, type_col, QTableWidgetItem(str(previous.get('m2ts_type') or '')))
                     self.table3.setItem(i, dur_col, QTableWidgetItem(get_time_str(dur)))
                     out_item = SpOutputNameItem(str(previous.get('output_text') or ''))
-                    out_item.commentary_main = e.get('commentary_main', '')
                     if e.get('variant'):
                         out_item.variant = e['variant']
                         out_item.setData(SP_CHAPTER_WINDOW_ROLE, out_item.variant.window)
@@ -1714,10 +1536,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     yield
                 try:
                     self._sync_chapter_checkbox_sp_rows_all_volumes(configuration)
-                except Exception:
-                    print_exc_terminal()
-                try:
-                    self._apply_table3_uncheck_rows_covered_by_table2()
                 except Exception:
                     print_exc_terminal()
                 yield from self._build_sp_output_names()

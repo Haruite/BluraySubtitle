@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 
 from src.bdmv.chapter import PlayInterval, PlaylistTimeline, PTS_HZ
 from src.bdmv.episodes import episode_plan
+from src.bdmv.extra_content import ExtraContent, confirmed_trim
 from src.bdmv.navigation import MenuTitle, _chapter_captions
 from src.core.filenames import ChapterNames, chapter_title
 from src.runtime.chapter_files import chapter_document, chapter_entries, plan_chapter_files, write_chapter_files
@@ -31,6 +32,19 @@ class ChapterTimelineTests(unittest.TestCase):
             with self.subTest(lo=lo, hi=hi):
                 self.assertEqual(timeline.trim_edges(lo * PTS_HZ, hi * PTS_HZ),
                                  tuple(t * PTS_HZ for t in expected))
+
+    def test_output_trim_requires_contiguous_confirmed_cards_and_protects_the_feature(self):
+        timeline = _timeline([12, 1300, 20, 6, 8], {0: [0], 1: [0]})
+        full = (0, timeline.duration)
+        logo = ExtraContent('Distributor logo', True)
+        cards = {'00000': logo, '00003': ExtraContent('Copyright notice', True), '00004': logo}
+        # Unidentified credits preceding two silent notices remain in the output.
+        self.assertEqual(confirmed_trim(timeline, full, cards)[0], (0, 1332 * PTS_HZ))
+        self.assertEqual(confirmed_trim(timeline, full, cards, True)[0], (12 * PTS_HZ, 1332 * PTS_HZ))
+        self.assertEqual(confirmed_trim(timeline, full, {'00003': cards['00003']}), (full, ()))
+        short = _timeline([29, 2, 29], {})
+        self.assertEqual(confirmed_trim(short, (0, short.duration), {'00000': logo}, True)[0],
+                         (0, short.duration))
 
     def test_menu_jumps_keep_an_extended_episode_and_exclude_the_trailing_logo(self):
         timeline = _timeline([1440, 1440, 1440, 8], {0: [0, 90], 1: [0, 90], 2: [0, 90], 3: [7]})

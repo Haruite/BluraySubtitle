@@ -8,6 +8,7 @@ from typing import Optional
 from PyQt6.QtCore import QModelIndex, QSignalBlocker, Qt
 from PyQt6.QtWidgets import QComboBox, QTableWidgetItem, QTableWidget, QToolButton
 
+from src.bdmv.auto_selection import covered_tracks
 from src.bdmv.navigation import MenuTitle
 from src.core import disc_files
 from src.bdmv.track_names import commentary
@@ -31,6 +32,7 @@ from src.runtime.services_split.misc_workflows import (
     _movie_main_duration_by_bdmv_from_mpls_paths,
     _movie_sp_duration_matches_main,
 )
+from src.core.disc_options import SP_CATEGORIES
 from .gui_base import BluraySubtitleGuiBase
 
 
@@ -43,6 +45,9 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         self.table1.ocr_threshold = threshold
         self.table1.filenames = self._app_config.filenames
         for volume in range(self.table1.rowCount()):
+            source = self.table1.disc_type(volume)
+            if source is not None:
+                source.refresh_metadata()
             info = self.table1.playlists(volume)
             if not isinstance(info, QTableWidget):
                 continue
@@ -109,7 +114,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         result: dict[int, str] = {}
         for sub_index, bdmv_index, movie, playlist, caption in rows:
             sequence[bdmv_index] += 1
-            output_name = str(configuration[sub_index].get('disc_output_name') or '').strip()
+            output_name = batch.titles.get(bdmv_index) or str(configuration[sub_index].get('disc_output_name') or '').strip()
             if not output_name:
                 output_name = self._resolve_output_name_from_mpls(playlist)
             title = safe_menu_text(caption.heading) if caption else ''
@@ -249,90 +254,19 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             return ENCODE_REMUX_LABELS if getattr(self, '_encode_input_mode', 'bdmv') == 'remux' else ENCODE_LABELS
         return None
 
-    def _track_id_sets_for_config_key(
-        self, key: str, *, mpls_path_fallback: str = '',
-    ) -> tuple[set[str], set[str]]:
-        cfg = getattr(self, '_track_selection_config', {}) or {}
-        if isinstance(cfg, dict) and key in cfg and isinstance(cfg[key], dict):
-            tr = cfg[key]
-            return (
-                {str(x) for x in (tr.get('audio') or []) if str(x).strip()},
-                {str(x) for x in (tr.get('subtitle') or []) if str(x).strip()},
-            )
-        mp = str(mpls_path_fallback or '').strip()
-        if mp and disc_files.isfile(mp):
-            try:
-                pair = self._default_track_lists_for_mpls_path(mp)
-                if pair:
-                    return {str(x) for x in pair[0]}, {str(x) for x in pair[1]}
-            except Exception:
-                pass
-        return set(), set()
-
-    def _track_selection_contained_in(self, sub_key: str, sup_key: str, *,
-                                    sub_mpls_fallback: str = '', sup_mpls_fallback: str = '') -> bool:
-        sub_pids = self._track_pid_sets_for_config_key(
-            sub_key, mpls_path_fallback=sub_mpls_fallback,
-        )
-        sup_pids = self._track_pid_sets_for_config_key(
-            sup_key, mpls_path_fallback=sup_mpls_fallback,
-        )
-        # No-MPLS single-M2TS indexes are source-local. If either side cannot
-        # be resolved to real transport PIDs, keep the SP instead of declaring
-        # it redundant.
-        if sub_pids is None or sup_pids is None:
-            return False
-        sa, ss = sub_pids
-        ma, ms = sup_pids
-        if sa and not sa.issubset(ma):
-            return False
-        if ss and not ss.issubset(ms):
-            return False
-        return True
-
-    def _track_pid_sets_for_config_key(
-        self, key: str, *, mpls_path_fallback: str = '',
-    ) -> Optional[tuple[set[int], set[int]]]:
-        """Resolve captured selections to audio/subtitle transport PIDs."""
-        mpls_path = os.path.normpath(str(mpls_path_fallback or '').strip())
-        if not mpls_path or not disc_files.isfile(mpls_path):
+    def _selected_playlist_tracks(self, path, key, *, main=False):
+        """Resolve selected STN slots against the same providers as the track editor."""
+        if not path or key not in self._track_selection_config:
             return None
-        selected_audio, selected_subtitles = self._track_id_sets_for_config_key(
-            key, mpls_path_fallback=mpls_path,
-        )
-        if str(key or '').startswith('main::') or '::mpls::' in str(key or ''):
-            try:
-                return (
-                    {int(str(pid).strip(), 0) for pid in selected_audio},
-                    {int(str(pid).strip(), 0) for pid in selected_subtitles},
-                )
-            except (TypeError, ValueError):
-                return None
-        first_m2ts = self._get_first_m2ts_for_mpls(mpls_path)
-        if not first_m2ts:
-            return None
-        streams = self._read_m2ts_track_info(first_m2ts)
-        pid_by_audio_index: dict[str, int] = {}
-        pid_by_subtitle_index: dict[str, int] = {}
-        for stream in streams:
-            index = str(stream.get('index') or '').strip()
-            pid = self._parse_stream_pid(stream.get('pid'))
-            stream_type = str(stream.get('codec_type') or '').strip().lower()
-            if not index or pid is None:
-                continue
-            if stream_type == 'audio':
-                pid_by_audio_index[index] = pid
-            elif stream_type in ('subtitle', 'subtitles'):
-                pid_by_subtitle_index[index] = pid
-        if (
-                not selected_audio.issubset(pid_by_audio_index)
-                or not selected_subtitles.issubset(pid_by_subtitle_index)
-        ):
-            return None
-        return (
-            {pid_by_audio_index[index] for index in selected_audio},
-            {pid_by_subtitle_index[index] for index in selected_subtitles},
-        )
+        config = self._track_selection_config[key]
+        selected = {str(v) for kind in ('audio', 'subtitle') for v in config.get(kind, ())}
+        if main:
+            shared = self._whole_main_match_track_info_by_main.get(os.path.normcase(os.path.abspath(path)))
+            rows = shared['streams'] if shared else self._main_mpls_track_rows(path)
+        else:
+            rows = self._read_mpls_track_info(path)
+        result = [row for row in rows if str(row['index']) in selected]
+        return result if len(result) == len(selected) else None
 
     def _iter_table2_episode_m2ts_details(self, bdmv_index: int):
         """Yield (m2ts_file_detail, main_mpls_full_path) for table2 rows on this disc."""
@@ -469,28 +403,32 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 return True
         return False
 
-    def _sp_covered_by_table2_episode_row(
-        self, bdmv_index: int, sp_detail: str, sp_track_key: str, *,
-        sp_mpls_path: str = '',
-    ) -> bool:
-        """SP row is redundant when its timeline and tracks are already covered by some table2 episode row."""
-        sp_detail = str(sp_detail or '').strip()
-        if not sp_detail:
-            return False
-        if self._is_movie_mode(bdmv_index):
-            return self._sp_covered_by_table2_movie_row(bdmv_index, sp_detail)
-        for ep_detail, main_mpls in self._iter_table2_episode_m2ts_details(bdmv_index):
-            if not m2ts_file_detail_segments_contained_in(sp_detail, ep_detail):
+    def _sp_coverage_reason(self, bdmv_index, sp_detail, sp_track_key, sp_mpls_path, commentary_main=None):
+        if commentary_main is not None:
+            # The movie match is based on the full disc timeline, even after trimming.
+            if not commentary_main:
+                return ''
+            candidates = [(os.path.join(os.path.dirname(sp_mpls_path), commentary_main), True)]
+        elif not sp_detail:
+            return ''
+        elif self._is_movie_mode(bdmv_index):
+            return ('Its timeline is already covered by the main movie.'
+                    if self._sp_covered_by_table2_movie_row(bdmv_index, sp_detail) else '')
+        else:
+            candidates = ((path, detail == sp_detail) for detail, path in self._iter_table2_episode_m2ts_details(bdmv_index)
+                          if m2ts_file_detail_segments_contained_in(sp_detail, detail))
+        for main_mpls, exact_match in candidates:
+            extra = self._selected_playlist_tracks(sp_mpls_path, sp_track_key)
+            main = self._selected_playlist_tracks(main_mpls, media_track_key('main', main_mpls), main=True)
+            if extra is None or main is None:
                 continue
-            main_key = media_track_key('main', main_mpls) if main_mpls else ''
-            if not main_key:
-                return True
-            if self._track_selection_contained_in(
-                sp_track_key, main_key,
-                sub_mpls_fallback=sp_mpls_path, sup_mpls_fallback=main_mpls,
-            ):
-                return True
-        return False
+            options = self._app_config.disc_selection
+            # Apply per-language limits only to automatic attachments.
+            attached = (exact_match and not self.select_all_tracks_checkbox.isChecked()
+                        and os.path.normcase(os.path.abspath(sp_mpls_path)) not in self._manual_sp_tracks)
+            if reason := covered_tracks(main, extra, options, attached):
+                return reason
+        return ''
 
     def _movie_main_duration_map_from_table1(self) -> dict[int, float]:
         selected_main_by_bdmv: dict[int, list[str]] = {}
@@ -558,17 +496,17 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 playlist_dir = self._get_playlist_dir_for_bdmv_index(bdmv_index)
                 if playlist_dir:
                     sp_mpls = os.path.normpath(os.path.join(playlist_dir, mpls_file))
-            reason = ''
-            if self._sp_covered_by_table2_episode_row(bdmv_index, sp_detail, sp_key, sp_mpls_path=sp_mpls):
-                reason = ('Its timeline is already covered by the main movie.' if self._is_movie_mode(bdmv_index)
-                          else 'Its timeline and selected tracks are already covered by a main output.')
-            elif (main_dur := main_duration_by_bdmv.get(bdmv_index)) is not None:
+            output = self.table3.item(r, ENCODE_SP_LABELS.index('output_name'))
+            reason = self._sp_coverage_reason(bdmv_index, sp_detail, sp_key, sp_mpls,
+                                              getattr(output, 'commentary_main', None))
+            if not reason and (main_dur := main_duration_by_bdmv.get(bdmv_index)) is not None:
                 dur_item = self.table3.item(r, dur_col)
                 dur_sec = parse_time_to_seconds(dur_item.text()) if dur_item else 0.0
-                if _movie_sp_duration_matches_main(dur_sec, main_dur):
+                if sel_item.category == 'unknown' and _movie_sp_duration_matches_main(dur_sec, main_dur):
                     reason = 'Its duration is close to the main movie.'
             if reason:
                 with QSignalBlocker(self.table3):
+                    sel_item.exclusion = reason
                     sel_item.set_default(False, reason)
 
     def _attachment_output_names(self, previews: dict[tuple[int, str], str] | None = None
@@ -885,8 +823,14 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                         duration_item = self.table3.item(r, dur_col)
                         seconds = parse_time_to_seconds(duration_item.text()) if duration_item else 0
                         label = 'Video only' if video_only else 'Short clip' if 0 < seconds < 30 else 'Video clip'
+                category = getattr(sel_it, 'category', '')
+                if category in ('part', 'compilation') and (not note or not note.text()):
+                    label = SP_CATEGORIES[category]
+                if (category in ('loop', 'music', 'featurette', 'opening', 'ending', 'trailer', 'episode', 'recap')
+                        and not (caption and caption.heading and note and note.text())):
+                    label = SP_CATEGORIES[category]
                 self.table3.setItem(r, labels.index('playlist_notes'), SpHintItem(
-                    note, label, caption, out_item.menu_preview, references))
+                    note, label, caption, out_item.menu_preview, references, category))
                 if not selected:
                     _set_sp_out('')
                     continue
@@ -932,27 +876,15 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 key = SpEntry.from_mapping(self._table3_get_sp_entry_for_row(r)).track_key
                 cfg = getattr(self, '_track_selection_config', {}) or {}
                 if not (isinstance(cfg, dict) and key in cfg):
-                    # Undetermined multi-m2ts MPLS row: wait for async scan (single_frame / multi_frame)
-                    # only when 2 clips; 3+ distinct clips default to normal mux (README) and are not
-                    # single-frame galleries.
-                    if (
-                        mpls_file
-                        and len(m2ts_files_unique) > 1
-                        and (special == '')
-                        and len(m2ts_files_unique) < 3
-                    ):
-                        _set_sp_out('')
-                    else:
-                        _set_sp_out(f'{base_with_suffix}.mkv')
+                    # Wait for the scan to determine whether this row is media or a gallery.
+                    _set_sp_out('')
                     continue
                 tr = cfg.get(key, {}) if isinstance(cfg, dict) else {}
                 sel_audio = list(tr.get('audio') or [])
                 sel_sub = list(tr.get('subtitle') or [])
                 if (not sel_audio) and (not sel_sub):
-                    # A video-only source has no optional audio/subtitle selection but still has
-                    # its implicit video track to mux. Explicitly deselecting available optional
-                    # tracks keeps the documented empty-name/skip behavior.
-                    if video_only or (mpls_file and len(m2ts_files_unique) >= 3):
+                    # Video without source audio still has a valid output if subtitles are filtered.
+                    if video_only or tr.get('video') and not self._app_config.disc_selection.audio_enabled:
                         _set_sp_out(f'{base_with_suffix}.mkv')
                     else:
                         _set_sp_out('')
@@ -1165,8 +1097,11 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         try:
             if checked:
                 self._apply_select_all_tracks_to_main_and_sp()
-        except Exception:
-            pass
+            elif (self._bdmv_source_state_path and self.get_selected_function_id() in (3, 4)
+                  and not (self.get_selected_function_id() == 4 and self._encode_input_mode == 'remux')):
+                self.refresh_sp_table(self._last_configuration_34)
+        except Exception as exc:
+            self._show_error_dialog(str(exc))
 
     def _set_sp_selection(self, selected: bool | None) -> None:
         labels = self.table3.property('columnKeys') or ()

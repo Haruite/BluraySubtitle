@@ -353,7 +353,10 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
             chapter.write_text(chapter_document(media.chapters, 'txt', media.shift), encoding='utf-8-sig')
             args.extend(['--chapters', str(chapter)])
         if media.cover:
-            args.extend(['--attachment-name', 'Cover.jpg', '--attach-file', media.cover])
+            with open(media.cover, 'rb') as file:
+                png = file.read(8) == b'\x89PNG\r\n\x1a\n'
+            args.extend(['--attachment-name', 'Cover.png' if png else 'Cover.jpg',
+                         '--attachment-mime-type', 'image/png' if png else 'image/jpeg', '--attach-file', media.cover])
         inputs, order, joins = [], [], []
         audio_runs = {}
         file_id = 0

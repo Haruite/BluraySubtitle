@@ -979,6 +979,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                         ))
             else:
                 source_root = os.path.normpath(self.bdmv_folder_path.text().strip())
+                self._validate_main_audio()
                 selected_mpls = tuple(self.get_selected_mpls_no_ext())
                 configuration = self._configuration_for_service_run() if selected_mpls or self.table2.rowCount() else {}
                 ordered_configuration = [
@@ -1080,6 +1081,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 selected_mpls=selected_mpls,
                 chapter_titles=self.table1.chapter_titles() if input_mode == 'bdmv' else None,
                 track_names=self.table1.track_names() if input_mode == 'bdmv' else None,
+                disc_covers=self.table1.disc_covers() if input_mode == 'bdmv' else None,
                 movie_mode=self._is_movie_mode(),
                 mux_dolby_vision=bool(
                     dolby_vision_checkbox is None or dolby_vision_checkbox.isChecked()

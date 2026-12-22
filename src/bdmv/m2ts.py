@@ -1403,6 +1403,29 @@ class M2TS:
                 yield pid, seg_type, body
 
     @staticmethod
+    def sample_subtitle_compositions(path, pids, check_canceled):
+        """A bounded sample can confirm forced objects, never prove their absence."""
+        samples = {}
+        with disc_files.open_binary(path) as stream:
+            for pid, kind, body in M2TS.iter_igs_segments(
+                    stream, pids, m2ts=True, max_bytes=16 * 1024 * 1024, check_canceled=check_canceled):
+                if kind != 0x16 or len(body) < 11:
+                    continue
+                width, height = int.from_bytes(body[:2], 'big'), int.from_bytes(body[2:4], 'big')
+                if not width or not height:
+                    continue
+                sample = samples.setdefault(pid, dict(width=width, height=height))
+                offset = 11
+                for _ in range(body[10]):
+                    if offset + 8 > len(body):
+                        break
+                    flags = body[offset + 3]
+                    if flags & 0x40:
+                        sample['forced_object'] = True
+                    offset += 16 if flags & 0x80 else 8
+        return samples
+
+    @staticmethod
     def collect_igs_picture(pending, body):
         """Assemble an IG object, leaving the caller to decide whether to decode the bitmap."""
         if len(body) < 4:

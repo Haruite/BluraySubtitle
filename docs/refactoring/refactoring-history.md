@@ -1800,3 +1800,15 @@ Windows checks covered navigation on 435 discs and both export scopes across fou
 The working tree connects menu evidence to the track editor and the shared disc muxer. HDMV stream commands, commentary shortcuts and supported static BD-J resource layouts supply candidate names. Names follow the source playlist and STN slot through attachments and conversion. Scoped commentary names follow the matching episode intervals. The GUI keeps the images and sends only accepted names, intervals and edits to the worker. The muxer verifies the resulting track names. The bilingual guides and interface describe review and editing.
 
 Windows checks covered disc metadata, the track editor, Remux and Encode plans, and MKV readback of short samples with manual names, attached commentary and converted audio. Tests cover conflicting menu labels, provider identity and episode boundaries. Unresolved menu assignments remain available for manual review. The reader does not execute BD-J code. Full-length encodes were outside this check.
+
+## Disc metadata, conservative trimming and track inspection
+
+Disc scans retain localized title candidates, cover previews and evidence for short boundary clips. The episode planner can still use structural boundaries to estimate episode length. Output windows use only confirmed cards or black clips, and manual cuts take priority. Remux and Encode capture per-disc cover choices and preserve edited filenames. Track inspection uses cancellable reads keyed by the selected clip and matches streams by physical PID, including the AC-3 stream carried with TrueHD.
+
+Windows checks covered real disc folders and ISO metadata, movie and episode cuts, track changes across PlayItems, and Remux and Encode plans. Short MKV samples verified JPEG, PNG and omitted attachments. Tests cover protected episode edges and localized artwork selection. Full-length encoding was outside this check.
+
+## Disc extras and automatic track selection
+
+The working tree replaces clip-count and duration shortcuts with shared category, language, format and purpose filters. Desktop Remux, disc Encode and batch movie Remux share media probing and ranking. Per-output compatibility checks ignore excluded clips. Verified pairs of menu programs can replace an incompatible play-all. The editor retains the original slots and manual choices across changes to the filters. The bilingual settings, README and disc guide explain the defaults.
+
+Windows checks included the playlist inventory of 415 discs with main content, desktop and batch job comparisons, and short MKV samples of mixed sample rates, commentary and multilingual audio. Regression tests cover source ranges, play-all matching, language aliases, ranking and attachments. Full-length processing and cross-platform playback remain unverified.

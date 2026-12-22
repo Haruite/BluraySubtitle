@@ -52,33 +52,67 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
     from src.runtime.audio_conversion import AudioEncodingSettings
     from src.runtime.remux import RemuxRequest, remux_output_directory
     from src.runtime.services import BluraySubtitle
+    from src.bdmv.audio_roles import playlist_audio_roles
+    from src.bdmv.auto_selection import movie_programs, select_tracks
     from src.bdmv.disc import playlist_metadata
+    from src.bdmv.extra_content import confirmed_trim, inspect_edges
+    from src.bdmv.mpls import tracks_for_windows
+    from src.bdmv.track_names import playlist_track_names
+    from src.runtime.sp_scan import prepare_tracks
     from src.bdmv.menu_ocr import MenuOCR
     from src.bdmv.navigation import read_navigation
-    from src.runtime.sp import SpEntry
+    from src.runtime.sp import SpEntry, media_track_key
 
     bs = BluraySubtitle(bdmv_folder, [], False, _progress_cb, movie_mode=True, disc_folders=[bdmv_folder])
     bd = Path(bdmv_folder) / 'BDMV'
-    chapters, structures = {}, {}
+    chapters, structures, tracks = {}, {}, {}
     for filename in sorted(disc_files.listdir(bd / 'PLAYLIST')):
         if filename.lower().endswith('.mpls'):
-            chapter, structure, _ = playlist_metadata(str(bd / 'PLAYLIST' / filename))
+            path = str(bd / 'PLAYLIST' / filename)
+            chapter, structure, mpls = playlist_metadata(path)
+            tracks[path] = bs._mpls_track_streams(path, mpls=mpls) if mpls is not None else []
             chapters[Path(filename).stem] = chapter
             if structure is not None:
                 structures[structure.name] = structure
     with MenuOCR() as ocr:
         navigation = read_navigation(bd, ocr=ocr, chapters=chapters, playlists=structures)
-    mains = bs.get_default_main_mpls(bdmv_folder, checked=False, movie_mode=True, navigation=navigation,
-                                     chapters={c.file_path: c for c in chapters.values()})
-    if not mains and not app_config.remux.keep_sp_by_default:
-        return
+        mains = bs.get_default_main_mpls(bdmv_folder, checked=False, movie_mode=True, navigation=navigation,
+                                         chapters={c.file_path: c for c in chapters.values()})
+        if not mains and not app_config.remux.keep_sp_by_default:
+            return
+        mains, navigation = movie_programs(mains, navigation, chapters, tracks)
+        main_names = {Path(path).stem for path in mains}
+        roles = playlist_audio_roles(bd, navigation, structures, main_names, chapters, lambda: None)
+        labels = playlist_track_names(bd, navigation, structures, main_names, roles, ocr)
+        prepare_tracks(bs, bd / 'STREAM', tracks, chapters, main_names, roles, labels, navigation, None)
+        cards = inspect_edges(bd, structures.values(), chapters, ocr, None, lambda: None,
+                              main_names=main_names, menu=navigation.menu)
     selected = [(bdmv_folder, path) for path in mains]
     configuration, names = bs.build_movie_mode_configuration(selected, app_config.filenames)
     remux = app_config.remux
+    options = app_config.disc_selection
+    selection = {}
+    main_tracks = {}
+    for conf in configuration.values():
+        path = bs._resolve_mpls_path_from_conf(conf, bdmv_folder)
+        timeline = chapters[Path(path).stem].timeline
+        window, removed = confirmed_trim(timeline, (0, timeline.duration), cards, remux.trim_opening_logos)
+        if removed:
+            conf['cut_start_pts'], conf['cut_end_pts'] = window
+        rows = tracks_for_windows(tracks[path], timeline, (window,))
+        audio, subs = select_tracks(rows, options, remux.ocr_confidence_threshold)
+        if options.audio_enabled and not audio and any(row['codec_type'] == 'audio' for row in rows):
+            raise ValueError(translate_text("No audio matches the disc filters for {path}.").format(path=path))
+        selection[media_track_key('main', path)] = {'audio': audio, 'subtitle': subs}
+        chosen = set(audio + subs)
+        main_tracks[Path(path).name] = [row for row in rows if str(row['index']) in chosen]
     extras = bs.build_movie_mode_sp_entries(
         configuration, app_config.filenames, navigation=navigation, ocr_threshold=remux.ocr_confidence_threshold,
-        chapters=chapters,
+        chapters=chapters, options=options, structures=structures, tracks=tracks, roles=roles, main_tracks=main_tracks,
     ) if remux.keep_sp_by_default else []
+    for entry in extras:
+        if entry['selected']:
+            selection[SpEntry.from_mapping(entry).track_key] = entry['tracks']
 
     recognized = {}
     for caption in navigation.chapter_titles:
@@ -101,6 +135,7 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
         output_folder=str(parent),
         configuration=configuration,
         selected_mpls=tuple(selected),
+        track_selection_config=selection,
         chapter_titles=chapter_titles,
         sp_entries=tuple(SpEntry.from_mapping(dict(entry, filenames=app_config.filenames,
                                                     ocr_threshold=remux.ocr_confidence_threshold))

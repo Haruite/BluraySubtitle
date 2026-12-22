@@ -20,6 +20,7 @@ from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
 from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Disc, Playlist, disc_roots, popup_free_copies, read_disc
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
+from src.bdmv.extra_content import ExtraContent, inspect_edges
 from src.bdmv.selection import DiscProfile, PlaylistCandidate, plan_disc
 from src.runtime.services import BluraySubtitle
 from src.core.i18n import translate_text
@@ -46,6 +47,7 @@ class Volume:
     audio_roles: dict[str, dict[str, AudioRole]]
     popup_free: dict[str, str]
     profile: DiscProfile
+    edge_cards: dict[str, ExtraContent]
     pid: str = ""
     checked: Preflight | None = None
 
@@ -118,6 +120,10 @@ class DiyWorker(QThread):
                             )
                             roles = playlist_audio_roles(disc.root, navigation, disc.playlists,
                                                          {Path(p).stem for p in mains}, chapters, self.check_cancel)
+                            edge_cards = inspect_edges(
+                                disc.root, ordered, chapters, ocr, self.cancel_event, self.check_cancel,
+                                main_names={Path(p).stem for p in mains}, menu=navigation.menu,
+                            )
                             popup_free = popup_free_copies(disc.root, disc.playlists, chapters, self.check_cancel)
                     except DISC_READ_ERRORS as exc:
                         if root == self.request:
@@ -131,7 +137,7 @@ class DiyWorker(QThread):
                     if selected and selected[0] in disc.linked_subtitles:
                         selected = tuple(n for n in chapters if n in disc.linked_subtitles)
                     chapters = {name: chapters[name] for name in selected} | chapters
-                    self.volumes[key] = Volume(disc, chapters, selected, navigation, roles, popup_free, profile)
+                    self.volumes[key] = Volume(disc, chapters, selected, navigation, roles, popup_free, profile, edge_cards)
                     print(translate_text("Disc loaded · {root} · PMT read for {read}/{count} referenced clips").format(
                         root=disc.root, read=len(disc.transport), count=len(disc.references)), flush=True)
         elif isinstance(self.request, DiscBatch):

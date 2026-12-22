@@ -1,5 +1,6 @@
 """Auto-generated split target: misc_workflows."""
 import os
+from dataclasses import dataclass
 from pathlib import Path
 import threading
 from typing import Optional
@@ -7,7 +8,10 @@ from typing import Optional
 from src.bdmv import Chapter
 from src.bdmv.episodes import EpisodePlan
 from src.core import disc_files
-from src.bdmv.extra_content import extra_content
+from src.bdmv.auto_selection import bonus_category, compilation_parts, covered_tracks
+from src.bdmv.disc import Playlist, playlist_metadata
+from src.core.disc_options import DiscSelection, sp_default
+from src.runtime.sp_scan import has_output_tracks, movie_commentary_target, scan_extras
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
 from src.core.app_config import RemuxPreferences
@@ -20,8 +24,19 @@ from .media_info_and_track_mapping import MediaInfoTrackMappingMixin
 from .service_base import BluraySubtitleServiceBase
 from .. import TaskCancelled
 
-_SP_ORPHAN_M2TS_SKIP_DURATION_BYTES = 512 * 1024
 _MOVIE_SP_MAIN_DURATION_EPS = 0.001
+
+
+@dataclass(frozen=True)
+class BatchPlaylist:
+    chapter: Chapter
+    playlist: Playlist | None
+    menu: bool
+    audio_description: bool
+    audio_roles: dict
+    content: str | None
+    titles: tuple
+    group_kind: str | None
 
 
 def planned_episode_rows(folder, playlist, index, title, plan):
@@ -242,7 +257,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
         batch = DiscBatchNames.from_volumes((i, title, 'movie', '') for i, title in volumes.items())
         selected_by_bdmv: dict[int, list[dict[str, object]]] = {}
         for e in entries:
-            if not bool(e.get('selected', True)):
+            if not bool(e.get('selected', True)) or e.get('commentary_main'):
                 continue
             try:
                 bi = int(e.get('bdmv_index') or 0)
@@ -265,186 +280,124 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                 stem = f'SP{sp_no}' if mpls_file else os.path.splitext(os.path.basename(m2ts_files[0]))[0]
                 _, name = batch.sp_names(formats, bdmv_index, main_names.get(bdmv_index),
                                          os.path.splitext(mpls_file)[0] or stem, sp_no, stem, '', e.get('title', ''))
-                if mpls_file:
-                    e['output_name'] = f'SPs/{name}.mkv'
-                    continue
-                stream_dir = os.path.normpath(os.path.join(str(self.bdmv_path or ''), 'BDMV', 'STREAM'))
-                src = os.path.join(stream_dir, m2ts_files[0]) if stream_dir else ''
-                ext = '.mka'
-                if src and disc_files.isfile(src):
-                    try:
-                        if not MediaInfoTrackMappingMixin._is_audio_only_media(src):
-                            ext = '.mkv'
-                    except Exception:
-                        ext = '.mkv'
+                if e.get('special') == 'single_frame':
+                    ext = '.png'
+                elif e.get('special') == 'multi_frame' or e.get('m2ts_type') == 'igs_menu':
+                    ext = ''
+                elif e.get('m2ts_type') in ('audio_only', 'audio_with_subtitle'):
+                    ext = '.mka'
+                elif e.get('m2ts_type') == 'subtitle_only':
+                    ext = '.mks'
+                else:
+                    ext = '.mkv'
                 e['output_name'] = f'SPs/{name}{ext}'
 
     def build_movie_mode_sp_entries(
         self, configuration: dict[int, dict[str, int | str]], formats: FilenamePreferences = FilenamePreferences(),
         *, navigation: Navigation | None = None, ocr_threshold: float = RemuxPreferences.ocr_confidence_threshold,
-        chapters: dict[str, Chapter] | None = None,
-    ) -> list[dict[str, int | str]]:
-        """Default table3 SP rows for movie remux (same rules as GUI refresh_sp_table)."""
-        playlist_dir = os.path.join(self.bdmv_path, 'BDMV', 'PLAYLIST')
-        selected_main_by_bdmv: dict[int, list[str]] = {}
-        table2_detail_by_bdmv: dict[int, list[str]] = {}
-        for row in configuration.values():
-            index = int(row['bdmv_index'])
-            path = self._resolve_mpls_path_from_conf(row, self.bdmv_path)
-            selected_main_by_bdmv.setdefault(index, []).append(path)
-            detail = self.m2ts_file_detail_from_mpls_playlist(path).strip()
-            if detail:
-                table2_detail_by_bdmv.setdefault(index, []).append(detail)
-        main_duration_by_bdmv = _movie_main_duration_by_bdmv_from_mpls_paths(selected_main_by_bdmv)
-        entries: list[dict[str, object]] = []
-        selected_main_basename_set = {
-            os.path.basename(p) for paths in selected_main_by_bdmv.values() for p in paths
-        }
-        all_mpls_m2ts: set[str] = set()
+        chapters: dict[str, Chapter] | None = None, options: DiscSelection = DiscSelection(),
+        structures=None, tracks=None, roles=None, main_tracks=None,
+    ) -> list[dict[str, object]]:
+        """Resolve batch movie extras with the desktop media probes and selection rules."""
+        bd = Path(self.bdmv_path) / 'BDMV'
         chapters = dict(chapters or {})
-        standalone_seconds = {}
-        for mpls_file in sorted(disc_files.listdir(playlist_dir)):
-            if not str(mpls_file).lower().endswith('.mpls'):
-                continue
-            mpls_file_path = os.path.join(playlist_dir, mpls_file)
-            try:
-                ch = chapters.get(Path(mpls_file).stem) or Chapter(mpls_file_path)
-                m2ts_files = list(dict.fromkeys(f'{stem}.m2ts' for stem, _, _ in ch.in_out_time))
-                chapters[Path(mpls_file).stem] = ch
-            except Exception:
-                continue
-            for bn in m2ts_files:
-                if bn:
-                    all_mpls_m2ts.add(bn)
-            if os.path.basename(mpls_file_path) in selected_main_basename_set:
-                continue
-            default_selected = True
-            try:
-                dur_for_select = float(ch.get_total_time_no_repeat())
-            except Exception:
-                dur_for_select = float(ch.get_total_time())
-            if len(set(m2ts_files)) < 3 and dur_for_select < 30:
-                default_selected = False
-            main_dur = main_duration_by_bdmv.get(1)
-            if default_selected and main_dur is not None and _movie_sp_duration_matches_main(
-                    float(dur_for_select), main_dur):
-                default_selected = False
-            sp_detail = ''
-            try:
-                bdmv_index = 1
-                sp_detail = self._sp_m2ts_detail_for_entry(
-                    bdmv_index, os.path.basename(mpls_file_path), m2ts_files)
-                if default_selected and self._movie_sp_covered_by_table2(
-                        bdmv_index, sp_detail, table2_detail_by_bdmv.get(bdmv_index, [])):
-                    default_selected = False
-            except Exception:
-                pass
-            entries.append({
-                'bdmv_index': 1,
-                'mpls_file': os.path.basename(mpls_file_path),
-                'm2ts_file': ','.join(m2ts_files),
-                'm2ts_file_detail': sp_detail,
-                'selected': bool(default_selected),
-                'output_name': '',
-                'bdmv_root': str(self.bdmv_path or ''),
-            })
-
-        stream_folder = os.path.normpath(os.path.join(str(self.bdmv_path or ''), 'BDMV', 'STREAM'))
-        if disc_files.isdir(stream_folder):
-            for sf in sorted(disc_files.listdir(stream_folder)):
-                if not sf.endswith('.m2ts') or sf in all_mpls_m2ts:
-                    continue
-                m2ts_path = os.path.join(stream_folder, sf)
-                try:
-                    sz = disc_files.getsize(m2ts_path)
-                except Exception:
-                    sz = 0
-                if sz < _SP_ORPHAN_M2TS_SKIP_DURATION_BYTES:
-                    dur = 0.0
-                else:
-                    try:
-                        dur = MediaInfoTrackMappingMixin._m2ts_duration_90k(m2ts_path) / 90000.0
-                    except Exception:
-                        dur = 0.0
-                standalone_seconds[sf] = dur
-                orphan_selected = False
-                if dur >= 30.0:
-                    try:
-                        orphan_selected = any(
-                            str(stream.get('codec_type') or '') in ('video', 'audio')
-                            for stream in MediaInfoTrackMappingMixin._m2ts_track_streams(m2ts_path) or []
-                        )
-                    except Exception:
-                        pass
-                main_dur = main_duration_by_bdmv.get(1)
-                if orphan_selected and main_dur is not None and _movie_sp_duration_matches_main(
-                        float(dur), main_dur):
-                    orphan_selected = False
-                orphan_detail = ''
-                if orphan_selected:
-                    try:
-                        orphan_detail = self._sp_m2ts_detail_for_entry(1, '', [sf])
-                        if self._movie_sp_covered_by_table2(1, orphan_detail, table2_detail_by_bdmv.get(1, [])):
-                            orphan_selected = False
-                    except Exception:
-                        pass
-                entries.append({
-                    'bdmv_index': 1,
-                    'mpls_file': '',
-                    'm2ts_file': sf,
-                    'm2ts_file_detail': orphan_detail,
-                    'selected': bool(orphan_selected),
-                    'output_name': '',
-                    'bdmv_root': str(self.bdmv_path or ''),
-                })
-
-        # Batch Remux builds defaults here. Interactive jobs already carry the
-        # user's final checkbox state and must never re-run the content filter.
+        structures = dict(structures or {})
+        tracks = dict(tracks or {})
+        if not chapters:
+            for filename in sorted(disc_files.listdir(bd / 'PLAYLIST')):
+                if filename.lower().endswith('.mpls'):
+                    chapter, structure, _ = playlist_metadata(str(bd / 'PLAYLIST' / filename))
+                    chapters[Path(filename).stem] = chapter
+                    if structure:
+                        structures[structure.name] = structure
+        mains = {self._resolve_mpls_path_from_conf(row, self.bdmv_path): row for row in configuration.values()}
+        movies = {Path(path).name: structures.get(Path(path).stem) for path in mains}
+        outputs = {Path(path).name: row['output_name'] for path, row in mains.items()}
+        main_details = [self.m2ts_file_detail_from_mpls_playlist(path) for path in mains]
+        main_duration = _movie_main_duration_by_bdmv_from_mpls_paths({1: list(mains)}).get(1)
+        entries, rows, evidence = [], [], {}
+        referenced = set()
         with MenuOCR() as ocr:
             if navigation is None:
-                navigation = read_navigation(Path(self.bdmv_path) / 'BDMV', ocr=ocr, chapters=chapters)
-            titles = {t.playlist: t for t in navigation.menu_titles if not t.start}
+                navigation = read_navigation(bd, ocr=ocr, chapters=chapters, playlists=structures)
+            groups = compilation_parts(navigation.groups, structures)
             labels = dict(navigation.menu_labels)
-            seen_playlists = set()
-            cache = {}
-            for entry in entries:
-                if not entry['selected']:
+            seen = set()
+            for name, chapter in sorted(chapters.items()):
+                files = list(dict.fromkeys(f'{stem}.m2ts' for stem, _, _ in chapter.in_out_time))
+                referenced.update(files)
+                path = chapter.file_path
+                if path in mains:
                     continue
-                name = Path(entry['mpls_file']).stem
-                paths = [os.path.join(stream_folder, s) for s in entry['m2ts_file'].split(',') if s]
-                if not all(disc_files.isfile(path) for path in paths):
-                    entry['selected'] = False
+                title = next((t for t in navigation.menu_titles if t.playlist == name and not t.start), None)
+                note = BatchPlaylist(chapter, structures.get(name), name == navigation.menu,
+                                     name == navigation.audio_description, (roles or {}).get(name, {}),
+                                     labels.get(name), (title,) if title else (), groups.get(name))
+                if note.content == 'Combined program':
                     continue
-                if labels.get(name) == 'Audio commentary':
-                    entry['selected'] = False
+                data = disc_files.read_bytes(path)
+                if data in seen:
                     continue
-                if name:
-                    # Identical clip timelines can still expose different tracks.
-                    # Suppress a repeat only when the complete playlist bytes match.
-                    data = disc_files.read_bytes(Path(playlist_dir) / entry['mpls_file'])
-                    if data in seen_playlists:
-                        entry['selected'] = False
+                seen.add(data)
+                detail = self.m2ts_file_detail_from_mpls_playlist(path, chapter=chapter)
+                if self._movie_sp_covered_by_table2(1, detail, main_details) and bonus_category(
+                        note, None, '', '', variant=False, segment=False, startup=False, threshold=ocr_threshold
+                ) != 'commentary':
+                    continue
+                evidence[len(entries)] = note
+                protected = bool(note.menu or note.content or note.titles or note.audio_description)
+                seconds = chapter.get_total_time()
+                items = chapter.timeline.items
+                longest = max(items, key=lambda item: item.end - item.start, default=None)
+                rows.append(dict(row=len(entries), mpls_path=path, duration=seconds, protected=protected,
+                                 m2ts_paths=[str(bd / 'STREAM' / file) for file in files],
+                                 mpls_tracks=tracks[path] if path in tracks else self._mpls_track_streams(path),
+                                 representative=str(bd / 'STREAM' / (longest.stem + '.m2ts')) if longest else '',
+                                 startup=not protected and name in navigation.first_play and 0 < seconds <= 60,
+                                 durations={str(bd / 'STREAM' / (i.stem + '.m2ts')): (i.end - i.start) / 90000
+                                            for i in items}))
+                caption = safe_menu_text(title.heading) if title and title.can_name(ocr_threshold) else ''
+                menu = note.menu or note.content == 'Interactive menu'
+                entries.append(dict(bdmv_index=1, bdmv_root=self.bdmv_path, mpls_file=Path(path).name,
+                                    m2ts_file=','.join(files), m2ts_file_detail=detail, selected=False,
+                                    title='Menu' if menu else caption, menu_images=menu, output_name=''))
+
+            if disc_files.isdir(bd / 'STREAM'):
+                for file in sorted(disc_files.listdir(bd / 'STREAM')):
+                    if not file.endswith('.m2ts') or file in referenced:
                         continue
-                    seen_playlists.add(data)
-                if name and (name == navigation.menu or labels.get(name) == 'Interactive menu'):
-                    entry['title'] = 'Menu'
+                    path = str(bd / 'STREAM' / file)
+                    seconds, detail = self._standalone_m2ts_timing(path)
+                    if self._movie_sp_covered_by_table2(1, detail, main_details):
+                        continue
+                    rows.append(dict(row=len(entries), duration=seconds, m2ts_paths=[path]))
+                    entries.append(dict(bdmv_index=1, bdmv_root=self.bdmv_path, mpls_file='', m2ts_file=file,
+                                        m2ts_file_detail=detail, selected=False, output_name=''))
+
+            for i, disabled, special, payload in scan_extras(rows, options, ocr_threshold, ocr, threading.Event()):
+                if disabled:
                     continue
-                if name in titles:
-                    if titles[name].can_name(ocr_threshold):
-                        entry['title'] = safe_menu_text(titles[name].heading)
+                entry = entries[i]
+                note = evidence.get(i)
+                category = bonus_category(note, payload['content'], special, payload['classified_type'],
+                                          variant=False, segment=False, startup=payload['startup'],
+                                          threshold=ocr_threshold)
+                duration = note.chapter.get_total_time_no_repeat() if note else payload['duration']
+                if category == 'unknown' and main_duration and _movie_sp_duration_matches_main(duration, main_duration):
                     continue
-                if name in labels or (name and name == navigation.audio_description):
+                chosen = payload['tracks']
+                if not sp_default(category, options, duration)[0]:
                     continue
-                chapter = chapters.get(name)
-                seconds = chapter.get_total_time() if chapter else standalone_seconds.get(entry['m2ts_file'], 0)
-                if not 0 < seconds <= 75:
+                if not special and category != 'igs' and not has_output_tracks(payload, chosen, category, options):
                     continue
-                durations = {os.path.join(stream_folder, stem + '.m2ts'): (end - start) / 45000
-                             for stem, start, end in chapter.in_out_time} if chapter else {}
-                hint = extra_content(paths, seconds, MediaInfoTrackMappingMixin._m2ts_track_streams, ocr,
-                                     startup=name in navigation.first_play and seconds <= 60,
-                                     durations=durations, cache=cache)
-                if hint.omit:
-                    entry['selected'] = False
+                if category == 'commentary':
+                    target = movie_commentary_target(note.playlist, movies)
+                    if target:
+                        selected = set(chosen['audio'] + chosen['subtitle'])
+                        extra = [row for row in rows[i]['mpls_tracks'] if str(row['index']) in selected]
+                        if covered_tracks((main_tracks or {}).get(target, ()), extra, options, True):
+                            continue
+                        entry.update(commentary_main=target, output_name=outputs[target])
+                entry.update(selected=True, tracks=chosen, special=special, m2ts_type=payload['m2ts_type'])
         self._assign_movie_sp_output_names(entries, configuration, formats)
-        return [dict(e) for e in entries]
+        return entries

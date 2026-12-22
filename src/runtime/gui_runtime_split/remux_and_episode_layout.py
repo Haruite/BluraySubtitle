@@ -17,10 +17,10 @@ from src.bdmv.episodes import episode_plan
 from src.core import disc_files
 from src.core import BDMV_LABELS, \
     ENCODE_REMUX_LABELS, ENCODE_REMUX_SP_LABELS, SUBTITLE_LABELS, ENCODE_LABELS, \
-    REMUX_LABELS, CURRENT_UI_LANGUAGE, ENCODE_SP_LABELS, MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
+    REMUX_LABELS, CURRENT_UI_LANGUAGE, MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
 from src.domain import Subtitle
 from src.domain.subtitles import list_subtitle_files
-from src.exports.utils import get_time_str, get_index_to_m2ts_and_offset, print_exc_terminal, parse_time_to_seconds
+from src.exports.utils import get_time_str, print_exc_terminal, parse_time_to_seconds
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_scan_worker import DiscPlaylists, DiscScanWorker, PlaylistInventory
 from src.runtime.gui_runtime_classes.disc_table_widget import (
@@ -381,8 +381,6 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             )
             bs.bluray_folders = self._table1_bluray_folder_order()
             plans = self._automatic_episode_plans(selected)
-            prev_folder_mains = self._folder_set_mains_from_configuration(last_cfg)
-            cur_folder_mains = self._folder_set_mains_from_selected(selected)
             affected = self._folders_with_changed_main_selection(selected, last_cfg)
             if sub_files or not last_cfg or not prev_set:
                 full_cfg = (
@@ -429,86 +427,13 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                     configuration = BluraySubtitle._finalize_configuration_episode_rows(configuration)
             self._selected_main_mpls_prev = current_set
             if configuration:
-                # Selecting a partner changes an existing SP from a whole playlist
-                # to a clip window. Adding/removing one MPLS row cannot express that.
-                if any(getattr(self.table1.playlists(self._bdmv_index_for_table1_folder_norm(folder) - 1),
-                               'episode_variant', None) for folder in affected):
-                    self.on_configuration(configuration, update_sp_table=True)
-                    return
-                # Keep table2 regeneration, but reconnect main-toggle path to incremental table3 updates.
-                self.on_configuration(configuration, update_sp_table=False)
-                # Recompute SP rows only for affected volumes using existing incremental methods.
-                for folder_norm in sorted(affected):
-                    bdmv_index = self._bdmv_index_for_table1_folder_norm(folder_norm)
-                    if bdmv_index <= 0:
-                        continue
-                    prev_mains = set(prev_folder_mains.get(folder_norm, set()))
-                    cur_mains = set(cur_folder_mains.get(folder_norm, set()))
-                    to_add_sp = sorted(prev_mains - cur_mains)
-                    to_remove_sp = sorted(cur_mains - prev_mains)
-
-                    for mpls_no_ext in to_add_sp:
-                        try:
-                            self._add_or_update_table3_mpls_as_sp(int(bdmv_index), str(mpls_no_ext) + '.mpls')
-                        except Exception:
-                            print_exc_terminal()
-                    for mpls_no_ext in to_remove_sp:
-                        try:
-                            self._remove_table3_rows_for_main_mpls(int(bdmv_index), str(mpls_no_ext) + '.mpls')
-                        except Exception:
-                            print_exc_terminal()
-                try:
-                    self._recompute_sp_output_names()
-                except Exception:
-                    pass
+                # Track providers and category exclusions depend on the entire current selection.
+                self.on_configuration(configuration, update_sp_table=True)
             else:
                 self.table2.setRowCount(0)
                 self.refresh_sp_table({})
         except Exception:
             print_exc_terminal()
-
-    def _remove_table3_rows_for_main_mpls(self, bdmv_index: int, mpls_path: str):
-        """Remove table3 rows that correspond to a now-selected main MPLS."""
-        if not hasattr(self, 'table3') or not self.table3:
-            return
-        if self.table3.columnCount() <= 0:
-            return
-        try:
-            bdmv_col = ENCODE_SP_LABELS.index('bdmv_index')
-            mpls_col = ENCODE_SP_LABELS.index('mpls_file')
-            m2ts_col = ENCODE_SP_LABELS.index('m2ts_file')
-            out_col = ENCODE_SP_LABELS.index('output_name')
-        except Exception:
-            return
-        try:
-            chapter = Chapter(mpls_path)
-            idx_to_m2ts, _ = get_index_to_m2ts_and_offset(chapter)
-            ordered: list[str] = []
-            for k in sorted(idx_to_m2ts.keys()):
-                v = str(idx_to_m2ts.get(k) or '').strip()
-                if v and v not in ordered:
-                    ordered.append(v)
-            target_m2ts = ','.join(ordered)
-        except Exception:
-            target_m2ts = ''
-        target_mpls = os.path.basename(mpls_path)
-        for r in range(self.table3.rowCount() - 1, -1, -1):
-            try:
-                rb = int(self.table3.item(r, bdmv_col).text().strip()) if self.table3.item(r, bdmv_col) else 0
-            except Exception:
-                rb = 0
-            if rb != int(bdmv_index):
-                continue
-            rm = self.table3.item(r, mpls_col).text().strip() if self.table3.item(r, mpls_col) else ''
-            if rm != target_mpls:
-                continue
-            out_item = self.table3.item(r, out_col)
-            if self._is_auto_chapter_segment_sp_item(out_item):
-                continue
-            r2 = self.table3.item(r, m2ts_col).text().strip() if self.table3.item(r, m2ts_col) else ''
-            if target_m2ts and r2 != target_m2ts:
-                continue
-            self.table3.removeRow(r)
 
     def _align_output_rows_to_selected_discs(self) -> None:
         """Keep edited output cells with their source before regenerating names."""
@@ -855,7 +780,9 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._bdmv_load_dialog = None
         self._bdmv_load_cancel_event = None
         self._bdmv_load_error = ''
-        self._bdmv_inventory = {}
+        # Keep stream attributes and menu roles through filter changes and reordering.
+        if self.get_selected_function_id() not in (3, 4):
+            self._bdmv_inventory = {}
         for table in (self.table1, self.table2, self.table3):
             table.setEnabled(True)
             if not self._bdmv_load_replaced:
@@ -879,6 +806,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         return disc.playlists.get(path) if disc is not None else None
 
     def _clear_bdmv_tables(self, *, keep_secondary_table: bool = False) -> None:
+        self._bdmv_inventory = {}
         with QSignalBlocker(self.table1):
             self.table1.setRowCount(0)
         self.table1.sync_selection()
@@ -892,6 +820,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._selected_main_mpls_prev = set()
         self._available_track_selection_config = {}
         self._track_selection_config = {}
+        self._manual_main_tracks = {}
+        self._manual_sp_tracks = {}
         self._track_lossless_audio_config = {}
         self._track_language_config = {}
         self._sp_scan_completed = False
@@ -932,9 +862,12 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         size = QTableWidgetItem(disc.size)
         size.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         self.table1.setItem(row, BDMV_LABELS.index('size'), size)
-        source = DiscTypeWidget(disc.profile, table_widget, self)
+        source = DiscTypeWidget(disc, table_widget, self)
         self.table1.setCellWidget(row, BDMV_LABELS.index('disc_type'), source)
         self.table1.setCellWidget(row, BDMV_LABELS.index('info'), table_widget)
+        if source.title_cell is not None:
+            self.table1.setCellWidget(row, BDMV_LABELS.index('title'), source.title_cell)
+            self.table1.setCellWidget(row, BDMV_LABELS.index('cover'), source.cover_cell)
         series = source.override == 'series' or (source.override == 'auto' and disc.profile.kind == 'series')
         notes = playlist_notes(disc, series, self.t, self.table1.ocr_threshold)
         for mpls_n, (mpls_path, chapter, note) in enumerate(notes):
@@ -1008,6 +941,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 raise FileNotFoundError(self.t('Output folder does not exist'))
 
             selected_mpls = self.get_selected_mpls_no_ext()
+            self._validate_main_audio()
             normalized_selected_mpls: list[tuple[str, str]] = []
             for folder, mpls_no_extension in selected_mpls:
                 folder_path = os.path.normpath(str(folder or '').strip())
@@ -1071,6 +1005,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 selected_mpls=tuple(normalized_selected_mpls),
                 chapter_titles=self.table1.chapter_titles(),
                 track_names=self.table1.track_names(),
+                disc_covers=self.table1.disc_covers(),
                 sp_entries=tuple(sp_entries),
                 episode_output_names=tuple(episode_output_names),
                 episode_subtitle_languages=tuple(episode_subtitle_languages),

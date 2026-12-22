@@ -1,13 +1,13 @@
 """Interactive stream-copy intervals on a Blu-ray playlist timeline."""
+from base64 import b64decode
 from bisect import bisect_left, bisect_right
-from contextvars import copy_context
 from functools import partial
 import math
 import os
 from threading import Event
 
-from PyQt6.QtCore import QObject, QRect, QRunnable, Qt, QThreadPool, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QImage, QPainter, QPen
+from PyQt6.QtCore import QRect, Qt, QThreadPool, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget,
 )
@@ -16,50 +16,13 @@ from src.bdmv.access_points import search_access_points
 from src.bdmv.chapter import Chapter, PTS_HZ
 from src.core.i18n import translate_text
 from src.exports.utils import format_ogm_chapter_timestamp, parse_time_to_seconds
-from src.runtime import TaskCancelled
 from src.runtime.time_preview import HEIGHT, STRIP_RADIUS, WIDTH, preview_strip
+from .media_read_task import MediaReadTask
 from .widget_animations import MediaDetailsDialog
 
 
 def _clock(tick: int) -> str:
     return format_ogm_chapter_timestamp(tick / PTS_HZ)
-
-
-class _Signals(QObject):
-    ready = pyqtSignal(object, object, str)
-    progress = pyqtSignal(object, int)
-
-
-class _ReadTask(QRunnable):
-    """Discard obsolete results when a handle moves or the dialog closes."""
-
-    def __init__(self, operation, slot, progress=None):
-        super().__init__()
-        self.cancel = Event()
-        self.context = copy_context()
-        self.signals = _Signals()
-        self.signals.ready.connect(slot)
-        self.operation = operation
-        self.report = progress is not None
-        if progress is not None:
-            self.signals.progress.connect(progress)
-
-    def run(self):
-        if self.cancel.is_set():
-            return
-        try:
-            if self.report:
-                result = self.context.run(
-                    self.operation, self.cancel, lambda pct: self.signals.progress.emit(self.cancel, pct)
-                )
-            else:
-                result = self.context.run(self.operation, self.cancel)
-        except TaskCancelled:
-            return
-        except Exception as exc:
-            self.signals.ready.emit(self.cancel, None, str(exc))
-        else:
-            self.signals.ready.emit(self.cancel, result, '')
 
 
 class CutTimeline(QWidget):
@@ -277,7 +240,7 @@ class FrameStrip(QWidget):
         self.update()
 
     def _load(self):
-        task = _ReadTask(partial(preview_strip, self.chapter, self.edge, self.end, self.offset), self._loaded)
+        task = MediaReadTask(partial(preview_strip, self.chapter, self.edge, self.end, self.offset), self._loaded)
         self.cancel = task.cancel
         QThreadPool.globalInstance().start(task)
 
@@ -350,7 +313,7 @@ class FrameStrip(QWidget):
 
 
 class TimeAdjustmentDialog(MediaDetailsDialog):
-    def __init__(self, parent, chapter: Chapter, bounds: tuple[int, int], default: tuple[int, int], adjustment):
+    def __init__(self, parent, chapter: Chapter, bounds: tuple[int, int], default: tuple[int, int], adjustment, removed=()):
         super().__init__(parent)
         self.chapter = chapter
         self.default = default
@@ -382,6 +345,20 @@ class TimeAdjustmentDialog(MediaDetailsDialog):
         options.addWidget(self.status, 1)
         options.addWidget(self.length)
         layout.addLayout(options)
+        if removed:
+            cards = QHBoxLayout()
+            cards.addWidget(QLabel(translate_text('Automatic trim')))
+            for stem, card in removed:
+                pic = QPixmap()
+                pic.loadFromData(b64decode(card.preview))
+                thumbnail = QLabel()
+                thumbnail.setPixmap(pic.scaled(96, 54, Qt.AspectRatioMode.KeepAspectRatio,
+                                               Qt.TransformationMode.SmoothTransformation))
+                thumbnail.setToolTip(f'<img src="data:image/png;base64,{card.preview}">')
+                cards.addWidget(thumbnail)
+                cards.addWidget(QLabel(stem + '.m2ts\n' + translate_text(card.label)))
+            cards.addStretch()
+            layout.addLayout(cards)
         for i, label in enumerate((translate_text('Start · first included frame'), translate_text('End · last included frame'))):
             strip = FrameStrip(chapter, bool(i), self)
             self.strips.append(strip)
@@ -470,7 +447,7 @@ class TimeAdjustmentDialog(MediaDetailsDialog):
         if self.points is None:
             if not self.search_cancel.is_set():
                 return
-            task = _ReadTask(partial(search_access_points, self.chapter, self.timeline.bounds),
+            task = MediaReadTask(partial(search_access_points, self.chapter, self.timeline.bounds),
                              self._found_points, self._progress)
             self.apply.setEnabled(False)
             self.search_cancel = task.cancel

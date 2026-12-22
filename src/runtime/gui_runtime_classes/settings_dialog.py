@@ -45,6 +45,9 @@ from src.core.app_config import (
     MAX_BACKGROUND_BLUR,
     MAX_LOG_LINE_LIMIT,
     MIN_OCR_CONFIDENCE,
+    PLAYLIST_ROWS_RANGE,
+    TABLE_HEIGHT_RANGE,
+    TablePreferences,
     UI_SCALE_PERCENTAGES,
     AppConfig,
     AudioPreferences,
@@ -96,6 +99,7 @@ from .encode_devices import EncodeDeviceControls, GpuProbeThread
 from .encode_preset_editor import validate_custom_preset_names
 from .vpy_template_editor import VpyTemplateEditor
 from .file_dialog import choose_path
+from .disc_filters import DiscFilters
 from .spin_box import StyledDoubleSpinBox, StyledSpinBox
 from .widget_animations import (
     AnimatedDialog, AnimatedMessageBox, set_window_opacity, supports_window_opacity, window_is_fading_out, window_opacity,
@@ -138,7 +142,8 @@ class SettingsDialog(AnimatedDialog):
         self._vpy_template_editor = VpyTemplateEditor(VpyTemplateLibrary(config_path), self.t, tabs)
         for name, build_page in (
             ("General", self._build_general_tab),
-            ("Fonts", self._build_fonts_tab),
+            ("Interface", self._build_interface_tab),
+            ("Disc parsing", self._build_disc_parsing_tab),
             ("Paths", self._build_paths_tab),
             ("Filenames", self._build_filenames_tab),
             ("Blu-ray DIY", self._build_diy_tab),
@@ -155,6 +160,7 @@ class SettingsDialog(AnimatedDialog):
             page.setAutoFillBackground(False)
             if tabs.addTab(scroll, self.t(name)) == 0:
                 self._general_scroll = scroll
+        self._tab_bar = tabs.tabBar()
         layout.addWidget(tabs)
         self._add_settings_buttons(layout)
         self._set_controls(config)
@@ -214,8 +220,9 @@ class SettingsDialog(AnimatedDialog):
         )
         available_width = available.width() - frame_width
         self.setMinimumWidth(min(self.minimumWidth(), available_width))
-        if self.width() > available_width:
-            self.resize(available_width, self.height())
+        # Keep all settings pages visible when the translated tab labels fit on screen.
+        tab_width = self._tab_bar.sizeHint().width() + self.layout().contentsMargins().left() * 2 + 8
+        self.resize(min(available_width, max(self.width(), tab_width)), self.height())
         viewport = scroll.maximumViewportSize()
         general = scroll.widget()
         content_height = general.heightForWidth(viewport.width())
@@ -245,24 +252,6 @@ class SettingsDialog(AnimatedDialog):
         self.episode_mode_combo.addItem(self.t("Series mode"), "series")
         self.episode_mode_combo.addItem(self.t("Movie mode"), "movie")
         form.addRow(self.t("Default disc type"), self.episode_mode_combo)
-        self.ocr_confidence_spin = StyledDoubleSpinBox(tab)
-        self.ocr_confidence_spin.setDecimals(2)
-        self.ocr_confidence_spin.setRange(MIN_OCR_CONFIDENCE, 100)
-        self.ocr_confidence_spin.setSuffix("%")
-        ocr_label = QLabel(self.t("OCR confidence threshold"), tab)
-        ocr_label.setBuddy(self.ocr_confidence_spin)
-        ocr_hint = self.t(
-            "Use menu text at or above this confidence for filenames and chapter titles. "
-            "Applying the setting preserves manual edits and menu previews."
-        )
-        ocr_label.setToolTip(ocr_hint)
-        self.ocr_confidence_spin.setToolTip(ocr_hint)
-        form.addRow(ocr_label, self.ocr_confidence_spin)
-        self.keep_sp_checkbox = QCheckBox(self.t("Keep SP (bonus features) during Remux"), tab)
-        self.keep_sp_checkbox.setToolTip(self.t(
-            "Turn this off to load discs with the SP table unchecked in Blu-ray Remux and Blu-ray Encode."
-        ))
-        form.addRow(self.keep_sp_checkbox)
         self.save_disc_error_log_checkbox = QCheckBox(self.t("Save a Blu-ray error log"), tab)
         self.save_disc_error_log_checkbox.setToolTip(self.t(
             "Save disc-errors-*.log in the output folder during Blu-ray Remux and Encode. "
@@ -398,9 +387,70 @@ class SettingsDialog(AnimatedDialog):
         self._shortcut_status.setText(message)
         self._shortcut_status.show()
 
-    def _build_fonts_tab(self) -> QWidget:
+    def _build_disc_parsing_tab(self) -> QWidget:
         tab = QWidget(self)
-        form = QFormLayout(tab)
+        layout = QVBoxLayout(tab)
+        recognition = QGroupBox(self.t("Menu recognition and trimming"), tab)
+        form = QFormLayout(recognition)
+        self.trim_logos = QCheckBox(self.t("Trim recognized opening distributor logos"), tab)
+        form.addRow(self.trim_logos)
+
+        self.ocr_confidence_spin = StyledDoubleSpinBox(tab)
+        self.ocr_confidence_spin.setDecimals(2)
+        self.ocr_confidence_spin.setRange(MIN_OCR_CONFIDENCE, 100)
+        self.ocr_confidence_spin.setSuffix("%")
+        ocr_label = QLabel(self.t("OCR confidence threshold"), tab)
+        ocr_label.setBuddy(self.ocr_confidence_spin)
+        ocr_hint = self.t(
+            "Use menu text at or above this confidence for filenames and chapter titles. "
+            "Applying the setting preserves manual edits and menu previews."
+        )
+        ocr_label.setToolTip(ocr_hint)
+        self.ocr_confidence_spin.setToolTip(ocr_hint)
+        form.addRow(ocr_label, self.ocr_confidence_spin)
+        layout.addWidget(recognition)
+
+        metadata = QGroupBox(self.t("Title and cover"), tab)
+        form = QFormLayout(metadata)
+        self.title_source_combo = StyledComboBox(tab)
+        self.title_source_combo.addItem(self.t("Prefer disc metadata"), "auto")
+        self.title_source_combo.addItem(self.t("Folder or ISO filename"), "folder")
+        form.addRow(self.t("Title source"), self.title_source_combo)
+        self.title_language_combo = StyledComboBox(tab)
+        for language, caption in (("auto", "First primary audio language"), ("zho", "Chinese"),
+                                  ("jpn", "Japanese"), ("eng", "English")):
+            self.title_language_combo.addItem(self.t(caption), language)
+        form.addRow(self.t("Disc title language"), self.title_language_combo)
+        self.title_source_combo.currentIndexChanged.connect(
+            lambda: self.title_language_combo.setEnabled(self.title_source_combo.currentData() == "auto")
+        )
+        self.cover_source_combo = StyledComboBox(tab)
+        for source, caption in (("auto", "Prefer disc artwork"), ("external", "Prefer external images"),
+                                ("disc", "Disc artwork only"), ("none", "No cover")):
+            self.cover_source_combo.addItem(self.t(caption), source)
+        form.addRow(self.t("Cover source"), self.cover_source_combo)
+        hint = QLabel(self.t(
+            "External images include cover or folder images in the disc folder and images named after the ISO. "
+            "Per-disc edits take priority."
+        ), metadata)
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        layout.addWidget(metadata)
+        layout.addStretch()
+        pages = QTabWidget(self)
+        pages.addTab(tab, self.t("Menu and metadata"))
+        self.keep_sp_checkbox = QCheckBox(self.t("Automatically select bonus features (SP)"), pages)
+        self.keep_sp_checkbox.setToolTip(self.t(
+            "Turn this off to load discs with the SP table unchecked in Blu-ray Remux and Blu-ray Encode."
+        ))
+        self.disc_filters = DiscFilters(pages, self.t, self.keep_sp_checkbox)
+        return pages
+
+    def _build_interface_tab(self) -> QWidget:
+        tab = QWidget(self)
+        layout = QVBoxLayout(tab)
+        fonts = QGroupBox(self.t("Fonts"), tab)
+        form = QFormLayout(fonts)
         self.font_size_spin = StyledSpinBox(tab)
         self.font_size_spin.setRange(6, 14)
         form.addRow(self.t("UI font size"), self.font_size_spin)
@@ -420,6 +470,28 @@ class SettingsDialog(AnimatedDialog):
                 combo.addItem(family, family)
             self.font_family_combos[role] = combo
             form.addRow(self.t(label), combo)
+        layout.addWidget(fonts)
+
+        heights = QGroupBox(self.t("Default table heights"), tab)
+        form = QFormLayout(heights)
+        self.table_spins = {}
+        for key, label in (("sources_height", "Sources and playlists"), ("main_height", "Main outputs"),
+                           ("sp_height", "Bonus features (SP)"), ("playlist_rows", "Playlist rows per disc")):
+            spin = StyledSpinBox(heights)
+            if key == "playlist_rows":
+                spin.setRange(*PLAYLIST_ROWS_RANGE)
+            else:
+                spin.setRange(*TABLE_HEIGHT_RANGE)
+                spin.setSuffix(" px")
+            self.table_spins[key] = spin
+            form.addRow(self.t(label), spin)
+        hint = QLabel(self.t(
+            "Tables shrink to fit after loading discs. Double-click a resize handle to restore the default height."
+        ), heights)
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        layout.addWidget(heights)
+        layout.addStretch()
         return tab
 
     def _commit_lines(self, commit: CommitInfo | None) -> tuple[str, str]:
@@ -1340,6 +1412,8 @@ class SettingsDialog(AnimatedDialog):
         self._set_combo_data(self.theme_combo, config.ui.theme)
         self._set_combo_data(self.ui_scale_combo, config.ui.scale_percent)
         self.font_size_spin.setValue(config.ui.font_size)
+        for key, spin in self.table_spins.items():
+            spin.setValue(getattr(config.ui.tables, key))
         for role, combo in self.font_family_combos.items():
             family = getattr(config.ui.fonts, role)
             if family and combo.findData(family) < 0:
@@ -1392,6 +1466,11 @@ class SettingsDialog(AnimatedDialog):
         self.save_disc_error_log_checkbox.setChecked(config.remux.save_disc_error_log)
         self.compress_pgs_checkbox.setChecked(config.remux.compress_pgs)
         self.keep_sp_checkbox.setChecked(config.remux.keep_sp_by_default)
+        self.disc_filters.restore(config.disc_selection)
+        self._set_combo_data(self.title_source_combo, config.remux.disc_title_source)
+        self._set_combo_data(self.title_language_combo, config.remux.disc_title_language)
+        self._set_combo_data(self.cover_source_combo, config.remux.disc_cover_source)
+        self.trim_logos.setChecked(config.remux.trim_opening_logos)
         self.ocr_confidence_spin.setValue(config.remux.ocr_confidence_threshold)
         self.default_encoder_combo.blockSignals(True)
         try:
@@ -1480,6 +1559,7 @@ class SettingsDialog(AnimatedDialog):
                 log_background_path=self.log_background_edit.text().strip(),
                 log_background_opacity=self.log_background_opacity_spin.value(),
                 log_background_blur=self.log_background_blur_spin.value(),
+                tables=TablePreferences(**{key: spin.value() for key, spin in self.table_spins.items()}),
                 fonts=FontPreferences(**{
                     role: str(combo.currentData() or "") for role, combo in self.font_family_combos.items()
                 }),
@@ -1514,6 +1594,7 @@ class SettingsDialog(AnimatedDialog):
                     self.audio_duration_loss_threshold_spin.value()
                 ),
             ),
+            disc_selection=self.disc_filters.selected(),
             remux=RemuxPreferences(
                 convert_lossless_audio_to_flac=(
                     self.remux_flac_default_checkbox.isChecked()
@@ -1528,6 +1609,10 @@ class SettingsDialog(AnimatedDialog):
                 save_disc_error_log=self.save_disc_error_log_checkbox.isChecked(),
                 compress_pgs=self.compress_pgs_checkbox.isChecked(),
                 keep_sp_by_default=self.keep_sp_checkbox.isChecked(),
+                disc_title_language=self.title_language_combo.currentData(),
+                disc_title_source=self.title_source_combo.currentData(),
+                disc_cover_source=self.cover_source_combo.currentData(),
+                trim_opening_logos=self.trim_logos.isChecked(),
                 ocr_confidence_threshold=self.ocr_confidence_spin.value(),
             ),
             encode=EncodePreferences(

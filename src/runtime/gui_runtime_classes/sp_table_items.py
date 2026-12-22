@@ -7,6 +7,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QTableWidgetItem
 
+from src.core.disc_options import SP_CATEGORIES, sp_default
 from src.core.i18n import translate_text
 
 SP_CHAPTER_WINDOW_ROLE = Qt.ItemDataRole.UserRole + 4
@@ -20,8 +21,19 @@ class SpSelectionItem(QTableWidgetItem):
         super().__init__()
         self.disc_root = os.path.normcase(os.path.normpath(disc_root)) if disc_root else ''
         self.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+        self.category = ''
+        self.exclusion = ''
+        self.effective_seconds = None
         self._allow_default_selection = allow_default_selection
         self.set_default(selected, reason)
+
+    def classify(self, category, preferences, seconds):
+        self.category = category
+        if self.exclusion:
+            self.set_default(False, self.exclusion)
+        else:
+            duration = self.effective_seconds if self.effective_seconds is not None else seconds
+            self.set_default(*sp_default(category, preferences, duration))
 
     def set_default(self, selected: bool, reason: str) -> None:
         if selected and not self._allow_default_selection:
@@ -46,14 +58,15 @@ class SpSelectionItem(QTableWidgetItem):
                 status = translate_text('Checked by default')
             else:
                 status = translate_text('Unchecked by default')
-            return f'{status}\n{translate_text(self.default_reason)}'
+            category = translate_text(SP_CATEGORIES[self.category]) + ' · ' if self.category else ''
+            return f'{category}{status}\n{translate_text(self.default_reason)}'
         return super().data(role)
 
 
 class SpHintItem(QTableWidgetItem):
     """Keep the explanation and original image visible even on unchecked rows."""
 
-    def __init__(self, note, label, caption, preview, references):
+    def __init__(self, note, label, caption, preview, references, category):
         super().__init__()
         self.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
         self.note = note
@@ -61,6 +74,7 @@ class SpHintItem(QTableWidgetItem):
         self.caption = caption
         self.preview = preview
         self.references = references
+        self.category = category
 
     def data(self, role):
         if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
@@ -76,7 +90,10 @@ class SpHintItem(QTableWidgetItem):
             text = title if len(title) <= 14 else title[:13] + chr(0x2026)
         if role == Qt.ItemDataRole.DisplayRole:
             return text
+        category = translate_text(SP_CATEGORIES[self.category]) if self.category else ''
         details = [escape(text)] if text else []
+        if category and category != text:
+            details.append(escape(category))
         if self.references:
             details.append(escape(', '.join(self.references)))
         if self.caption and self.caption.heading:

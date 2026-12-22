@@ -16,6 +16,7 @@ from src.bdmv.episodes import EpisodePlan
 from src.bdmv.m2ts import M2TSTiming
 from src.bdmv.navigation import Navigation
 from src.core.app_config import RemuxPreferences
+from src.core.disc_options import DiscSelection
 from src.core.filenames import ChapterNames, FilenamePreferences
 from src.core.video_format import OutputResolution
 from src.runtime.audio_conversion import AudioEncodingSettings
@@ -189,7 +190,7 @@ class BluraySubtitleServiceBase:
         raise NotImplementedError
 
     @staticmethod
-    def _selected_pid_slots_for_mpls(mpls_path: str, track_configuration: dict[str, object], *, alternate_mpls_paths: tuple[str, ...]=()) -> list[dict[str, object]]:
+    def _selected_pid_slots_for_mpls(mpls_path: str, track_configuration: dict[str, object], *, alternate_mpls_paths: tuple[str, ...]=(), windows: tuple[tuple[int, int], ...]=()) -> list[dict[str, object]]:
         raise NotImplementedError
 
     def _sp_m2ts_detail_for_entry(self, bdmv_index: int, mpls_file: str, m2ts_files: list[str]) -> str:
@@ -216,7 +217,7 @@ class BluraySubtitleServiceBase:
     def build_movie_mode_configuration(self, selected_mpls: list[tuple[str, str]], formats: FilenamePreferences=FilenamePreferences()) -> tuple[dict[int, dict[str, int | str]], list[str]]:
         raise NotImplementedError
 
-    def build_movie_mode_sp_entries(self, configuration: dict[int, dict[str, int | str]], formats: FilenamePreferences=FilenamePreferences(), *, navigation: Navigation | None=None, ocr_threshold: float=RemuxPreferences.ocr_confidence_threshold, chapters: dict[str, Chapter] | None=None) -> list[dict[str, int | str]]:
+    def build_movie_mode_sp_entries(self, configuration: dict[int, dict[str, int | str]], formats: FilenamePreferences=FilenamePreferences(), *, navigation: Navigation | None=None, ocr_threshold: float=RemuxPreferences.ocr_confidence_threshold, chapters: dict[str, Chapter] | None=None, options: DiscSelection=DiscSelection(), structures=None, tracks=None, roles=None, main_tracks=None) -> list[dict[str, object]]:
         raise NotImplementedError
 
     def completion(self):

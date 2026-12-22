@@ -26,7 +26,7 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 ### Interface and settings
 
 - The interface supports English and Simplified Chinese. Light mode follows the desktop accent color. Dark and Colorful have their own palettes. Opacity is adjustable on supported desktops.
-- Scroll the page vertically and drag the handle below each table to resize it.
+- Set default table heights and the number of playlist rows per disc in **Settings → Interface**. Drag the handle below a table to resize it, or double-click the handle to restore its default.
 - Open **Documentation** in the toolbar to browse the README, wiki, and development documents. Links between bundled pages open in the same window.
 - **Settings** manages general options, fonts, paths, startup defaults, and external tools. Open **Tools** to check for updates or create launch shortcuts.
 - Interactive controls and editable cells have a highlighted border. Hover over an editable cell for a tooltip. Double-click a read-only cell for a message that its contents can only be copied.
@@ -35,12 +35,14 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 
 ### Remux controls
 
-Blu-ray Remux and Encode write the selected track names to the output MKV.
+In Blu-ray Remux and Encode, click a disc’s **Title** or **Cover** to edit the title, replace the image or choose **No cover**. **Settings → Disc parsing** controls title and cover sources, the preferred title language, the OCR confidence threshold and opening logo trimming. Manual edits take priority.
+
+In **Edit tracks**, select a row to see its stream parameters and menu evidence. For tracks spanning multiple clips, choose a PlayItem to compare them. Remux and Encode write the selected track names to the output MKV.
 
 - **Allow partially missing non-video tracks** is off by default. When enabled, audio or subtitle clips that still fail after individual retries leave gaps. Missing video or a whole selected track still fails. See [missing-track handling](docs/development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback).
 - **Settings → General → Save a Blu-ray error log** is off by default. Enable it to write `disc-errors-*.log` in the output folder during Blu-ray Remux or Encode. Checking audio that would otherwise be copied takes extra time. An audio track that ends early keeps its actual length. See [disc diagnostics](docs/development/media-pipeline-and-tool-selection.md#blu-ray-error-log).
 - Disc extraction automatically attempts to [repair damaged audio](docs/development/media-pipeline-and-tool-selection.md#audio-repair-and-authored-gaps). The completion report lists repaired, recovered, silence-padded and unfilled units per affected track. Authored gaps stay in place.
-- **Automatically trim extra content** applies to movies and episodes as soon as you toggle it. It trims up to 30 seconds from each end at M2TS boundaries. Review the [trimming rules](docs/wiki/Blu-ray-Disc-Structure.md#automatic-episode-trimming) and use **Adjust time** to preview or change the cuts.
+- **Automatically trim extra content** applies to movies and episodes as soon as you toggle it. It removes [recognized silent clips](docs/wiki/Blu-ray-Disc-Structure.md#automatic-episode-trimming) at either end. Use **Adjust time** to review the images and reasons or change the cuts.
 - Selected external subtitles are soft-muxed into the main MKV.
 - By default, Remux and Encode skip zlib compression for PGS subtitles to speed up muxing. To reduce file size, enable **Compress PGS subtitles with zlib** under **Settings → Advanced → Matroska muxing**. Batch Remux uses the same setting.
 - **Mux Dolby Vision** converts MEL to profile 8.1 and retains profile 7 for FEL or unrecognized enhancement layers; disabling it excludes the enhancement layer. See [Dolby Vision layer handling](docs/wiki/Media-Formats-and-Dolby-Vision.md#profile-81-in-this-project).
@@ -77,8 +79,11 @@ For parameters, filters, preview, and metadata limitations, see [Video Encoding 
 
 ### SP management
 
-**Settings → General → Keep SP (bonus features) during Remux** is enabled by default. Turn it off to load discs in Blu-ray Remux or Blu-ray Encode with all SP rows unchecked by default.
-Review the SP table after selecting main playlists and episode ranges, then adjust the checked rows. To Remux only SPs, deselect all main playlists and keep the desired SP rows selected. Track edits update output names and formats. In movie mode, check a matching commentary SP to add its tracks to the movie. See [SP selection, naming, and attachment rules](docs/wiki/Blu-ray-Disc-Structure.md#main-content-and-sp-in-this-project).
+In **Settings → Disc parsing**, choose which **Bonus features (SP)** to select automatically for Blu-ray Remux and Encode. Recognized items follow their category. Only unclassified clips use the minimum duration, which defaults to 30 seconds.
+
+Use **Audio tracks** and **Subtitle tracks** to add languages and filter tracks by purpose and format. Audio also supports channel layout. You can keep one track per language. Manual track edits take priority over the filters.
+
+Review the SP table after selecting main playlists and episode ranges, then adjust the checked rows. To Remux only SPs, deselect all main playlists and keep the desired SP rows selected. Track edits update output names and formats. With **Commentary presentations** and **Audio commentary** enabled, matching commentary tracks are automatically added to movies too. See [SP selection, naming, and attachment rules](docs/wiki/Blu-ray-Disc-Structure.md#main-content-and-sp-in-this-project).
 
 ## Requirements
 

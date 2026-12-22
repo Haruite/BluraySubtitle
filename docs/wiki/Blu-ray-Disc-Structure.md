@@ -475,11 +475,13 @@ Enter a duration in minutes to use timing instead of automatic boundaries. When 
 
 ### Automatic episode trimming
 
-In Blu-ray Remux and Encode, toggling **Automatically trim extra content** immediately updates the selected ranges for movies and episodes. Manual cuts take priority. For each range, the program moves the start to the last PlayItem boundary within the first 30 seconds and the end to the earliest boundary within the last 30 seconds. The 30-second limit applies to the total removed at each end. If the resulting interval would be empty or reversed, the original range is retained.
+**Automatically trim extra content** applies to movie and episode outputs longer than one minute. Each end can move by up to 30 seconds at PlayItem boundaries. The scan checks short clips for silent black frames, copyright or legal notices, and stationary distributor logos. A logo at the start stays unless **Trim recognized opening distributor logos** is enabled in **Settings → Disc parsing**.
 
-Only the portion within the selected range counts. For example, when an episode ends 1.001 seconds into the next M2TS, trimming can drop those 1.001 seconds even if that file also contains the next episode. The chapter selectors and the next episode's start stay unchanged.
+Trimming stops at the first unconfirmed clip. A short overlap with the next episode does not by itself justify shortening a long clip. A scene with music, changing credits or an inconclusive sample stays in the selection. Manual cuts in **Adjust time** take priority. The chapter selectors and adjacent episodes keep their boundaries.
 
-The rule uses playlist structure. It can remove a short scene and cannot detect black frames embedded within a long PlayItem. Check the first and last frames in **Adjust time** before accepting the cuts.
+### Disc titles and covers
+
+Under **Settings → Disc parsing**, choose a localized title from disc metadata or use the folder or ISO name directly. The default preference follows the first primary audio language. For labels such as `DISC1`, the program looks for a work title in the parent folders and retains the disc number. The cover normally comes from the selected title's XML thumbnails, preferring the largest valid image by pixel count. The disc folder can also supply `cover.jpg` or `folder.png`, and an ISO can use an image with the same stem. You can prefer external images, restrict automatic selection to disc artwork or disable cover attachments. Per-disc edits take priority for the loaded session. Cover attachments apply to main outputs.
 
 ## Main content and SP in this project
 
@@ -491,11 +493,12 @@ The task waits for SP scanning, then captures the visible selection, order, sour
 
 | Source condition | Default selection |
 | --- | --- |
-| MPLS/M2TS shorter than 30 seconds | Visible but unchecked; repeated MPLS clip names count once toward duration |
-| MPLS with at least three distinct files | Checked |
-| Each involved M2TS has 1–12 decoded frames, all identical within that file | Checked as still content |
-| IGS menu, including zero-duration menus | Unchecked. Fully black states are omitted during extraction |
-| Identical playlist data, a short unnamed startup reel, or a verified warning, disclaimer, rating card or black placeholder | Unchecked. The row remains available for manual selection |
+| Recognized bonus episodes, recaps, alternate cuts, clean openings and endings, promos, music and interviews | Selected even when short |
+| Menu video, stills, galleries, audio or subtitle extras | Selected when supported |
+| Menu buttons for a play-all version and matching individual segments | Individual segments selected, compilation unchecked |
+| Unclassified clips | Selected at 30 seconds or longer by default. Overlapping ranges of the same clip count once |
+| Verified notices, black placeholders, unnamed startup clips, looping backgrounds, interactive menus and IGS images | Unchecked. IGS extraction skips fully black states |
+| Identical playlists and content already covered by the main output | Manual selection |
 | Unreadable or unsupported layout | Disabled |
 
 The SP **Prompt** column shows the available menu title, type or playlist relationship. Hover over it to see playlist details and any available image, including on unchecked rows. Hover over the checkbox in **Select** to see the default state and its reason.
@@ -504,7 +507,7 @@ When several category buttons jump to different positions in the same gallery, t
 
 The scanner looks for explicit restrictions and notices on stills and samples several points in short videos, since a warning and a studio logo can share a clip. A copyright year alone is insufficient. It checks a short video for black frames and silent audio before treating it as a black placeholder. Short unnamed clips on the authored first-play route can be skipped even if the precise logo or notice is unknown. Named features and alternate episode cuts take precedence over this heuristic.
 
-Still content and MPLS files with at least three distinct clips are exempt from the short-content rule. Exact main/episode matches use the attachment rules below. Content fully covered by the main selection remains visible but is unchecked by default unless it contributes new tracks through those rules.
+Change these categories or turn off automatic selection under **Settings → Disc parsing → Bonus features (SP)**. Changing a filter preserves manual choices. A play-all match requires the same ordered clips, tracks and timing, allowing a gap of up to 0.1 seconds between adjacent song buttons. A matching episode can still contribute new tracks.
 
 | Selected content | Output |
 | --- | --- |
@@ -528,7 +531,17 @@ MPLS container outputs replace existing chapters with playlist-generated chapter
 
 Every selected row with a non-empty output must complete. A source or captured selection that becomes unavailable after scanning is an error. Remux failure and append verification are described in the [developer guide](BluraySubtitle-Developer-Guide.md#sp-pipeline).
 
+### Automatic track selection
+
+**Settings → Disc parsing** has separate audio and subtitle filters. Add languages by name or ISO code, or select all languages. By default the audio list includes Japanese, English, Chinese and the first main audio language on the playlist. The subtitle list includes English and Chinese. Chinese variants share the same language group. Leave the one-track limit off to keep different dubs with the same language tag.
+
+Filters run before ranking. With one track per language enabled, the main soundtrack takes priority, followed by lossless encoding, immersive audio, channel count, bit depth, sample rate and bitrate. Regular subtitles take priority over hearing-impaired subtitles. The reader uses stream roles and reliable menu labels. Unmarked subtitles count as regular. Check the actual tracks in **Edit tracks** when labels are missing.
+
+A parameter change outside the selected output range does not disqualify an audio track. When a mixed-rate play-all has a verified pair of separate programs, the first becomes the main output and the second appears in SP. If the filters leave a main output without audio while audio selection is enabled, review the filters or explicitly confirm video-only output in **Edit tracks**.
+
 ### Menus and track names
+
+**Track details** initially samples a long clip in the selected range. Switch PlayItems to check differences in PID, language and encoding parameters. The panel shows the source before conversion. A short PGS sample can confirm a forced subtitle object. Its absence leaves the forced status unknown.
 
 An HDMV button can select an audio or subtitle stream directly or select a stream before jumping to another playlist. For supported BD-J layouts, the reader inspects button layouts, text tables and image regions without running the disc application. The menu language may differ from the audio or subtitle language. For example, a menu can distinguish Taiwanese Mandarin and Cantonese even when both tracks are tagged as Chinese 5.1.
 
@@ -549,7 +562,7 @@ An SP spanning several episodes but not matching a complete selected main MPLS r
 
 Matching requires identical clip names, order and time ranges.
 
-In movie mode, commentary playlists start unchecked. Selecting one adds its distinct audio and subtitle tracks to a single matching movie on the same disc. The full playlists must have identical ordered clips, clock IDs, angles and IN/OUT times. Chapter marks may differ. The commentary follows the movie's chapter selection and time adjustments. If the match is ambiguous or absent, the selected commentary remains a separate SP. Other movie SPs also remain separate.
+In movie mode, automatic SP selection includes commentary when **Commentary presentations** and **Audio commentary** are enabled and the tracks pass the filters. The one-track limit favors the main soundtrack over commentary in the same language. You can override the selection in the SP table. A selected commentary adds its distinct audio and subtitle tracks to a single matching movie on the same disc. The full playlists must have identical ordered clips, clock IDs, angles and IN/OUT times. Chapter marks may differ. The commentary follows the movie's chapter selection and time adjustments. If the match is ambiguous or absent, the selected commentary remains a separate SP. Other movie SPs also remain separate.
 
 Some commentary editions of *The Seven Deadly Sins: Four Knights of the Apocalypse* are on bonus discs separate from their main episodes, so they remain independent SP outputs.
 

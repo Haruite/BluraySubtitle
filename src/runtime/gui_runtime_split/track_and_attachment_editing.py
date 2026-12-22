@@ -15,6 +15,9 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QPlainTextEdit, QWidget, QHBoxLayout, QPushButton, \
     QLabel, QTableWidget, QLineEdit, QTableWidgetItem, QToolButton, QHeaderView, QComboBox
 
+from src.bdmv.chapter import Chapter
+from src.bdmv.auto_selection import select_tracks
+from src.bdmv.mpls import tracks_for_windows
 from src.bdmv.structures import STNTable
 from src.bdmv.track_names import playlist_key, slot_id
 from src.core import disc_files
@@ -24,6 +27,7 @@ from src.exports.utils import run_command, mkv_codec_id_is_dts_family, print_ter
 from src.runtime.audio_conversion import is_lossless_audio_codec
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_table_widget import audio_role_detail
+from src.runtime.gui_runtime_classes.track_details import TrackDetails, main_ranges
 from src.runtime.gui_runtime_classes.file_dialog import choose_path
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedDialog, AnimatedMessageBox, MediaDetailsDialog
 from src.runtime.services import BluraySubtitle
@@ -475,20 +479,20 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
 
     def _read_m2ts_track_info(self, m2ts_path: str) -> list[dict[str, object]]:
         streams = BluraySubtitle._m2ts_track_streams(m2ts_path, with_languages=True)
-        probed_by_pid = {
-            pid: stream
-            for stream in BluraySubtitle._read_media_streams(m2ts_path)
-            if (pid := BluraySubtitle._stream_service_id(stream)) is not None
-        }
+        probed_by_pid = {}
+        for stream in BluraySubtitle._read_media_streams(m2ts_path):
+            if (pid := BluraySubtitle._stream_service_id(stream)) is not None:
+                probed_by_pid.setdefault(pid, []).append(stream)
         out: list[dict[str, object]] = []
         for s in streams:
             row = dict(s)
             row['index'] = str(row.get('index', ''))
             try:
-                probed = probed_by_pid.get(int(row.get('pid'))) or {}
+                probed = probed_by_pid.get(int(row.get('pid')), [])
             except (TypeError, ValueError):
-                probed = {}
-            row['profile'] = probed.get('profile') or ''
+                probed = []
+            row['_detail_streams'] = probed
+            row['profile'] = (probed[-1].get('profile') or '') if probed else ''
             out.append(row)
         return out
 
@@ -503,7 +507,14 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         """Use the same track identity for standalone and shared main playlists."""
         source_path = os.path.normpath(mpls_path)
         rows: list[dict[str, object]] = []
-        for stream in self._read_mpls_track_info(source_path):
+        streams = self._read_mpls_track_info(source_path)
+        if any(row.get('_mpls_incompatible_fields') for row in streams):
+            ranges = main_ranges(self).get(playlist_key(source_path))
+            if ranges:
+                loaded = self._loaded_playlist(source_path)
+                timeline = (loaded.chapter if loaded else Chapter(source_path)).timeline
+                streams = tracks_for_windows(streams, timeline, ranges)
+        for stream in streams:
             key = BluraySubtitle._mpls_track_selection_key(
                 source_path,
                 str(stream.get('_mpls_bucket') or stream.get('codec_type') or ''),
@@ -713,6 +724,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             for track, stream in zip(matching_tracks, matching_streams):
                 # Selection uses ffprobe indexes; extraction keeps the Matroska track ID.
                 track['index'] = str(stream['index'])
+                track['_detail_streams'] = [stream]
                 if codec_type == 'audio':
                     track['profile'] = stream.get('profile') or ''
         return tracks
@@ -1131,6 +1143,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 # Standalone M2TS rows have no status column for the disabled selection reason.
                 if not is_mpls_pid_rows and s.get('_mpls_unsupported_reason'):
                     select_btn.setToolTip(self.t(s['_mpls_unsupported_reason']))
+                select_btn.clicked.connect(lambda _, row=r: table.setCurrentCell(row, cols.index('select')))
                 table.setCellWidget(r, cols.index('select'), select_btn)
             for c, key in enumerate(cols):
                 if key == 'select':
@@ -1233,7 +1246,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     v = s.get(key, '')
                 item = QTableWidgetItem('' if v is None else str(v))
                 if not read_only and not append_compatible:
-                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+                    # Keep the row inspectable even when the selection button is disabled.
                     item.setBackground(disabled_background)
                     item.setForeground(disabled_text)
                 if key == 'track_status' or (key == 'logical_track' and audio_role):
@@ -1265,12 +1278,14 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 header.setSectionResizeMode(lang_desc_col, QHeaderView.ResizeMode.Fixed)
             except Exception:
                 pass
-        layout.addWidget(table)
+        layout.addWidget(table, 1)
+        if streams:
+            layout.addWidget(TrackDetails(self, dlg, table, streams, cols, providers, source_mkv))
         if read_only:
             close = QPushButton(self.t('Close'), dlg)
             close.clicked.connect(dlg.reject)
             layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
-            dlg.resize(max(760, min(1060, table.horizontalHeader().length() + 80)), 460)
+            dlg.resize(max(760, min(1060, table.horizontalHeader().length() + 80)), 620)
             self._apply_window_opacity(dlg)
             dlg.exec()
             return None
@@ -1416,9 +1431,9 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             )
             available = self.screen().availableGeometry()
             dlg.resize(min(max(760, content_width), int(available.width() * .93)),
-                       min(max(460, table.verticalHeader().length() + 140), int(available.height() * .82)))
+                       min(max(580, table.verticalHeader().length() + 310), int(available.height() * .85)))
         else:
-            dlg.resize(980, 460)
+            dlg.resize(980, 620)
         self._apply_window_opacity(dlg)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return None
@@ -1437,6 +1452,20 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             if codec_type == 'video' or checked:
                 selected_after.add(idx_text)
         return selected_after
+
+    def _validate_main_audio(self) -> None:
+        if not self._app_config.disc_selection.audio_enabled:
+            return
+        for path in self._get_selected_main_mpls_paths():
+            key = media_track_key('main', path)
+            selected = self._track_selection_config.get(key, {})
+            manual = self._manual_main_tracks.get(key)
+            if selected.get('audio') or (manual is not None and not manual.get('audio')):
+                continue
+            if any(row['codec_type'] == 'audio' for row in self._read_mpls_track_info(path)):
+                raise ValueError(self.t(
+                    'No audio selected for {path}. Check the filters or confirm a video-only output in Edit tracks.'
+                ).format(path=path))
 
     def _refresh_track_selection_config_for_selected_main(self):
         if self.get_selected_function_id() not in (3, 4):
@@ -1475,15 +1504,10 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         streams = self._main_mpls_track_rows(mpls_path)
         if not streams:
             return None
-        pid_lang = self._pid_lang_from_streams(streams)
         self._cache_available_track_ids(
             media_track_key('main', mpls_path), streams,
         )
-        copy_audio_track, copy_sub_track = BluraySubtitle._default_track_selection_from_streams(
-            streams,
-            pid_lang,
-        )
-        return copy_audio_track, copy_sub_track
+        return select_tracks(streams, self._app_config.disc_selection, self.table1.ocr_threshold)
 
     def _default_track_lists_for_mkv_path(self, mkv_path: str) -> Optional[tuple[list[str], list[str]]]:
         """Use the shared track selection rules on the MKV streams."""
@@ -1540,9 +1564,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     'audio': copy_audio_track,
                     'subtitle': copy_sub_track,
                 }
-        manual_main_keys = getattr(self, '_manual_main_track_selection_keys', None)
-        if not had_config and isinstance(manual_main_keys, set):
-            manual_main_keys.discard(key)
 
     def _ensure_default_track_config_for_mkv(self, mkv_path: str, *, sp: bool = False) -> None:
         cfg = getattr(self, '_track_selection_config', None)
@@ -1580,13 +1601,10 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         streams = self._read_mpls_track_info(mpls_path)
         if not streams:
             return
-        pid_lang = self._pid_lang_from_streams(streams)
         available_tracks = self._cache_available_track_ids(sp_key, streams)
         if sp_key in cfg:
             return
-        default_audio, default_subtitle = BluraySubtitle._default_track_selection_from_streams(
-            streams, pid_lang
-        )
+        default_audio, default_subtitle = select_tracks(streams, self._app_config.disc_selection, self.table1.ocr_threshold)
         if sp_key not in cfg:
             select_all = bool(
                 getattr(self, 'select_all_tracks_checkbox', None)
@@ -1759,11 +1777,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 'audio': audio,
                 'subtitle': subtitle,
             }
-            manual_main_keys = getattr(self, '_manual_main_track_selection_keys', None)
-            if not isinstance(manual_main_keys, set):
-                manual_main_keys = set()
-                self._manual_main_track_selection_keys = manual_main_keys
-            manual_main_keys.add(key)
+            self._manual_main_tracks[key] = self._track_selection_config[key]
             la_cfg = getattr(self, '_track_lossless_audio_config', {}) or {}
             if not isinstance(la_cfg, dict):
                 la_cfg = {}
@@ -1849,7 +1863,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             if key not in cfg:
                 self._ensure_default_track_config_for_sp_mpls(bdmv_index, mpls_file, key)
             if key not in cfg:
-                a, s = BluraySubtitle._default_track_selection_from_streams(streams, pid_lang)
+                a, s = select_tracks(streams, self._app_config.disc_selection, self.table1.ocr_threshold)
                 cfg[key] = {
                     'video': [
                         str(stream.get('index', ''))
@@ -1900,6 +1914,8 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             lang_cfg = getattr(self, '_track_language_config', {})
             lang_cfg[key] = dict(getattr(self, '_last_track_language_map', {}) or {})
             self._track_language_config = lang_cfg
+            path = os.path.normcase(os.path.abspath(mpls_path if mpls_file else m2ts_path))
+            self._manual_sp_tracks[path] = (cfg[key], dict(lang_cfg[key]), dict(la_cfg[key]))
             keep_row = row
             keep_col = ENCODE_SP_LABELS.index('output_name')
             keep_h_scroll = self.table3.horizontalScrollBar().value() if self.table3.horizontalScrollBar() else 0

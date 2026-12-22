@@ -1,0 +1,319 @@
+"""Content-based defaults. Explicit choices remain in the GUI and captured request."""
+from dataclasses import replace
+from pathlib import Path
+import re
+from unicodedata import normalize
+
+from src.core.disc_options import AUDIO_FORMATS, SUBTITLE_FORMATS, DiscSelection
+from src.core.media_language import normalize_track_language
+from .menu_text import content_label, menu_vocabulary
+from .track_names import commentary, slot_id
+
+
+def compilation_parts(groups, playlists):
+    """Match a menu play-all to its ordered buttons, including songs split within a clip."""
+    matches = {}
+    for group in groups:
+        if len(group) < 3 or len(set(group)) != len(group) or not all(n in playlists for n in group):
+            continue
+        whole = max(group, key=lambda name: playlists[name].duration)
+        parts = [name for name in group if name != whole]
+        if any(not playlists[n].items or playlists[n].subpaths != playlists[whole].subpaths for n in group):
+            continue
+        queue = iter(item for name in parts for item in playlists[name].items)
+        piece = next(queue)
+        for item in playlists[whole].items:
+            position = item.start
+            while piece and piece.clip == item.clip and piece.stc == item.stc and piece.tracks == item.tracks:
+                # Authoring can omit a couple of frames between adjacent song buttons.
+                if (piece.angles or item.angles or piece.still or item.still or piece.end <= piece.start
+                        or piece.start < position or piece.start - position > (0 if position == item.start else 4500)):
+                    break
+                position = piece.end
+                piece = next(queue, None)
+                if position >= item.end:
+                    break
+            if position != item.end:
+                break
+        else:
+            if piece is None:
+                matches[whole] = 'compilation'
+                for name in parts:
+                    matches.setdefault(name, 'part')
+    return matches
+
+
+def separate_programs(main, groups, chapters, tracks):
+    """Prefer the independently playable program when the menu also offers a mixed-rate play-all."""
+    if len(main) != 1:
+        return None
+    whole = Path(main[0]).stem
+    audio = [s for s in tracks.get(main[0], ()) if s['codec_type'] == 'audio']
+    if len(audio) != 1 or audio[0].get('_mpls_incompatible_fields') != ('SampleRate',):
+        return None
+    items = chapters[whole].in_out_time
+    if len(items) < 2:
+        return None
+    # Require a shared menu, matching first source and a separate exact suffix.
+    # The first program may have an independent ending or a short publisher card.
+    matches = set()
+    for group in groups:
+        if whole not in group:
+            continue
+        candidates = [name for name in group if name != whole and name in chapters
+                      and any(s['codec_type'] == 'audio' and s.get('_mpls_append_compatible')
+                              for s in tracks.get(chapters[name].file_path, ()))]
+        for last in candidates:
+            suffix = chapters[last].in_out_time
+            if not suffix or len(suffix) >= len(items) or items[-len(suffix):] != suffix:
+                continue
+            prefix = items[:-len(suffix)]
+            for first in candidates:
+                other = chapters[first].in_out_time
+                if first == last or not other or other[0][:2] != prefix[0][:2]:
+                    continue
+                seconds = sum(stop - start for _, start, stop in prefix) / 45000
+                if (seconds > 60 and chapters[last].get_total_time() > 60
+                        and abs(chapters[first].get_total_time() - seconds) <= 30
+                        and min(prefix[0][2], other[0][2]) - prefix[0][1] >= seconds * 45000 * .9):
+                    matches.add((first, last))
+    if len(matches) == 1:
+        first, last = matches.pop()
+        return whole, first, last
+    return None
+
+
+def movie_programs(main, navigation, chapters, tracks):
+    separated = separate_programs(main, navigation.groups, chapters, tracks)
+    if not separated:
+        return main, navigation
+    combined, first, second = separated
+    labels = dict(navigation.menu_labels)
+    labels[combined] = 'Combined program'
+    labels.setdefault(second, 'Separate program')
+    return [chapters[first].file_path], replace(navigation, menu_labels=tuple(labels.items()))
+
+
+def annotate_tracks(rows, roles, names, content):
+    """Keep the menu evidence separate from language tags and editable output names."""
+    for row in rows:
+        slot = slot_id(row)
+        if label := names.get(slot):
+            row['_menu_name'] = label
+        if role := roles.get(slot):
+            row['_audio_role'] = role.label
+        elif content == 'Audio commentary' and slot.startswith('A'):
+            row['_audio_role'] = content
+
+
+def _purpose(row, threshold):
+    role = row.get('_audio_role')
+    if role in ('Audio commentary', 'Likely audio commentary'):
+        return 'commentary'
+    if role == 'Audio description':
+        return 'description'
+    if row.get('_mpls_bucket', '').startswith('Secondary'):
+        return 'secondary'
+    label = row.get('_menu_name')
+    text = normalize('NFKC', label.text) if label and label.accepted(threshold) else ''
+    if text and commentary(text):
+        return 'commentary'
+    patterns = menu_vocabulary()
+    for key in (('description',) if row['codec_type'] == 'audio' else ('forced', 'sdh')):
+        if text and re.search(patterns.get('role_' + key, r'(?!)'), text, re.I):
+            return key
+    return 'main'
+
+
+def _number(value):
+    # Optional FFprobe statistics can be absent or reported as N/A.
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _audio_specs(row):
+    first = next((occ for occ in row.get('_mpls_occurrences', ()) if occ), {})
+    channels = _number(row.get('channels')) or {1: 1, 3: 2, 6: 6, 12: 6}.get(first.get('AudioFormat'), 0)
+    layout = 'unknown' if not channels else 'mono' if channels == 1 else 'stereo' if channels == 2 else 'surround'
+    rate = _number(row.get('sample_rate')) or {1: 48000, 4: 96000, 5: 192000}.get(first.get('SampleRate'), 0)
+    return layout, channels, rate
+
+
+def audio_parameters(rows, streams, clip):
+    """Associate measurements by physical PID, keeping the AC-3 core away from its TrueHD parent."""
+    for row in rows:
+        if row['codec_type'] != 'audio':
+            continue
+        pid = next((pid for name, pid in row.get('_mpls_m2ts_pid_pairs', ()) if name == clip), row.get('pid'))
+        expected = row['codec_name']
+        if expected in ('dts_hd', 'dts_hd_ma'):
+            expected = 'dts'
+        source = streams.get((pid, expected))
+        if source:
+            for key in ('channels', 'sample_rate', 'bits_per_raw_sample', 'profile', 'bit_rate'):
+                if source.get(key):
+                    row[key] = source[key]
+
+
+def select_tracks(rows, options: DiscSelection, threshold):
+    """Filter before comparing specs. Return the original provider/slot IDs in source order."""
+    allowed = {'audio': set(options.audio_languages), 'subtitle': set(options.subtitle_languages)}
+    candidates = []
+    for row in rows:
+        kind = row.get('codec_type')
+        if kind == 'subtitles':
+            kind = 'subtitle'
+        if kind not in allowed or row.get('_mpls_append_compatible') is False or row.get('_sp_excluded'):
+            continue
+        if not getattr(options, kind + '_enabled'):
+            continue
+        tags = row.get('tags') or {}
+        lang = normalize_track_language(row.get('language') or row.get('lang') or tags.get('language'))
+        role = _purpose(row, threshold)
+        candidates.append((row, kind, lang, role))
+    if options.primary_audio_language:
+        # MPLS rows may be sorted by PID, which need not follow the authored stream order.
+        primary = min((item for item in candidates if item[1] == 'audio' and item[3] == 'main'),
+                      key=lambda item: (bool(item[0].get('_whole_main_alternate_track')),
+                                        item[0].get('_mpls_slot_index', 0)), default=None)
+        if primary:
+            allowed['audio'].add(primary[2])
+    selected = {'audio': [], 'subtitle': []}
+    winners = {}
+    for row, kind, lang, role in candidates:
+        if not getattr(options, 'all_' + kind + '_languages') and lang not in allowed[kind]:
+            continue
+        if role not in getattr(options, kind + '_roles'):
+            continue
+        codec = row.get('codec_name', '')
+        if codec == 'lpcm':
+            codec = 'pcm_bluray'
+        if codec == 'dts':
+            profile = row.get('profile') or ''
+            if 'DTS-HD MA' in profile:
+                codec = 'dts_hd_ma'
+            elif 'DTS-HD H' in profile:
+                codec = 'dts_hd'
+        formats = AUDIO_FORMATS if kind == 'audio' else SUBTITLE_FORMATS
+        if codec not in formats:
+            codec = 'other'
+        if codec not in getattr(options, kind + '_formats'):
+            continue
+        if kind == 'audio':
+            layout, channels, rate = _audio_specs(row)
+            if layout not in options.audio_layouts:
+                continue
+            lossless = codec in ('pcm_bluray', 'dts_hd_ma', 'truehd')
+            immersive = any(tag in (row.get('profile') or '') for tag in ('Atmos', 'DTS:X'))
+            rank = (role == 'main', lossless, immersive, channels, _number(row.get('bits_per_raw_sample')),
+                    rate, _number(row.get('bit_rate')), -tuple(AUDIO_FORMATS).index(codec))
+        else:
+            rank = (role == 'main', role == 'sdh', codec == 'pgs')
+        value = str(row['index'])
+        if getattr(options, 'best_' + kind):
+            key = kind, lang
+            if key in winners and winners[key][0] >= rank:
+                continue
+            winners[key] = rank, value
+        else:
+            selected[kind].append(value)
+    if winners:
+        for row, kind, lang, _ in candidates:
+            winner = winners.get((kind, lang))
+            if winner and winner[1] == str(row['index']):
+                selected[kind].append(winner[1])
+    return selected['audio'], selected['subtitle']
+
+
+def covered_tracks(main, extra, options, attached):
+    """A PID can change between clips or be reused for another track in a different clip."""
+    relations = {pair for row in main for pair in row.get('_mpls_m2ts_pid_pairs', ())}
+    seen = {(row['codec_type'], normalize_track_language(row.get('language'))) for row in main}
+    redundant_language = False
+    for row in extra:
+        pairs = row.get('_mpls_m2ts_pid_pairs')
+        if not pairs:
+            return ''
+        if relations.issuperset(pairs):
+            continue
+        kind = row['codec_type']
+        if (attached and getattr(options, 'best_' + kind, False)
+                and (kind, normalize_track_language(row.get('language'))) in seen):
+            redundant_language = True
+            continue
+        return ''
+    if redundant_language:
+        return 'The main output already includes this language.'
+    return 'Its timeline and selected tracks are already covered by a main output.'
+
+
+def bonus_category(note, content, special, kind, *, variant, segment, startup, threshold):
+    """Use authored navigation before OCR. A duration alone does not prove a clip is an OP or ED."""
+    if variant:
+        return 'variant'
+    if segment:
+        return 'segment'
+    if kind == 'igs_menu':
+        return 'igs'
+    if content and content.omit:
+        return {'Black screen': 'black', 'First play': 'startup'}.get(content.label, 'notice')
+    if note:
+        if note.menu:
+            return 'menu'
+        if note.content == 'Combined program' or note.group_kind == 'compilation':
+            return 'compilation'
+        if note.audio_description:
+            return 'description'
+        if any(r.label in ('Likely audio commentary', 'Audio commentary') for r in note.audio_roles.values()):
+            return 'commentary'
+        labels = {'Clean opening': 'opening', 'Clean ending': 'ending', 'Recap': 'recap',
+                  'Promotional video': 'trailer', 'Music video': 'music', 'Script gallery': 'gallery',
+                  'Interactive menu': 'interactive', 'OVA': 'episode', 'Audio commentary': 'commentary',
+                  'Alternate menu version': 'variant', 'Separate program': 'program'}
+        if note.content in labels:
+            return labels[note.content]
+    if note and not note.titles and len(note.chapter.in_out_time) > 1:
+        # A soundtrack can loop along with the background. Require a sustained
+        # repetition of the same source ranges before excluding an audible clip.
+        windows = note.chapter.in_out_time
+        unique = len(set(windows))
+        if unique <= 2 and len(windows) >= 8 * unique:
+            return 'loop'
+        if unique == 1 and note.playlist and note.playlist.items and not any(
+                t.slot.startswith('A') for t in note.playlist.items[0].tracks):
+            return 'loop'
+    if special:
+        return 'gallery' if special == 'multi_frame' else 'still'
+    if kind in ('audio_only', 'audio_with_subtitle', 'subtitle_only'):
+        return 'subtitle' if kind == 'subtitle_only' else 'audio'
+    # A distinctive phrase can establish a category without supplying a reliable filename.
+    if note:
+        for title in note.titles:
+            if (title.confidence_percent or 0) >= 80:
+                category = content_label([title.heading])
+                if category in ('Clean opening', 'Clean ending', 'Promotional video', 'Recap', 'Music video'):
+                    return labels[category]
+                for key in ('opening', 'ending'):
+                    pattern = menu_vocabulary().get('bonus_categories', {}).get(key)
+                    if pattern and re.search(pattern, normalize('NFKC', title.heading), re.I):
+                        return key
+    titles = [t for t in note.titles if t.heading and (
+        t.confidence_percent >= threshold if t.confidence_percent is not None else t.usable)] if note else []
+    if titles:
+        text = normalize('NFKC', ' '.join(t.heading for t in titles))
+        label = content_label([text])
+        if label in labels:
+            return labels[label]
+        if commentary(text):
+            return 'commentary'
+        for key, pattern in menu_vocabulary().get('bonus_categories', {}).items():
+            if re.search(pattern, text, re.I):
+                return key
+        if any(t.episode for t in titles):
+            return 'episode'
+        return note.group_kind or 'named'
+    if note and note.group_kind:
+        return note.group_kind
+    return 'startup' if startup else 'unknown'

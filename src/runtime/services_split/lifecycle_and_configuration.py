@@ -1,10 +1,9 @@
 """Auto-generated split target: lifecycle_and_configuration."""
 
-import locale
 import multiprocessing
 import os
+import struct
 import threading
-import xml.etree.ElementTree as et
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable, Optional
@@ -13,6 +12,7 @@ from PyQt6.QtCore import QCoreApplication, QThread
 
 from src.core import disc_files
 from src.bdmv import Chapter, MPLS
+from src.bdmv.metadata import read_metadata
 from src.bdmv.episodes import EpisodePlan
 from src.bdmv.navigation import Navigation, read_navigation
 from src.bdmv.selection import PlaylistCandidate, is_bonus_disc, select_main_playlists
@@ -268,78 +268,13 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         """Disc / volume title for remux ``-o`` and table2 ``output_name`` (same rules as ``_resolve_disc_output_name``)."""
         mpls_path, meta_folder, _stream_dir = LifecycleConfigurationMixin._disc_paths_for_output_title(
             bdmv_root, selected_mpls_no_ext)
-        output_name = ''
-        first_audio_lang = ''
         try:
-            for track in MPLS(mpls_path, strict=False).get_tracks_info():
-                if str(track.get('codec_type') or '') == 'audio':
-                    first_audio_lang = str(track.get('language') or '').strip().lower()
-                    break
-        except Exception:
-            first_audio_lang = ''
-
-        def _read_xml_title(xml_path: str) -> str:
-            try:
-                _folder = et.fromstring(disc_files.read_bytes(xml_path))
-                ns = {'di': 'urn:BDA:bdmv;discinfo'}
-                node = _folder.find('.//di:name', ns)
-                return (node.text or '').strip() if node is not None else ''
-            except Exception:
-                return ''
-
-        if disc_files.isdir(meta_folder):
-            xml_files = sorted([f for f in disc_files.listdir(meta_folder) if f.lower().endswith('.xml')])
-            xml_map = {f.lower(): f for f in xml_files}
-            lang_candidates = []
-            if first_audio_lang:
-                lang_candidates.append(first_audio_lang)
-                if first_audio_lang == 'jpn':
-                    lang_candidates += ['ja', 'jpn']
-                if first_audio_lang in ('zho', 'chi'):
-                    lang_candidates += ['zh', 'zho', 'chi']
-                if first_audio_lang == 'eng':
-                    lang_candidates += ['en', 'eng']
-            for lang in lang_candidates:
-                for f in xml_files:
-                    low = f.lower()
-                    if low.startswith('bdmt_') and (low.endswith(f'_{lang}.xml') or low == f'bdmt_{lang}.xml'):
-                        output_name = _read_xml_title(os.path.join(meta_folder, f))
-                        if output_name:
-                            break
-                if output_name:
-                    break
-            if not output_name:
-                try:
-                    loc = locale.getlocale()
-                    sys_lang = (loc[0] or '').lower() if isinstance(loc, tuple) and loc else ''
-                except Exception:
-                    sys_lang = ''
-                prefer = ['zho', 'chi', 'zh'] if sys_lang.startswith('zh') else ['eng', 'en']
-                for lang in prefer:
-                    f = xml_map.get(f'bdmt_{lang}.xml')
-                    if f:
-                        output_name = _read_xml_title(os.path.join(meta_folder, f))
-                        if output_name:
-                            break
-            if not output_name:
-                for f in xml_files:
-                    output_name = _read_xml_title(os.path.join(meta_folder, f))
-                    if output_name:
-                        break
-        if not output_name:
-            try:
-                resolved_root = os.path.normpath(os.path.join(os.path.dirname(mpls_path), '..', '..'))
-                fallback_root = resolved_root if disc_files.isdir(os.path.join(resolved_root, 'BDMV')) else bdmv_root
-                output_name = os.path.basename(os.path.normpath(str(fallback_root or '')).rstrip(os.sep))
-                if disc_files.is_image(fallback_root):
-                    output_name = os.path.splitext(output_name)[0]
-                output_name = output_name or os.path.split(mpls_path[:-24])[-1]
-            except Exception:
-                output_name = os.path.split(mpls_path[:-24])[-1]
-        char_map = {
-            '?': '？', '*': '★', '<': '《', '>': '》', ':': '：', '"': "'", '/': '／', '\\': '／', '|': '￨'
-        }
-        return ''.join(char_map.get(char) or char for char in output_name)
+            tracks = MPLS(mpls_path, strict=False).get_tracks_info()
+            language = next((row.get('language') or '' for row in tracks if row.get('codec_type') == 'audio'), '')
+        except (OSError, ValueError, KeyError, IndexError, struct.error, AssertionError):
+            language = ''
+        root = Path(meta_folder).parents[2]
+        return read_metadata(root, language, artwork=False).preferred().text
 
     def _resolve_disc_output_name(self, selected_mpls_no_ext: str) -> str:
         cache = getattr(self, '_disc_output_name_cache', None)

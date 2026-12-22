@@ -74,6 +74,7 @@ class RemuxRequest:
     save_disc_error_log: bool = False
     chapter_titles: dict[str, ChapterNames] | None = None
     track_names: dict[str, dict[str, OutputTrackName]] | None = None
+    disc_covers: dict[str, str] | None = None
 
 
 def validate_remux_tools(request: RemuxRequest) -> None:

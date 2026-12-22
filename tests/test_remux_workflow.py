@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from src.bdmv.metadata import read_metadata
 from src.bdmv.navigation import read_navigation
 from src.runtime.disc_demux import DemuxError, DiscDemuxer, Source
 from src.runtime.remux import RemuxRequest
@@ -22,6 +23,34 @@ from src.runtime.services_split.remux_and_episode_workflows import RemuxEpisodeW
 
 
 class RemuxWorkflowTests(unittest.TestCase):
+    def test_volume_title_and_cover_use_the_same_language_and_ignore_corrupt_images(self) -> None:
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'Concert' / 'DISC1'
+            folder = root / 'BDMV' / 'META' / 'DL'
+            folder.mkdir(parents=True)
+            self.assertEqual(read_metadata(root).preferred().text, 'Concert DISC1')
+            for lang, names in (('jpn', ['small.png', 'large.jpg', 'broken.jpg']), ('eng', ['en.png'])):
+                images = ''.join(f'<thumbnail href="./{name}"/>' for name in names)
+                (folder / f'bdmt_{lang}.xml').write_text(
+                    f'<discinfo><title><name>{lang}\nversion</name></title>{images}</discinfo>', encoding='utf-8')
+            (folder / 'broken.jpg').write_bytes(bytes(4000))
+            for name, width in [('small.png', 40), ('large.jpg', 64), ('en.png', 80), ('unrelated.jpg', 120)]:
+                Image.new('RGB', (width, 40)).save(folder / name)
+            metadata = read_metadata(root, 'ja')
+            self.assertEqual(metadata.preferred().text, 'jpn version')
+            self.assertEqual(Path(metadata.artwork(metadata.preferred()).path).name, 'large.jpg')
+            self.assertEqual(metadata.artwork(metadata.preferred('eng')).format, 'PNG')
+            self.assertEqual(len(metadata.covers), 4)
+            self.assertEqual(metadata.preferred('jpn', 'folder').text, 'DISC1')
+            self.assertIsNone(metadata.artwork(metadata.preferred(), 'none'))
+            local = root / 'cover.png'
+            Image.new('RGB', (32, 18)).save(local)
+            metadata = read_metadata(root, 'ja')
+            self.assertEqual(metadata.artwork(metadata.preferred(), 'external').path, str(local))
+            self.assertEqual(metadata.artwork(metadata.preferred(), 'disc').size, (64, 40))
+
     def test_movie_defaults_distinguish_cuts_from_localized_or_duplicate_playlists(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

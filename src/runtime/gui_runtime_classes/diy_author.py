@@ -230,7 +230,8 @@ class DiyAuthor(TrackEditor):
                 source = DiscPlaylists(root, f"{volume.disc.size / 2**30:.2f} GiB",
                                        {ch.file_path: ch for ch in volume.chapters.values()},
                                        frozenset(volume.chapters[n].file_path for n in volume.selected),
-                                       volume.navigation, volume.disc.playlists, volume.audio_roles, volume.popup_free, volume.profile)
+                                       volume.navigation, volume.disc.playlists, volume.audio_roles, volume.popup_free, volume.profile,
+                                       edge_cards=volume.edge_cards)
                 for _ in self.gui._build_disc_row(row, source, 5):
                     pass
         table.sync_selection()

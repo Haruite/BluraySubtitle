@@ -294,7 +294,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             first, after = info.movie_ranges[path]
             movies.append(dict(folder=folder, selected_mpls=path, bdmv_index=index, movie=True,
                                chapter_index=first, start_at_chapter=first, end_at_chapter=after,
-                               disc_output_name=self.table1.disc_type(index - 1).profile.title))
+                               disc_output_name=self.table1.disc_type(index - 1).title))
         return episodes, movies
 
     def _generate_configuration_from_ui_inputs(self) -> dict[int, dict[str, int | str]]:
@@ -1019,6 +1019,8 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             self._refresh_function_page_colors()
         self._restore_output_folder_for_function(function_id)
         self.diy_tabs.setVisible(function_id == 5)
+        for field in ('title', 'cover'):
+            self.table1.setColumnHidden(BDMV_LABELS.index(field), function_id not in (3, 4))
         self.diy_page.author.attach(function_id == 5)
         if last_function_id == 5 and function_changed and getattr(self, "_current_cancel_event", None) is None:
             self.exe_button.setEnabled(True)

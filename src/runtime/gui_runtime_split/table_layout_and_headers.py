@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
 from src.core import BDMV_LABELS, SUBTITLE_LABELS, MKV_LABELS, REMUX_LABELS, \
     ENCODE_REMUX_SP_LABELS, ENCODE_SP_LABELS, CURRENT_UI_LANGUAGE, \
     MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
+from src.core.app_config import TABLE_HEIGHT_RANGE
 from src.runtime.gui_runtime_classes.chapter_dialog import export_chapters
 from .gui_base import BluraySubtitleGuiBase
 
@@ -35,6 +36,12 @@ class _TableHeightHandle(QWidget):
         self.setCursor(Qt.CursorShape.SizeVerCursor)
         self.setToolTip(tooltip)
         self.setAccessibleName(tooltip)
+
+    def set_default_height(self, height):
+        if height != self._initial_height:
+            self._initial_height = height
+            self.preferred_height = None
+            self.fit_height()
 
     def fit_height(self):
         gui = self._workspace
@@ -77,7 +84,7 @@ class _TableHeightHandle(QWidget):
         if self._drag_origin is not None:
             start_y, start_height = self._drag_origin
             height = round(start_height + event.globalPosition().y() - start_y)
-            self.preferred_height = max(96 if self._workspace is not None else 160, height)
+            self.preferred_height = max(TABLE_HEIGHT_RANGE[0] if self._workspace is not None else 160, height)
             self._table.setFixedHeight(self.preferred_height)
             event.accept()
         else:
@@ -276,6 +283,10 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                 # Allow for the drop-down arrow and the themed field margins at the current font size.
                 choices = ('Auto · Series', 'Auto · Movie', 'Series mode', 'Movie mode', 'Bonus disc')
                 width = max(minimum, max(cell_metrics.horizontalAdvance(self.t(name)) for name in choices) + 50)
+            elif disc_table and key == 'title':
+                width = max(minimum, min(320, max(215, cell_metrics.horizontalAdvance('0') * 28)))
+            elif disc_table and key == 'cover':
+                width = max(minimum, 188)
             elif key == 'info' and disc_table:
                 width = max((
                     child.horizontalHeader().length()

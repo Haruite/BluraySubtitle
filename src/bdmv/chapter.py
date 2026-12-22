@@ -185,7 +185,14 @@ class Chapter:
         return sum(map(lambda x: (x[2] - x[1]) / 45000, self.in_out_time))
 
     def get_total_time_no_repeat(self):
-        return sum({x[0]: (x[2] - x[1]) / 45000 for x in self.in_out_time}.values())
+        # A clip can supply several different songs. Only overlapping source time repeats.
+        total = 0
+        covered = {}
+        for clip, start, end in sorted(self.in_out_time):
+            stop = covered.get(clip, start)
+            total += max(0, end - max(start, stop))
+            covered[clip] = max(stop, end)
+        return total / 45000
 
 __all__ = [
     'Chapter',

@@ -17,6 +17,7 @@ from typing import Callable, Optional
 import pycountry
 
 from src.bdmv import M2TS, MPLS, Chapter, pid_to_lang_from_m2ts_path
+from src.bdmv.mpls import tracks_for_windows
 from src.bdmv.m2ts import M2TSTiming, unsupported_disc_stream
 from src.core import disc_files
 from src.core.disc_stream import media_input
@@ -829,6 +830,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
             track_configuration: dict[str, object],
             *,
             alternate_mpls_paths: tuple[str, ...] = (),
+            windows: tuple[tuple[int, int], ...] = (),
     ) -> list[dict[str, object]]:
         """Normalize captured main-MPLS PID selections in ascending PID order."""
         selected_by_type: dict[str, list[str]] = {
@@ -848,7 +850,10 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
 
         mpls_rows: list[dict[str, object]] = []
         for source_path in (mpls_path, *alternate_mpls_paths):
-            for source_row in _svc_cls()._mpls_track_streams(source_path):
+            source_rows = _svc_cls()._mpls_track_streams(source_path)
+            if windows and any(s.get('_mpls_incompatible_fields') for s in source_rows):
+                source_rows = tracks_for_windows(source_rows, Chapter(source_path).timeline, windows)
+            for source_row in source_rows:
                 row = dict(source_row)
                 row['_mpls_source_path'] = os.path.normpath(source_path)
                 row['_mpls_selection_key'] = _svc_cls()._mpls_track_selection_key(

@@ -13,17 +13,20 @@ from PyQt6.QtWidgets import (
     QApplication, QAbstractItemView, QLabel, QVBoxLayout, QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QToolTip, QWidget,
 )
 
+from src.bdmv.auto_selection import compilation_parts
 from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Playlist
 from src.bdmv.episodes import EpisodePlan
 from src.bdmv.m2ts import M2TS
 from src.bdmv.navigation import MenuTitle
 from src.bdmv.track_names import OutputTrackName, TrackName, playlist_key
 from src.core import BDMV_LABELS, MPLS_INFO_LABELS
-from src.core.app_config import RemuxPreferences
+from src.core import disc_files
+from src.core.app_config import RemuxPreferences, TablePreferences
 from src.core.filenames import ChapterNames, DiscBatchNames, FilenamePreferences
 from src.core.i18n import translate_text
 from src.runtime.diy import video_timeline
 from .custom_table_widget import CustomTableWidget, PathCellDelegate, StyledComboBox
+from .disc_metadata_dialog import DiscMetadataCell
 
 
 def _stream_codec(stream):
@@ -62,6 +65,7 @@ class PlaylistNoteItem(QTableWidgetItem):
         self.language = language
         self.position = position
         self.content = content
+        self.group_kind = ''
         self.titles = titles
         self.variant = variant
         self.variant_selection: tuple[bool, ...] | None = None
@@ -309,6 +313,7 @@ def playlist_notes(disc, series, t, threshold):
     nav = disc.navigation
     languages = dict(nav.picture_languages)
     contents = dict(nav.menu_labels)
+    group_kinds = compilation_parts(nav.groups, disc.structures)
     if nav.alternate and not nav.variant:
         contents.setdefault(nav.alternate, 'Alternate menu version')
     titles = defaultdict(list)
@@ -365,6 +370,7 @@ def playlist_notes(disc, series, t, threshold):
                                 content=contents.get(name), titles=menu_titles, relation=relations.get(name), variant=variant,
                                 related=[(n, contents.get(n)) for n in group if n != name],
                                 audio_roles=disc.audio_roles.get(name, {}), commentaries=commentaries[name])
+        item.group_kind = group_kinds.get(name, '')
         item.track_labels = disc.track_names.get(name, {})
         item.captions = captions_by_playlist.get(name) or captions_by_playlist.get(origin, {})
         item.retranslate(t, threshold)
@@ -374,14 +380,17 @@ def playlist_notes(disc, series, t, threshold):
 class DiscTypeWidget(QWidget):
     """The startup preference only initializes the choice on a new source row."""
 
-    def __init__(self, profile, info, gui):
+    def __init__(self, disc, info, gui):
         super().__init__()
         self.info = info
         self.gui = gui
-        self.profile = profile
+        self.profile = disc.profile
+        self.root = disc.source_path
+        self.edge_cards = disc.edge_cards
+        self.metadata = disc.metadata
+        self.title_override = self.cover_override = None
         self.override = gui._app_config.startup.episode_mode
         self.kind = 'bonus'
-        self.setToolTip(profile.title)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(3, 2, 3, 2)
         layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
@@ -389,6 +398,34 @@ class DiscTypeWidget(QWidget):
         self.combo.setSizeAdjustPolicy(StyledComboBox.SizeAdjustPolicy.AdjustToContents)
         self.combo.activated.connect(self._choose)
         layout.addWidget(self.combo)
+        self.title_cell = self.cover_cell = None
+        if self.metadata and gui.get_selected_function_id() in (3, 4):
+            self.title_cell = DiscMetadataCell(self)
+            self.cover_cell = DiscMetadataCell(self, cover=True)
+            self.refresh_metadata()
+
+    @property
+    def preferred(self):
+        options = self.gui._app_config.remux
+        return self.metadata.preferred(options.disc_title_language, options.disc_title_source)
+
+    @property
+    def title(self):
+        return (self.title_override or self.preferred).text if self.metadata else self.profile.title
+
+    @property
+    def preferred_cover(self):
+        title = self.title_override or self.preferred
+        return self.metadata.artwork(title, self.gui._app_config.remux.disc_cover_source)
+
+    @property
+    def cover(self):
+        return self.cover_override if self.cover_override is not None else self.preferred_cover
+
+    def refresh_metadata(self):
+        if self.title_cell is not None:
+            self.title_cell.refresh()
+            self.cover_cell.refresh()
 
     def _choose(self, index):
         self.override = self.combo.itemData(index)
@@ -396,6 +433,7 @@ class DiscTypeWidget(QWidget):
         self.gui._apply_episode_mode_to_table2()
 
     def refresh(self):
+        self.refresh_metadata()
         combo = self.combo
         combo.setAccessibleName(self.gui.t('Disc type'))
         combo.clear()
@@ -595,6 +633,7 @@ class DiscTableWidget(RowDragTable):
         super().__init__(parent, self._disc_moved)
         self.ocr_threshold = ocr_threshold
         self.filenames = FilenamePreferences()
+        self.playlist_rows = TablePreferences.playlist_rows
         self._checked_paths: dict[str, bool] = {}
         # Keep only explicit edits while a disc or playlist is temporarily unchecked.
         self.episode_name_edits: dict[tuple[str, int], str] = {}
@@ -660,9 +699,22 @@ class DiscTableWidget(RowDragTable):
                 plans[path] = EpisodePlan((), median(samples[series]))
         return plans
 
+    def disc_covers(self):
+        result = {}
+        for row in range(self.rowCount()):
+            source = self.disc_type(row)
+            if (not source or source.kind == 'bonus'
+                    or self.item(row, 0).checkState() != Qt.CheckState.Checked):
+                continue
+            cover = source.cover
+            if cover and (not disc_files.isfile(cover.path) or disc_files.signature(cover.path) != cover.signature):
+                raise ValueError(translate_text("Cover image unavailable · {path}").format(path=cover.path))
+            result[os.path.normcase(os.path.abspath(source.root))] = cover.path if cover else ''
+        return result
+
     def batch_names(self):
         return DiscBatchNames.from_volumes(
-            (row + 1, source.profile.title, source.kind, source.profile.series)
+            (row + 1, source.title, source.kind, source.profile.series)
             for row in range(self.rowCount())
             if (source := self.disc_type(row)) is not None
             and self.item(row, 0).checkState() == Qt.CheckState.Checked
@@ -722,7 +774,7 @@ class DiscTableWidget(RowDragTable):
                 if height is None:
                     # Leave the remaining entries in the nested playlist's scroll area.
                     height = child.horizontalHeader().height() + 2 * child.frameWidth() + 1
-                    height += sum(child.rowHeight(i) for i in range(min(10, child.rowCount())))
+                    height += sum(child.rowHeight(i) for i in range(min(self.playlist_rows, child.rowCount())))
                     if child.horizontalScrollBar().maximum():
                         height += child.horizontalScrollBar().sizeHint().height()
                 height = max(height, delegate.sizeHint(option, self.indexFromItem(item)).height())

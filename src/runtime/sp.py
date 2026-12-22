@@ -59,8 +59,9 @@ def m2ts_file_detail_segments_contained_in(
     if not sp_segments or not episode_segments:
         return False
     for name, start, end in sp_segments:
-        if end <= start + eps:
-            continue
+        # A gallery PlayItem can be one frame long, shorter than the boundary tolerance.
+        if end <= start:
+            return False
         if not any(
                 episode_name == name and start + eps >= episode_start and end <= episode_end + eps
                 for episode_name, episode_start, episode_end in episode_segments):

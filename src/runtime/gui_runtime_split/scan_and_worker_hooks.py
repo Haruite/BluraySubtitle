@@ -16,12 +16,15 @@ from PyQt6.QtCore import QSignalBlocker, QTimer, QThread, Qt
 from PyQt6.QtWidgets import QTableWidget, QTableWidgetItem, QToolButton
 
 from src.core import ENCODE_SP_LABELS
+from src.bdmv.auto_selection import bonus_category
 from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_ROLE, StyledComboBox
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
 from src.runtime.gui_runtime_classes.sp_table_items import SP_STANDALONE_TRACKS_ROLE, SpSelectionItem
 from src.runtime.gui_runtime_classes.sp_table_scan_worker import SpTableScanWorker
-from src.exports.utils import parse_time_to_seconds
+from src.exports.utils import parse_time_to_seconds, print_exc_terminal
 from src.runtime.sp import SpEntry
+from src.runtime.sp_scan import has_output_tracks, movie_commentary_target
+from src.runtime.gui_runtime_classes.disc_table_widget import selected_playlist_paths
 from .gui_base import BluraySubtitleGuiBase
 
 
@@ -235,6 +238,9 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             playlist = self._loaded_playlist(mpls_path) if mpls_path else None
             if playlist is not None:
                 row['mpls_tracks'] = playlist.tracks
+                longest = max(playlist.chapter.timeline.items, key=lambda part: part.end - part.start, default=None)
+                if longest:
+                    row['representative'] = os.path.join(stream_dir, longest.stem + '.m2ts')
                 if row['startup']:
                     row['durations'] = {
                         os.path.join(stream_dir, part.stem + '.m2ts'): (part.end - part.start) / 90000
@@ -264,7 +270,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
         self._sp_scan_progress_dialog = progress_dialog
         self._sp_scan_progress_done = 0
         thread = QThread(self)
-        worker = SpTableScanWorker(rows, cancel_event)
+        worker = SpTableScanWorker(rows, cancel_event, self._app_config.disc_selection, self.table1.ocr_threshold)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.result.connect(self._on_sp_table_scan_result)
@@ -336,11 +342,30 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             flags = sel_item.flags()
             enabled = Qt.ItemFlag.ItemIsEnabled
             sel_item.setFlags(flags & ~enabled if disabled else flags | enabled)
-            if selection_default is not None:
-                sel_item.set_default(*selection_default)
-            if disabled:
-                sel_item.apply_selection(None)
             out_item = self.table3.item(row, out_col)
+            if disabled:
+                if selection_default:
+                    sel_item.set_default(*selection_default)
+                sel_item.apply_selection(None)
+            elif isinstance(payload, dict):
+                volume = int(self.table3.item(row, ENCODE_SP_LABELS.index('bdmv_index')).text())
+                filename = self.table3.item(row, ENCODE_SP_LABELS.index('mpls_file')).text()
+                source = self.table1.playlists(volume - 1)
+                note = source.playlist_notes.get(filename)
+                category = bonus_category(
+                    note, payload.get('content'), special, payload.get('classified_type') or m2ts_type,
+                    variant=getattr(out_item, 'variant', None),
+                    segment=hasattr(out_item, 'menu_chapters'), startup=payload.get('startup'),
+                    threshold=self.table1.ocr_threshold,
+                )
+                if category == 'commentary' and note and self._is_movie_mode(volume):
+                    root = self._get_disc_root_for_bdmv_index(volume)
+                    mains = {os.path.basename(path) for path in selected_playlist_paths(source, root)}
+                    movies = {name: item.playlist for name, item in source.playlist_notes.items() if name in mains}
+                    out_item.commentary_main = movie_commentary_target(note.playlist, movies)
+                if payload.get('duplicate'):
+                    sel_item.exclusion = 'An identical playlist is already listed.'
+                sel_item.classify(category, self._app_config.disc_selection, payload['duration'])
             if out_item:
                 out_item.content = payload.get('content') if isinstance(payload, dict) else None
                 out_item.setData(Qt.ItemDataRole.UserRole + 2, str(special or ''))
@@ -390,28 +415,31 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                             available_tracks.get('video') or []
                         )
                     available_config[sp_key] = available_snapshot
-                    if select_all:
-                        selected_snapshot = {
-                            'audio': list(available_config[sp_key]['audio']),
-                            'subtitle': list(available_config[sp_key]['subtitle']),
-                        }
-                        if 'video' in available_config[sp_key]:
-                            selected_snapshot['video'] = list(
-                                available_config[sp_key]['video']
-                            )
-                        cfg[sp_key] = selected_snapshot
-                    elif sp_key not in cfg:
-                        selected_snapshot = {
-                            'audio': list(tracks_payload.get('audio') or []),
-                            'subtitle': list(tracks_payload.get('subtitle') or []),
-                        }
-                        if 'video' in tracks_payload:
-                            selected_snapshot['video'] = list(
-                                tracks_payload.get('video') or []
-                            )
-                        cfg[sp_key] = selected_snapshot
-            except Exception:
-                pass
+                    path = os.path.normcase(os.path.abspath(payload['source_path']))
+                    manual = self._manual_sp_tracks.get(path)
+                    if manual:
+                        previous, languages, conversion = manual
+                        self._track_language_config[sp_key] = dict(languages)
+                        self._track_lossless_audio_config[sp_key] = dict(conversion)
+                    else:
+                        previous = tracks_payload
+                        self._track_language_config.pop(sp_key, None)
+                        self._track_lossless_audio_config.pop(sp_key, None)
+                    chosen = available_snapshot if select_all else previous
+                    cfg[sp_key] = {kind: list(values) for kind, values in chosen.items()}
+                    media = not special and m2ts_type != 'igs_menu'
+                    if media and not manual and not sel_item.exclusion:
+                        options = self._app_config.disc_selection
+                        if not has_output_tracks(payload, chosen, sel_item.category, options, select_all=select_all):
+                            sel_item.set_default(False, 'No matching tracks under the current filters.')
+                    if sel_item.default_selected and hasattr(out_item, 'commentary_main'):
+                        sel_item.default_reason = (
+                            'The selected commentary tracks are added to the matching movie.' if out_item.commentary_main
+                            else 'No unique movie timeline matches this commentary. It is exported separately.'
+                        )
+            except Exception as error:
+                self._sp_scan_error = str(error)
+                print_exc_terminal()
         finally:
             self._updating_sp_table = False
         if self._sp_scan_progress_dialog is not None:
