@@ -1,9 +1,6 @@
 """Persistent automatic selections for Blu-ray sources. Keys never depend on UI language."""
 from dataclasses import dataclass
-
-import pycountry
-
-from .media_language import normalize_track_language
+from importlib.util import find_spec
 
 
 SP_CATEGORIES = {
@@ -67,6 +64,9 @@ def sp_default(category, options, seconds):
 
 
 def language_code(value):
+    import pycountry
+    from .media_language import normalize_track_language
+
     code = normalize_track_language(value)
     return code if value.strip() and pycountry.languages.get(alpha_3=code) else ""
 
@@ -78,7 +78,10 @@ def selection_keys(name, values):
         if not set(values) <= CATEGORIES[name].keys():
             raise ValueError(f"Invalid selection in {name}")
     else:
-        values = [language_code(value) for value in values]
-        if "" in values:
+        # Desktop setup reads and may save an existing config before installing
+        # runtime packages. Preserve its codes until the language database is available.
+        if find_spec("pycountry") is not None:
+            values = [language_code(value) for value in values]
+        if not all(value.strip() for value in values):
             raise ValueError(f"Invalid language in {name}")
     return tuple(dict.fromkeys(values))

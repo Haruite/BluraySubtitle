@@ -491,8 +491,10 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
     disc = _object_section(raw, "disc_selection")
     choices = {}
     for key, default in vars(DiscSelection()).items():
+        if key not in disc:
+            continue
         if isinstance(default, tuple):
-            choices[key] = selection_keys(key, disc.get(key, default))
+            choices[key] = selection_keys(key, disc[key])
         elif isinstance(default, bool):
             choices[key] = _boolean_value(disc, key, default)
         else:

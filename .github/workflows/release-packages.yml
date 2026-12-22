@@ -12,116 +12,121 @@ concurrency:
 
 jobs:
   attach:
-    strategy:
-      fail-fast: false
-      matrix:
-        archive:
-          - BluraySubtitle_windows_x64.7z
-          - BluraySubtitle_windows_x64_compat.7z
-          - BluraySubtitle_windows_arm64.7z
-          - BluraySubtitle_linux_x64.tar.xz
-          - BluraySubtitle_linux_arm64.tar.xz
-          - BluraySubtitle_freebsd_x64.tar.xz
-          - BluraySubtitle_macos_x64.zip
-          - BluraySubtitle_macos_arm64.zip
-        include:
-          - archive: BluraySubtitle_macos_x64.zip
-            runner: macos-26-intel
-          - archive: BluraySubtitle_macos_arm64.zip
-            runner: macos-26
-    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 210
     env:
-      PACKAGE_URL: https://sbx.mysmy.top/tools/BluraySubtitle/${{ matrix.archive }}
+      PACKAGE_ROOT: https://sbx.mysmy.top/tools/BluraySubtitle
       RELEASE_ID: ${{ github.event.release.id }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check Release
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           immutable=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .immutable)
           if [[ "$immutable" == true ]]; then
-            echo "::error::This published Release is immutable. Attach the package while the Release is a draft."
+            echo "::error::This published Release is immutable. Attach the packages while the Release is a draft."
             exit 1
           fi
 
-      - name: Wait for the Package Record
-        id: package
+      - name: Wait for, verify and attach all packages
         shell: bash
-        timeout-minutes: 180
         run: |
           set -euo pipefail
-          record=$(mktemp)
-          trap 'rm -f -- "$record"' EXIT
+          archives=(
+            BluraySubtitle_windows_x64.7z
+            BluraySubtitle_windows_x64_compat.7z
+            BluraySubtitle_windows_arm64.7z
+            BluraySubtitle_linux_x64.tar.xz
+            BluraySubtitle_linux_arm64.tar.xz
+            BluraySubtitle_freebsd_x64.tar.xz
+            BluraySubtitle_macos_x64.zip
+            BluraySubtitle_macos_arm64.zip
+          )
+          tag_path=$(jq -rn --arg tag "$GITHUB_REF_NAME" '$tag | @uri')
+          deadline=$((SECONDS + 180 * 60))
 
-          echo "Waiting up to 180 minutes for the package ${PACKAGE_URL##*/} for $GITHUB_SHA."
-          while true; do
-            if curl --fail --silent --show-error --location \
-                --connect-timeout 10 --max-time 20 --max-filesize 65536 \
-                --header 'Cache-Control: no-cache' --output "$record" \
-                "${PACKAGE_URL}.txt?poll=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${SECONDS}"; then
-              commit=$(tr -d '\r' < "$record" | sed -n 's/^commit=//p')
-              if [[ "$commit" == "$GITHUB_SHA" ]]; then
-                checksum=$(tr -d '\r' < "$record" | sed -n 's/^sha256=//p')
-                if [[ ! "$checksum" =~ ^[0-9a-fA-F]{64}$ ]]; then
-                  echo "::error::The matching package record has an invalid SHA-256 value."
-                  exit 1
-                fi
-                printf 'sha256=%s\n' "$(printf %s "$checksum" | tr A-F a-f)" >> "$GITHUB_OUTPUT"
-                break
+          attach_package() (
+            archive_name=$1
+            url="$PACKAGE_ROOT/$archive_name"
+            work_dir=$(mktemp -d)
+            trap 'rm -rf -- "$work_dir"' EXIT
+            record="$work_dir/record.txt"
+            archive="$work_dir/$archive_name"
+
+            echo "Waiting for $archive_name at $GITHUB_SHA."
+            while true; do
+              if (( SECONDS >= deadline )); then
+                echo "::error::No matching package record for $archive_name after 180 minutes."
+                exit 1
               fi
+              if curl --fail --silent --show-error --location \
+                  --connect-timeout 10 --max-time 20 --max-filesize 65536 \
+                  --header 'Cache-Control: no-cache' --output "$record" \
+                  "${url}.txt?poll=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${SECONDS}"; then
+                commit=$(tr -d '\r' < "$record" | sed -n 's/^commit=//p')
+                if [[ "$commit" == "$GITHUB_SHA" ]]; then
+                  checksum=$(tr -d '\r' < "$record" | sed -n 's/^sha256=//p')
+                  if [[ ! "$checksum" =~ ^[0-9a-fA-F]{64}$ ]]; then
+                    echo "::error::Invalid SHA-256 in the matching record for $archive_name."
+                    exit 1
+                  fi
+                  checksum=${checksum,,}
+                  break
+                fi
+              fi
+              sleep 60
+            done
+
+            release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag_path")
+            if [[ "$(jq -r '.id' <<< "$release")" != "$RELEASE_ID" ]]; then
+              echo "::error::The tag now points to a different Release."
+              exit 1
             fi
-            echo "Waiting 60 seconds for the package record to match the Release commit."
-            sleep 60
+            existing_digest=$(jq -r --arg name "$archive_name" \
+              '.assets[] | select(.name == $name) | .digest // "unknown"' <<< "$release")
+            if [[ "$existing_digest" == "sha256:$checksum" ]]; then
+              echo "$archive_name is already attached to this Release."
+              exit 0
+            fi
+            if [[ -n "$existing_digest" ]]; then
+              echo "::error::$archive_name already exists with a different or unknown digest."
+              exit 1
+            fi
+
+            curl --fail --silent --show-error --location \
+              --connect-timeout 10 --max-time 900 --retry 2 --retry-max-time 60 \
+              --max-filesize 2147483647 --header 'Cache-Control: no-cache' \
+              --output "$archive" "${url}?sha256=$checksum"
+            digest=$(sha256sum -- "$archive")
+            if [[ "${digest%% *}" != "$checksum" ]]; then
+              echo "::error::The SHA-256 for $archive_name does not match its record."
+              exit 1
+            fi
+
+            tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$tag_path" --jq .sha)
+            if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+              echo "::error::The Release tag changed while preparing $archive_name."
+              exit 1
+            fi
+            gh release upload --repo "$GITHUB_REPOSITORY" -- "$GITHUB_REF_NAME" "$archive"
+            echo "Attached $archive_name."
+          )
+
+          # A slow or failed build must not block other ready packages.
+          pids=()
+          for archive_name in "${archives[@]}"; do
+            attach_package "$archive_name" &
+            pids+=("$!")
           done
 
-      - name: Verify and Attach the Package
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PACKAGE_SHA256: ${{ steps.package.outputs.sha256 }}
-        run: |
-          set -euo pipefail
-          archive_name="${PACKAGE_URL##*/}"
-          tag_path=$(jq -rn --arg tag "$GITHUB_REF_NAME" '$tag | @uri')
-          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag_path")
-          if [[ "$(jq -r '.id' <<< "$release")" != "$RELEASE_ID" ]]; then
-            echo "::error::The tag now points to a different Release."
+          failed=()
+          for i in "${!pids[@]}"; do
+            if ! wait "${pids[i]}"; then
+              failed+=("${archives[i]}")
+            fi
+          done
+          if (( ${#failed[@]} )); then
+            echo "::error::Failed to attach ${failed[*]}"
             exit 1
           fi
-          existing_digest=$(jq -r --arg name "$archive_name" \
-            '.assets[] | select(.name == $name) | .digest // "unknown"' <<< "$release")
-          if [[ "$existing_digest" == "sha256:$PACKAGE_SHA256" ]]; then
-            echo "The verified package is already attached to this Release."
-            exit 0
-          fi
-          if [[ -n "$existing_digest" ]]; then
-            echo "::error::An attachment named $archive_name already exists with a different or unknown digest."
-            exit 1
-          fi
-
-          work_dir=$(mktemp -d)
-          trap 'rm -rf -- "$work_dir"' EXIT
-          archive="$work_dir/$archive_name"
-          curl --fail --silent --show-error --location \
-            --connect-timeout 10 --max-time 900 --retry 2 --retry-max-time 60 \
-            --max-filesize 2147483647 --header 'Cache-Control: no-cache' \
-            --output "$archive" "${PACKAGE_URL}?sha256=$PACKAGE_SHA256"
-          if command -v sha256sum >/dev/null; then
-            digest=$(sha256sum -- "$archive")
-          else
-            digest=$(shasum -a 256 -- "$archive")
-          fi
-          if [[ "${digest%% *}" != "$PACKAGE_SHA256" ]]; then
-            echo "::error::The downloaded package does not match the SHA-256 in the record."
-            exit 1
-          fi
-
-          tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$tag_path" --jq .sha)
-          if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
-            echo "::error::The Release tag changed while the package was being prepared."
-            exit 1
-          fi
-          gh release upload --repo "$GITHUB_REPOSITORY" -- "$GITHUB_REF_NAME" "$archive"
