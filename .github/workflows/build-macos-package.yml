@@ -94,6 +94,11 @@ jobs:
         with:
           path: ${{ env.BLURAY_SETUP_CACHE_DIR }}/components/opencv-source
           key: opencv-source-v1-${{ steps.plan.outputs.opencv }}
+      - name: Prepare the BD-J compiler
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
       - name: Build and verify the relocated package
         id: build
         env:

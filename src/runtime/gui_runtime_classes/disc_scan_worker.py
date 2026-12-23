@@ -18,7 +18,7 @@ from src.bdmv.auto_selection import movie_programs
 from src.runtime.sp_scan import prepare_tracks
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
 from src.bdmv.disc import Playlist, playlist_metadata, popup_free_copies
-from src.bdmv.extra_content import ExtraContent, inspect_edges
+from src.bdmv.extra_content import EdgeCards, inspect_edges
 from src.bdmv.metadata import DiscMetadata, read_metadata
 from src.bdmv.m2ts import M2TSTiming
 from src.bdmv.menu_ocr import MenuOCR
@@ -80,7 +80,7 @@ class DiscPlaylists:
     profile: DiscProfile
     track_names: dict[str, dict[str, TrackName]] = field(default_factory=dict)
     metadata: DiscMetadata | None = None
-    edge_cards: dict[str, ExtraContent] = field(default_factory=dict)
+    edge_cards: EdgeCards = field(default_factory=dict)
     bonus_episodes: frozenset[str] = frozenset()
 
 

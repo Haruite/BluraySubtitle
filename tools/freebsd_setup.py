@@ -18,6 +18,7 @@ from src.core.tool_paths import (
 )
 from src.core.version import git_commit_record
 from tools.build_ass_extension import SOURCES as ASS_EXTENSION_SOURCES
+from tools.build_bdj import stage_bdj
 from tools.freebsd_build import FreeBSDBuild, ROOT, build_source_tools
 from tools.freebsd_bundle import ARCHIVE, archive, stage_application, stage_runtime
 from tools.install_menu_ocr import install_models
@@ -31,7 +32,7 @@ def runtime_recipe():
     files = [ROOT / "setup_freebsd_environment.sh", ROOT / "LICENSE", ROOT / "tools/macos_build_support.py",
              ROOT / "tools/macos_media.py", ROOT / "tools/lsmash_ffmpeg_compat.py",
              ROOT / "tools/macos_python_runtime.py", ROOT / "tools/update_third_party_notices.py", ROOT / "tools/package_sources.py",
-             ROOT / "tools/build_ass_extension.py", *ASS_EXTENSION_SOURCES,
+             ROOT / "tools/build_ass_extension.py", ROOT / "tools/build_bdj.py", *ASS_EXTENSION_SOURCES,
              ROOT / "tools/vs_placebo_compat.py", ROOT / "tools/menu_opencv.cmake", ROOT / "tools/opencv_source.py",
              ROOT / "tools/vapoursynth_plugin_releases.py", ROOT / "tools/vapoursynth_plugin_versions.py"]
     for pattern in ("tools/freebsd_*", "tools/launch_freebsd_*", "tools/mpv/**/*", "legal/freebsd/*", "legal/*.txt",
@@ -118,7 +119,7 @@ def main():
     args = parser.parse_args()
     cache = Path(os.environ["BLURAY_SETUP_CACHE_DIR"])
     runtime = cache / "runtime"
-    recipe = runtime_recipe()
+    recipe = fingerprint([runtime_recipe(), args.mode])
     if args.mode == "Build":
         for path in (args.destination / ARCHIVE, args.destination / (ARCHIVE + ".txt")):
             if os.path.lexists(path):
@@ -148,6 +149,8 @@ def main():
                     staged = work / "runtime"
                     staged.mkdir()
                     stage_runtime(ctx, staged, sources, recipe)
+                    if args.mode == "Build":
+                        stage_bdj(staged, ctx.downloads)
                     manifest = staged / "runtime.json"
                     current = json.loads(manifest.read_text())
                     manifest.write_text(json.dumps({**current, "ports": version_key}, sort_keys=True) + "\n")

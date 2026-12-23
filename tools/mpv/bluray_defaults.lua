@@ -47,7 +47,7 @@ local function quote(value)
 end
 
 local function persistent_path(value)
-    if value == '' or value:match('^[/~]') or value:match('^%a[%w+.-]*://') then
+    if value == '' or value:match('^[/~]') or value:match('^%a:[/\\]') or value:match('^%a[%w+.-]*://') then
         return value
     end
     return utils.join_path(mp.get_property('working-directory'), value)

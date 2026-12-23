@@ -39,9 +39,9 @@ In Blu-ray Remux and Encode, click a disc’s **Title** or **Cover** to edit the
 
 Right-click the disc path or a playlist name and choose **Disc details** to check menu destinations, title names, video metadata and missing files. **Settings → Disc parsing → Disc navigation** lets you simulate a player’s language, country and region. Reload the disc to apply changes. A matching menu language can select a localized picture version. Track filters remain separate. Disc scanning requires no Java.
 
-In **Disc details → Main playlist selection**, compare the menu targets and candidate scores. On multi-angle discs, select an **Angle** in the playlist table. The SP table offers other angles in full or as separate clips where the footage changes. Use **Play** on an output row to check its time range in mpv.
+Double-click a disc path or use **Play** in its row to open the disc menu in mpv. In **Disc details → Main playlist selection**, compare the menu targets and candidate scores. On multi-angle discs, select an **Angle** in the playlist table. The SP table offers other angles in full or as separate clips where the footage changes. With mpv selected for MPLS playback, use **Play** on an output row to check its time range.
 
-Use **Disc details → Export PiP and SubPaths** for picture-in-picture video, secondary audio, subtitles and whole auxiliary clips. **Analyze BD-J menu** runs a trusted disc’s application in a separate process and shows the menu overlay and navigation events. It requires external Java 17 or 21 and a BD-J enabled libbluray installation. See [BD-J setup and menu analysis](docs/wiki/Blu-ray-Disc-Structure.md#dynamic-bd-j-menu-analysis).
+Use **Disc details → Export PiP and SubPaths** for picture-in-picture video, secondary audio, subtitles and whole auxiliary clips. **Analyze BD-J menu** runs a trusted disc’s application in a separate process and shows the menu overlay and navigation events.
 
 In **Edit tracks**, select a row to see its stream parameters and menu evidence. For tracks spanning multiple clips, choose a PlayItem to compare them. Remux and Encode write the selected track names to the output MKV.
 
@@ -49,7 +49,7 @@ In **Edit tracks**, select a row to see its stream parameters and menu evidence.
 - **Settings → General → Save a Blu-ray error log** is off by default. Enable it to write `disc-errors-*.log` in the output folder during Blu-ray Remux or Encode. Checking audio that would otherwise be copied takes extra time. An audio track that ends early keeps its actual length. See [disc diagnostics](docs/development/media-pipeline-and-tool-selection.md#blu-ray-error-log).
 - Disc extraction automatically attempts to [repair damaged audio](docs/development/media-pipeline-and-tool-selection.md#audio-repair-and-authored-gaps). The completion report lists repaired, recovered, silence-padded and unfilled units per affected track. Authored gaps stay in place.
 - **Automatically trim extra content** applies to movies and episodes as soon as you toggle it. It removes [recognized silent clips](docs/wiki/Blu-ray-Disc-Structure.md#automatic-episode-trimming) at either end. Use **Adjust time** to review the images and reasons or change the cuts. Time edits update SP coverage and filenames without rescanning the media.
-- Selected external subtitles are soft-muxed into the main MKV.
+- In Remux and Encode, double-click **Subtitle path** to choose a file per episode. Click **×** to clear it. Remux embeds the subtitle track.
 - By default, Remux and Encode skip zlib compression for PGS subtitles to speed up muxing. To reduce file size, enable **Compress PGS subtitles with zlib** under **Settings → Advanced → Matroska muxing**. Batch Remux uses the same setting.
 - **Mux Dolby Vision** converts MEL to profile 8.1 and retains profile 7 for FEL or unrecognized enhancement layers; disabling it excludes the enhancement layer. See [Dolby Vision layer handling](docs/wiki/Media-Formats-and-Dolby-Vision.md#profile-81-in-this-project).
 
@@ -75,7 +75,7 @@ See [audio formats and conversion targets](docs/wiki/Media-Formats-and-Dolby-Vis
 - Built-in presets are read-only. Manage user presets under **Advanced** or edit encoder parameters directly.
 - For CPU encoding, edit **Encoder command** to use another encoder such as aomenc or rav1e. [Command examples](docs/wiki/Video-Encoding-and-VapourSynth.md#cpu-encoder-command)
 - Each main/SP row can specify a VPy and per-track FLAC/AAC/Opus conversion. Subtitle modes are external, softsub, and hardsub; Remux sources also support chapter/attachment editing.
-- Subtitles from the selected folder fill the main-feature rows in their current order. Check the mapping before encoding.
+- A subtitle folder fills the main rows in order. Manual choices take priority.
 - The generated VPy provides denoise, dehalo, dering, deband, and anti-aliasing strength controls.
 - Open **AI encode assistant** to design a VPy and encoder parameters from sample frames, check playlists and episodes, or recommend encoder settings. Select an AI client to start or continue a conversation in the assistant. [AI encode assistant guide](docs/wiki/AI-Encode-Assistant.md)
 - Automatic getnative can use substantial time and memory and skips sources taller than 1080 pixels. Use the [getnative script](src/scripts/getnative_file.py) for higher-resolution analysis.
@@ -129,6 +129,7 @@ Merging subtitles with a BDMV folder requires only the GUI's Python packages abo
 | FLAC or AAC audio conversion | `flac` 1.5.0 or later for FLAC. AAC supports `fdkaac`, qaac on Windows or native FFmpeg 9.1+ |
 | Blu-ray Remux, Encode and DIY | `tsMuxeR` from [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) |
 | ISO input for Merge Subtitles, Blu-ray Remux, Encode and DIY | [libudfread](https://code.videolan.org/videolan/libudfread) |
+| [Dynamic BD-J menu analysis](docs/wiki/Blu-ray-Disc-Structure.md#dynamic-bd-j-menu-analysis) | Java 17 or 21. Source and Windows 7 builds also need libbluray and matching BD-J JARs. |
 | Dynamic HDR metadata | `dovi_tool` for Dolby Vision, `hdr10plus_tool` for HDR10+ |
 | ASS rendering and DIY text-to-PGS conversion | `libass` |
 | Windows package updates | Bundled 7-Zip |

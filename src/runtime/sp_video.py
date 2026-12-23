@@ -1,6 +1,8 @@
 """Decode a bounded number of SP clips ahead of the ordered scan and its OCR session."""
+import asyncio
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 import os
@@ -124,7 +126,8 @@ def _requests(row, disabled, payload, recognize):
 
 def scan_pictures(rows, recognize, ocr, cancel):
     """Keep decoded images bounded. Only the scan thread touches OCR, SQLite and the result order."""
-    workers = min(3, os.cpu_count() or 1)
+    # Each FFmpeg probe uses two decoder threads. Limit simultaneous reads on large systems.
+    workers = min(6, max(1, (os.cpu_count() or 1) // 2))
     pending = deque()
     inflight = {}
     completed = {}
@@ -133,10 +136,32 @@ def scan_pictures(rows, recognize, ocr, cancel):
         if cancel.is_set():
             raise TaskCancelled()
 
-    def decode_more(fn, *args):
-        # Secondary timestamps and silence checks share the same process limit.
+    def decode(fn, *args):
         check()
-        return pool.submit(copy_context().run, fn, *args).result()
+        return loop.run_in_executor(pool, copy_context().run, fn, *args)
+
+    async def inspect(request, key, initial):
+        # A secondary seek must not block OCR or decoding for the other pending clips.
+        picture = await initial
+        check()
+        content = ExtraContent()
+        if request.recognize and picture.black:
+            content = ExtraContent("Black screen", True)
+        elif picture.streams and (picture.sample or 0 < request.seconds <= 75):
+            content = await inspect_extra(request.path, request.seconds, picture.streams, ocr,
+                                          still=picture.still, startup=request.startup, cancel=cancel,
+                                          sample=picture.sample, initial=picture.frame, decode=decode)
+            if not content.preview and not content.label:
+                picture.complete = False
+        check()
+        result = (picture.still, picture.black, content)
+        if picture.complete and (not request.recognize or ocr.enabled):
+            cache.store(key, request, result)
+            if request.still_check and request.recognize:
+                basic = request.format_only()
+                if basic not in inflight and basic not in completed:
+                    completed[basic] = (picture.still, picture.black, ExtraContent())
+        return result
 
     def submit(request):
         check()
@@ -147,33 +172,13 @@ def scan_pictures(rows, recognize, ocr, cancel):
         if result is not None:
             completed[request] = result
         else:
-            inflight[request] = (key, pool.submit(copy_context().run, _decode, request, cancel))
+            initial = decode(_decode, request, cancel)
+            inflight[request] = loop.create_task(inspect(request, key, initial))
 
     def resolve(request):
         submit(request)
         if request not in completed:
-            key, future = inflight.pop(request)
-            picture = future.result()
-            check()
-            content = ExtraContent()
-            if request.recognize and picture.black:
-                content = ExtraContent("Black screen", True)
-            elif picture.streams and (picture.sample or 0 < request.seconds <= 75):
-                content = inspect_extra(request.path, request.seconds, picture.streams, ocr,
-                                        still=picture.still, startup=request.startup, cancel=cancel,
-                                        sample=picture.sample, initial=picture.frame, decode=decode_more)
-                if not content.preview and not content.label:
-                    picture.complete = False
-            check()
-            result = (picture.still, picture.black, content)
-            if picture.complete and (not request.recognize or ocr.enabled):
-                cache.store(key, request, result)
-                if request.still_check and request.recognize:
-                    # Protected rows and scans with recognition off need only the export format.
-                    basic = request.format_only()
-                    if basic not in inflight and basic not in completed:
-                        completed[basic] = (picture.still, picture.black, ExtraContent())
-            completed[request] = result
+            completed[request] = loop.run_until_complete(inflight.pop(request))
         return completed[request]
 
     def finish(index, disabled, payload, requests):
@@ -210,7 +215,8 @@ def scan_pictures(rows, recognize, ocr, cancel):
                 payload["content"] = extra_content(cards, startup=first.startup, count=len(requests))
         return index, disabled, special, payload
 
-    with ExtraCache(ocr) as cache, ThreadPoolExecutor(max_workers=workers, thread_name_prefix="SP") as pool:
+    with (ExtraCache(ocr) as cache, closing(asyncio.new_event_loop()) as loop,
+          ThreadPoolExecutor(max_workers=workers, thread_name_prefix="SP") as pool):
         try:
             for row, disabled, payload in rows:
                 check()
@@ -223,5 +229,7 @@ def scan_pictures(rows, recognize, ocr, cancel):
             while pending:
                 yield finish(*pending.popleft())
         finally:
-            for _, future in inflight.values():
-                future.cancel()
+            for task in inflight.values():
+                task.cancel()
+            if inflight:
+                loop.run_until_complete(asyncio.gather(*inflight.values(), return_exceptions=True))

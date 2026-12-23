@@ -11,6 +11,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
+from tools.mpv.portable import verify_player
 from tools.verify_application_assets import verify_application_assets, verify_tsmuxer, verify_udfread
 from tools.windows_native_tools import (
     PE_ARM64, VSEDIT_PROGRAMS, VSEDIT_QT_LIBRARIES, clean_tool_environment, has_pe_machine,
@@ -102,7 +103,17 @@ def verify(bundle: Path, work: Path) -> None:
         return result.stdout + result.stderr
 
     run(bundle / f"{package_name}.exe", "--verify-disc-runtime")
+    if compatibility and (internal / "mpv.exe").exists():
+        raise RuntimeError("The Win7 package must not contain mpv")
     if not compatibility:
+        programs = [internal / name for name in ("mpv.exe", "ffmpeg.exe", "ffprobe.exe")]
+        runtime_dependencies(programs, [internal])
+        for program in programs:
+            imports = pe_imports(program)
+            for library in ("avcodec", "avformat", "avutil"):
+                paths = list(internal.rglob(library + "-*.dll"))
+                if len(paths) != 1 or paths[0].parent != internal or paths[0].name.lower() not in imports:
+                    raise RuntimeError(f"{program} does not share the packaged {library} DLL")
         if run(internal / "bluraysub-gpu-capabilities.exe", "--version").strip() != "2":
             raise RuntimeError("The packaged GPU capability query failed its version check")
         encoders = run(internal / "ffmpeg.exe", "-hide_banner", "-encoders")
@@ -138,6 +149,8 @@ def verify(bundle: Path, work: Path) -> None:
                 raise RuntimeError(f"Expected one bundled copy of {name}")
         run(internal / "ffmpeg.exe", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=24",
             "-frames:v", "2", "-c:v", "ffv1", "-pix_fmt", "yuv420p10le", work / "source.mkv")
+        if not compatibility:
+            verify_player(internal, work, environment, vspipe.with_name("vsscript.dll"))
         clip_source = "assert vs.core.bs.VideoSource\nclip = vs.core.lsmas.LWLibavSource('source.mkv', cache=0)"
     else:
         clip_source = (

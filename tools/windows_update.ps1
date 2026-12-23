@@ -48,7 +48,7 @@ function Copy-InternalPreferences {
         ($target -ne $nextRuntime -and -not $target.StartsWith("$nextRuntime\", [StringComparison]::OrdinalIgnoreCase))) {
         throw $plan.unsafePath
     }
-    foreach ($name in @('config.json', 'logs')) {
+    foreach ($name in @('config.json', 'logs', 'mpv')) {
         $from = Join-Path $source $name
         if (Test-Path -LiteralPath $from) {
             $to = Join-Path $target $name

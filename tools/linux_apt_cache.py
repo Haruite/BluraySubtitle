@@ -110,7 +110,7 @@ def package_paths(paths: list[str]) -> set[str]:
             continue
         for path in (name, str(Path(name).resolve())):
             if path.startswith(("/usr/bin/", "/usr/lib/", "/bin/", "/lib/",
-                                "/usr/share/doc/", "/usr/share/pipewire/")):
+                                "/usr/share/doc/", "/usr/share/java/", "/usr/share/pipewire/")):
                 candidates.add(path)
                 if path.startswith(("/usr/lib/", "/usr/bin/")):
                     candidates.add(path[4:])

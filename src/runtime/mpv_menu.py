@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -25,6 +27,18 @@ def translate_mpv_menu(original: str, language: str) -> str:
         indent = line[:len(line) - len(item)]
         lines.append(indent + translations.get(title, title) + separator + commands.replace(old, new))
     return "\n".join(lines) + "\n"
+
+
+@cache
+def prepare_mpv_config(runtime: Path, config: Path) -> None:
+    """Keep editable settings outside the signed app and the replaceable Windows runtime."""
+    assets = runtime / "mpv-defaults"
+    for source in assets.rglob("*"):
+        if source.is_file():
+            target = config / source.relative_to(assets)
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
 
 
 def mpv_language_options(language: str, config: Path) -> tuple[list[str], TemporaryDirectory[str] | None]:

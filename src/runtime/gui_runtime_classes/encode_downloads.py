@@ -40,12 +40,13 @@ class _Download(QThread):
             except Exception as error:
                 self.errors.append(str(error))
             return
+        preferred = {}
         for index, module in enumerate(self.scripts, 1):
             if self.isInterruptionRequested():
                 break
             self.progress.emit(f"{index}/{len(self.scripts)}   {module}")
             try:
-                install_script(module, self.target)
+                install_script(module, self.target, preferred=preferred)
             except Exception as error:
                 self.errors.append(f"{module} — {error}")
 
@@ -106,7 +107,8 @@ class EncodeDownloads(QWidget):
         self.qaac.setVisible(sys.platform == "win32" and preferences.check_qaac and not Path(path).is_file())
         self.qaac.setText(self.gui.t("Download qaac"))
         self.qaac.setToolTip(self.gui.t(
-            "Download qaac64 from GitHub. If needed, download the Apple installer to extract CoreAudioToolbox."
+            "Download qaac64 from GitHub or a mirror and verify its SHA-256 against GitHub. "
+            "If needed, download and extract CoreAudioToolbox from Apple."
         ))
 
     def _download(self, scripts):

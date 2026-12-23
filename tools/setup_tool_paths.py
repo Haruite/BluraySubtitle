@@ -16,10 +16,10 @@ from tools.windows_tool_paths import normalize_mkvtoolnix_path, normalize_vsedit
 
 
 def _optional_tool_paths() -> set[str]:
-    optional = {"MPV_PATH", "MPV_CONFIG_PATH"}
     if sys.platform == "win32":
-        optional.add("PLUGIN_PATH")
-    elif sys.platform != "darwin":
+        return {"MPV_CONFIG_PATH", "PLUGIN_PATH"}
+    optional = {"MPV_CONFIG_PATH", "MPV_PATH"}
+    if sys.platform != "darwin":
         optional.update(("LIBASS_PATH", "LIBUDFREAD_PATH"))
     return optional
 

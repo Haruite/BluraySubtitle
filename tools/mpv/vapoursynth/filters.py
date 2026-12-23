@@ -10,6 +10,9 @@ from runpy import run_path
 import vapoursynth as vs
 
 
+assets = run_path(str(Path(__file__).with_name("rife_assets.py")))
+
+
 def load_plugin(filename, namespace):
     core = vs.core
     if not hasattr(core, namespace):
@@ -18,7 +21,7 @@ def load_plugin(filename, namespace):
         if configured is None and config.is_file():
             configured = fsdecode(config.read_bytes())
         plugin_dir = Path(configured) if configured else Path.home() / "plugins"
-        core.std.LoadPlugin(str(plugin_dir / filename))
+        core.std.LoadPlugin(str(plugin_dir / assets["plugin_filename"](filename)))
     return getattr(core, namespace)
 
 
@@ -146,7 +149,7 @@ def mvtools(clip, nominal_fps, multiplier=""):
 
 
 def rife(clip, nominal_fps, multiplier=""):
-    library = run_path(str(Path(__file__).with_name("rife_assets.py")))["RIFE_LIBRARY"]
+    library = assets["RIFE_LIBRARY"]
     plugin = load_plugin(library, "rife")
     factor = interpolation_multiplier(multiplier)
     timed = with_nominal_fps(clip, nominal_fps)

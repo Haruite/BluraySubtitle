@@ -4,6 +4,7 @@ from pathlib import Path
 import traceback
 
 from src.core import disc_files
+from src.core.disc_options import AUDIO_LAYOUTS
 from src.bdmv import M2TS
 from src.bdmv.auto_selection import annotate_tracks, audio_parameters, select_tracks
 from src.bdmv.extra_content import ExtraContent
@@ -76,6 +77,8 @@ def _track_rows(rows, options, threshold, cancel_event):
     # Always apply current track filters. Only visual evidence survives a refresh.
     streams_cache: dict[str, list[dict[str, object]]] = {}
     profile_cache = {}
+    filter_layout = bool(AUDIO_LAYOUTS.keys() - options.audio_layouts)
+    filter_dts = 0 < len({"dts", "dts_hd", "dts_hd_ma"}.intersection(options.audio_formats)) < 3
 
     def _streams(path: str) -> list[dict[str, object]]:
         key = os.path.normpath(path or '')
@@ -165,9 +168,14 @@ def _track_rows(rows, options, threshold, cancel_event):
                             else 'The M2TS file has an unsupported mix of non-video tracks.'
                         )
                         allow_tracks_when_disabled = True
-                need_specs = (options.best_audio and sum(s['codec_type'] == 'audio' for s in streams) > 1
-                              or not mpls_path and any(s['codec_type'] == 'audio' for s in streams))
-                if need_specs and m2ts_paths and (options.audio_enabled or not mpls_path):
+                # A single audio track in a video needs no FFprobe pass when its
+                # layout and DTS profile cannot affect selection. Audio exports still need full specs.
+                need_specs = not mpls_path and classified_type == 'audio_only'
+                if options.audio_enabled and has_audio:
+                    compare_audio = options.best_audio and sum(s['codec_type'] == 'audio' for s in streams) > 1
+                    filter_profile = filter_dts and any(s.get('codec_name') == 'dts' for s in streams)
+                    need_specs = need_specs or compare_audio or (not mpls_path and (filter_layout or filter_profile))
+                if need_specs and m2ts_paths:
                     sample_path = r.get('representative') or m2ts_paths[0]
                     if sample_path not in profile_cache:
                         probe = BluraySubtitle._read_media_streams(sample_path, cancel_event=cancel_event,

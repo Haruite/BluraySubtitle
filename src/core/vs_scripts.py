@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import ast
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
+from http.client import HTTPException
 import io
 from pathlib import Path
 import tarfile
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 import zipfile
 
@@ -116,48 +119,114 @@ def _patch(name: str, text: str) -> str:
     return text
 
 
-def _download(url: str, digest: str = "") -> bytes:
-    with urlopen(url, timeout=45) as response:
+def _mirror(url: str) -> str:
+    parsed = urlsplit(url)
+    if parsed.hostname == "raw.githubusercontent.com":
+        parts = parsed.path.lstrip("/").split("/", 3)
+        if len(parts) == 4:
+            owner, project, commit, path = parts
+            return f"https://cdn.jsdmirror.com/gh/{owner}/{project}@{commit}/{path}"
+    if parsed.hostname == "files.pythonhosted.org":
+        return "https://mirrors.tuna.tsinghua.edu.cn/pypi/web" + parsed.path
+    if parsed.hostname == "www.deb-multimedia.org":
+        return "https://mirrors.ustc.edu.cn/deb-multimedia" + parsed.path
+    return ""
+
+
+def _download(url: str, timeout: int) -> bytes:
+    with urlopen(url, timeout=timeout) as response:
         data = response.read(1024 * 1024)
-    if len(data) == 1024 * 1024 or (digest and hashlib.sha256(data).hexdigest() != digest):
+    if len(data) == 1024 * 1024:
         raise ValueError(translate_text("Checksum mismatch for {name}.").format(name=url.rsplit("/", 1)[1]))
     return data
 
 
-def _install_vsutil(directory: Path) -> None:
+def _script_bytes(data: bytes) -> bytes:
+    text = "\n".join(line.rstrip() for line in data.decode("utf-8-sig").splitlines()).strip("\n")
+    return text.encode("utf-8")
+
+
+def _fetch(url: str, digest: str, preferred: dict[str, int], *, script=False) -> bytes:
+    """Race only the first pinned file per host, then reuse the verified winner for this batch."""
+    urls = (url, _mirror(url))
+    host = urlsplit(url).netloc
+
+    def read(index, timeout):
+        data = _download(urls[index], timeout)
+        if script:
+            data = _script_bytes(data)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(translate_text("Checksum mismatch for {name}.").format(name=url.rsplit("/", 1)[1]))
+        return data
+
+    if not urls[1]:
+        return read(0, 45)
+    errors = (OSError, ValueError, HTTPException)
+    if host in preferred:
+        index = preferred[host]
+        try:
+            return read(index, 8)
+        except errors:
+            preferred.pop(host)
+            data = read(1 - index, 45)
+            preferred[host] = 1 - index
+            return data
+
+    pool = ThreadPoolExecutor(max_workers=2)
+    try:
+        pending = {pool.submit(read, i, 12): i for i in (0, 1)}
+        for future in as_completed(pending):
+            index = pending.pop(future)
+            try:
+                data = future.result()
+            except errors:
+                if not pending:
+                    raise
+                continue
+            preferred[host] = index
+            return data
+    finally:
+        # A slow request can finish in the background. Only the caller writes files.
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _install_vsutil(directory: Path, preferred: dict[str, int]) -> None:
     missing = _missing_vsutil_files(directory)
     if not missing:
         return
-    data = _download(_VSUTIL_WHEEL, "b14751680f1aa47a8671a943932e160fc3b6029b3e60227875fd73d7a47dac86")
+    data = _fetch(_VSUTIL_WHEEL, "b14751680f1aa47a8671a943932e160fc3b6029b3e60227875fd73d7a47dac86", preferred)
     with zipfile.ZipFile(io.BytesIO(data)) as wheel:
         write_text_atomic(directory / "licenses/vsutil-MIT.txt", wheel.read("vsutil-0.8.0.dist-info/LICENSE").decode())
         for path in missing:
             write_text_atomic(directory / path, wheel.read(path).decode())
 
 
-def install_script(name: str, directory: Path) -> None:
+def install_script(name: str, directory: Path, *, preferred: dict[str, int] | None = None) -> None:
+    if preferred is None:
+        preferred = {}
     if name == "vsutil":
-        _install_vsutil(directory)
+        _install_vsutil(directory, preferred)
         return
     url, expected, *_ = SCRIPTS[name]
     if not url.startswith("https://"):
         url = "https://raw.githubusercontent.com/" + url
     if name == "MCDenoise":
-        data = _download(url, "635fbca7c28fde25dd6657ad7b2285d80381c9f6bea254092f29ca90e914f809")
+        data = _fetch(url, "635fbca7c28fde25dd6657ad7b2285d80381c9f6bea254092f29ca90e914f809", preferred)
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:xz") as source:
             data = source.extractfile("templinearapproximate-3/MCDenoise.py").read()
             notice = source.extractfile("templinearapproximate-3/LICENSE").read().decode("utf-8")
+        data = _script_bytes(data)
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(translate_text("Checksum mismatch for {name}.").format(name=name))
         write_text_atomic(directory / "licenses/MCDenoise-MIT.txt", notice)
     else:
-        data = _download(url)
-    text = "\n".join(line.rstrip() for line in data.decode("utf-8-sig").splitlines()).strip("\n")
-    if _digest(text) != expected:
-        raise ValueError(translate_text("Checksum mismatch for {name}.").format(name=name))
+        data = _fetch(url, expected, preferred, script=True)
+    text = data.decode("utf-8")
     text = _patch(name, text)
     if _digest(text) != SCRIPTS[name][-1]:
         raise ValueError(translate_text("Compatibility patch failed for {name}.").format(name=name))
     if name == "havsfunc":
-        _install_vsutil(directory)
+        _install_vsutil(directory, preferred)
     compile(text, name + ".py", "exec")
     write_text_atomic(directory / (name + ".py"), text)
 

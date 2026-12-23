@@ -11,6 +11,7 @@ from src.core import BDMV_LABELS, SUBTITLE_LABELS, MKV_LABELS, REMUX_LABELS, \
     MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
 from src.core.app_config import TABLE_HEIGHT_RANGE
 from src.runtime.gui_runtime_classes.chapter_dialog import export_chapters
+from src.runtime.gui_runtime_classes.episode_subtitle import EpisodeSubtitleEdit
 from .gui_base import BluraySubtitleGuiBase
 
 
@@ -161,6 +162,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
             if hasattr(self, 'table1') and self.table1:
                 self._set_table_headers(self.table1, BDMV_LABELS)
                 for row in range(self.table1.rowCount()):
+                    self.table1.refresh_play_hint(row)
                     source = self.table1.disc_type(row)
                     if source is not None:
                         source.refresh()
@@ -264,6 +266,8 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                     width = max(width, text_width + 16)
             elif key == 'path' and disc_table:
                 continue
+            elif key == 'play' and disc_table:
+                width = max(minimum, 48)
             elif key == 'size' and disc_table:
                 width = max(width, 96)
             elif key in ('path', 'sub_path'):
@@ -457,6 +461,9 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         lang_col = labels.index('language')
         auto_lang = 'eng' if getattr(self, '_language_code', CURRENT_UI_LANGUAGE) != 'zh' else 'chi'
         for r in range(self.table2.rowCount()):
+            editor = self.table2.cellWidget(r, labels.index('sub_path'))
+            if isinstance(editor, EpisodeSubtitleEdit):
+                editor.retranslate()
             w = self.table2.cellWidget(r, lang_col)
             if not isinstance(w, QComboBox):
                 continue
@@ -473,13 +480,17 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
             return
         sub_col = labels.index('sub_path')
         lang_col = labels.index('language')
+        any_subtitle = False
         auto_lang = 'eng' if getattr(self, '_language_code', CURRENT_UI_LANGUAGE) != 'zh' else 'chi'
         for r in range(self.table2.rowCount()):
             sub_item = self.table2.item(r, sub_col)
             has_sub = bool(sub_item and sub_item.text() and sub_item.text().strip())
+            any_subtitle |= has_sub
             w = self.table2.cellWidget(r, lang_col)
             if isinstance(w, QComboBox):
                 w.setEnabled(has_sub)
                 if not has_sub:
                     w.setCurrentText(auto_lang)
                     w._auto_lang = auto_lang
+        if self.get_selected_function_id() == 4 and hasattr(self, '_sub_pack_row'):
+            self._sub_pack_row.setEnabled(any_subtitle or bool(self.subtitle_folder_path.text().strip()))

@@ -39,9 +39,9 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 
 右键点击原盘路径或播放列表名称，选择**原盘详情**可核对菜单跳转、标题、视频元数据和缺失的文件。在**设置 → 原盘解析 → 原盘导航**中可设置模拟播放器的语言、国家和区码，重新加载原盘后生效。有对应画面版本时优先匹配菜单语言，轨道筛选单独设置。扫描无需安装 Java。
 
-在**原盘详情 → 主播放列表选择**中对照菜单目标和候选评分。多角度原盘可在播放列表的**角度**列切换版本，在 SP 表中勾选其他角度的整版或单独的差异片段。点击输出行的**播放**可用 mpv 核对实际输出范围。
+双击原盘路径或点击同一行的**播放**按钮，可用 mpv 打开原盘菜单。在**原盘详情 → 主播放列表选择**中对照菜单目标和候选评分。多角度原盘可在播放列表的**角度**列切换版本，在 SP 表中勾选其他角度的整版或单独的差异片段。MPLS 播放器选用 mpv 时，点击输出行的**播放**可核对实际输出范围。
 
-在**原盘详情 → 导出画中画和 SubPath**中可单独保存画中画、副音轨、字幕或完整的辅助片段。**分析 BD-J 菜单**会在独立进程中运行可信原盘的应用，显示菜单图层和跳转记录。此功能需要另外安装 Java 17 或 21 和支持 BD-J 的 libbluray。详见 [BD-J 环境配置和动态菜单分析](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#动态分析-bd-j-菜单)。
+在**原盘详情 → 导出画中画和 SubPath**中可单独保存画中画、副音轨、字幕或完整的辅助片段。**分析 BD-J 菜单**会在独立进程中运行可信原盘的应用，显示菜单图层和跳转记录。
 
 在**编辑轨道**中点击轨道行可查看参数和菜单识别依据。跨片段的轨道可以切换播放项对比参数。Remux 和压制会把已选轨道的名称写入输出 MKV。
 
@@ -49,7 +49,7 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 - **设置 → 常规 → 保存原盘错误日志**默认关闭。开启后，原盘 Remux 和压制会在输出目录生成 `disc-errors-*.log`，检查原本直接复制的音轨需要额外时间。音轨提前结束时保留实际长度，末尾不补静音。详见[原盘错误日志](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#原盘错误日志)。
 - 原盘提取会自动尝试[修复受损音频](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#音频修复与编排空档)。完成报告按轨道列出修复、找回原音、补静音和未补齐的数量。原盘编排的空档保持原样。
 - **自动裁剪多余内容**对电影和剧集均生效，切换后立即更新输出范围。程序只移除首尾[已识别的静音片段](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#分集自动裁剪)。可在**调整时间**中查看画面、裁剪原因和修改切点。修改时间后会更新 SP 覆盖关系和文件名，无需重新扫描媒体。
-- 所选外挂字幕内封为正片 MKV 的软字幕轨道。
+- 原盘 Remux 和压制可双击**字幕路径**逐集选字幕，点击 **×** 清除。Remux 将字幕内封为软字幕轨道。
 - Remux 和压制默认关闭 PGS 字幕的 zlib 压缩以加快混流。要减小文件体积，可在**设置 → 高级 → Matroska 混流**中勾选**使用 zlib 压缩 PGS 字幕**。批量 Remux 也使用此设置。
 - **混流 Dolby Vision**将 MEL 转换为 profile 8.1，FEL 或无法识别的增强层保留 profile 7；关闭时排除增强层。详见 [Dolby Vision 分层处理](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#本项目中的-profile-81)。
 
@@ -75,7 +75,7 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 - 内置预设只读；可在**高级**中管理用户预设，也可直接修改压制参数。
 - CPU 压制时，可编辑**压制命令**使用 aomenc、rav1e 等编码器。[命令示例](docs/wiki/Video-Encoding-and-VapourSynth.zh-Hans.md#cpu-压制命令)
 - 每个正片／SP 行可指定 VPy 和逐轨 FLAC/AAC/Opus 转换。字幕支持外挂、内挂和内嵌；Remux 来源还支持编辑章节／附件。
-- 字幕文件夹按当前正片行顺序填入字幕，压制前请检查对应关系。
+- 字幕文件夹按正片行顺序匹配，手动选择优先。
 - 默认 VPy 提供降噪、去光晕、去振铃、去色带和抗锯齿强度设置。
 - 打开 **AI 压制助手**，可根据抽样画面设计 VPy 和压制参数，检查主播放列表和分集，或推荐压制设置。选择 AI 客户端后，可在助手中开始或继续对话。[AI 压制助手使用说明](docs/wiki/AI-Encode-Assistant.zh-Hans.md)
 - 自动 getnative 可能消耗较多时间和内存，并跳过高度超过 1080 像素的源；更高分辨率可用 [getnative 脚本](src/scripts/getnative_file.py)手动分析。
@@ -129,6 +129,7 @@ python -m pip install PyQt6 numpy soundfile pycountry
 | FLAC 或 AAC 音轨转换 | FLAC 使用 `flac` 1.5.0 及以上版本。AAC 可选 `fdkaac`、Windows 上的 qaac 或 FFmpeg 9.1 及以上版本的原生编码器 |
 | 原盘 Remux、压制和 DIY | [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) 的 `tsMuxeR` |
 | 读取 ISO 镜像（合并字幕、原盘 Remux、压制和 DIY） | [libudfread](https://code.videolan.org/videolan/libudfread) |
+| [动态分析 BD-J 菜单](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#动态分析-bd-j-菜单) | Java 17 或 21。源码运行和 Windows 7 兼容版还需 libbluray 及配套 BD-J JAR。 |
 | 动态 HDR 元数据 | Dolby Vision 用 `dovi_tool`，HDR10+ 用 `hdr10plus_tool` |
 | ASS 字幕渲染、原盘 DIY 文本转 PGS | `libass` |
 | Windows 打包版自动更新 | 随包提供的 7-Zip |

@@ -117,6 +117,20 @@ class ChapterTimelineTests(unittest.TestCase):
         self.assertEqual(confirmed_trim(short, (0, short.duration), {'00000': logo}, True)[0],
                          (0, short.duration))
 
+    def test_trim_only_the_verified_lead_in_of_the_following_clip(self):
+        timeline = _timeline([1422, 1422], {0: [0], 1: [1, 300]})
+        second = timeline.items[1]
+        bounds = timeline.chapter_range(1, 2)
+        black = ExtraContent('Black screen', True)
+        self.assertEqual(bounds[1], second.start + PTS_HZ)
+        key = (second.stem, second.stc, second.source_in, PTS_HZ)
+        self.assertEqual(confirmed_trim(timeline, bounds, {key: black})[0], (0, second.start))
+        for other in ((second.stem, second.stc, second.source_in + 1, PTS_HZ),
+                      (second.stem, second.stc, second.source_in, PTS_HZ // 2)):
+            self.assertEqual(confirmed_trim(timeline, bounds, {other: black}), (bounds, ()))
+        longer = timeline.chapter_range(1, 3)
+        self.assertEqual(confirmed_trim(timeline, longer, {key: black}), (longer, ()))
+
     def test_menu_jumps_keep_an_extended_episode_and_exclude_the_trailing_logo(self):
         timeline = _timeline([1440, 1440, 1440, 8], {0: [0, 90], 1: [0, 90], 2: [0, 90], 3: [7]})
         first = MenuTitle('00001', 'Premiere', 1, 5, 1, usable=False)

@@ -136,6 +136,32 @@ class AppConfigTests(unittest.TestCase):
                 with self.assertRaisesRegex(FileNotFoundError, "my tools"):
                     require_tool_path("FFMPEG_PATH")
 
+    def test_packaged_preview_player_preserves_explicit_paths_and_external_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            runtime = root / "runtime"
+            (runtime / "bin").mkdir(parents=True)
+            settings = dict.fromkeys(TOOL_PATH_NAMES, str(root))
+            settings.update(MPV_PATH="", MPV_CONFIG_PATH="")
+            with patch("src.core.tool_paths.bundle_directory", return_value=runtime), patch.dict(
+                os.environ, {"BLURAY_SUBTITLE_CONFIG_DIR": str(root)}
+            ):
+                for platform, relative in (("win32", "mpv.exe"), ("darwin", "bin/mpv")):
+                    player = runtime / relative
+                    player.touch(mode=0o755)
+                    with patch("src.core.tool_paths.sys.platform", platform):
+                        paths = resolve_tool_paths(settings, root)
+                        self.assertEqual(Path(paths["MPV_PATH"]), player)
+                        self.assertEqual(Path(paths["MPV_CONFIG_PATH"]), root / "mpv")
+                        custom = resolve_tool_paths(dict(settings, MPV_PATH="custom", MPV_CONFIG_PATH="prefs"), root)
+                        self.assertEqual(Path(custom["MPV_PATH"]), root / "custom")
+                        self.assertEqual(Path(custom["MPV_CONFIG_PATH"]), root / "prefs")
+                (runtime / "mpv.exe").unlink()
+                with patch("src.core.tool_paths.sys.platform", "win32"), patch(
+                    "src.core.tool_paths._find_associated_windows_mpv", return_value=str(root / "external.exe")
+                ):
+                    self.assertEqual(resolve_tool_paths(settings, root)["MPV_PATH"], str(root / "external.exe"))
+
     def test_source_discovers_tools_on_path_and_respects_explicit_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory).resolve()

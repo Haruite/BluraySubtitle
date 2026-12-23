@@ -35,7 +35,10 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from src.core.vs_scripts import SCRIPTS
 from src.core.project_documentation import DOCS_DIRECTORY, README_PAGES
 from tools.build_ass_extension import MODULE as ASS_MODULE, build_ass_extension
-from tools.windows_native_tools import ARM64_NLM_CPU, file_hash, has_pe_machine, pe_imports, pyqt_runtime, runtime_dependencies
+from tools.build_bdj import stage_bdj
+from tools.windows_native_tools import (
+    ARM64_NLM_CPU, file_hash, has_pe_machine, mpv_runtime_files, pe_imports, pyqt_runtime, runtime_dependencies,
+)
 from tools.windows_package_tools import build_executable_icon, installed_tools, package_tools
 
 SETTINGS_PATH = PROJECT_ROOT / "src" / "core" / "settings.py"
@@ -49,6 +52,12 @@ if compat_root:
         DOVI_TOOL_PATH=str(compat_root / "rust-tools/dovi_tool.exe"),
         HDR10PLUS_TOOL_PATH=str(compat_root / "rust-tools/hdr10plus_tool.exe"),
     )
+else:
+    runtime_build = PROJECT_ROOT / "build/windows-runtime"
+    media = runtime_build / f"ffmpeg-{PACKAGE_ARCHITECTURE}/bin"
+    player = runtime_build / f"mpv-{PACKAGE_ARCHITECTURE}"
+    SETTINGS.update(FFMPEG_PATH=str(media / "ffmpeg.exe"), FFPROBE_PATH=str(media / "ffprobe.exe"),
+                    MPV_PATH=str(player / "bin/mpv.exe"))
 native_tools = installed_tools(SETTINGS, compatibility=bool(compat_root))
 
 
@@ -212,7 +221,11 @@ for setting_name, description in (
 ):
     add_binary(binaries, SETTINGS[setting_name], description)
 if not compat_root:
-    add_binary(binaries, Path(SETTINGS["FFMPEG_PATH"]).with_name("bluraysub-gpu-capabilities.exe"), "GPU capability query")
+    add_binary(binaries, media / "bluraysub-gpu-capabilities.exe", "GPU capability query")
+    # A later SDK installation may leave older major versions in the build directory.
+    media_dlls = runtime_dependencies([media / "ffmpeg.exe", media / "ffprobe.exe"], [media])
+    for library in media_dlls.values():
+        add_binary(binaries, library, "FFmpeg shared library")
 
 # 7z.exe loads archive handlers from its adjacent DLL.
 add_binary(binaries, Path(SETTINGS["SEVEN_ZIP_PATH"]).parent / "7z.dll", "7-Zip archive library")
@@ -498,6 +511,16 @@ if sndfile.is_file():
     a.datas = [entry for entry in a.datas if Path(entry[0]).as_posix() not in (destination, license_destination)]
     a.binaries.append((destination, str(sndfile), "BINARY"))
     a.datas.append((license_destination, str(required_path(sndfile_dir / "COPYING", "libsndfile license")), "DATA"))
+
+if not compat_root:
+    for jar in stage_bdj(WORK_PATH, runtime_build / "downloads"):
+        a.datas.append((jar.relative_to(WORK_PATH).as_posix(), str(jar), "DATA"))
+    # Only files already installed beside mpv.exe can satisfy its imports on Windows.
+    at_root = {name.lower() for name, _, _ in (*a.binaries, *a.datas) if len(Path(name).parts) == 1}
+    for name, file in mpv_runtime_files(player, media, vapoursynth_dir, libass).items():
+        if name.lower() not in at_root:
+            a.datas.append((name, str(required_path(file, "mpv runtime")), "DATA"))
+    a.datas.append(("resource/mpv/menu.zh.tsv", str(PROJECT_ROOT / "resource/mpv/menu.zh.tsv"), "DATA"))
 
 # Keep the separate MinGW QtCore and the shared MSVC Qt layout after Analysis.
 a.datas += package_tools(native_tools, WORK_PATH / "native-tools", a.binaries, a.datas, vs_bundle=vs_bundle)

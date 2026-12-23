@@ -73,8 +73,8 @@ class WindowsActionsCacheTests(unittest.TestCase):
             tools = root / "artifacts"
             payload = root / "binary"
             payload.write_bytes(b"build")
-            shared = {"ffmpeg", "vs-r79-lsmas", "vs-r79-nlm_ispc", "fftw"}
-            standard = {"mkvtoolnix", "mkvtoolnix-qtcore", "vsedit", "vs-r79-placebo", "vs-r79-zsmooth",
+            shared = {"vs-r79-lsmas", "vs-r79-nlm_ispc", "fftw"}
+            standard = {"ffmpeg", "mpv", "mkvtoolnix", "mkvtoolnix-qtcore", "vsedit", "vs-r79-placebo", "vs-r79-zsmooth",
                         "dovi-tool", "hdr10plus-tool", "vapoursynth-classic"}
             for name in shared | standard:
                 publish(tools / (name + ".zip"), name, {name: payload})

@@ -1848,3 +1848,11 @@ The working tree preserves subclip identifiers and secondary STN references, che
 Static scans remain independent of the optional Java process. A trusted disc session displays menu graphics and playback events through an external BD-J runtime. The Windows and Linux desktop scripts have opt-in installation options. The bilingual controls, README and disc guide cover setup and operation.
 
 Verification used folder and ISO PiP extracts, DTS Express, TextST, an independent slideshow audio presentation and a byte-for-byte menu copy. A Linux session exercised actual BD-J key events and title transitions. Native Windows and macOS Java menu execution remains unverified.
+
+## Bundled mpv on Windows and macOS
+
+Standard Windows builds stage one shared FFmpeg SDK for the player, encoder and probe. The Win7 build retains its static tools. The macOS build links mpv to the existing media libraries and relocates the native player and uosc helper with the signed runtime. Both platforms reuse the Linux menu translations, shader profiles and available VapourSynth filters. Editable settings live beside the application configuration. Build records include the player and controls for corresponding source publication.
+
+Windows x64 and ARM64 package checks covered shared DLL resolution and VapourSynth playback in an isolated environment. The ARM64 check exposed a missing player dependency when a runtime DLL was available only to another tool. Windows x64 testing also covered cache restoration, settings persistence, HDMV startup, an episode range in a multi-episode playlist, seeking inside an ISO and different frames at the same timestamp on two UHD angles.
+
+The Intel macOS workflow verified the signed archive after relocation, shared FFmpeg load paths and playback through VSScript. Apple Silicon verification could not start because GitHub had no available hosted runner.

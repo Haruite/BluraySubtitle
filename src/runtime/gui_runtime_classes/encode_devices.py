@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import threading
 from contextvars import copy_context
-from PyQt6.QtCore import QObject, QRect, QSize, QSignalBlocker, QThread, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QSignalBlocker, QThread, QTimer, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QLabel, QLayout, QPlainTextEdit, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QVBoxLayout, QWidget,
 )
 
 from src.core.app_config import EncodePreferences, GpuEncodePreferences
@@ -21,6 +21,7 @@ from src.runtime.hardware_encode import (
 )
 from .custom_table_widget import StyledComboBox
 from .encode_preset_editor import EncodePresetEditor
+from .wrapping_layout import WrappingLayout
 
 
 _PRESET_PARAMETERS_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -79,68 +80,6 @@ class _ChromaProbeThread(QThread):
 GPU_PROBE_THREAD_TYPES = (GpuProbeThread, _ChromaProbeThread)
 
 
-class _DeviceSelectorLayout(QLayout):
-    """Keep each label beside its selector when a narrow window wraps the row."""
-
-    def __init__(self):
-        super().__init__()
-        self._items = []
-        self.setContentsMargins(0, 0, 0, 0)
-        self.setSpacing(16)
-
-    def addItem(self, item) -> None:
-        self._items.append(item)
-        self.invalidate()
-
-    def count(self) -> int:
-        return len(self._items)
-
-    def itemAt(self, index):
-        return self._items[index] if 0 <= index < len(self._items) else None
-
-    def takeAt(self, index):
-        return self._items.pop(index) if self.itemAt(index) is not None else None
-
-    def minimumSize(self) -> QSize:
-        minimum = QSize(0, 0)
-        for item in self._items:
-            if not item.isEmpty():
-                minimum = minimum.expandedTo(item.minimumSize())
-        return minimum
-
-    def sizeHint(self) -> QSize:
-        sizes = [item.sizeHint() for item in self._items if not item.isEmpty()]
-        width = sum(size.width() for size in sizes) + max(0, len(sizes) - 1) * self.spacing()
-        return QSize(width, max((size.height() for size in sizes), default=0))
-
-    def hasHeightForWidth(self) -> bool:
-        return True
-
-    def heightForWidth(self, width: int) -> int:
-        return self._arrange(width)
-
-    def setGeometry(self, rect: QRect) -> None:
-        super().setGeometry(rect)
-        self._arrange(rect.width(), rect)
-
-    def _arrange(self, width: int, rect: QRect | None = None) -> int:
-        x = y = row_height = 0
-        for item in self._items:
-            if item.isEmpty():
-                continue
-            size = item.sizeHint()
-            item_width = min(size.width(), width)
-            if x and x + item_width > width:
-                x = 0
-                y += row_height + 7
-                row_height = 0
-            if rect is not None:
-                item.setGeometry(QRect(rect.x() + x, rect.y() + y, item_width, size.height()))
-            x += item_width + self.spacing()
-            row_height = max(row_height, size.height())
-        return y + row_height
-
-
 class _DeviceBox(QGroupBox):
     def __init__(self, name: str, codec_label: str, translate, parent: QWidget, *, manage_presets: bool):
         super().__init__(parent)
@@ -158,7 +97,7 @@ class _DeviceBox(QGroupBox):
         options.setContentsMargins(0, 0, 0, 0)
         options.setSpacing(7)
 
-        selectors = _DeviceSelectorLayout()
+        selectors = WrappingLayout()
 
         def add_selector(label: str) -> tuple[QWidget, StyledComboBox]:
             field = QWidget(self.options)

@@ -46,7 +46,7 @@ LIBUDFREAD_PATH = _bundled_path("libudfread.dll", r"C:\Software\libudfread.dll")
 TS_MUXER_PATH = _bundled_path("tsMuxeR.exe", r"C:\Software\tsMuxeR.exe")
 MKVTOOLNIX_PATH = _bundled_path("mkvtoolnix", r"C:\Software\mkvtoolnix")
 
-MPV_PATH = ""
+MPV_PATH = _bundled_path("mpv.exe", r"C:\Software\mpv\mpv.exe")
 MPV_CONFIG_PATH = ""
 
 if sys.platform != "win32":
@@ -66,11 +66,11 @@ if sys.platform != "win32":
     LIBUDFREAD_PATH = _bundled_path("libudfread.so", "")
     TS_MUXER_PATH = _bundled_path("linux/bin/tsMuxeR", "/usr/bin/tsMuxeR")
     MKVTOOLNIX_PATH = _bundled_path("linux/bin", "/usr/bin")
-    MPV_PATH = _bundled_path("linux/bin/mpv", "")
+    MPV_PATH = _bundled_path("linux/bin/mpv", "/usr/local/bin/mpv")
     MPV_CONFIG_PATH = _bundled_path("mpv", "")
 
 
-BDMV_LABELS = ["path", "size", "disc_type", "info", "title", "cover"]
+BDMV_LABELS = ["path", "size", "play", "disc_type", "info", "title", "cover"]
 MPLS_INFO_LABELS = ["mpls_file", "duration", "playlist_notes", "chapters", "m2ts_timing", "main", "play"]
 MPLS_INFO_TRACKS_LABELS = MPLS_INFO_LABELS + ["tracks"]
 SUBTITLE_LABELS = ["select", "path", "sub_duration", "ep_duration", "bdmv_index", "chapter_index", "offset", "warning"]

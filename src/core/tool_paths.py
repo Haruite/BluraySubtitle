@@ -85,6 +85,17 @@ def is_bundled_tool(path: str) -> bool:
     return bool(path and bundle and Path(path).resolve().is_relative_to(bundle))
 
 
+def mpv_runtime_directory(executable: str) -> Path | None:
+    """Recognize the player shipped with the app or installed by Windows Desktop setup."""
+    if is_bundled_tool(executable):
+        return bundle_directory()
+    if sys.platform == "win32" and executable:
+        root = Path(executable).parent
+        if (root / "mpv-defaults/mpv.conf").is_file() and (root / "ziggy-windows.exe").is_file():
+            return root
+    return None
+
+
 def mkvtoolnix_executables(directory: str) -> dict[str, str]:
     suffix = ".exe" if sys.platform == "win32" else ""
     return {
@@ -133,6 +144,9 @@ def default_tool_paths() -> dict[str, str]:
     if sys.platform == "win32":
         # The optional Apple runtime lives outside the release bundle.
         paths["QAAC_PATH"] = ""
+        # The Windows 7 package relies on an external player.
+        if not (bundle / "mpv.exe").is_file():
+            paths["MPV_PATH"] = ""
     paths.update(_bundled_encode_paths(bundle))
     return paths
 
@@ -302,6 +316,8 @@ def portable_runtime_paths(runtime: Path) -> dict[str, Path]:
         paths.update(LIBASS_PATH=runtime / "lib/libass.so", MPV_PATH=runtime / "bin/mpv", MPV_CONFIG_PATH=runtime / "mpv")
     else:
         paths["LIBASS_PATH"] = runtime / "lib/libass.dylib"
+        if (runtime / "bin/mpv").is_file():
+            paths["MPV_PATH"] = runtime / "bin/mpv"
     paths["LIBUDFREAD_PATH"] = runtime / "lib" / ("libudfread.dylib" if sys.platform == "darwin" else "libudfread.so")
     return paths
 
@@ -341,7 +357,10 @@ def _discover_tool_paths(paths: dict[str, str], *, discover_qaac: bool) -> None:
         for name in TOOL_PATH_NAMES:
             if not needs_discovery(name):
                 continue
-            candidate = getattr(settings, name)
+            if name == "MPV_PATH" and sys.platform == "win32" and (runtime := bundle_directory()):
+                candidate = str(runtime / "mpv.exe")
+            else:
+                candidate = getattr(settings, name)
             if name == "MKVTOOLNIX_PATH":
                 found = all(
                     tool_path_exists(tool, entry) for tool, entry in mkvtoolnix_executables(candidate).items()
@@ -366,7 +385,12 @@ def _discover_tool_paths(paths: dict[str, str], *, discover_qaac: bool) -> None:
         elif executable := shutil.which("mpv"):
             paths["MPV_PATH"] = os.path.abspath(executable)
     if not paths.get("MPV_CONFIG_PATH"):
-        paths["MPV_CONFIG_PATH"] = str(default_mpv_config_directory())
+        if sys.platform in ("win32", "darwin") and mpv_runtime_directory(paths["MPV_PATH"]):
+            from .app_config import app_config_path
+
+            paths["MPV_CONFIG_PATH"] = str(app_config_path().parent / "mpv")
+        else:
+            paths["MPV_CONFIG_PATH"] = str(default_mpv_config_directory())
 
 
 def resolve_tool_paths(

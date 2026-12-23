@@ -10,7 +10,8 @@ from statistics import median
 from PyQt6.QtCore import QEvent, QPersistentModelIndex, QPoint, QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QCursor, QPainter, QPalette, QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QAbstractItemView, QLabel, QVBoxLayout, QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QToolTip, QWidget,
+    QApplication, QAbstractItemView, QLabel, QStyle, QVBoxLayout, QStyleOptionViewItem, QTableWidget,
+    QTableWidgetItem, QToolButton, QToolTip, QWidget,
 )
 
 from src.bdmv.auto_selection import compilation_parts
@@ -669,6 +670,7 @@ class RowDragTable(CustomTableWidget):
 
 class DiscTableWidget(RowDragTable):
     discsChanged = pyqtSignal()
+    playDiscRequested = pyqtSignal(str)
 
     def __init__(self, parent: QWidget | None = None, *, ocr_threshold=RemuxPreferences.ocr_confidence_threshold):
         super().__init__(parent, self._disc_moved)
@@ -690,6 +692,43 @@ class DiscTableWidget(RowDragTable):
         self.verticalHeader().sectionHandleDoubleClicked.connect(self._reset_row_height)
         self.itemChanged.connect(self._disc_checked)
         self.cellMenuCreated.connect(self._disc_context_menu)
+
+    def add_disc(self, row, item):
+        self.setItem(row, 0, item)
+        cell = QWidget()
+        layout = QVBoxLayout(cell)
+        layout.setContentsMargins(2, 2, 2, 2)
+        button = QToolButton(cell)
+        button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
+        button.clicked.connect(lambda checked=False, path=item.text(): self.playDiscRequested.emit(path))
+        layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.setCellWidget(row, BDMV_LABELS.index("play"), cell)
+        self.refresh_play_hint(row)
+
+    def refresh_play_hint(self, row):
+        item = self.item(row, 0)
+        cell = self.cellWidget(row, BDMV_LABELS.index("play"))
+        if item and cell:
+            item.setToolTip(item.text() + "\n" + translate_text("Double-click the disc path to play the disc in mpv."))
+            button = cell.findChild(QToolButton)
+            title = translate_text("Play disc in mpv")
+            button.setAccessibleName(title)
+            button.setToolTip(title + "\n" + item.text())
+
+    def mouseDoubleClickEvent(self, event):
+        pos = event.position().toPoint()
+        index = self.indexAt(pos)
+        if event.button() == Qt.MouseButton.LeftButton and index.isValid() and index.column() == 0:
+            option = QStyleOptionViewItem()
+            self.initViewItemOption(option)
+            option.rect = self.visualRect(index)
+            self.itemDelegateForColumn(0).initStyleOption(option, index)
+            check = self.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, option, self)
+            if not check.contains(pos) and index.data():
+                self.playDiscRequested.emit(index.data())
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
 
     def _disc_context_menu(self, menu, index):
         source = self.disc_type(index.row())

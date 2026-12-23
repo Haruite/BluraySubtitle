@@ -1170,6 +1170,28 @@ class SettingsDialog(AnimatedDialog):
         description.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(description)
 
+        players = QHBoxLayout()
+        players.setSpacing(12)
+        self.mpls_player_combo = StyledComboBox(tab)
+        self.video_player_combo = StyledComboBox(tab)
+        self.mpls_player_combo.setToolTip(self.t(
+            "System association opens the whole MPLS file without range, angle or external subtitle options. "
+            "Files inside ISO images use mpv."
+        ))
+        self.video_player_combo.setToolTip(self.t(
+            "Applies to individual MKV, MKA and M2TS files. Files inside ISO images use mpv."
+        ))
+        for title, combo in ((self.t("MPLS player"), self.mpls_player_combo),
+                             (self.t("Single video player"), self.video_player_combo)):
+            label = QLabel(title, tab)
+            label.setBuddy(combo)
+            label.setToolTip(combo.toolTip())
+            combo.addItem("mpv", "mpv")
+            combo.addItem(self.t("System association"), "system")
+            players.addWidget(label)
+            players.addWidget(combo, 1)
+        layout.addLayout(players)
+
         checks = QHBoxLayout()
         self.check_vs_scripts_checkbox = QCheckBox(self.t("Automatically check for VS scripts"), tab)
         self.check_qaac_checkbox = QCheckBox(self.t("Automatically check for qaac"), tab)
@@ -1451,6 +1473,8 @@ class SettingsDialog(AnimatedDialog):
         self.startup_update_checkbox.setChecked(config.ui.check_updates_on_startup)
         self.save_log_checkbox.setChecked(config.ui.save_log_to_file)
         self.suppress_mpv_output_checkbox.setChecked(config.ui.suppress_mpv_output)
+        self._set_combo_data(self.mpls_player_combo, config.ui.mpls_player)
+        self._set_combo_data(self.video_player_combo, config.ui.video_player)
         self.log_line_limit_spin.setValue(config.ui.log_line_limit)
         self._set_combo_data(self.log_theme_combo, config.ui.log_theme)
         self.diy_output.setText(config.diy.output)
@@ -1577,6 +1601,8 @@ class SettingsDialog(AnimatedDialog):
                 opacity=self.opacity_spin.value(),
                 save_log_to_file=self.save_log_checkbox.isChecked(),
                 suppress_mpv_output=self.suppress_mpv_output_checkbox.isChecked(),
+                mpls_player=self.mpls_player_combo.currentData(),
+                video_player=self.video_player_combo.currentData(),
                 log_line_limit=self.log_line_limit_spin.value(),
                 log_theme=str(self.log_theme_combo.currentData()),
                 close_to_tray=self.close_to_tray_checkbox.isChecked(),

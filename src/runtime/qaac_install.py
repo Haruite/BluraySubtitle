@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,7 @@ from urllib.request import urlopen
 import zipfile
 
 from src.core.app_config import application_support_directory
+from src.core.github_asset import download_asset
 from src.core.i18n import translate_text
 from src.runtime.audio_conversion import _probe_aac_encoder
 from src.runtime.windows_shell import launch_system_powershell
@@ -24,16 +24,13 @@ def _check(executable: Path) -> None:
     _probe_aac_encoder("qaac", str(executable), info.st_size, info.st_mtime_ns)
 
 
-def _download(url: str, path: Path, progress, canceled) -> str:
-    digest = hashlib.sha256()
-    with urlopen(url, timeout=45) as response, path.open("xb") as output:
+def _download_itunes(path: Path, progress, canceled) -> None:
+    with urlopen("https://www.apple.com/itunes/download/win64", timeout=45) as response, path.open("xb") as output:
         while block := response.read(512 * 1024):
             if canceled():
                 raise InterruptedError
-            digest.update(block)
             output.write(block)
             progress(f"{path.name}  {output.tell() / 1048576:.1f} MiB")
-    return digest.hexdigest()
 
 
 def install_qaac(target: Path, seven_zip: str, progress, canceled) -> None:
@@ -50,9 +47,8 @@ def install_qaac(target: Path, seven_zip: str, progress, canceled) -> None:
     with TemporaryDirectory(dir=target.parent, prefix=".qaac-") as tmp:
         work = Path(tmp)
         archive = work / "qaac.zip"
-        digest = _download(asset["browser_download_url"], archive, progress, canceled)
-        if "sha256:" + digest != asset["digest"]:
-            raise ValueError(translate_text("Checksum mismatch for {name}.").format(name=asset["name"]))
+        download_asset(asset["browser_download_url"], asset["url"], asset["digest"].removeprefix("sha256:"),
+                       asset["size"], archive, progress, canceled)
         executable = work / "qaac64.exe"
         with zipfile.ZipFile(archive) as package:
             member, = [name for name in package.namelist() if Path(name).name.lower() == "qaac64.exe"]
@@ -64,7 +60,7 @@ def install_qaac(target: Path, seven_zip: str, progress, canceled) -> None:
             if not seven_zip or not Path(seven_zip).is_file():
                 raise FileNotFoundError(translate_text("Set the 7-Zip path before downloading CoreAudioToolbox."))
             installer = work / "iTunes64Setup.exe"
-            _download("https://www.apple.com/itunes/download/win64", installer, progress, canceled)
+            _download_itunes(installer, progress, canceled)
             progress("CoreAudioToolbox")
             runtime = work / "QTfiles64"
             script = application_support_directory() / "tools/qaac_runtime.ps1"

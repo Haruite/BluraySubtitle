@@ -20,12 +20,11 @@ from src.runtime.disc_author import SourceTrack, audio_limits, subtitle_limits, 
 from src.runtime.diy_audio import AUDIO_EXTENSIONS
 from .custom_table_widget import SelectionTableWidget, StyledComboBox
 from .disc_table_widget import RowDragTable
-from .file_dialog import choose_path
+from .file_dialog import SUBTITLE_FILTER, choose_path
 from .spin_box import StyledSpinBox
 
 
 AUDIO_FILTER = "AC-3 / DTS / Matroska (*.ac3 *.dts *.mkv *.mka *.AC3 *.DTS *.MKV *.MKA)"
-SUBTITLE_FILTER = "ASS / SSA / SRT / SUP (*.ass *.ssa *.srt *.sup *.ASS *.SSA *.SRT *.SUP)"
 
 
 def _label():

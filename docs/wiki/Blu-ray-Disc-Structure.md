@@ -110,7 +110,7 @@ mpv "bd://mpls/00001" --bluray-device="<disc-root>"
 
 `00001` selects `BDMV/PLAYLIST/00001.mpls`, and `--bluray-device` points to the disc root containing `BDMV`. A general `bd://` command may choose a default title such as `longest` or `first`; use `bd://mpls/<number>` when verifying one specific playlist. The mpv build needs libbluray support, and protected content must already be readable.
 
-BluraySubtitle integrates this command behind the playlist/SP **Play** button. When mpv is configured on Windows, the GUI passes the exact selected MPLS ID and disc root and can add a matching external subtitle for preview. If no usable mpv is configured, Windows falls back to the operating-system file association, whose playlist-selection behavior depends on the associated player.
+Double-click a disc path or use the disc row’s **Play** button to open `bd://menu` with the folder or ISO as the device. Menu navigation depends on the player and the disc. For local playlists, **Settings → External tools → MPLS player** determines how **Play** opens the file. With mpv, the app passes the playlist ID, disc root and any selected preview options. **System association** passes only the file path to the associated application. Files inside an ISO require mpv.
 
 Direct MPLS playback intentionally bypasses authored top-menu navigation. It is for verifying a selected playlist, not for emulating the complete disc application.
 
@@ -501,7 +501,7 @@ Enter a duration in minutes to use timing instead of automatic boundaries. When 
 
 **Automatically trim extra content** applies to movie and episode outputs longer than one minute. Each end can move by up to 30 seconds at PlayItem boundaries. The scan checks short clips for silent black frames, copyright or legal notices, and stationary distributor logos. A logo at the start stays unless **Trim recognized opening distributor logos** is enabled in **Settings → Disc parsing**.
 
-Trimming stops at the first unconfirmed clip. A short overlap with the next episode does not by itself justify shortening a long clip. A scene with music, changing credits or an inconclusive sample stays in the selection. Manual cuts in **Adjust time** take priority. The chapter selectors and adjacent episodes keep their boundaries.
+Trimming stops at the first unconfirmed clip. If a short clip contains several cards separated by fades to black, each card must be identified. When a chapter starts 0.25 to 2 seconds into the next episode’s clip, the previous episode can end at the clip boundary only if the entire overlap is black and silent. A scene with music, changing credits or an inconclusive sample stays in the selection. Manual cuts in **Adjust time** take priority. The chapter selectors and adjacent episodes keep their boundaries.
 
 ### Disc titles and covers
 
@@ -509,12 +509,16 @@ Under **Settings → Disc parsing**, choose a localized title from disc metadata
 
 ## Dynamic BD-J menu analysis
 
-Open **Disc details → Analyze BD-J menu** and choose **Start analysis** only for a trusted disc. This runs its application in a separate process. Use the arrow and confirmation buttons to inspect the menu graphics and follow the title, MPLS, PlayItem, chapter and stream events. The video background and soundtrack are omitted. A disc may reject input during startup or draw parts of its menu in the background video. **Stop** ends the session. The log records observed choices and leaves output selections untouched.
+Open **Disc details → Analyze BD-J menu** and choose **Start analysis** only for a trusted disc. This runs its application in a separate process. Use the on-screen buttons or the arrow keys and Enter to navigate. The log shows title, MPLS, PlayItem, chapter and stream events. The video background and soundtrack are omitted. A disc may reject input during startup or draw parts of its menu in the background video. **Stop** ends the session. Menu choices leave output selections untouched.
 
-The analyzer uses a desktop Java 17 or 21 runtime and an external libbluray with matching BD-J and AWT JARs. The application packages omit Java. Ordinary disc scans and navigation checks run independently of this runtime.
+**Waiting for menu input** means the disc is holding a still image with no time limit. Use the menu controls to continue. Timed stills advance automatically. **End still** skips the remaining wait on a timed still.
 
-- Windows Desktop setup accepts `-InstallJava`. It reuses a compatible Java installation or requests [Microsoft OpenJDK](https://learn.microsoft.com/en-us/java/openjdk/install) through WinGet. Install the BD-J capable library and matching JARs separately.
-- On supported Debian and Ubuntu desktops, run `./setup_linux_environment.sh --with-bdj` to request OpenJDK and [libbluray-bdj](https://packages.ubuntu.com/resolute/all/java/libbluray-bdj). If unavailable, or on other platforms, install the components separately.
+For dynamic analysis, install **Java 17 or 21 with desktop support** for the same architecture as BluraySubtitle. Ordinary disc scans and navigation checks work without Java.
+
+The standard Windows, macOS, Linux and FreeBSD packages include libbluray and its matching BD-J and AWT files, `libbluray-j2se-<version>.jar` and `libbluray-awt-j2se-<version>.jar`. The analyzer and bundled mpv locate them automatically. The Java runtime is a separate installation. The Windows 7 compatibility package also requires an external BD-J enabled libbluray and its matching JARs.
+
+- When running from source on Windows, run Desktop setup with `-InstallJava`. It reuses JDK 17 or 21 or requests [Microsoft OpenJDK](https://learn.microsoft.com/en-us/java/openjdk/install) through WinGet. For the libbluray installed with mpv, it builds the matching JARs in `%USERPROFILE%\.bluraysubtitle\bdj`.
+- When running from source on supported Debian and Ubuntu desktops, run `./setup_linux_environment.sh --with-bdj` to request OpenJDK and [libbluray-bdj](https://packages.ubuntu.com/resolute/all/java/libbluray-bdj). For other source installations, provide a BD-J enabled libbluray and both matching JARs.
 - If detection fails, set `JAVA_HOME` to the runtime directory, `LIBBLURAY_PATH` to the absolute path of the native library and `LIBBLURAY_CP` to the directory containing the matching JARs, with a trailing path separator. Use the same architecture as BluraySubtitle.
 
 ## Main content and SP in this project
@@ -525,7 +529,7 @@ The analyzer uses a desktop Java 17 or 21 runtime and an external libbluray with
 
 For a multi-angle playlist, the **Angle** column selects the version for Remux and Encode. Angle 1 is the initial choice. Each other angle appears unchecked in SP. Select its full playlist to export another version, or select individual differences to omit shared footage. Adjacent changed PlayItems form a single interval. A shared middle section separates two differences. If all footage differs, only the full version appears.
 
-**Play** on an output row opens the source playlist in mpv with the selected angle and interval. This includes episode boundaries, confirmed trims, manual adjustments and SP excerpts. Looping menu previews use the same single cycle as export. Playback language preferences cannot distinguish all same-language tracks. **View timing** shows the STC ID for each PlayItem.
+With mpv selected for MPLS playback, **Play** on an output row opens the source playlist at the selected angle and interval. This includes episode boundaries, confirmed trims, manual adjustments and SP excerpts. Looping menu previews use the same single cycle as export. Playback language preferences cannot distinguish all same-language tracks. **View timing** shows the STC ID for each PlayItem.
 
 ### Exporting PiP and SubPaths
 

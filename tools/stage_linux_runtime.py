@@ -31,6 +31,7 @@ from vapoursynth_plugin_versions import fallback_version, reported_version
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.core.bdj_paths import java_archives
 from src.runtime.mpv_environment import native_mpv_executable
 from tools.mpv.install import UOSC_BINARY, UOSC_DIR, stage_bundled_mpv
 from tools.mpv.vapoursynth.rife_assets import RIFE_LIBRARY
@@ -302,6 +303,13 @@ def stage(support: Path, uosc_bundle: Path) -> None:
     bluray_notice = Path("/usr/share/doc") / package / "copyright"
     shutil.copy2(bluray_notice, support / "legal/libbluray-copyright")
     used_paths.add(bluray_notice)
+    # Debian's epoch and revision are not part of the version in the JAR names.
+    bluray_version = bluray_version.rsplit(":", 1)[-1].split("-", 1)[0]
+    jars = support / "share/java"
+    jars.mkdir(parents=True, exist_ok=True)
+    for source in java_archives(bluray_version, Path("/usr/share/java")):
+        shutil.copy2(source, jars / source.name)
+        used_paths.add(source)
     for package in ("libglvnd0", "libdrm2", "libva2", "libvdpau1", "libvulkan1",
                     "libpipewire-0.3-modules", "libspa-0.2-modules"):
         copyright_file = Path("/usr/share/doc") / package / "copyright"

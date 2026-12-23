@@ -6,16 +6,20 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QImage, QPixmap
+from PyQt6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
 from src.bdmv import bdj_runtime as bdj
+from src.core.tool_paths import bundle_directory, mpv_runtime_directory, tool_path
 from .widget_animations import MediaDetailsDialog
 
 
-_KEYS = {10: "Top menu", 11: "Pop-up menu", 12: "↑", 13: "↓", 14: "←", 15: "→", 16: "Enter", 18: "End still"}
+_KEYS = {10: "Top menu", 11: "Pop-up menu", 12: "↑", 13: "↓", 14: "←", 15: "→", 16: "Enter",
+         bdj.END_STILL: "End still"}
+_SHORTCUTS = {12: (Qt.Key.Key_Up,), 13: (Qt.Key.Key_Down,), 14: (Qt.Key.Key_Left,), 15: (Qt.Key.Key_Right,),
+              16: (Qt.Key.Key_Return, Qt.Key.Key_Enter)}
 _STREAMS = {11: "A", 12: "IG", 13: "PG", 14: "SPG", 15: "SA", 16: "SV"}
 _SWITCHES = {17: "PG", 18: "SPG", 19: "SA", 20: "SV", 29: "Pop-up menu", 30: "Menu"}
 
@@ -49,13 +53,15 @@ class JavaMenuDialog(MediaDetailsDialog):
         self.start.setAutoDefault(False)
         self.start.clicked.connect(self._start)
         controls.addWidget(self.start)
-        self.keys = []
+        self.keys = {}
         for code, text in _KEYS.items():
             button = QPushButton(t(text))
             button.setAutoDefault(False)
             button.clicked.connect(lambda _, key=code: self._send(key))
             button.setEnabled(False)
-            self.keys.append(button)
+            for shortcut in _SHORTCUTS.get(code, ()):
+                QShortcut(QKeySequence(shortcut), button).activated.connect(button.click)
+            self.keys[code] = button
             controls.addWidget(button)
         self.stop = QPushButton(t("Stop"))
         self.stop.setEnabled(False)
@@ -85,7 +91,8 @@ class JavaMenuDialog(MediaDetailsDialog):
         self.scratch = TemporaryDirectory(prefix="bluraysubtitle-bdj-", ignore_cleanup_errors=True)
         self.channel, child = ctx.Pipe()
         self.process = ctx.Process(target=bdj.analyze, daemon=True, args=(
-            child, self.disc.source_path, asdict(self.disc.navigation.info.preferences), self.scratch.name))
+            child, self.disc.source_path, asdict(self.disc.navigation.info.preferences), self.scratch.name,
+            bundle_directory() or mpv_runtime_directory(tool_path("MPV_PATH"))))
         try:
             self.process.start()
         except (OSError, RuntimeError) as error:
@@ -134,8 +141,8 @@ class JavaMenuDialog(MediaDetailsDialog):
             return slot
         if kind in _SWITCHES:
             return t(_SWITCHES[kind]) + " · " + t("Enabled" if value else "Disabled")
-        if kind == 26:
-            return t("Still image") + f" · {value} s"
+        if kind == bdj.STILL_TIME:
+            return t("Still image") + " · " + (f"{value} s" if value else t("Waiting for menu input"))
         return ""
 
     def _read(self):
@@ -162,10 +169,15 @@ class JavaMenuDialog(MediaDetailsDialog):
                         self._stop()
                         return
                     self.ready = True
-                    for button in self.keys:
-                        button.setEnabled(True)
-                elif text := self._message(kind, value):
-                    self.log.appendPlainText(f"{monotonic() - self.started:6.1f} s   {text}")
+                    for code, button in self.keys.items():
+                        button.setEnabled(code != bdj.END_STILL)
+                else:
+                    if kind == bdj.STILL_TIME:
+                        self.keys[bdj.END_STILL].setEnabled(value > 0)
+                    elif kind == bdj.STILL_ENDED or (kind == bdj.KEY and value == bdj.END_STILL):
+                        self.keys[bdj.END_STILL].setEnabled(False)
+                    if text := self._message(kind, value):
+                        self.log.appendPlainText(f"{monotonic() - self.started:6.1f} s   {text}")
             if not self.ready and monotonic() - self.started > 30:
                 self.log.appendPlainText(self.t(bdj.NO_MENU))
                 self._stop()
@@ -190,7 +202,7 @@ class JavaMenuDialog(MediaDetailsDialog):
                 process.join()
         process.close()
         self.scratch.cleanup()
-        for button in self.keys:
+        for button in self.keys.values():
             button.setEnabled(False)
         self.start.setEnabled(True)
         self.stop.setEnabled(False)

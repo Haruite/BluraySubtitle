@@ -353,6 +353,12 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                     return os.path.join(base_folder, folder_name)
         return base_folder
 
+    def _subtitle_files_for_segmentation(self) -> list[str]:
+        # Sparse assignments describe existing outputs, not how many episodes the disc contains.
+        if self._episode_subtitle_edits or len(self._episode_folder_subtitles) < self.table2.rowCount():
+            return []
+        return list(self._episode_folder_subtitles)
+
     def _resync_episode_tables_from_main_mpls_selection(self) -> None:
         """After main MPLS toggles, refresh only affected main-mpls configuration."""
         if self.get_selected_function_id() not in (3, 4):
@@ -373,17 +379,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             current_set = {os.path.normpath(str(m)) for _, m in selected}
             prev_set = set(getattr(self, '_selected_main_mpls_prev', set()) or set())
             last_cfg = dict(getattr(self, '_last_configuration_34', {}) or {})
-            sub_files: list[str] = []
-            labels = ENCODE_LABELS if self.get_selected_function_id() == 4 else REMUX_LABELS
-            try:
-                sub_col = labels.index('sub_path')
-                for r in range(self.table2.rowCount()):
-                    it = self.table2.item(r, sub_col)
-                    p = it.text().strip() if it and it.text() else ''
-                    if p:
-                        sub_files.append(p)
-            except Exception:
-                sub_files = []
+            sub_files = self._subtitle_files_for_segmentation()
             bs = BluraySubtitle(
                 self.bdmv_folder_path.text(),
                 sub_files,
@@ -651,11 +647,10 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             self.table1.horizontalScrollBar().setValue(0)
             for row, source in enumerate(sources):
                 source_item = QTableWidgetItem(os.path.normpath(source))
-                source_item.setToolTip(source_item.text())
                 source_item.setFlags(source_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 source_item.setCheckState(previous_checks.get(source_item.text(), Qt.CheckState.Checked))
                 with QSignalBlocker(self.table1):
-                    self.table1.setItem(row, 0, source_item)
+                    self.table1.add_disc(row, source_item)
                 yield
             self._resize_table_columns_for_language(self.table1)
 
@@ -828,6 +823,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self.table3.setRowCount(0)
         self._last_configuration_34 = {}
         self._time_adjustments.clear()
+        self._episode_subtitle_edits.clear()
+        self._episode_folder_subtitles = ()
         self._last_config_inputs = {}
         self._whole_main_match_track_info_by_main = {}
         self._selected_main_mpls_prev = set()

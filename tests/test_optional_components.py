@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from src.core import vs_scripts
+from src.core import github_asset, vs_scripts
 from tools.package_sources import fdk_version
 from tools import build_source_archive
 
@@ -29,7 +29,7 @@ class OptionalComponentsTests(unittest.TestCase):
             directory = Path(folder)
             source = "format_id = core.get_format(csp)"
             result = "format_id = core.get_video_format(csp)"
-            entries = {"nnedi3_resample": ("example", digest(source), digest(result))}
+            entries = {"nnedi3_resample": ("owner/project/commit/script.py", digest(source), digest(result))}
             script = directory / "nnedi3_resample.py"
             script.write_text("previous", encoding="utf-8")
             with patch.object(vs_scripts, "SCRIPTS", entries):
@@ -37,11 +37,33 @@ class OptionalComponentsTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         vs_scripts.install_script("nnedi3_resample", directory)
                 self.assertEqual(script.read_text(), "previous")
-                with patch.object(vs_scripts, "_download", return_value=source.encode()):
-                    vs_scripts.install_script("nnedi3_resample", directory)
+                # A previously working mirror may return an error page with HTTP 200.
+                preferred = {"raw.githubusercontent.com": 1}
+                with patch.object(vs_scripts, "_download", side_effect=[b"unexpected", source.encode()]):
+                    vs_scripts.install_script("nnedi3_resample", directory, preferred=preferred)
+                self.assertEqual(preferred["raw.githubusercontent.com"], 0)
                 self.assertEqual(vs_scripts.missing_scripts(directory), [])
                 self.assertEqual(script.read_text(), result)
         self.assertEqual(vs_scripts._patch("MCDenoise", upstream), installed)
+
+    def test_release_fallback_only_saves_the_verified_asset(self):
+        published = b"PK\x03\x04payload"
+        corrupted = b"PK\x03\x04changed"
+        download = "https://github.com/nu774/qaac/releases/download/v1/qaac_1.zip"
+        api = "https://api.github.com/repos/nu774/qaac/releases/assets/1"
+
+        def fetch(request, timeout):
+            if request.full_url == api and request.get_header("Accept") == "application/octet-stream":
+                return io.BytesIO(published)
+            return io.BytesIO(corrupted)
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(github_asset, "urlopen", fetch):
+            target = Path(folder) / "qaac.zip"
+            with self.assertRaises(OSError):
+                github_asset.download_asset(download, api, "0" * 64, len(published), target)
+            self.assertFalse(target.exists())
+            github_asset.download_asset(download, api, hashlib.sha256(published).hexdigest(), len(published), target)
+            self.assertEqual(target.read_bytes(), published)
 
     def test_script_import_with_future_directive_and_isolated_python(self):
         with tempfile.TemporaryDirectory() as folder:

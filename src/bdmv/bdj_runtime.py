@@ -3,11 +3,12 @@ import ctypes as c
 import ctypes.util
 import os
 from pathlib import Path
-import re
 import shutil
 import struct
 import sys
 import time
+
+from src.core.bdj_paths import NO_JAVA, jar_directory, java_home
 
 
 # Public libbluray 1.x ABI, bluray.h and decoders/overlay.h.
@@ -30,13 +31,17 @@ class _Overlay(c.Structure):
 
 _CALLBACK = c.CFUNCTYPE(None, c.c_void_p, c.POINTER(_Overlay))
 MESSAGE = struct.Struct(">II")
+STILL_TIME = 26  # BD_EVENT_STILL_TIME
+END_STILL = 18  # Dialog command outside the supported BD_VK key range.
 FRAME = 1000
 STATUS = 1001
 KEY = 1002
 REJECTED = 1003
+STILL_ENDED = 1004
 MAX_FRAME = 3840 * 2160 * 4
-MISSING = "Install a BD-J enabled libbluray and its matching Java archives."
-NO_JAVA = "Set JAVA_HOME to a Java 17 or 21 installation with desktop support."
+MISSING = "Could not load libbluray with BD-J support. Check LIBBLURAY_PATH."
+NO_JARS = "Java was found, but the matching libbluray BD-J and AWT JARs are missing. Check LIBBLURAY_CP."
+NO_BDJ = "This disc has no BD-J titles."
 NO_MENU = "The BD-J application did not start."
 READ_ERROR = "The disc could not be read during menu analysis."
 
@@ -68,42 +73,30 @@ class _Canvas:
             self.changed = True
 
 
-def _java_home():
-    homes = []
-    if home := os.environ.get("JAVA_HOME"):
-        homes.append(Path(home))
-    if java := shutil.which("java"):
-        homes.append(Path(java).resolve().parent.parent)
-    if sys.platform == "win32":
-        programs = Path(os.environ.get("ProgramFiles", "C:/Program Files"))
-        for folder in ("Eclipse Adoptium", "Java", "Microsoft"):
-            homes.extend(sorted((programs / folder).glob("*"), reverse=True))
-    elif sys.platform == "darwin":
-        homes.extend(Path("/Library/Java/JavaVirtualMachines").glob("*/Contents/Home"))
-        for root in ("/opt/homebrew", "/usr/local"):
-            homes.append(Path(root) / "opt/openjdk@17/libexec/openjdk.jdk/Contents/Home")
-    else:
-        homes.extend(sorted(Path("/usr/lib/jvm").glob("java-*-openjdk*")))
-        homes.extend(Path("/usr/local").glob("openjdk*"))
-    for home in homes:
-        try:
-            release = (home / "release").read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            continue
-        if re.search(r'(?m)^JAVA_VERSION="(?:17|21)(?:\.|")', release):
-            return home.resolve()
-    raise RuntimeError(NO_JAVA)
+def _runtime(player_dir=None):
+    from src.core.tool_paths import bundle_directory, mpv_runtime_directory, tool_path
 
-
-def _runtime():
-    home = _java_home()
+    home = java_home()
     os.environ["JAVA_HOME"] = str(home)
     library = os.environ.get("LIBBLURAY_PATH")
     if library and not Path(library).is_absolute():
         raise RuntimeError(MISSING)
+    root = player_dir or bundle_directory()
     if not library and sys.platform == "win32":
-        library = next((str(Path(path).resolve()) for name in ("libbluray.dll", "libbluray-3.dll", "libbluray-2.dll")
-                        if (path := shutil.which(name))), None)
+        names = ("libbluray-4.dll", "libbluray.dll", "libbluray-3.dll", "libbluray-2.dll")
+        root = root or mpv_runtime_directory(tool_path("MPV_PATH"))
+        if root:
+            library = next((str(root / name) for name in names if (root / name).is_file()), None)
+        if not library:
+            library = next((str(Path(path).resolve()) for name in names if (path := shutil.which(name))), None)
+    elif not library and root:
+        if sys.platform == "darwin":
+            patterns = ("lib/libbluray*.dylib",)
+        elif sys.platform.startswith("freebsd"):
+            patterns = ("lib/libbluray.so.*",)
+        else:
+            patterns = ("linux/lib/libbluray.so.*", "libbluray.so.*")
+        library = next((str(path) for pattern in patterns for path in root.glob(pattern) if path.is_file()), None)
     if not library:
         library = c.util.find_library("bluray")
     if not library:
@@ -112,6 +105,12 @@ def _runtime():
     if sys.platform == "win32" and os.path.isabs(library):
         os.add_dll_directory(str(Path(library).parent))
     api = c.CDLL(library)
+    if not os.environ.get("LIBBLURAY_CP"):
+        version = [c.c_int() for _ in range(3)]
+        api.bd_get_version(*(c.byref(part) for part in version))
+        directory = jar_directory(".".join(str(part.value) for part in version), root)
+        if directory:
+            os.environ["LIBBLURAY_CP"] = str(directory) + os.sep
 
     def bind(name, result, *args):
         fn = getattr(api, "bd_" + name)
@@ -134,8 +133,8 @@ def _runtime():
     return api
 
 
-def _session(channel, root, preferences, scratch):
-    api = _runtime()
+def _session(channel, root, preferences, scratch, player_dir):
+    api = _runtime(player_dir)
     canvas = _Canvas()
     callback = _CALLBACK(canvas.update)
     bd = api.bd_init()
@@ -153,8 +152,10 @@ def _session(channel, root, preferences, scratch):
         if not api.bd_open_disc(bd, root.encode(), None):
             raise RuntimeError(READ_ERROR)
         info = api.bd_get_disc_info(bd).contents
-        if not info.java or not info.handled:
-            raise RuntimeError(MISSING if info.jvm or not info.java else NO_JAVA)
+        if not info.java:
+            raise RuntimeError(NO_BDJ)
+        if not info.handled:
+            raise RuntimeError(NO_JARS if info.jvm else NO_JAVA)
         api.bd_register_argb_overlay_proc(bd, None, callback, None)
         api.bd_get_event(bd, None)
         if not api.bd_play(bd):
@@ -165,6 +166,8 @@ def _session(channel, root, preferences, scratch):
         now = time.monotonic()
         next_frame = resume = now
         origin = None
+        still_seconds = None
+        still_deadline = 0.0
         while True:
             now = time.monotonic()
             if channel.poll():
@@ -173,8 +176,11 @@ def _session(channel, root, preferences, scratch):
                     return
                 if key == 10:
                     ok = api.bd_menu_call(bd, -1) > 0
-                elif key == 18:
-                    ok = api.bd_read_skip_still(bd) > 0
+                elif key == END_STILL:
+                    ok = bool(still_seconds) and api.bd_read_skip_still(bd) > 0
+                    if ok:
+                        still_seconds = None
+                        origin = None
                 else:
                     ok = api.bd_user_input(bd, -1, key) >= 0
                 channel.send_bytes(MESSAGE.pack(KEY if ok else REJECTED, key))
@@ -193,10 +199,27 @@ def _session(channel, root, preferences, scratch):
             kind, value = event
             if size < 0 or kind in (1, 2, 3):
                 raise RuntimeError(READ_ERROR)
-            if kind in (5, 6, 7, 22, 23, 24):
+            if kind == STILL_TIME:
+                # libbluray repeats this event on every read of the same still.
+                # Zero is an indefinite wait that only disc navigation can end.
+                if value != still_seconds:
+                    still_seconds = value
+                    still_deadline = now + value
+                    channel.send_bytes(MESSAGE.pack(STILL_TIME, value))
+                if value and now >= still_deadline:
+                    api.bd_read_skip_still(bd)
+                    channel.send_bytes(MESSAGE.pack(STILL_ENDED, 0))
+                    still_seconds = None
+                origin = None
+                resume = now + .04
+                continue
+            if kind in (5, 6, 7, 10, 22, 23, 24) or (kind == 25 and not value) or (size > 0 and still_seconds is not None):
+                if still_seconds:
+                    channel.send_bytes(MESSAGE.pack(STILL_ENDED, 0))
+                still_seconds = None
                 origin = None
             # Some BD-J transitions emit END_OF_TITLE repeatedly until the next locator opens.
-            if kind in (4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 26, 29, 30):
+            if kind in (4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 29, 30):
                 channel.send_bytes(MESSAGE.pack(kind, value))
             # Drive presentation time without decoding video or racing through a feature.
             if size > 0:
@@ -210,13 +233,13 @@ def _session(channel, root, preferences, scratch):
         api.bd_close(bd)
 
 
-def analyze(channel, root, preferences, scratch):
+def analyze(channel, root, preferences, scratch, player_dir=None):
     """Spawn target. Never import Java or the native navigation library in the GUI."""
     try:
         os.chdir(scratch)
         for key in ("CLASSPATH", "_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"):
             os.environ.pop(key, None)
-        _session(channel, root, preferences, scratch)
+        _session(channel, root, preferences, scratch, player_dir)
     except (BrokenPipeError, EOFError):
         pass
     except (OSError, AttributeError, RuntimeError, ValueError) as error:

@@ -11,6 +11,8 @@
     "opacity": 100,
     "save_log_to_file": false,
     "suppress_mpv_output": true,
+    "mpls_player": "mpv",
+    "video_player": "mpv",
     "log_line_limit": 4000,
     "log_theme": "follow",
     "close_to_tray": true,

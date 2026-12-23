@@ -43,7 +43,7 @@ local function normalize_multiplier(text)
 end
 
 local function load_multiplier()
-    if not multiplier_path or multiplier_path:sub(1, 1) ~= '/' then return end
+    if not multiplier_path or multiplier_path:sub(1, 1) == '~' then return end
     local file = io.open(multiplier_path, 'rb')
     if not file then return end
     local text = file:read(128)

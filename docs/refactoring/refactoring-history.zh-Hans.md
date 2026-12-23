@@ -1845,3 +1845,11 @@ Windows 验证涵盖文件夹与 ISO 的章节导出、普通版和 NC 版分集
 静态扫描独立于可选的 Java 进程。用户可经由外部 BD-J 运行环境查看可信原盘的菜单图层和播放事件。Windows 和 Linux 桌面安装脚本提供可选安装参数。中英文界面、README 和原盘结构指南已同步说明配置及操作。
 
 实盘验证涵盖文件夹和 ISO 的画中画提取、DTS Express、TextST、独立图集音频和菜单片段逐字节比对。在 Linux 环境中验证了实际 BD-J 按键事件和标题跳转。尚未验证原生 Windows 和 macOS 的 Java 菜单执行。
+
+## Windows 和 macOS 内置 mpv
+
+Windows 标准版使用同一套 FFmpeg SDK 构建播放器、编码和探测工具，共享运行库。Win7 兼容版保留静态工具。macOS 的 mpv 链接现有媒体库，播放器和 uosc 辅助程序随运行环境一起重定位和签名。两个平台均复用 Linux 的菜单翻译、着色器预设和可用的 VapourSynth 滤镜，个人设置保存在应用配置文件旁。构建记录纳入播放器和播放控件，供对应源码发布流程使用。
+
+Windows x64 和 ARM64 发布包均在独立环境下验证了共享 DLL 的加载和 VapourSynth 播放。ARM64 检查发现，其他工具私有目录中的运行库无法满足播放器依赖。Windows x64 还验证了构建缓存恢复、设置保存、HDMV 启动、多集播放列表的分集范围、ISO 定位，以及 UHD 两个角度在同一时间点的画面差异。
+
+macOS Intel 工作流验证了应用移至新目录后的签名、FFmpeg 共享库加载路径和 VSScript 播放。GitHub 未能分配托管运行器，Apple Silicon 验证尚未启动。

@@ -16,11 +16,11 @@ from src.bdmv.chapter import Chapter
 from src.core import ENCODE_SP_LABELS, disc_files
 from src.runtime.sp import SpEntry, media_track_key
 from src.core.disc_stream import media_input
-from src.core.tool_paths import is_bundled_tool, tool_path
+from src.core.tool_paths import is_bundled_tool, mpv_runtime_directory, require_tool_path, tool_path
 from src.exports.utils import print_terminal_line, run_command, system_tool_environment
 from src.runtime.desktop_integration import supports_desktop_entries
 from src.runtime.mpv_environment import read_desktop_runtime
-from src.runtime.mpv_menu import mpv_language_options
+from src.runtime.mpv_menu import mpv_language_options, prepare_mpv_config
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedInputDialog, AnimatedMessageBox
 from .gui_base import BluraySubtitleGuiBase
 
@@ -116,31 +116,12 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
         return os.path.normpath(os.path.join(stream_dir, str(item)))
 
     def _play_mpls_path(self, mpls_path: str, window: tuple[int, int] | None = None, *,
-                        angle: int = 1, track_key: str = ''):
+                        angle: int = 1, track_key: str = '', episode_subtitle: str | None = None):
         btn = QToolButton()
         btn.setText(self.t('play'))
         btn.setProperty('action', 'play')
-        self.on_button_play(mpls_path, btn, window=window, angle=angle, track_key=track_key)
-
-    def _mpv_playback_executable(self, mime_type: str) -> str:
-        executable = tool_path("MPV_PATH")
-        if (self._app_config.tools.get("MPV_PATH") or sys.platform in ("win32", "darwin")
-                or (sys.platform.startswith("freebsd") and mime_type == "x-content/video-bluray"
-                    and is_bundled_tool(executable))):
-            return executable
-        if not executable or not supports_desktop_entries():
-            return executable
-        try:
-            association = run_command(
-                ["xdg-mime", "query", "default", mime_type], capture_output=True, check=True, timeout=2,
-            ).stdout.strip()
-            if not association and mime_type == "x-content/video-bluray":
-                association = run_command(
-                    ["xdg-mime", "query", "default", "video/mp4"], capture_output=True, check=True, timeout=2,
-                ).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            return executable
-        return executable if not association or b"mpv" in association.lower() else ""
+        self.on_button_play(mpls_path, btn, window=window, angle=angle, track_key=track_key,
+                            episode_subtitle=episode_subtitle)
 
     def _start_mpv_playback(
         self, executable: str, arguments: list[str], source_path: str, *, bluray_playlist: bool = False,
@@ -151,10 +132,17 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
         environment = QProcessEnvironment()
         for key, value in system_tool_environment().items():
             environment.insert(key, value)
-        portable_mpv = ((getattr(sys, "frozen", False) and sys.platform.startswith("linux"))
-                        or (sys.platform.startswith("freebsd") and is_bundled_tool(executable)))
-        if sys.platform.startswith("linux") and not is_bundled_tool(executable) and (runtime := read_desktop_runtime()):
-            environment.insert("VSSCRIPT_PATH", runtime["VSSCRIPT_PATH"])
+        runtime = mpv_runtime_directory(executable)
+        if sys.platform.startswith("linux") and not runtime and (desktop := read_desktop_runtime()):
+            environment.insert("VSSCRIPT_PATH", desktop["VSSCRIPT_PATH"])
+        if sys.platform == "win32":
+            if runtime and is_bundled_tool(executable):
+                vsscript = runtime / "Lib/site-packages/vapoursynth/VSScript.dll"
+                environment.insert("VSSCRIPT_PATH", str(vsscript if vsscript.exists() else runtime / "VSScript.dll"))
+            elif not environment.contains("VSSCRIPT_PATH") and (vspipe := tool_path("VSPIPE_PATH")):
+                vsscript = Path(vspipe).parent / "VSScript.dll"
+                if vsscript.is_file():
+                    environment.insert("VSSCRIPT_PATH", str(vsscript))
         if sys.platform.startswith(("linux", "freebsd")) and environment.value("DISPLAY"):
             try:
                 extensions = run_command(
@@ -175,11 +163,17 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
         iina = sys.platform == "darwin" and Path(executable).name in ("iina-cli", "iina")
         if bluray_menu:
             arguments = [*arguments, f"--bluray-device={source_path}", "bd://menu"]
+            if runtime:
+                from src.core.bdj_paths import menu_environment
+
+                for key, value in menu_environment(runtime).items():
+                    if not environment.contains(key):
+                        environment.insert(key, value)
             if sys.platform.startswith("linux"):
                 data_dir = Path.home() / ".local/share"
                 java = data_dir / "bluray/bdj-java-17"
                 jars = data_dir / "java"
-                if (java / "lib/server/libjvm.so").is_file():
+                if not environment.contains("JAVA_HOME") and (java / "lib/server/libjvm.so").is_file():
                     environment.insert("JAVA_HOME", str(java))
                 if not environment.contains("LIBBLURAY_CP") and any(jars.glob("libbluray-j2se-*.jar")):
                     environment.insert("LIBBLURAY_CP", str(jars) + "/")
@@ -196,13 +190,30 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
         if plugin_path:
             environment.insert("VAPOURSYNTH_EXTRA_PLUGIN_PATH", plugin_path)
         config = "" if iina else tool_path("MPV_CONFIG_PATH")
+        if runtime and sys.platform in ("win32", "darwin"):
+            if config and not self._app_config.tools.get("MPV_CONFIG_PATH"):
+                try:
+                    prepare_mpv_config(runtime, Path(config))
+                except OSError as exc:
+                    self._show_error_dialog(self.t("Could not start playback for {path}. {error}").format(
+                        path=source_path, error=exc))
+                    return
+            if sys.platform == "win32":
+                ziggy = runtime / "ziggy-windows.exe"
+            else:
+                ziggy = runtime / "bin/ziggy-darwin"
+                for key in ("VSSCRIPT_PATH", "VK_DRIVER_FILES"):
+                    if key in os.environ:
+                        environment.insert(key, os.environ[key])
+            environment.insert("MPV_UOSC_ZIGGY", str(ziggy))
+            environment.insert("PYTHONDONTWRITEBYTECODE", "1")
         if config:
-            if portable_mpv:
+            if runtime:
                 options.append(f"--config-dir={config}")
                 environment.insert("BLURAYSUB_MPV_CONFIG_PATH", config)
-            if portable_mpv or self._app_config.tools.get("MPV_CONFIG_PATH"):
+            if runtime or self._app_config.tools.get("MPV_CONFIG_PATH"):
                 environment.insert("MPV_HOME", config)
-        if config and (supports_desktop_entries() or self._app_config.tools.get("MPV_CONFIG_PATH")):
+        if config and (runtime or supports_desktop_entries() or self._app_config.tools.get("MPV_CONFIG_PATH")):
             menu_options, menu_directory = mpv_language_options(self._language_code, Path(config))
             options.extend(menu_options)
 
@@ -259,21 +270,26 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
         else:
             process.start(executable, [*options, *arguments])
 
-    def _play_m2ts_path(self, m2ts_path: str):
-        if not m2ts_path or not disc_files.isfile(m2ts_path):
-            AnimatedMessageBox.information(self, " ", self.t('M2TS file not found:\n{m2ts_path}').format(m2ts_path=m2ts_path))
+    def _play_disc_root(self, root: str) -> None:
+        try:
+            self._start_mpv_playback(require_tool_path("MPV_PATH"), ["--no-resume-playback"], root, bluray_menu=True)
+        except (ValueError, RuntimeError, OSError) as exc:
+            self._show_error_dialog(str(exc))
+
+    def _play_video_file(self, path: str, *, episode_subtitle: str | None = None) -> None:
+        if self._app_config.ui.video_player == "system" and not disc_files.image_path(path):
+            self.open_file_path(path)
             return
-        if disc_files.image_path(m2ts_path):
-            executable = tool_path("MPV_PATH")
-            if not executable:
-                self._show_error_dialog(self.t("Configure mpv to preview an ISO image."))
-                return
-        else:
-            executable = self._mpv_playback_executable("video/mp2t")
-        if executable:
-            self._start_mpv_playback(executable, [m2ts_path], m2ts_path)
-        else:
-            self.open_file_path(m2ts_path)
+        if not disc_files.isfile(path):
+            AnimatedMessageBox.warning(self, self.t("Open File Failed"), self.t("File does not exist:\n{path}").format(path=path))
+            return
+        try:
+            arguments = [f'--sub-file={episode_subtitle}'] if episode_subtitle else []
+            if episode_subtitle is not None:
+                arguments.append('--sub-auto=no')
+            self._start_mpv_playback(require_tool_path("MPV_PATH"), [*arguments, path], path)
+        except (ValueError, RuntimeError, OSError) as exc:
+            self._show_error_dialog(str(exc))
 
     def _set_episode_play_button(self, row: int, labels: list[str]) -> None:
         button = QToolButton(self.table2)
@@ -299,9 +315,11 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                     if disc_files.control_exists(mpls_path):
                         labels = self.table2.property('columnKeys')
                         detail = self.table2.item(row_index, labels.index('m2ts_file_detail'))
+                        subtitle = self.table2.item(row_index, labels.index('sub_path'))
                         self._play_mpls_path(
                             mpls_path, detail.data(Qt.ItemDataRole.UserRole) if detail else None,
-                            angle=getattr(detail, 'angle', 1), track_key=media_track_key('main', mpls_path))
+                            angle=getattr(detail, 'angle', 1), track_key=media_track_key('main', mpls_path),
+                            episode_subtitle=subtitle.text() if subtitle else None)
                         return
                     AnimatedMessageBox.information(self, " ", self.t('MPLS file not found:\n{mpls_path}').format(mpls_path=mpls_path))
                     return
@@ -309,7 +327,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             m2ts_files = self._split_m2ts_files(m2ts_item.text() if m2ts_item else '')
             video_path = self._select_video_path(bdmv_index, m2ts_files)
             if video_path:
-                self._play_m2ts_path(video_path)
+                self._play_video_file(video_path)
         except Exception:
             self._show_error_dialog(traceback.format_exc())
 
@@ -356,7 +374,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             m2ts_files = self._split_m2ts_files(m2ts_item.text() if m2ts_item else '')
             video_path = self._select_video_path(bdmv_index, m2ts_files)
             if video_path:
-                self._play_m2ts_path(video_path)
+                self._play_video_file(video_path)
         except Exception:
             self._show_error_dialog(traceback.format_exc())
 

@@ -89,6 +89,8 @@ class UiPreferences:
     tables: TablePreferences = TablePreferences()
     scale_percent: int | float = 0
     suppress_mpv_output: bool = True
+    mpls_player: str = "mpv"
+    video_player: str = "mpv"
 
 
 @dataclass(frozen=True)
@@ -521,6 +523,11 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
     theme = _string_value(ui, "theme", "light")
     if theme not in ("light", "dark", "colorful"):
         raise ValueError(f"Unsupported UI theme: {theme}")
+    mpls_player = _string_value(ui, "mpls_player", UiPreferences.mpls_player)
+    video_player = _string_value(ui, "video_player", UiPreferences.video_player)
+    for player in (mpls_player, video_player):
+        if player not in ("mpv", "system"):
+            raise ValueError(translate_text("Unsupported player · {value}").format(value=player))
     log_theme = _string_value(ui, "log_theme", UiPreferences.log_theme)
     if log_theme not in ("follow", "light", "dark", "colorful"):
         raise ValueError(f"Unsupported log window theme {log_theme!r}")
@@ -583,6 +590,8 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
             opacity=_integer_value(ui, "opacity", UiPreferences.opacity, 60, 100),
             save_log_to_file=_boolean_value(ui, "save_log_to_file", UiPreferences.save_log_to_file),
             suppress_mpv_output=_boolean_value(ui, "suppress_mpv_output", UiPreferences.suppress_mpv_output),
+            mpls_player=mpls_player,
+            video_player=video_player,
             log_line_limit=_integer_value(ui, "log_line_limit", UiPreferences.log_line_limit, 1, MAX_LOG_LINE_LIMIT),
             log_theme=log_theme,
             close_to_tray=_boolean_value(ui, "close_to_tray", UiPreferences.close_to_tray),

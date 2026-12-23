@@ -31,6 +31,8 @@ PACKAGES = (
     "macos_x64.zip", "macos_arm64.zip",
 )
 SITE = "https://sbx.mysmy.top/tools/BluraySubtitle"
+GNU_ROOT = "https://ftp.gnu.org/gnu/"
+GNU_MIRRORS = ("https://mirrors.kernel.org/gnu/", "https://mirrors.ustc.edu.cn/gnu/")
 MAX_SIZE = 2**31 - 1
 
 
@@ -156,7 +158,7 @@ def sources(record: dict) -> dict[str, str]:
         ver = version("libbluray")
         result["libbluray"] = f"https://code.videolan.org/videolan/libbluray/-/archive/{ver}/libbluray-{ver}.tar.gz"
     if "glibc" in versions:
-        result["glibc"] = f"https://ftp.gnu.org/gnu/glibc/glibc-{version('glibc')}.tar.xz"
+        result["glibc"] = f"{GNU_ROOT}glibc/glibc-{version('glibc')}.tar.xz"
     for name, revision in record.get("libraries", {}).items():
         ver = re.sub(r"(?:_\d+)?(?:,\d+)?$", "", revision).lstrip("v")
         if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", ver):
@@ -167,12 +169,12 @@ def sources(record: dict) -> dict[str, str]:
             result[name] = github("GNOME/glib", ver)
         elif name == "fribidi":
             result[name] = github("fribidi/fribidi", "v" + ver)
-        elif name == "libplacebo":
+        elif name in ("libplacebo", "libplacebo_mpv"):
             result[name] = github("haasn/libplacebo", "v" + ver)
         elif name == "libiconv":
-            result[name] = f"https://ftp.gnu.org/gnu/libiconv/libiconv-{ver}.tar.gz"
+            result[name] = f"{GNU_ROOT}libiconv/libiconv-{ver}.tar.gz"
         elif name == "gettext-runtime":
-            result[name] = f"https://ftp.gnu.org/gnu/gettext/gettext-{ver}.tar.xz"
+            result[name] = f"{GNU_ROOT}gettext/gettext-{ver}.tar.xz"
         elif name == "fftw":
             result[name] = f"https://fftw.org/fftw-{ver}.tar.gz"
     for group in ("plugins", "dependencies"):
@@ -258,20 +260,33 @@ def save_archive(stream, path: Path) -> str:
 
 
 def download(source: str, work: Path) -> tuple[Path, str, str]:
-    for attempt in range(3):
+    path = work / sha256(source.encode()).hexdigest()
+    gnu = source.startswith(GNU_ROOT)
+    if gnu:
+        relative = source.removeprefix(GNU_ROOT)
+        candidates = (source, *(mirror + relative for mirror in GNU_MIRRORS))
+    else:
+        candidates = (source,) * 3
+    for attempt, candidate in enumerate(candidates, 1):
         try:
-            url, expected = resolve(source)
-            path = work / sha256(source.encode()).hexdigest()
-            with urlopen(url, timeout=120) as response:
+            url, expected = resolve(candidate)
+            with urlopen(url, timeout=30 if gnu else 120) as response:
                 digest = save_archive(response, path)
+                length = getattr(response, "headers", {}).get("Content-Length") if gnu else None
+                if length is not None and path.stat().st_size != int(length):
+                    raise ValueError("Incomplete source archive")
             if expected and expected != digest:
                 raise ValueError(f"Incorrect source digest: {url}")
             print(f"Fetched {url}", flush=True)
-            return path, url, digest
+            # The next build matches direct downloads against the canonical URL in the manifest.
+            return path, source if gnu else url, digest
         except (OSError, HTTPException, ValueError) as error:
-            if attempt == 2:
+            if attempt == len(candidates):
                 raise RuntimeError(f"Cannot collect {source}: {error}") from error
-            time.sleep(3 * (attempt + 1))
+            if gnu:
+                print(f"Cannot fetch {candidate}: {error}. Trying {candidates[attempt]}", flush=True)
+            else:
+                time.sleep(3 * attempt)
 
 
 def _freebsd_versions(packages: dict) -> dict:

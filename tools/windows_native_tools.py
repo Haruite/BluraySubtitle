@@ -234,6 +234,19 @@ def runtime_dependencies(programs, search_dirs: list[Path]) -> dict[str, Path]:
     return private
 
 
+def mpv_runtime_files(stage: Path, media: Path, vs: Path, libass: Path) -> dict[str, Path]:
+    """Resolve the same player, private DLLs and controls for Desktop and PyInstaller."""
+    player = stage / "bin/mpv.exe"
+    ziggy = stage / "bin/ziggy-windows.exe"
+    dependencies = runtime_dependencies([player], [player.parent, media, vs, libass.parent])
+    files = {path.name: path for path in (player, ziggy, *dependencies.values())}
+    for directory in ("legal", "mpv-defaults"):
+        for path in (stage / directory).rglob("*"):
+            if path.is_file():
+                files[path.relative_to(stage).as_posix()] = path
+    return files
+
+
 def verify_mkv_runtime(programs, dependencies: dict[str, Path]) -> None:
     if (any(name.startswith(("qt6", "icu")) for name in dependencies)
             or any("libmtxcommon.dll" not in pe_imports(program) for program in programs)):
@@ -302,6 +315,16 @@ def record_build(directory: Path, tool: str, recipe: str, version: str, key: str
     (directory / f"{tool}-build.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8", newline="\r\n")
 
 
+def stage_install_file(target: Path, install_root: Path, tool: str, cleanup: ExitStack):
+    # Moving files from a private temporary directory on Windows preserves its restrictive ACL.
+    if not target.resolve().is_relative_to(install_root):
+        raise ValueError(f"Installation file is outside its tool directory: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stream = tempfile.NamedTemporaryFile(dir=target.parent, prefix=f".{tool}-", suffix=".part", delete=False)
+    cleanup.callback(Path(stream.name).unlink, missing_ok=True)
+    return stream
+
+
 def install_build(directory: Path, destination: Path, tool: str, record: dict, entrypoints: dict[str, str]) -> None:
     """Copy a verified build, recording the configured names after deployment."""
     import msvcrt
@@ -322,25 +345,16 @@ def install_build(directory: Path, destination: Path, tool: str, record: dict, e
                                 compatibility=record["recipe"] in (MKV_WIN7_RECIPE, VSEDIT_WIN7_RECIPE))
         install_root = destination.resolve()
 
-        def stage_file(target: Path):
-            if not target.resolve().is_relative_to(install_root):
-                raise ValueError(f"Installation file is outside its tool directory: {target}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            # Create each file beside its target so it inherits the installation directory's ACL.
-            stream = tempfile.NamedTemporaryFile(dir=target.parent, prefix=f".{tool}-", suffix=".part", delete=False)
-            cleanup.callback(Path(stream.name).unlink, missing_ok=True)
-            return stream
-
         staged_files = []
         for name, relative in names.items():
             target = destination / relative
-            with stage_file(target) as staged, (directory / name).open("rb") as source:
+            with stage_install_file(target, install_root, tool, cleanup) as staged, (directory / name).open("rb") as source:
                 shutil.copyfileobj(source, staged)
                 staged_files.append((Path(staged.name), target))
         updated = dict(record, installation_schema=INSTALLATION_SCHEMA, entrypoints=entrypoints, files={
             names[name]: digest for name, digest in record["files"].items()
         })
-        with stage_file(marker) as staged:
+        with stage_install_file(marker, install_root, tool, cleanup) as staged:
             staged.write((json.dumps(updated, indent=2).replace("\n", "\r\n") + "\r\n").encode("utf-8"))
             staged_record = Path(staged.name)
         for staged, target in staged_files:

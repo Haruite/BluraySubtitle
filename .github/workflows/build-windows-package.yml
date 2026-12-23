@@ -95,6 +95,12 @@ jobs:
           )
           [IO.File]::AppendAllLines($env:GITHUB_OUTPUT, [string[]]$outputs, [Text.UTF8Encoding]::new($false))
 
+      - name: Prepare the BD-J compiler
+        if: ${{ !inputs.compatibility }}
+        uses: actions/setup-java@v6
+        with:
+          distribution: microsoft
+          java-version: '17'
       - name: Build and Verify Windows Package
         if: ${{ !inputs.compatibility }}
         shell: powershell

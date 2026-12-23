@@ -7,8 +7,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from src.core.bdj_paths import java_archives
 from src.core.project_documentation import DOCS_DIRECTORY, ENCODE_GUIDES, README_PAGES
 from src.core.vs_scripts import SCRIPTS
+from tools.build_bdj import verify_jars
 from tools.install_menu_ocr import MODELS
 
 
@@ -22,6 +24,8 @@ def verify_application_assets(support: Path) -> None:
     if not inputs["plugins"] or not all(inputs["versions"].get(component) for component in
                                         ("ffmpeg", "fdk_aac", "x264", "x265", "mkvtoolnix", "pyqt")):
         raise ValueError("Missing corresponding source versions")
+    if inputs["platform"] != "windows" or (runtime / "mpv.exe").is_file():
+        verify_jars(java_archives(inputs["versions"]["libbluray"], runtime / "share/java"))
     for name in ("GPL-3.0.txt", "getnative-MIT.txt", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.zh-Hans.md"):
         if not (legal / name).stat().st_size:
             raise ValueError(f"Missing license material: {name}")

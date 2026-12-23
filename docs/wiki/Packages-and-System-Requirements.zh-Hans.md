@@ -25,6 +25,8 @@
 
 完整解压所选程序包。Windows 下运行与压缩包同名的 `.exe`。Linux 和 FreeBSD 下用 `tar -xJf <压缩包名>` 解压，进入 `BluraySubtitle/`，以普通用户身份运行 `./BluraySubtitle`。`_internal/` 须与启动程序放在一起。使用早期 Ubuntu 命名包的用户，首次切换时手动下载对应的 Linux 包。
 
+除 Windows 7 兼容版外，各程序包均包含 libbluray 及配套的 BD-J 和 AWT JAR 文件。所有程序包均不含 Java 运行时。[动态分析 BD-J 菜单](Blu-ray-Disc-Structure.zh-Hans.md#动态分析-bd-j-菜单)或播放 BD-J 菜单时，需单独安装 Java 17 或 21。普通原盘扫描无需 Java。
+
 ## Windows 运行环境
 
 构建 `13592ef` 的标准 Windows 包使用 Qt 6.12.0 和 CPython 3.15.2。两种架构的桌面插件 `qwindows.dll` 在加载时都要从 `UIAutomationCore.dll` 导入 `UiaRaiseNotificationEvent`。微软从 Windows 10 1709（内部版本 16299）起提供该入口。Qt 6.12 的官方支持表将 Windows 10 x64 的起点列为 1809，ARM64 条目只注明 Windows on ARM。[微软接口说明](https://learn.microsoft.com/zh-cn/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiaraisenotificationevent) · [Qt 支持的平台](https://doc.qt.io/qt-6.12/windows.html)
@@ -39,7 +41,7 @@ Windows 7 SP1 须安装 [KB3063858](https://github.com/adang1345/PythonVista#rea
 
 ## macOS 运行环境
 
-每个架构的应用包都包含 Qt 6.6 和当前稳定版 Qt。启动器根据系统版本自动选择。从“应用程序”打开解压后的应用。如需一键更新，将应用放在当前账户可替换它的目录，例如 `~/Applications/`。配置保存在 `~/Library/Application Support/BluraySubtitle/`。视频和蓝光播放列表预览可使用外部 IINA，播放器的系统要求由 IINA 版本决定。[Apple 的 Big Sur 兼容机型](https://support.apple.com/103111) · [IINA 下载与系统要求](https://iina.io/download/)
+每个架构的应用包都包含 Qt 6.6 和当前稳定版 Qt。启动器根据系统版本自动选择。从“应用程序”打开解压后的应用。如需一键更新，将应用放在当前账户可替换它的目录，例如 `~/Applications/`。配置保存在 `~/Library/Application Support/BluraySubtitle/`。如需用 IINA 预览，可将 `MPV_PATH` 设为 `IINA.app` 或其中的 `iina-cli`。播放器的系统要求由 IINA 版本决定。[Apple 的 Big Sur 兼容机型](https://support.apple.com/103111) · [IINA 下载与系统要求](https://iina.io/download/)
 
 ## Linux 运行环境
 

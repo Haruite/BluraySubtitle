@@ -1,9 +1,17 @@
 local mp = require('mp')
 
 return function(path, content)
+    -- Windows CRT rename cannot replace a file. Let mpv's UTF-8 file APIs handle Windows paths.
+    if package.config:sub(1, 1) == '\\' then
+        local file = assert(io.open(path, 'wb'))
+        local written, reason = file:write(content)
+        local closed, close_error = file:close()
+        assert(written and closed, reason or close_error)
+        return
+    end
     assert(path and path:sub(1, 1) == '/', 'mpv has no user configuration directory')
     local temp = mp.command_native({
-        name = 'subprocess', args = {'mktemp', '--', path .. '.XXXXXX'},
+        name = 'subprocess', args = {'mktemp', path .. '.XXXXXX'},
         capture_stdout = true, playback_only = false,
     })
     assert(temp and temp.status == 0, 'Could not create a temporary settings file')

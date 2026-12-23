@@ -17,7 +17,7 @@ from functools import partial
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import QSize, Qt, QTimer, QCoreApplication, QThread
+from PyQt6.QtCore import Qt, QTimer, QCoreApplication, QThread
 from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget, QHBoxLayout, QLabel, QGroupBox, \
     QLineEdit, QTabBar, QRadioButton, QPushButton, QCheckBox, QSizePolicy, QScrollArea, \
     QFrame, QMenu, QStyle, QSystemTrayIcon
@@ -43,37 +43,13 @@ from src.runtime.gui_runtime_classes.documentation_dialog import DocumentationDi
 from src.runtime.gui_runtime_classes.encode_devices import EncodeDeviceControls, GPU_PROBE_THREAD_TYPES
 from src.runtime.gui_runtime_classes.execution_button import ExecutionButton
 from src.runtime.gui_runtime_classes.opacity_slider import OpacitySlider
+from src.runtime.gui_runtime_classes.wrapping_layout import WrappingLayout
 from src.runtime.gui_runtime_classes.startup_update_notice import StartupUpdateNotice
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedMessageBox, animate_window_close, cancel_window_close
 from src.runtime.gui_runtime_classes.window_background import WindowBackground
 from src.runtime.gui_runtime_classes.window_caption import prepare_window_surface
 from .gui_base import BluraySubtitleGuiBase
-
-
-class _ToolbarPreferencesScroll(QScrollArea):
-    """Keep toolbar actions visible when the appearance controls need to scroll."""
-
-    def __init__(self, preferences: QWidget, parent: QWidget) -> None:
-        super().__init__(parent)
-        self.setObjectName('toolbarPreferencesScroll')
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setWidgetResizable(True)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setWidget(preferences)
-        preferences.setAutoFillBackground(False)
-        self.horizontalScrollBar().rangeChanged.connect(self.updateGeometry)
-
-    def sizeHint(self) -> QSize:
-        size = self.widget().sizeHint()
-        scrollbar = self.horizontalScrollBar()
-        if scrollbar.maximum() > 0:
-            size.setHeight(size.height() + scrollbar.sizeHint().height())
-        return size
-
-    def minimumSizeHint(self) -> QSize:
-        return QSize(0, self.sizeHint().height())
 
 
 class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
@@ -186,22 +162,18 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
 
         language_row = QWidget(self)
         language_row.setObjectName('mainToolbar')
-        toolbar_layout = QHBoxLayout(language_row)
-        toolbar_layout.setContentsMargins(8, 0, 8, 0)
-        toolbar_layout.setSpacing(6)
-        toolbar_preferences = QWidget(language_row)
-        language_layout = QHBoxLayout(toolbar_preferences)
-        language_layout.setContentsMargins(0, 0, 0, 0)
-        language_layout.setSpacing(6)
+        toolbar = QVBoxLayout(language_row)
+        toolbar.setContentsMargins(8, 0, 8, 0)
+        toolbar_layout = WrappingLayout()
+        toolbar_layout.setSpacing(9)
+        toolbar.addLayout(toolbar_layout)
         self.language_label = QLabel('Language', language_row)
         self.language_combo = StyledComboBox(language_row)
         self.language_combo.addItem('English', 'en')
         self.language_combo.addItem(translate_text('Simplified Chinese', 'zh'), 'zh')
         self.language_combo.setCurrentIndex(0 if self._language_code == 'en' else 1)
         self.language_combo.currentIndexChanged.connect(lambda _=None: self._on_language_changed())
-        language_layout.addWidget(self.language_label)
-        language_layout.addWidget(self.language_combo)
-        language_layout.addSpacing(12)
+        toolbar_layout.add_pair(self.language_label, self.language_combo)
         self.theme_label = QLabel('Mode', language_row)
         self.theme_combo = StyledComboBox(language_row)
         self.theme_combo.addItem('Light', 'light')
@@ -210,9 +182,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         theme_index = {'light': 0, 'dark': 1, 'colorful': 2}.get(self._theme_mode, 0)
         self.theme_combo.setCurrentIndex(theme_index)
         self.theme_combo.currentIndexChanged.connect(lambda _=None: self._on_theme_changed())
-        language_layout.addWidget(self.theme_label)
-        language_layout.addWidget(self.theme_combo)
-        language_layout.addSpacing(12)
+        toolbar_layout.add_pair(self.theme_label, self.theme_combo)
         self.font_size_label = QLabel(self.t('UI font size'), language_row)
         self.font_size_combo = StyledComboBox(language_row)
         self.font_size_combo.addItem('6', 6)
@@ -228,15 +198,14 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.font_size_combo.setCurrentIndex(font_index if font_index >= 0 else 4)
         self.font_size_combo.currentIndexChanged.connect(lambda _=None: self._on_font_size_changed())
         self._apply_ui_font_size(self._app_config.ui.font_size)
-        language_layout.addWidget(self.font_size_label)
-        language_layout.addWidget(self.font_size_combo)
-        language_layout.addSpacing(12)
+        toolbar_layout.add_pair(self.font_size_label, self.font_size_combo)
         self.opacity_label = QLabel(self.t('Opacity'), language_row)
         self.opacity_slider = OpacitySlider(Qt.Orientation.Horizontal, language_row)
         self.opacity_slider.setMinimumHeight(18)
         self.opacity_slider.setRange(60, 100)
         self.opacity_slider.setValue(self._app_config.ui.opacity)
-        self.opacity_slider.setFixedWidth(140)
+        self.opacity_slider.setMinimumWidth(76)
+        self.opacity_slider.setMaximumWidth(140)
         self.opacity_slider.valueChanged.connect(lambda: self._apply_window_opacity())
         self.opacity_slider.sliderReleased.connect(
             lambda: self.opacity_slider.setValue(
@@ -246,8 +215,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.opacity_label.setVisible(opacity_supported)
         self.opacity_slider.setVisible(opacity_supported)
         self.opacity_label.setBuddy(self.opacity_slider)
-        language_layout.addWidget(self.opacity_label)
-        language_layout.addWidget(self.opacity_slider)
+        toolbar_layout.add_pair(self.opacity_label, self.opacity_slider)
+        toolbar_layout.actions_at = toolbar_layout.count()
         self.third_party_notices_btn = QPushButton(self.t('Third-party notices'), language_row)
         self.third_party_notices_btn.clicked.connect(lambda _=None: self._open_third_party_notices_dialog())
         self.third_party_notices_btn.setVisible(
@@ -255,9 +224,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             or bool(getattr(sys, '_bluray_freebsd_runtime', None))
             or (bool(getattr(sys, 'frozen', False)) and hasattr(sys, '_MEIPASS'))
         )
-        language_layout.addWidget(self.third_party_notices_btn)
-        language_layout.addStretch(1)
-        toolbar_layout.addWidget(_ToolbarPreferencesScroll(toolbar_preferences, language_row), 1)
+        toolbar_layout.addWidget(self.third_party_notices_btn)
         self.documentation_button = QPushButton(self.t('Documentation'), language_row)
         self.documentation_button.clicked.connect(lambda: self.open_project_documentation())
         toolbar_layout.addWidget(self.documentation_button)
@@ -475,6 +442,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.table1.setColumnCount(len(BDMV_LABELS))
         self._set_table_headers(self.table1, BDMV_LABELS)
         self.table1.discsChanged.connect(self.on_disc_table_changed)
+        self.table1.playDiscRequested.connect(self._play_disc_root)
         self.bdmv_folder_path.textChanged.connect(self.on_bdmv_folder_path_change)
         self.table1_section, self.table1_description = self._create_table_section(
             self.table1, 'Sources and playlists',
@@ -558,6 +526,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._subtitle_scan_debounce.timeout.connect(self._start_subtitle_folder_scan)
         self._pending_subtitle_folder = ''
         self._subtitle_durations: dict[str, float] = {}
+        self._episode_folder_subtitles: tuple[str, ...] = ()
+        self._episode_subtitle_edits: dict[tuple[str, int], tuple[str, str]] = {}
         self._chapter_combo_debounce = QTimer(self)
         self._chapter_combo_debounce.setSingleShot(True)
         self._chapter_combo_debounce.setInterval(120)

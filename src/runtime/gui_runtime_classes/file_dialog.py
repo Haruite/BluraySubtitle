@@ -14,6 +14,9 @@ from src.runtime.desktop_integration import supports_desktop_entries
 from .widget_animations import AnimatedMessageBox, DialogFade, set_window_opacity, supports_window_opacity, window_opacity
 
 
+SUBTITLE_FILTER = "ASS / SSA / SRT / SUP (*.ass *.ssa *.srt *.sup *.ASS *.SSA *.SRT *.SUP)"
+
+
 class _FreedesktopFileDialog(DialogFade, QFileDialog):
     def __init__(self, parent: QWidget):
         super().__init__(parent)

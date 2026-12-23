@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
 from tools.macos_build_support import digest, message, run
 from tools.macos_macho import inspect_macho
+from tools.mpv.portable import verify_player
 from tools.verify_application_assets import verify_application_assets, verify_tsmuxer, verify_udfread
 
 from tools.vapoursynth_plugin_releases import R79_PLUGIN_NAMESPACES
@@ -26,6 +27,15 @@ def verify_runtime(runtime):
     arch = platform.machine()
     if manifest["architecture"] != arch:
         raise ValueError(f"Package is for {manifest['architecture']}, host is {arch}")
+    for library in ("libavcodec", "libavformat", "libavutil"):
+        shared = set()
+        for name in ("ffmpeg", "ffprobe", "mpv"):
+            exe = runtime / "bin" / name
+            info = inspect_macho(exe, arch)
+            link, = (dep for dep in info.loads if Path(dep).name.startswith(library + "."))
+            shared.add((exe.parent / link.removeprefix("@loader_path/")).resolve(strict=True))
+        if len(shared) != 1:
+            raise ValueError(f"The bundled players and encoders must share {library}")
     for file in runtime.rglob("*"):
         if file.is_symlink():
             if not file.resolve(strict=True).is_relative_to(runtime):
@@ -111,6 +121,7 @@ def verify_runtime(runtime):
             "ffv1",
             "source.mkv",
         )
+        verify_player(runtime, work, env, runtime / manifest["vsscript"])
         (work / "subtitle.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\n字幕\n")
         script = work / "test.vpy"
         script.write_text(

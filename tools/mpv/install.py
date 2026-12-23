@@ -1,4 +1,4 @@
-"""Prepare the Linux mpv configuration for desktop installations and packages."""
+"""Prepare mpv controls and playback presets for desktop installations and packages."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ sys.path.insert(0, str(ASSETS.parents[1]))
 from src.core.tool_paths import default_mpv_config_directory
 from src.runtime import mpv_environment
 from src.runtime.mpv_menu import menu_labels, translate_mpv_menu
-from tools.mpv.vapoursynth.rife_assets import RIFE_FILES
+from tools.mpv.vapoursynth.rife_assets import RIFE_FILES, plugin_filename
 
 UOSC_DIR = Path("scripts/uosc")
 UOSC_BINARY = "bin/ziggy-linux"
@@ -344,13 +344,19 @@ def stage_bundled_mpv(support: Path, bundle: Path, executable: str) -> str:
     install_uosc(bundle, assets)
     if not uosc_is_installed(assets):
         raise RuntimeError("The packaged uosc release is incomplete or has the wrong Ziggy architecture")
+    stage_controls(support, assets, support / "linux/plugins", default_menu(executable))
+    write_if_changed(support / "legal/uosc/LICENSE.LGPL", (bundle / "LICENSE.LGPL").read_bytes())
+    (support / "mpv").mkdir(exist_ok=True)
+    return ".".join(map(str, uosc_version(assets / UOSC_DIR / "main.lua")))
+
+
+def stage_controls(support: Path, assets: Path, plugins: Path, menu: str) -> None:
     install_lazy_assets(assets)
-    files = playback_files(assets, support / "linux/plugins", default_menu(executable))
+    files = playback_files(assets, plugins, menu)
     files.update({
         assets / "mpv.conf": ("\n".join(PLAYBACK_INCLUDES) + "\n").encode("utf-8"),
         assets / "bluray-defaults.conf": SAVED_SETTINGS_TEMPLATE,
         assets / "script-opts/context_menu.conf": update_context_options("").encode("utf-8"),
-        support / "legal/uosc/LICENSE.LGPL": (bundle / "LICENSE.LGPL").read_bytes(),
     })
     for path, content in files.items():
         write_if_changed(path, content)
@@ -358,8 +364,6 @@ def stage_bundled_mpv(support: Path, bundle: Path, executable: str) -> str:
     shutil.copytree(BUNDLED_SHADERS / "licenses", notices / "licenses", dirs_exist_ok=True)
     for notice in BUNDLED_SHADERS.glob("COPYRIGHT*.md"):
         shutil.copy2(notice, notices / notice.name)
-    (support / "mpv").mkdir(exist_ok=True)
-    return ".".join(map(str, uosc_version(assets / UOSC_DIR / "main.lua")))
 
 
 def read_text(path: Path) -> str:
@@ -377,7 +381,8 @@ def download_lazy_shader(relative: str, digest: str) -> bytes:
         if sha256(content).hexdigest() == digest:
             return content
     content = subprocess.run(
-        ["wget", "-q", "--timeout=30", "--tries=3", "-O", "-", f"{SHADER_URL}/{relative}"],
+        (["curl", "-fsSL", "--max-time", "30", "--retry", "2"] if sys.platform in ("win32", "darwin")
+         else ["wget", "-q", "--timeout=30", "--tries=3", "-O", "-"]) + [f"{SHADER_URL}/{relative}"],
         check=True, stdout=subprocess.PIPE, timeout=120,
     ).stdout
     if sha256(content).hexdigest() != digest:
@@ -398,7 +403,10 @@ def install_lazy_assets(destination: Path) -> None:
 
     profile_path = destination / LAZY_PROFILES
     if not profile_path.is_file():
-        files[profile_path] = (ASSETS / "profiles.conf").read_bytes()
+        content = (ASSETS / "profiles.conf").read_bytes()
+        if sys.platform == "win32":
+            content = content.replace(b"sub:Subs:subtitles", b"sub;Subs;subtitles")
+        files[profile_path] = content
     for target, content in files.items():
         write_if_changed(target, content)
 
@@ -406,7 +414,7 @@ def install_lazy_assets(destination: Path) -> None:
 def playback_files(destination: Path, plugin_dir: Path, original_menu: str) -> dict[Path, bytes]:
     presets = [
         name for name, (_, required) in PRESETS.items()
-        if all((plugin_dir / filename).is_file() for filename in required)
+        if all((plugin_dir / plugin_filename(filename)).is_file() for filename in required)
     ]
     files = {
         destination / "bluray-vs" / name: (ASSETS / "vapoursynth" / name).read_bytes()

@@ -60,7 +60,7 @@ def desktop(ctx, target: Path, config_path: Path, configured: dict[str, str]) ->
     # Explicit user paths can point to independently maintained programs. Populate
     # missing destinations with links into the verified installation.
     defaults = portable_runtime_paths(target)
-    links = [(Path(configured[name]), src) for name, src in defaults.items() if name not in TOOL_DIRECTORY_NAMES]
+    links = [(Path(configured[name]), src) for name, src in defaults.items() if name not in TOOL_DIRECTORY_NAMES and configured.get(name)]
     mkv_directory = Path(configured["MKVTOOLNIX_PATH"])
     links.extend((mkv_directory / program, defaults["MKVTOOLNIX_PATH"] / program) for program in MKVTOOLNIX_TOOLS.values())
     plugin_directory = Path(configured["PLUGIN_PATH"])

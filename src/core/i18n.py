@@ -18,11 +18,16 @@ I18N_ZH_TO_EN = {
     '启用': 'Enabled',
     '禁用': 'Disabled',
     '结束静帧': 'End still',
+    '等待菜单操作': 'Waiting for menu input',
     '启动后会在独立进程中运行原盘的 Java 程序。请仅分析可信原盘。预览只显示菜单图层，不播放背景视频。': "Start runs the disc's Java application in a separate process. Only use trusted discs. The preview shows menu graphics without the background video.",
     '正在启动 BD-J…': 'Starting BD-J...',
     'BD-J 会话意外结束。': 'The BD-J session ended unexpectedly.',
     '原盘拒绝操作 · {key}': 'Input rejected · {key}',
-    '请安装支持 BD-J 的 libbluray 及配套的 Java 归档文件。': 'Install a BD-J enabled libbluray and its matching Java archives.',
+    '无法加载支持 BD-J 的 libbluray，请检查 LIBBLURAY_PATH。': 'Could not load libbluray with BD-J support. Check LIBBLURAY_PATH.',
+    '已找到 Java，但缺少与 libbluray 匹配的 BD-J 和 AWT JAR 文件，请检查 LIBBLURAY_CP。': (
+        'Java was found, but the matching libbluray BD-J and AWT JARs are missing. Check LIBBLURAY_CP.'
+    ),
+    '此原盘没有 BD-J 标题。': 'This disc has no BD-J titles.',
     '请将 JAVA_HOME 设为带桌面支持的 Java 17 或 21 安装目录。': 'Set JAVA_HOME to a Java 17 or 21 installation with desktop support.',
     '无法启动 BD-J 程序。': 'The BD-J application did not start.',
     '分析菜单时读取原盘失败。': 'The disc could not be read during menu analysis.',
@@ -77,11 +82,15 @@ I18N_ZH_TO_EN = {
     '自动检测 VS 脚本': 'Automatically check for VS scripts',
     '自动检测 qaac': 'Automatically check for qaac',
     '下载并校验缺少的脚本，保存到 {path}。vsmlrt 需另装推理插件。': 'Download and verify missing scripts in {path}. vsmlrt requires a separate inference plugin.',
-    '从 GitHub 下载 qaac64。必要时从 Apple 下载安装包并提取 CoreAudioToolbox。': 'Download qaac64 from GitHub. If needed, download the Apple installer to extract CoreAudioToolbox.',
+    '自动选择 GitHub 或镜像下载 qaac64，并按 GitHub 发布的 SHA-256 校验。必要时从 Apple 下载并提取 CoreAudioToolbox。': (
+        'Download qaac64 from GitHub or a mirror and verify its SHA-256 against GitHub. '
+        'If needed, download and extract CoreAudioToolbox from Apple.'
+    ),
     '未找到可验证的 qaac 发布包。': 'No verified qaac release was found.',
     '下载 CoreAudioToolbox 前请先设置 7-Zip 路径。': 'Set the 7-Zip path before downloading CoreAudioToolbox.',
     '无法验证 Apple 安装包或提取 CoreAudioToolbox。': 'Could not verify or extract Apple CoreAudioToolbox.',
     '{name} 校验失败。': 'Checksum mismatch for {name}.',
+    '从 {host} 下载的文件无效。': 'Invalid download from {host}.',
     '{name} 兼容补丁应用失败。': 'Compatibility patch failed for {name}.',
     '特典内容识别': 'Recognize bonus content',
     '抽帧识别特典中的提示画面、黑场和静帧标题。关闭可加快加载，仍可使用菜单标题、轨道筛选和静帧导出。': 'Sample short clips for notices, black screens and still titles. Turn off for faster loading. Menu labels, track selection and still image export remain available.',
@@ -329,6 +338,7 @@ I18N_ZH_TO_EN = {
     '请在原盘 DIY 设置中选择支持缩放的 TextST 字体。': 'Choose a scalable TextST font in Blu-ray DIY settings.',
     '仅在使用软件播放器时取消勾选。输出码率可能超过蓝光机的上限。': 'Disable only for software playback. The transport rate may exceed Blu-ray player limits.',
     '用 mpv 播放原盘': 'Play disc in mpv',
+    '双击原盘路径可用 mpv 播放原盘。': 'Double-click the disc path to play the disc in mpv.',
     '软件播放模式 · 传输码率上限 256 Mbit/s': 'Software playback · transport ceiling 256 Mbit/s',
     '所选字体会嵌入 AUXDATA，请选择覆盖字幕所需字符的字体。': 'The selected font is embedded in AUXDATA. Choose a font covering your subtitles.',
     '播放列表无法无损写回或字幕语言代码无效': 'Invalid playlist or subtitle language',
@@ -966,6 +976,7 @@ I18N_ZH_TO_EN = {
     '法律声明': 'Legal notice',
     '播放提示': 'Playback notice',
     '发行商标志': 'Distributor logo',
+    '发行商标志和版权提示': 'Distributor logo and copyright notice',
     '全黑画面': 'Black screen',
     '开机片段': 'First play',
     '交互菜单': 'Interactive menu',
@@ -988,7 +999,6 @@ I18N_ZH_TO_EN = {
     'MKV 文件列表': 'MKV files',
     '所选章节将写入这些文件，请核对来源路径和时长。': 'These files receive the selected chapters. Review the source paths and durations.',
     '每行对应一个正片输出，可调整输出文件名、轨道和 VPy 脚本。': 'One row per main output. Adjust output names, tracks and the VPy script.',
-    '请配置 mpv 以预览 ISO 镜像。': 'Configure mpv to preview an ISO image.',
     '选择 ISO': 'Select ISO',
     'ISO 大小 {size} · {info}': 'ISO size {size} · {info}',
     'BDMV 所在的文件夹或 ISO': 'BDMV folder or ISO',
@@ -1640,6 +1650,8 @@ I18N_ZH_TO_EN = {
     '未选择原盘主 mpls': 'Main MPLS is not selected',
     '未选择字幕文件': 'Subtitle file is not selected',
     '选择字幕文件': 'Select subtitle file',
+    '清除此集字幕': 'Clear this episode’s subtitle',
+    '使用文件夹匹配的字幕': 'Use the subtitle matched from the folder',
     '提示': 'Prompt',
     '（点击取消）': '(click to cancel)',
     '选择 m2ts 文件': 'Select M2TS File',
@@ -2048,6 +2060,17 @@ I18N_ZH_TO_EN = {
     '查看日志': 'View Log',
     '保存日志为文件': 'Save log to file',
     '抑制 mpv 播放输出': 'Suppress mpv playback output',
+    'MPLS 播放器': 'MPLS player',
+    '单个视频播放器': 'Single video player',
+    '系统关联': 'System association',
+    '不支持的播放器 · {value}': 'Unsupported player · {value}',
+    '系统关联会打开完整的 MPLS 文件，无法指定播放区间、角度和外挂字幕。ISO 内的文件使用 mpv。': (
+        'System association opens the whole MPLS file without range, angle or external subtitle options. '
+        'Files inside ISO images use mpv.'
+    ),
+    '适用于单独播放的 MKV、MKA 和 M2TS 文件。ISO 内的文件使用 mpv。': (
+        'Applies to individual MKV, MKA and M2TS files. Files inside ISO images use mpv.'
+    ),
     '日志行数上限': 'Log line limit',
     '日志窗口主题': 'Log window theme',
     '主窗口背景图片': 'Main window background image',

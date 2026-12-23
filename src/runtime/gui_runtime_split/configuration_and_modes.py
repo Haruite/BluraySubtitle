@@ -14,12 +14,10 @@ from src.bdmv.chapter import Chapter
 from src.core import ENCODE_REMUX_LABELS, ENCODE_REMUX_SP_LABELS, ENCODE_LABELS, ENCODE_SP_LABELS, REMUX_LABELS, \
     DEFAULT_APPROX_EPISODE_DURATION_SECONDS, CURRENT_UI_LANGUAGE, SUBTITLE_LABELS, BDMV_LABELS, MKV_LABELS
 from src.core.i18n import translate_text
-from src.domain import Subtitle
-from src.domain.subtitles import SUBTITLE_EXTENSIONS, list_subtitle_files
 from src.exports.utils import get_time_str, print_exc_terminal, get_index_to_m2ts_and_offset
 from src.runtime.gui_runtime_classes.custom_table_widget import StyledComboBox
 from src.runtime.gui_runtime_classes.disc_table_widget import selected_playlist_paths
-from src.runtime.gui_runtime_classes.file_path_table_widget_item import FilePathTableWidgetItem
+from src.runtime.gui_runtime_classes.episode_subtitle import EpisodeSubtitleEdit
 from src.runtime.services import BluraySubtitle
 from .gui_base import BluraySubtitleGuiBase
 
@@ -334,18 +332,11 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 plan = plans.get(path)
                 seconds = plan.seconds if plan else fallback
                 target = seconds
-                # Only the duration heuristic needs subtitle timing. Prefer the scan result
-                # and keep the association with the file when rows move.
+                # Only a measured folder match can guide the duration heuristic.
                 if row is not None and not (plan and plan.windows) and self.get_selected_function_id() != 5:
                     item = self.table2.item(row, 0)
-                    subtitle = item.text().strip() if item else ''
-                    if subtitle.lower().endswith(SUBTITLE_EXTENSIONS):
-                        if subtitle not in self._subtitle_durations:
-                            try:
-                                self._subtitle_durations[subtitle] = Subtitle.read_duration(subtitle)
-                            except (OSError, ValueError):
-                                pass
-                        target = self._subtitle_durations.get(subtitle) or seconds
+                    if item:
+                        target = self._subtitle_durations.get(item.text()) or seconds
                 return self._closest_endpoint(first, target, count, offsets, m2ts, checked,
                                               seconds, plan.starts if plan else ())
 
@@ -742,17 +733,17 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             configuration = {}
             if series:
                 # In a mixed library, subtitle positions include movies. Match them after merging the rows.
-                sub_files = [] if movies else [
-                    item.text().strip() for row in range(self.table2.rowCount())
-                    if (item := self.table2.item(row, 0)) is not None and item.text()
-                ]
+                # Individual choices can have gaps and must never set the episode count.
+                plans = self._automatic_episode_plans(series)
+                complete = all(path in plans and plans[path].windows for _, path in series)
+                sub_files = [] if movies or complete else self._subtitle_files_for_segmentation()
                 bs = BluraySubtitle(
                     self.bdmv_folder_path.text(), sub_files, self.checkbox1.isChecked(),
                     approx_episode_duration_seconds=self._get_approx_episode_duration_seconds(),
                     disc_folders=self._table1_bluray_folder_order(),
                 )
                 configuration = bs.generate_configuration_from_selected_mpls(
-                    series, episode_plans=self._automatic_episode_plans(series),
+                    series, episode_plans=plans,
                     subtitle_durations=self._subtitle_durations)
             configuration.update(enumerate(movies, len(configuration)))
             if not series:
@@ -840,8 +831,11 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 bdmv_col = labels.index('bdmv_index')
                 language_col = labels.index('language')
                 output_col = labels.index('output_name')
+                old_keys = []
                 for row in range(self.table2.rowCount()):
-                    self.table1.remember_episode_name(self.table2.item(row, output_col))
+                    item = self.table2.item(row, output_col)
+                    old_keys.append(getattr(item, 'episode_key', None))
+                    self.table1.remember_episode_name(item)
                 self.table2.setRowCount(len(configuration))
                 for sub_index, con in configuration.items():
                     if int(sub_index) % 2 == 0:
@@ -884,15 +878,6 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                     self.table2.setItem(sub_index, language_col, None)
                     self.table2.setCellWidget(sub_index, language_col, lang_combo)
                     yield
-                if self.subtitle_folder_path.text().strip():
-                    try:
-                        sub_files = list_subtitle_files(self.subtitle_folder_path.text().strip())
-                    except OSError:
-                        sub_files = []
-                    if sub_files:
-                        for i, sub_file in enumerate(sub_files):
-                            if i < self.table2.rowCount():
-                                self.table2.setItem(i, 0, FilePathTableWidgetItem(sub_file))
                 self._sync_end_chapter_min_constraints(labels)
                 self._apply_start_chapter_constraints(labels)
                 yield
@@ -902,10 +887,26 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 menu_names = {}
                 auto_output_name_map = self._build_episode_output_name_map(
                     configuration, menu_names, detail_column=labels.index('m2ts_file_detail'))
-                for sub_index, con in configuration.items():
+                sub_col = labels.index('sub_path')
+                subtitles = self._episode_folder_subtitles
+                keys = [
+                    (_playlist_key(con['selected_mpls']), 0 if con.get('movie') else
+                     self.table2.cellWidget(row, labels.index('start_at_chapter')).currentData())
+                    for row, con in configuration.items()
+                ]
+                # Keep an edited boundary with its row. On splits or merges prefer exact chapter matches.
+                edits = self._episode_subtitle_edits
+                if edits and len(keys) == len(old_keys):
+                    added, removed = set(keys) - set(old_keys), set(old_keys) - set(keys)
+                    for old, new in zip(old_keys, keys):
+                        if old in edits and old in removed and new in added and old[0] == new[0] and new not in edits:
+                            edits[new] = edits.pop(old)
+                for sub_index, key in enumerate(keys):
                     auto_name = auto_output_name_map[sub_index]
-                    first = self.table2.cellWidget(sub_index, labels.index('start_at_chapter')).currentData()
-                    key = (_playlist_key(con['selected_mpls']), 0 if con.get('movie') else first)
+                    matched = subtitles[sub_index] if sub_index < len(subtitles) else ''
+                    editor = EpisodeSubtitleEdit(self, key, sub_index, sub_col,
+                                                 self.table2.cellWidget(sub_index, language_col), matched)
+                    self.table2.setCellWidget(sub_index, sub_col, editor)
                     final_text = self.table1.episode_name_edits.pop(key, auto_name)
                     new_item = QTableWidgetItem(final_text)
                     new_item.episode_key = key

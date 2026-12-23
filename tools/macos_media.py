@@ -12,6 +12,7 @@ from pathlib import Path
 from tools.macos_build_support import Build, copy, copy_licenses, digest, download, output, recipe_digest
 from tools.macos_macho import inspect_macho
 from tools.mkvtoolnix_source import latest_mkvtoolnix_version
+from tools.mpv.portable import build_uosc
 from tools.vapoursynth_plugin_releases import SOURCES, latest_tag
 
 
@@ -58,6 +59,8 @@ def releases(arch):
         "fdkaac": lambda: github("nu774/fdkaac"),
         "flac": lambda: github("xiph/flac"),
         "ffmpeg": lambda: github("FFmpeg/FFmpeg", r"n(\d+(?:\.\d+)+)"),
+        "mpv": lambda: github("mpv-player/mpv", r"(v\d+(?:\.\d+)+)"),
+        "uosc": lambda: github("tomasklaen/uosc", r"(\d+(?:\.\d+)+)"),
         "tsmuxer": tsmuxer_source,
         "dovi": lambda: github("quietvoid/dovi_tool"),
         "hdr10plus": lambda: github("quietvoid/hdr10plus_tool"),
@@ -336,6 +339,27 @@ def build_ffmpeg(name, ctx, src, work, stage):
     )
 
 
+def build_mpv(name, ctx, src, work, stage):
+    # Swift's Darwin module must see the SDK's unctrl.h before Conda's ncurses headers.
+    bridge = src / "osdep/mac/meson.build"
+    bridge.write_text(bridge.read_text().replace(
+        "'-I' + libplacebo.get_variable(", "'-Xcc', '-idirafter', '-Xcc', libplacebo.get_variable("))
+    build = work / "build"
+    ctx.run("meson", "setup", build, src, "--buildtype=release", "--wrap-mode=nodownload",
+            "-Dlibmpv=false", "-Dmanpage-build=disabled", "-Dlibbluray=enabled", "-Dlua=luajit",
+            "-Dvapoursynth=enabled", "-Dcoreaudio=enabled", "-Dcocoa=enabled", "-Dswift-build=enabled",
+            f"-Dswift-flags=-target {ctx.arch}-apple-macosx11.0",
+            "-Dgl-cocoa=enabled", "-Dvideotoolbox-gl=enabled", "-Dvulkan=enabled", "-Dvideotoolbox-pl=enabled")
+    ctx.run("meson", "compile", "-C", build, "-j", ctx.jobs, "mpv:executable")
+    copy(build / "mpv", stage / "bin/mpv")
+    copy(src / "Copyright", stage / "legal/mpv/Copyright")
+    copy(src / "etc/menu.conf", stage / "share/mpv-menu.conf")
+
+
+def build_mpv_controls(name, ctx, src, work, stage):
+    build_uosc(src, work, stage)
+
+
 def build_gpu_capabilities(ctx, stage):
     destination = stage / "bin/bluraysub-gpu-capabilities"
     destination.parent.mkdir()
@@ -438,6 +462,10 @@ MEDIA_RECIPES = {
         "pkg-config", "nasm", "libopus", "dav1d-devel", "libass", "zlib",
         "libvulkan-headers", "libvulkan-loader", "shaderc",
     )),
+    "mpv": (build_mpv, ("ffmpeg", "libbluray"), (
+        "pkg-config", "libass", "libplacebo", "luajit", "libvulkan-headers", "libvulkan-loader", "shaderc", "zlib",
+    )),
+    "uosc": (build_mpv_controls, (), ()),
     "lsmash": (build_autotools, (), ()),
     "x264": (build_autotools, ("ffmpeg", "lsmash"), ("pkg-config", "nasm", "ffms2", "gpac")),
     "x265": (build_x265, (), ("nasm",)),
@@ -479,8 +507,8 @@ def build_media(ctx, versions, vapoursynth_sdk):
         if ctx.arch == "arm64" and "nasm" in packages:
             packages = tuple(package for package in packages if package != "nasm")
         cmake = builder in (build_cmake_media, build_x265, build_tsmuxer)
-        build_tools = ("cmake", "ninja") if cmake else (("meson", "ninja") if builder == build_bluray else ())
-        helpers = (Build.cmake,) if cmake else ()
+        build_tools = ("cmake", "ninja") if cmake else (("meson", "ninja") if builder in (build_bluray, build_mpv) else ())
+        helpers = (Build.cmake,) if cmake else ((build_uosc,) if builder == build_mpv_controls else ())
         provider = ctx.hdr.get(name)
         revision = [release, provider] if provider else release
 
@@ -490,7 +518,7 @@ def build_media(ctx, versions, vapoursynth_sdk):
             value = recipe_digest(install, builder, *helpers, *extra)
             if name == "fdk-aac":
                 value = [value, recipe_digest(copy_licenses)]
-            return [value, vapoursynth_sdk] if name == "vsedit" else value
+            return [value, vapoursynth_sdk] if name in ("vsedit", "mpv") else value
 
         previous = recipe(build_tsmuxer) if ctx.previous_keys is not None else None
         downloaded = builder in (install_moltenvk, install_sse2neon) or (provider and "url" in provider)

@@ -93,7 +93,7 @@ class MacBuildCacheTests(unittest.TestCase):
 
             self.ctx.conda["libharfbuzz"] = ("libharfbuzz-2", ())
             updated_fonts = plan()
-            self.assertEqual(changed_keys(initial, updated_fonts), {"ffmpeg", "x264", "vs-assrender", "vs-lsmas"})
+            self.assertEqual(changed_keys(initial, updated_fonts), {"ffmpeg", "mpv", "x264", "vs-assrender", "vs-lsmas"})
 
             versions["flac"] = ("updated release", "")
             updated_flac = plan()
@@ -106,7 +106,7 @@ class MacBuildCacheTests(unittest.TestCase):
             updated_sdk = plan(python="python-2", sdk_digest="sdk-2")
             self.assertEqual(
                 changed_keys(updated_python, updated_sdk),
-                {"vapoursynth", "vsedit", "vs-lsmas", "vs-assrender", "vs-dfttest"},
+                {"vapoursynth", "mpv", "vsedit", "vs-lsmas", "vs-assrender", "vs-dfttest"},
             )
 
     def test_failed_build_can_save_completed_current_components(self):

@@ -9,14 +9,18 @@ import tempfile
 from collections import deque
 from pathlib import Path
 
+from tools.build_bdj import stage_bdj
 from tools.macos_build_support import ROOT, copy, digest, output, recipe_digest, run
 from tools.macos_macho import inspect_macho
 from tools.macos_python_runtime import PYLIB, SITE
+from tools.mpv.install import stage_controls
 
 SYSTEM = ("/usr/lib/", "/System/Library/")
 PROGRAMS = (
     "ffmpeg",
     "ffprobe",
+    "mpv",
+    "ziggy-darwin",
     "bluraysub-gpu-capabilities",
     "x264",
     "x265",
@@ -200,10 +204,12 @@ def macos_notices(ctx, root):
         versions["VAPOURSYNTH_COMPONENTS"] = "\n".join(plugins)
         versions["ADDITIONAL_COMPONENTS"] = "\n".join(f"| {name} | {ref} | {details} |" for name, ref, details in sorted(extra))
         render_notices({ROOT / "legal/macos" / filename: legal / filename}, versions)
+    versions.update(MPV_VERSION=media["mpv"][0], UOSC_VERSION=media["uosc"][0],
+                    LIBBLURAY_VERSION=media["libbluray"][0])
     package_sources(legal, "macos", versions, {name: release["source_url"]
                     for name, release in ctx.versions["plugins"].items()},
                     dependencies={key: url for key, (ref, url) in media.items()
-                                  if key in ("libbluray", "lsmash", "libplacebo")},
+                                  if key in ("lsmash", "libplacebo")},
                     libraries={row["name"]: row["version"] for row in conda
                                if row["name"] in ("fribidi", "libplacebo", "libiconv", "fftw")})
 
@@ -250,6 +256,9 @@ def assemble(ctx, root):
     python_library.symlink_to(f"libpython{sys.version_info.major}.{sys.version_info.minor}.dylib")
     for name in PROGRAMS:
         copy(ctx.prefix / "bin" / name, root / "bin" / name)
+    shutil.copytree(ctx.prefix / "mpv-defaults", root / "mpv-defaults")
+    menu = (ctx.prefix / "share/mpv-menu.conf").read_text(encoding="utf-8")
+    stage_controls(root, root / "mpv-defaults", root / "plugins", menu)
     if (ctx.prefix / "bin/locale").is_dir():
         shutil.copytree(ctx.prefix / "bin/locale", root / "bin/locale")
     # Desktop setup can expose these launchers through symlinks in user-selected directories.
@@ -300,11 +309,12 @@ def application(ctx, app):
     contents = app / "Contents"
     runtime = contents / "Resources/Runtime"
     assemble(ctx, runtime)
+    stage_bdj(runtime, ctx.downloads)
     project = runtime / "app"
     for name in ("src", "resource"):
         shutil.copytree(
             ROOT / name, project / name, copy_function=shutil.copyfile,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "mpv", "ass_native.c", "ass2sup_native.c"),
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "ass_native.c", "ass2sup_native.c"),
         )
     shutil.copytree(ROOT / DOCS_DIRECTORY, project / DOCS_DIRECTORY, copy_function=shutil.copyfile)
     for readme in README_PAGES:

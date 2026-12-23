@@ -3969,7 +3969,7 @@ sys_deps=(
 )
 
 if "$package_build"; then
-  sys_deps+=(libarchive-tools patchelf libdouble-conversion3 libegl-dev libgles-dev libass-dev libplacebo-dev xz-utils
+  sys_deps+=(libbluray-bdj libarchive-tools patchelf libdouble-conversion3 libegl-dev libgles-dev libass-dev libplacebo-dev xz-utils
     libglib2.0-dev libfribidi-dev libfftw3-dev pipewire-bin libpipewire-0.3-modules)
 else
   sys_deps+=(gedit)

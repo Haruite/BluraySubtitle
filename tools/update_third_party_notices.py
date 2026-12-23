@@ -199,13 +199,22 @@ def generate_third_party_notices(
 
     if compatibility:
         versions["MKVTOOLNIX_QT_SOURCE"] += f" + https://github.com/crystalidea/qt6windows7/tree/v{mkv_qt}"
+    else:
+        from tools.mpv.install import uosc_version
+
+        player = Path(settings["MPV_PATH"]).parents[1]
+        playback = json.loads((player / "legal/mpv/versions.json").read_text(encoding="utf-8"))
+        versions.update(MPV_VERSION=playback["mpv"], LIBBLURAY_VERSION=playback["libbluray"],
+                        UOSC_VERSION=".".join(map(str, uosc_version(player / "mpv-defaults/scripts/uosc/main.lua"))))
     render_notices(template_outputs, versions, windows_variant="compat" if compatibility else "standard")
     plugins = {name: item["source_url"] for name, item in components.items() if "plugin" in item}
     dependencies = {d["name"]: d["source_url"] for item in components.values()
                     for d in item.get("source_dependencies", ()) if d.get("source_url")}
     legal = next(iter(template_outputs.values())).parent
-    package_sources(legal, "windows", versions, plugins, dependencies=dependencies,
-                    libraries=windows_libraries(legal, arm64))
+    libraries = windows_libraries(legal, arm64)
+    if not compatibility and libraries.get("libplacebo") != playback["libplacebo"]:
+        libraries["libplacebo_mpv"] = playback["libplacebo"]
+    package_sources(legal, "windows", versions, plugins, dependencies=dependencies, libraries=libraries)
 
 
 def generate_linux_third_party_notices(
@@ -249,8 +258,7 @@ def generate_linux_third_party_notices(
         "X265_VERSION": _command_version(
             settings["X265_PATH"], ("--version",), r"HEVC encoder version\s+(\S+)"
         ),
-        # Debian's epoch and package revision are not part of the upstream release tag.
-        "LIBBLURAY_VERSION": bluray_version.rsplit(":", 1)[-1].split("-", 1)[0],
+        "LIBBLURAY_VERSION": bluray_version,
         "MPV_VERSION": _command_version(
             settings["MPV_PATH"], ("--version",), r"^mpv\s+(\S+)"
         ),

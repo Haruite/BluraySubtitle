@@ -294,6 +294,7 @@ def licenses(ctx, runtime, owners, sources, compatibility):
     render_notices(templates, notices | {"ADDITIONAL_COMPONENTS": "\n".join(additional),
                                         "VAPOURSYNTH_COMPONENTS": "\n".join(filters)})
     from tools.package_sources import package_sources
+    notices["LIBBLURAY_VERSION"] = libraries.pop("libbluray").split("_")[0].split(",")[0]
     package_sources(legal, "freebsd", notices,
                     {name[3:]: url for name, (_, url) in sources.items() if name.startswith("vs-")}, libraries=libraries)
     copy(ROOT / "LICENSE", legal / "LICENSE")

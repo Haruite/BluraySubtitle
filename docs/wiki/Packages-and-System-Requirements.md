@@ -25,6 +25,8 @@ The separate `BluraySubtitle_sources.tar.xz` contains the project source, build 
 
 Extract the entire archive. On Windows, run the `.exe` with the same name as the archive. On Linux and FreeBSD, extract with `tar -xJf <archive-name>`, enter `BluraySubtitle/` and run `./BluraySubtitle` as your normal user. Keep `_internal/` beside the launcher. To switch from an earlier Ubuntu-named package, download the matching Linux archive manually once.
 
+All packages except the Windows 7 compatibility edition include libbluray and its BD-J and AWT JARs. No package includes the Java runtime. Install Java 17 or 21 for [dynamic BD-J menu analysis](Blu-ray-Disc-Structure.md#dynamic-bd-j-menu-analysis) or BD-J menu playback. Ordinary disc scans work without Java.
+
 ## Windows runtime
 
 The standard Windows packages from build `13592ef` use Qt 6.12.0 and CPython 3.15.2. On both architectures, the desktop plugin `qwindows.dll` imports `UiaRaiseNotificationEvent` from `UIAutomationCore.dll` at load time. Microsoft added this entry point in Windows 10 version 1709 (build 16299). Qt 6.12 officially supports Windows 10 x64 from 1809 and lists Windows on ARM without specifying a Windows 10 release. [Microsoft API reference](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiaraisenotificationevent) · [Qt supported platforms](https://doc.qt.io/qt-6.12/windows.html)
@@ -39,7 +41,7 @@ Download `BluraySubtitle_windows_x64_compat.7z` and its matching verification re
 
 ## macOS runtime
 
-Each architecture's application includes Qt 6.6 and the current stable Qt. The launcher chooses according to the installed macOS version. Open the extracted application from Applications. For one-click updates, install it in an Applications folder where your account can replace it, such as `~/Applications/`. Configuration is stored under `~/Library/Application Support/BluraySubtitle/`. Video and Blu-ray playlist previews can use an external copy of IINA. IINA's own system requirements depend on its version. [Big Sur-compatible Mac models](https://support.apple.com/103111) · [IINA downloads and requirements](https://iina.io/download/)
+Each architecture's application includes Qt 6.6 and the current stable Qt. The launcher chooses according to the installed macOS version. Open the extracted application from Applications. For one-click updates, install it in an Applications folder where your account can replace it, such as `~/Applications/`. Configuration is stored under `~/Library/Application Support/BluraySubtitle/`. To use IINA for previews, set `MPV_PATH` to `IINA.app` or its `iina-cli` executable. IINA's own system requirements depend on its version. [Big Sur-compatible Mac models](https://support.apple.com/103111) · [IINA downloads and requirements](https://iina.io/download/)
 
 ## Linux runtime
 

@@ -362,6 +362,11 @@ function Initialize-SetupArchitecture {
     $compilerComponent = if ($script:VisualStudioTarget -eq "arm64") { "ARM64" } else { "x86.x64" }
     $script:VisualStudioComponents = @("Microsoft.VisualStudio.Component.VC.Tools.$compilerComponent")
     $script:VisualStudioBuildEnvironment = $null
+    $script:SharedFfmpeg = -not $CompatibilityWorkDirectory
+    if ($script:SharedFfmpeg) {
+        $script:FfmpegConfigureOptions = $script:FfmpegConfigureOptions -replace '^--enable-static$', '--disable-static' -replace '^--disable-shared$', '--enable-shared'
+        $script:WindowsComponentRevisions["ffmpeg"] = 2
+    }
     $script:FfmpegConfigureOptions = @("--target-os=mingw32", "--arch=$($script:MingwHost.Split('-')[0])") +
         $script:FfmpegConfigureOptions
     if (-not $script:IsArm64 -and -not $CompatibilityWorkDirectory) {
@@ -703,13 +708,14 @@ function Invoke-SetupCommand {
     $previousErrorActionPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = "Continue"
-        $output = & $FilePath @Arguments 2>&1
+        # A pipeline also waits for GUI-subsystem tools such as mpv.exe.
+        $output = & $FilePath @Arguments 2>&1 | ForEach-Object { [string]$_ }
         $exitCode = $LASTEXITCODE
     }
     finally {
         $ErrorActionPreference = $previousErrorActionPreference
     }
-    $textOutput = ($output | ForEach-Object { [string]$_ }) -join "`n"
+    $textOutput = $output -join "`n"
     if ($AcceptedExitCodes -notcontains $exitCode) {
         throw (Get-SetupText `
             "Command failed with exit code ${exitCode}: $FilePath $($Arguments -join ' ')`n$textOutput" `
@@ -1618,6 +1624,11 @@ function Restore-ComponentBuildCache {
     if ($status -notin @("hit", "legacy")) {
         return ""
     }
+    if ($Cache.Name -eq "ffmpeg" -and $script:SharedFfmpeg) {
+        [IO.Directory]::CreateDirectory($script:FfmpegSdk) | Out-Null
+        Get-ChildItem -LiteralPath $Cache.Restored | Copy-Item -Destination $script:FfmpegSdk -Recurse -Force
+        return $status
+    }
     if ($Cache.Name -eq "vapoursynth") {
         Install-VapourSynthR79 -Artifacts $Cache.Restored
         return $status
@@ -1642,6 +1653,10 @@ function Restore-ComponentBuildCache {
 function Save-ComponentBuildCache {
     param($Cache, [switch]$Migrating)
 
+    if ($Cache.Name -eq "ffmpeg" -and $script:SharedFfmpeg) {
+        Invoke-BuildArtifactCache "save" $Cache.Archive $Cache.Key $script:FfmpegSdk | Out-Null
+        return
+    }
     if ($Migrating -and $Cache.Name -in @("vapoursynth", "vapoursynth-classic")) {
         Invoke-BuildArtifactCache "save" $Cache.Archive $Cache.Key $Cache.Restored | Out-Null
         return
@@ -1699,8 +1714,8 @@ function Invoke-SetupComponent {
         if ($installedVersion) {
             Update-ManifestComponent $Component.Name $installedVersion "satisfied" -Architecture $Component.Architecture
             Write-SetupInfo `
-                "Reusing $displayName $installedVersion for the build." `
-                "构建将复用 $displayName $installedVersion。"
+                "Reusing $displayName $installedVersion." `
+                "复用 $displayName $installedVersion。"
             return
         }
     }
@@ -1869,6 +1884,7 @@ function Initialize-ConfiguredToolPaths {
     }
     else {
         $pathSettings["Qaac"] = "QAAC_PATH"
+        $pathSettings["Mpv"] = "MPV_PATH"
         $reader = Join-Path $script:SetupDirectory "tools\setup_tool_paths.py"
         $initialized = Invoke-SetupCommand -FilePath $script:ToolPaths.Python `
             -Arguments @("-B", "-X", "utf8", $reader, "prepare", $settingsFile, $script:SelectedLanguage)
@@ -1884,6 +1900,15 @@ function Initialize-ConfiguredToolPaths {
     }
     foreach ($name in $pathSettings.Keys) {
         $script:ToolPaths[$name] = [string]$configured.PSObject.Properties[$pathSettings[$name]].Value
+    }
+    if ($script:SharedFfmpeg) {
+        # Both installation modes build the player against this SDK.
+        $script:MediaBuildRoot = Join-Path $script:SetupDirectory "build\windows-runtime"
+        $script:FfmpegSdk = Join-Path $script:MediaBuildRoot "ffmpeg-$script:InstallerArchitecture"
+        if ($Mode -eq "Build") {
+            $script:ToolPaths.Ffmpeg = Join-Path $script:FfmpegSdk "bin\ffmpeg.exe"
+            $script:ToolPaths.Ffprobe = Join-Path $script:FfmpegSdk "bin\ffprobe.exe"
+        }
     }
     $script:ToolPaths["FfmpegNotices"] = Join-Path (Split-Path -Parent $script:ToolPaths.Ffmpeg) "ffmpeg-licenses.txt"
     $script:ToolPaths["GpuCapabilities"] = Join-Path (Split-Path -Parent $script:ToolPaths.Ffmpeg) "bluraysub-gpu-capabilities.exe"
@@ -3112,6 +3137,78 @@ function Initialize-Msys2X64Compatibility {
     $script:PreparedMsys2Compatibility = $true
 }
 
+function Install-WindowsMpv {
+    if ($Mode -eq "Desktop" -and (Test-Path -LiteralPath $script:ToolPaths.Mpv -PathType Leaf)) {
+        # Upgrade the old default installation without replacing a user's external player.
+        $directory = Split-Path -Parent $script:ToolPaths.Mpv
+        if (-not (Test-Path -LiteralPath (Join-Path $directory "mpv-defaults\mpv.conf") -PathType Leaf)) {
+            $defaults = Invoke-SetupCommand -FilePath $script:ToolPaths.Python -Arguments @(
+                "-B", (Join-Path $script:SetupDirectory "tools\windows_tool_paths.py"),
+                (Join-Path $script:SetupDirectory "src\core\settings.py"), "MPV_PATH"
+            ) | ConvertFrom-Json
+            if ($script:ToolPaths.Mpv -ne $defaults.MPV_PATH) {
+                Write-SetupInfo "Keeping the configured external player." "保留已配置的外部播放器。"
+                return
+            }
+        }
+    }
+    Write-SetupInfo "Preparing mpv and uosc" "正在准备 mpv 和 uosc"
+    $mpv = Get-GitHubLatestTaggedSource "mpv-player/mpv" '^v(?<version>\d+(?:\.\d+)+)$' "mpv"
+    $uosc = Get-GitHubLatestTaggedSource "tomasklaen/uosc" '^(?<version>\d+(?:\.\d+)+)$' "uosc"
+    $builder = Join-Path $script:SetupDirectory "tools\build_windows_mpv.py"
+    $work = Join-Path $script:TempRoot "mpv-player"
+    $stage = Join-Path $work "stage"
+    [IO.Directory]::CreateDirectory($work) | Out-Null
+    $status = ""
+    $cacheRoot = if ($Mode -eq "Desktop") { $script:NativeToolCacheRoot } else { $script:BuildCacheRoot }
+    if ($cacheRoot) {
+        $archive = Join-Path $cacheRoot "mpv.zip"
+        $inputs = @($script:Architecture, $mpv.Tag, $uosc.Tag, (Get-InstalledFfmpegVersion), $VapourSynthRuntime)
+        $inputs += (Get-FileHash -LiteralPath $builder).Hash
+        foreach ($folder in @("tools\mpv", "resource\mpv", "third_party\mpv_lazy_shaders")) {
+            $inputs += Get-ChildItem -LiteralPath (Join-Path $script:SetupDirectory $folder) -Recurse -File |
+                Where-Object { $_.Extension -ne ".pyc" } | Sort-Object FullName |
+                ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash }
+        }
+        $key = Get-BuildFingerprint $inputs
+        $status = Invoke-BuildArtifactCache "restore" $archive $key $stage
+    }
+    if ($status -ne "hit") {
+        Initialize-SetupBuildToolchain "msys2"
+        $packages = @("meson", "ninja", "libbluray", "libass", "libplacebo", "luajit", "lcms2",
+                      "vulkan-headers", "vulkan-loader", "shaderc", "spirv-cross", "zlib")
+        Invoke-Msys2Pacman -Arguments (@("--noconfirm", "--needed", "-S") + @(
+            $packages | ForEach-Object { "$script:MingwPackagePrefix$_" }
+        )) | Out-Null
+        foreach ($release in @($mpv, $uosc)) {
+            $zip = Join-Path $work $release.Name
+            Invoke-SetupDownload -Uri $release.Uri -Destination $zip | Out-Null
+            Expand-SetupZip -Archive $zip -Destination $work
+        }
+        Invoke-SetupBuildCommand -DisplayName "mpv and uosc" -FilePath $script:ToolPaths.Python -Arguments @(
+            "-B", "-X", "utf8", $builder, "build", "--source", (Join-Path $work "mpv-$($mpv.Version)"),
+            "--uosc", (Join-Path $work "uosc-$($uosc.Version)"), "--sdk", $script:FfmpegSdk,
+            "--vs", $script:ToolPaths.VapourSynthRoot, "--msys", (Join-Path $script:ToolPaths.Msys2Root $script:MsysPrefix),
+            "--work", $work, "--stage", $stage, "--jobs", [string]$script:BuildJobs
+        )
+        if ($cacheRoot) { Invoke-BuildArtifactCache "save" $archive $key $stage | Out-Null }
+    }
+    if ($Mode -eq "Desktop") {
+        Invoke-SetupCommand -FilePath $script:ToolPaths.Python -Arguments @(
+            "-B", "-X", "utf8", $builder, "install", "--stage", $stage, "--sdk", $script:FfmpegSdk,
+            "--vs", $script:ToolPaths.VapourSynthRoot, "--libass", $script:ToolPaths.Libass,
+            "--ffmpeg", $script:ToolPaths.Ffmpeg, "--player", $script:ToolPaths.Mpv
+        ) | Out-Null
+        Update-ManifestComponent "mpv" $mpv.Version "installed" -Architecture $script:Architecture
+        Write-SetupInfo "Verified mpv $($mpv.Version) and uosc $($uosc.Version)." "已验证 mpv $($mpv.Version) 和 uosc $($uosc.Version)。"
+    }
+    else {
+        $output = Join-Path $script:MediaBuildRoot "mpv-$script:InstallerArchitecture"
+        [IO.Directory]::CreateDirectory($output) | Out-Null
+        Get-ChildItem -LiteralPath $stage | Copy-Item -Destination $output -Recurse -Force
+    }
+}
+
 function Get-FfmpegRelease {
     return Get-GitHubLatestTaggedSource `
         -Repository "FFmpeg/FFmpeg" `
@@ -3183,6 +3280,14 @@ function Test-Ffmpeg {
             }
         }
     }
+    if ($script:SharedFfmpeg -and $Ffmpeg -eq $script:ToolPaths.Ffmpeg) {
+        $sdkRecord = Join-Path $script:FfmpegSdk "bin\ffmpeg-licenses.txt"
+        if (-not (Test-Path -LiteralPath (Join-Path $script:FfmpegSdk "lib\pkgconfig\libavcodec.pc")) -or
+            -not (Test-Path -LiteralPath $sdkRecord) -or
+            (Get-Content -LiteralPath $sdkRecord -Encoding UTF8 -TotalCount 1) -cne "FFmpeg $($encoder.Version)") {
+            return $false
+        }
+    }
     if ($Mode -ne "Build") {
         return $true
     }
@@ -3252,11 +3357,19 @@ export TMPDIR=.
 if [ -d arm64-ffnvcodec ]; then
     export PKG_CONFIG_PATH="$(cygpath -m "$PWD/arm64-ffnvcodec/lib/pkgconfig")"
 fi
+# FFmpeg 9.1 predates the removal of this beta macro in Vulkan-Headers 1.4.370.
+sed -i 's/{ VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME,/{ "VK_KHR_portability_subset",/' src/libavutil/hwcontext_vulkan.c
 /usr/bin/dash.exe src/configure --pkg-config="$PKG_CONFIG" "$@" || {
     if [ -f ffbuild/config.log ]; then tail -n 80 ffbuild/config.log; fi
     exit 1
 }
 make -j"$jobs" SHELL=/usr/bin/dash.exe ffmpeg.exe ffprobe.exe
+case " $* " in
+    *" --enable-shared "*)
+        make -j"$jobs" SHELL=/usr/bin/dash.exe install-libs install-headers DESTDIR=out
+        cp out/usr/local/bin/*.dll .
+        ;;
+esac
 case "$probe_profile" in
     arm64)
         clang++ -std=c++17 -O2 -static -DBLURAY_GPU_NVENC $("$PKG_CONFIG" --cflags ffnvcodec) \
@@ -3313,6 +3426,20 @@ esac
     $ffprobeExecutable = Join-Path $buildRoot "ffprobe.exe"
     if (-not (Test-Ffmpeg -Ffmpeg $ffmpegExecutable -Ffprobe $ffprobeExecutable -ExpectedVersion $Version)) {
         throw (Get-SetupText "The compiled FFmpeg and FFprobe failed verification." "编译生成的 FFmpeg 和 FFprobe 未通过验证。")
+    }
+    if ($script:SharedFfmpeg) {
+        $sdk = Join-Path $buildRoot "out\usr\local"
+        [IO.Directory]::CreateDirectory($script:FfmpegSdk) | Out-Null
+        Get-ChildItem -LiteralPath $sdk | Copy-Item -Destination $script:FfmpegSdk -Recurse -Force
+        if ($Mode -eq "Desktop") {
+            Install-ConfiguredFile $noticesPath (Join-Path $script:FfmpegSdk "bin\ffmpeg-licenses.txt")
+            $directories = @($script:ToolPaths.Ffmpeg, $script:ToolPaths.Ffprobe) | Split-Path -Parent | Sort-Object -Unique
+            foreach ($dll in Get-ChildItem -LiteralPath (Join-Path $sdk "bin") -Filter "*.dll" -File) {
+                foreach ($directory in $directories) {
+                    Install-ConfiguredFile $dll.FullName (Join-Path $directory $dll.Name)
+                }
+            }
+        }
     }
     Install-ConfiguredFile -Source $noticesPath -Destination $script:ToolPaths.FfmpegNotices
     Install-ConfiguredFile -Source $ffmpegExecutable -Destination $script:ToolPaths.Ffmpeg
@@ -4150,6 +4277,24 @@ function Test-SvtAv1 {
     return [bool](Get-InstalledSvtAv1Version)
 }
 
+function Save-DesktopReleaseAsset {
+    param([Parameter(Mandatory = $true)]$Release, [Parameter(Mandatory = $true)][string]$Destination)
+
+    if (-not (Test-PathIsUnderRoot $Destination $script:TempRoot)) {
+        throw (Get-SetupText "Downloads may only be written inside the setup temporary directory." "下载文件只能写入安装临时目录。")
+    }
+    if (-not $Release.Sha256) {
+        throw (Get-SetupText "Missing SHA-256 digest for $($Release.Name)." "缺少 $($Release.Name) 的 SHA-256 摘要。")
+    }
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $Destination)) | Out-Null
+    Write-SetupInfo "Downloading $($Release.Name)" "正在下载 $($Release.Name)"
+    $downloader = Join-Path $script:SetupDirectory "src\core\github_asset.py"
+    Invoke-SetupCommand -FilePath $script:ToolPaths.Python -Arguments @(
+        "-B", "-X", "utf8", $downloader, $script:SelectedLanguage,
+        $Release.DirectUri.AbsoluteUri, $Release.Uri.AbsoluteUri, $Release.Sha256, [string]$Release.Size, $Destination
+    ) | Write-Host
+}
+
 function Get-QaacRelease {
     return Get-GitHubLatestReleaseAsset -Repository "nu774/qaac" -AssetPattern '^qaac_[0-9.]+\.zip$'
 }
@@ -4172,11 +4317,7 @@ function Install-Qaac {
     $release = Get-QaacRelease
     $work = Join-Path $script:TempRoot "qaac"
     $zip = Join-Path $work "qaac.zip"
-    if (-not $release.Sha256) {
-        throw (Get-SetupText "Missing SHA-256 digest for qaac." "缺少 qaac 的 SHA-256 摘要。")
-    }
-    Invoke-SetupDownload -Uri $release.Uri -FallbackUri $release.DirectUri -Destination $zip `
-        -Sha256 $release.Sha256 -ExpectedSize $release.Size | Out-Null
+    Save-DesktopReleaseAsset $release $zip
     Expand-SetupZip $zip (Join-Path $work "package")
     $exe = Get-ChildItem -LiteralPath (Join-Path $work "package") -Recurse -File -Filter "qaac64.exe" |
         Select-Object -First 1
@@ -5435,7 +5576,7 @@ function Invoke-WindowsCompatibilityPackageBuild {
     }
 }
 
-function Install-OptionalBdjJava {
+function Get-BdjJdk {
     $homes = @($env:JAVA_HOME)
     foreach ($vendor in @("Microsoft", "Java", "Eclipse Adoptium")) {
         $root = Join-Path $env:ProgramFiles $vendor
@@ -5448,18 +5589,35 @@ function Install-OptionalBdjJava {
         $release = Join-Path $javaDirectory "release"
         if ((Test-Path -LiteralPath $release -PathType Leaf) -and
             (Test-Path -LiteralPath (Join-Path $javaDirectory "bin\server\jvm.dll") -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $javaDirectory "bin\javac.exe") -PathType Leaf) -and
             (Select-String -LiteralPath $release -Pattern '^JAVA_VERSION="(17|21)(\.|")' -Quiet)) {
-            Write-SetupInfo "Using Java for BD-J at {0}" "使用 {0} 中的 Java 分析 BD-J" @($javaDirectory)
-            return
+            return $javaDirectory
         }
     }
+}
+
+function Install-OptionalBdjJava {
+    $javaDirectory = Get-BdjJdk
     $manager = Get-Command winget.exe -ErrorAction SilentlyContinue
-    if ($manager) {
+    if (-not $javaDirectory -and $manager) {
         Write-SetupInfo "Installing Microsoft OpenJDK 17 for BD-J" "安装 Microsoft OpenJDK 17 以分析 BD-J"
         & $manager.Source install --exact --id Microsoft.OpenJDK.17 --source winget
-        if ($LASTEXITCODE -eq 0) { return }
+        if ($LASTEXITCODE -eq 0) { $javaDirectory = Get-BdjJdk }
     }
-    Write-SetupWarning "Install Java 17 or 21 manually for BD-J analysis." "如需分析 BD-J，请手动安装 Java 17 或 21。"
+    if (-not $javaDirectory) {
+        Write-SetupWarning "Install JDK 17 or 21 manually for BD-J analysis." "如需分析 BD-J，请手动安装 JDK 17 或 21。"
+        return
+    }
+    Write-SetupInfo "Using Java for BD-J at {0}" "使用 {0} 中的 Java 分析 BD-J" @($javaDirectory)
+    $versions = Join-Path (Split-Path -Parent $script:ToolPaths.Mpv) "legal\mpv\versions.json"
+    if (-not (Test-Path -LiteralPath $versions -PathType Leaf)) {
+        Write-SetupWarning "Install the matching BD-J JARs for your external libbluray." "请为外部 libbluray 安装配套的 BD-J JAR 文件。"
+        return
+    }
+    $version = (Get-Content -LiteralPath $versions -Raw -Encoding UTF8 | ConvertFrom-Json).libbluray
+    Invoke-SetupBuildCommand -DisplayName "libbluray $version BD-J" -FilePath $script:ToolPaths.Python `
+        -Arguments @("-B", "-X", "utf8", (Join-Path $script:SetupDirectory "tools\build_bdj.py"),
+                     $version, $javaDirectory)
 }
 
 function Invoke-WindowsSetup {
@@ -5604,6 +5762,7 @@ function Invoke-WindowsSetup {
     }
     else {
         Install-VapourSynthUpstreamComponents
+        if ($script:SharedFfmpeg) { Install-WindowsMpv }
     }
     if ($Mode -eq "Desktop" -and (Test-VisualStudioBuildTools)) {
         Invoke-VisualStudioBuild {

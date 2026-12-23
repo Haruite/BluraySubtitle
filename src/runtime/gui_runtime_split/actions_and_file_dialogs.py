@@ -48,6 +48,7 @@ from src.runtime.sp import SpEntry, media_track_key
 from src.runtime.gui_runtime_classes.chapter_dialog import ChapterDialog
 from src.runtime.gui_runtime_classes.encode_assistant import EncodeAssistant
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
+from src.runtime.gui_runtime_classes.episode_subtitle import EpisodeSubtitleEdit
 from src.runtime.gui_runtime_classes.file_dialog import choose_path
 from src.runtime.gui_runtime_classes.output_resolution_controls import OutputResolutionControls
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
@@ -257,8 +258,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         plans = self._automatic_episode_plans(selected_mpls)
         # An optional subtitle folder can contain fewer files than the authored episode list.
         complete = bool(plans) and all(path in plans and plans[path].windows for _, path in selected_mpls)
+        disc_outputs = function_id == 3 or (function_id == 4 and input_mode == 'bdmv')
         attach_only = function_id in (3, 4) and bool(
-            movie_playlists or (function_id == 4 and input_mode == 'remux') or (complete and self.table2.rowCount()))
+            movie_playlists or not disc_outputs or ((complete or self._episode_subtitle_edits) and self.table2.rowCount()))
         worker = SubtitleFolderScanWorker(
             seq,
             function_id,
@@ -314,19 +316,24 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     and getattr(self, '_encode_input_mode', 'bdmv') != input_mode):
                 return
             self._subtitle_durations = payload.get('durations') or {}
-            if attach_only:
-                rows = payload.get('rows') or []
-                if len(rows) > self.table2.rowCount():
+            if function_id in (3, 4):
+                paths = tuple(path for path, _ in payload.get('rows') or ())
+                configuration = payload.get('configuration')
+                if (disc_outputs and configuration and not self._episode_subtitle_edits
+                        and len(paths) >= self.table2.rowCount()):
+                    self._episode_folder_subtitles = paths
+                    self.on_configuration(configuration)
+                    return
+                if not self.table2.rowCount() and disc_outputs:
+                    return
+                if len(paths) > self.table2.rowCount():
                     self._show_error_dialog(self.t(
                         'Subtitle file count ({subtitle_count}) exceeds '
                         'the main output row count ({row_count}).'
-                    ).format(subtitle_count=len(rows), row_count=self.table2.rowCount()))
+                    ).format(subtitle_count=len(paths), row_count=self.table2.rowCount()))
                     return
-                # Attach subtitles to the visible source order without rebuilding its rows.
-                subtitle_column = self._table2_labels_for_current_mode().index('sub_path')
-                for i in range(self.table2.rowCount()):
-                    path = rows[i][0] if i < len(rows) else ''
-                    self.table2.setItem(i, subtitle_column, FilePathTableWidgetItem(path))
+                # A scan can finish after a user picked a file for an individual row.
+                self._match_episode_subtitles(paths)
                 self._resize_table_columns_for_language(self.table2)
                 self._scroll_table_to_primary_column(self.table2)
                 return
@@ -349,51 +356,33 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 return
 
             rows = payload.get('rows') or []
-            if function_id in (3, 4):
-                if not rows:
-                    # Optional subtitles must not clear the source-driven rows.
-                    return
-                labels = ENCODE_LABELS if function_id == 4 else REMUX_LABELS
-                self.table2.clear()
-                self.table2.setColumnCount(len(labels))
-                self._set_table_headers(self.table2, labels)
-                self._set_table2_default_column_order()
-                self.table2.setRowCount(len(rows))
-                for i, (path, dur) in enumerate(rows):
-                    self.table2.setItem(i, 0, FilePathTableWidgetItem(path))
-                    self.table2.setItem(i, 1, QTableWidgetItem(dur))
-                    if function_id == 4:
-                        self.ensure_encode_row_widgets(i)
-                self._resize_table_columns_for_language(self.table2)
-                self._scroll_table_to_primary_column(self.table2)
-            else:
-                self.table2.clear()
-                self.table2.setColumnCount(len(SUBTITLE_LABELS))
-                self._set_table_headers(self.table2, SUBTITLE_LABELS)
-                self._set_table2_subtitle_column_order()
-                self.table2.setRowCount(len(rows))
-                for i, (path, dur) in enumerate(rows):
-                    check_item = QTableWidgetItem()
-                    check_item.setFlags(check_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                    check_item.setCheckState(Qt.CheckState.Checked)
-                    self.table2.setItem(i, 0, check_item)
-                    self.table2.setItem(i, 1, FilePathTableWidgetItem(path))
-                    self.table2.setItem(i, SUBTITLE_LABELS.index('sub_duration'), QTableWidgetItem(dur))
+            self.table2.clear()
+            self.table2.setColumnCount(len(SUBTITLE_LABELS))
+            self._set_table_headers(self.table2, SUBTITLE_LABELS)
+            self._set_table2_subtitle_column_order()
+            self.table2.setRowCount(len(rows))
+            for i, (path, dur) in enumerate(rows):
+                check_item = QTableWidgetItem()
+                check_item.setFlags(check_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                check_item.setCheckState(Qt.CheckState.Checked)
+                self.table2.setItem(i, 0, check_item)
+                self.table2.setItem(i, 1, FilePathTableWidgetItem(path))
+                self.table2.setItem(i, SUBTITLE_LABELS.index('sub_duration'), QTableWidgetItem(dur))
 
-                self._update_main_row_play_button()
-                for bdmv_index in range(self.table1.rowCount()):
-                    info: QTableWidget = self.table1.playlists(bdmv_index)
-                    if info:
-                        info.resizeColumnsToContents()
+            self._update_main_row_play_button()
+            for bdmv_index in range(self.table1.rowCount()):
+                info: QTableWidget = self.table1.playlists(bdmv_index)
+                if info:
+                    info.resizeColumnsToContents()
 
-                self.sub_check_state = [2 for _ in range(self.table2.rowCount())]
-                try:
-                    self.table2.cellClicked.disconnect(self.on_subtitle_select)
-                except Exception:
-                    pass
-                self.table2.cellClicked.connect(self.on_subtitle_select)
-                self._resize_table_columns_for_language(self.table2)
-                self._scroll_table_to_primary_column(self.table2)
+            self.sub_check_state = [2 for _ in range(self.table2.rowCount())]
+            try:
+                self.table2.cellClicked.disconnect(self.on_subtitle_select)
+            except Exception:
+                pass
+            self.table2.cellClicked.connect(self.on_subtitle_select)
+            self._resize_table_columns_for_language(self.table2)
+            self._scroll_table_to_primary_column(self.table2)
 
             configuration = payload.get('configuration') or {}
             if configuration:
@@ -471,8 +460,11 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 duration_column = columns['duration' if is_sp else 'ep_duration']
                 for row, source_path in enumerate(paths):
                     if not is_sp:
-                        table.setItem(row, columns['sub_path'], FilePathTableWidgetItem(''))
-                        table.setCellWidget(row, columns['language'], self.create_language_combo(parent=table))
+                        language = self.create_language_combo(parent=table)
+                        table.setCellWidget(row, columns['language'], language)
+                        key = (os.path.normcase(os.path.abspath(source_path)), 0)
+                        editor = EpisodeSubtitleEdit(self, key, row, columns['sub_path'], language, '')
+                        table.setCellWidget(row, columns['sub_path'], editor)
                     try:
                         duration = get_time_str(MKV(source_path).get_duration())
                     except Exception:
@@ -484,7 +476,11 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
 
                     play = QToolButton(table)
                     play.setText(self.t('play'))
-                    play.clicked.connect(partial(self.open_file_path, source_path))
+                    if is_sp:
+                        play.clicked.connect(partial(self._play_video_file, source_path))
+                    else:
+                        play.clicked.connect(lambda _, path=source_path, field=editor:
+                                             self._play_video_file(path, episode_subtitle=field.item.text()))
                     table.setCellWidget(row, columns['play'], play)
                     for key, label, handler in (
                         ('edit_tracks', 'edit tracks', self.on_edit_tracks_from_mkv_row),
@@ -1737,14 +1733,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         self._sub_pack_group = sub_pack_group
         self._sub_pack_row = sub_pack_row
 
-        def update_sub_pack_enabled_state():
-            enabled = self.get_selected_function_id() == 4 and bool(self.subtitle_folder_path.text().strip())
-            self._sub_pack_row.setEnabled(enabled)
-            if not enabled:
-                self.sub_pack_external_radio.setChecked(True)
-
-        self.subtitle_folder_path.textChanged.connect(lambda _=None: update_sub_pack_enabled_state())
-        update_sub_pack_enabled_state()
+        self._update_language_combo_enabled_state()
 
     def main(self):
         """Dispatch Execute without rebuilding the GUI state being executed.
@@ -1933,7 +1922,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         if self.get_selected_function_id() == 5:
             self.diy_page.author.toggle(mpls_path, clicked_checked)
             return
-        subtitle = self._has_subtitle_in_table2()
+        subtitle = self.get_selected_function_id() == 1 and self._has_subtitle_in_table2()
 
         for bdmv_index in range(self.table1.rowCount()):
             root_item = self.table1.item(bdmv_index, 0)
@@ -1976,7 +1965,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self._resync_episode_tables_from_main_mpls_selection()
 
     def on_button_play(self, mpls_path: str, btn: QToolButton, *, window: tuple[int, int] | None = None,
-                       angle: int | None = None, track_key: str = ''):
+                       angle: int | None = None, track_key: str = '', episode_subtitle: str | None = None):
         image = disc_files.image_path(mpls_path)
 
         def subtitle_files():
@@ -2001,16 +1990,11 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             return [path for path in list_subtitle_files(folder) if os.path.basename(path).startswith(base)]
 
         is_preview = btn.property('action') == 'preview' or btn.text() in ('preview', self.t('preview'))
-        loaded = self._loaded_playlist(mpls_path)
-        if angle is None:
-            angle = loaded.chapter.angle if loaded else 1
-        # A desktop file association cannot carry a playlist interval or an angle.
-        use_mpv = image or window is not None or angle > 1
-        executable = tool_path("MPV_PATH") if use_mpv else self._mpv_playback_executable("x-content/video-bluray")
-        if image and not executable:
-            self._show_error_dialog(self.t("Configure mpv to preview an ISO image."))
-            return
-        candidates = subtitle_files()
+        use_system = self._app_config.ui.mpls_player == "system" and not image
+        if episode_subtitle is None:
+            candidates = subtitle_files() if is_preview or not use_system else []
+        else:
+            candidates = [episode_subtitle] if episode_subtitle else []
         if is_preview and not candidates and self.altered:
             self.generate_subtitle(silent_mode=True)
             if self._close_pending:
@@ -2018,9 +2002,17 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             candidates = subtitle_files()
         if is_preview and not candidates:
             AnimatedMessageBox.information(self, self.t('Prompt'), self.t('Subtitle file does not exist; playback will continue without subtitles'))
-        if not executable:
+        if use_system:
             self.open_file_path(mpls_path)
             return
+        try:
+            executable = require_tool_path("MPV_PATH")
+        except (ValueError, OSError) as exc:
+            self._show_error_dialog(str(exc))
+            return
+        loaded = self._loaded_playlist(mpls_path)
+        if angle is None:
+            angle = loaded.chapter.angle if loaded else 1
         arguments = []
         if angle > 1 or (loaded and loaded.chapter.angle_count > 1):
             arguments.append(f'--bluray-angle={angle}')
@@ -2048,6 +2040,11 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 display,
             )
             candidates = [candidates[display.index(item)]] if ok and item else []
+        if episode_subtitle is not None:
+            arguments.append('--sub-auto=no')
+            if episode_subtitle and window and window[0]:
+                # Episode files start at zero while mpv seeks within the full MPLS.
+                arguments.append(f'--sub-delay={window[0] / PTS_HZ:.6f}')
         if candidates:
             arguments.append(f'--sub-file={candidates[0]}')
         self._start_mpv_playback(executable, arguments, mpls_path, bluray_playlist=True)
@@ -2103,6 +2100,18 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             # Log error information without showing a popup dialog.
             print(translate_text('Subtitle drag-in failed, please check the subtitle files and Blu-ray path'))
 
+    def _match_episode_subtitles(self, paths: tuple[str, ...]) -> None:
+        labels = self._table2_labels_for_current_mode()
+        sub_col = labels.index('sub_path')
+        if 'bdmv_index' in labels:
+            self._episode_folder_subtitles = paths
+        for row in range(self.table2.rowCount()):
+            path = paths[row] if row < len(paths) else ''
+            editor = self.table2.cellWidget(row, sub_col)
+            if isinstance(editor, EpisodeSubtitleEdit):
+                editor.match(path)
+        self._update_language_combo_enabled_state()
+
     def on_subtitle_folder_path_change(self):
         raw = self.subtitle_folder_path.text()
         folder = self._normalize_path_input(raw)
@@ -2114,7 +2123,10 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 self.subtitle_folder_path.blockSignals(False)
         self._pending_subtitle_folder = folder
         self._cancel_subtitle_folder_scan()
-        self._update_language_combo_enabled_state()
+        if not folder and self._table2_labels_for_current_mode():
+            self._match_episode_subtitles(())
+        else:
+            self._update_language_combo_enabled_state()
         if folder:
             self._subtitle_scan_debounce.start()
 

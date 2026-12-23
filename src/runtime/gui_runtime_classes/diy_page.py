@@ -21,7 +21,7 @@ from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
 from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Disc, Playlist, disc_roots, popup_free_copies, read_disc
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
-from src.bdmv.extra_content import ExtraContent, inspect_edges
+from src.bdmv.extra_content import EdgeCards, inspect_edges
 from src.bdmv.selection import DiscProfile, PlaylistCandidate, plan_disc
 from src.runtime.services import BluraySubtitle
 from src.core.i18n import translate_text
@@ -48,7 +48,7 @@ class Volume:
     audio_roles: dict[str, dict[str, AudioRole]]
     popup_free: dict[str, str]
     profile: DiscProfile
-    edge_cards: dict[str, ExtraContent]
+    edge_cards: EdgeCards
     pid: str = ""
     checked: Preflight | None = None
 
@@ -362,12 +362,7 @@ class DiyPage(QWidget):
     def _play_disc(self):
         if not self.disc:
             return
-        try:
-            root = str(self.disc.root.parent)
-            self.gui._start_mpv_playback(require_tool_path("MPV_PATH"), ["--no-resume-playback"], root,
-                                         bluray_menu=True)
-        except (ValueError, RuntimeError, OSError) as exc:
-            self._error(str(exc))
+        self.gui._play_disc_root(str(self.disc.root.parent))
 
     def _reload(self):
         if self.disc and self.folder == self.gui._normalize_path_input(self.gui.bdmv_folder_path.text()):
