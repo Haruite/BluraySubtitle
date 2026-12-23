@@ -18,6 +18,7 @@ REPLACED_APT_PACKAGES = {"ffmpeg"}
 # Packaging commands and the pkg-config probes used for the artifact keys.
 PACKAGING_PACKAGES = {
     "binutils", "gcc", "libc6-dev", "libass-dev", "libudfread-dev", "libavcodec-dev", "libavformat-dev",
+    "libglib2.0-dev", "libfribidi-dev", "libfftw3-dev",
     "libavutil-dev", "libplacebo-dev", "libswresample-dev", "libswscale-dev", "libvulkan1", "python3-pip",
     "libarchive-tools", "libdouble-conversion3", "libxkbcommon-x11-0", "patchelf",
     "python3-venv", "python3-pip-whl", "xz-utils",
@@ -130,6 +131,27 @@ def package_owners(candidates: set[str]) -> set[str]:
         for owner, _, path in (line.rpartition(": "),) if path in candidates
         for name in owner.split(", ")
     }
+
+
+def restored_manifest(cache: Path) -> Path:
+    return Path(os.environ.get("BLURAY_APT_RESTORED_PACKAGES") or cache / "apt-runtime/restored.json")
+
+
+def library_package(library: Path, cache: Path) -> tuple[str, str]:
+    """Identify the exact runtime package, including libraries extracted outside dpkg."""
+    candidates = package_paths([str(library)])
+    owners = package_owners(candidates)
+    if owners:
+        # A fallback apt install supersedes any files from an earlier replay.
+        owner, = owners
+        version = subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", owner], text=True)
+        return owner.partition(":")[0], version
+    restored = restored_manifest(cache)
+    if restored.is_file():
+        for name, _, version, files in json.loads(restored.read_bytes()):
+            if candidates.intersection(files):
+                return name, version
+    raise ValueError(f"No installed or restored APT package owns {library}")
 
 
 def digest(path):
@@ -307,11 +329,7 @@ def main():
             upgrade_installed_packages(downloads, runtime, args.argument)
             return
         operation = save if args.operation == "save" else restore
-        restored_packages = os.environ.get("BLURAY_APT_RESTORED_PACKAGES")
-        operation(
-            downloads, runtime, Path(args.argument),
-            Path(restored_packages) if restored_packages else None,
-        )
+        operation(downloads, runtime, Path(args.argument), restored_manifest(args.cache))
     except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))
 

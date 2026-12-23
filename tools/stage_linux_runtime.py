@@ -22,6 +22,7 @@ from PyInstaller import __version__ as PYINSTALLER_VERSION
 from PyQt6 import QtCore
 from PyQt6.QtCore import PYQT_VERSION_STR, qVersion
 
+from linux_apt_cache import library_package
 from linux_runtime_libs import GLIBC, HOST_DRIVER
 from stage_linux_portable import dependency_paths, remove_build_rpaths, stage_glibc, stage_qt
 from update_third_party_notices import generate_linux_third_party_notices
@@ -297,7 +298,7 @@ def stage(support: Path, uosc_bundle: Path) -> None:
     qt_executables = [native / "libexec" / name for name in qt_tools]
     stage_qt(support, [path for path in qt_executables if path.is_file()], used_paths)
     bluray = next(path for name, path in dependencies.items() if name.startswith("libbluray.so."))
-    package = subprocess.check_output(["dpkg-query", "-S", str(bluray.resolve())], text=True).split(":")[0]
+    package, bluray_version = library_package(bluray, Path(os.environ["BLURAY_SETUP_CACHE_DIR"]))
     bluray_notice = Path("/usr/share/doc") / package / "copyright"
     shutil.copy2(bluray_notice, support / "legal/libbluray-copyright")
     used_paths.add(bluray_notice)
@@ -339,6 +340,7 @@ def stage(support: Path, uosc_bundle: Path) -> None:
         vs_version,
         plugin_notice_rows(installed_plugins, plugins),
         uosc_version,
+        bluray_version,
         {name: url for name, tag, url, *_ in (
             line.split("\t") for line in (installed_plugins / "bluraysub-sources.tsv").read_text().splitlines()
         )},

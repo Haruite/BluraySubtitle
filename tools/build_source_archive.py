@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import gzip
@@ -17,6 +16,7 @@ import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
 import time
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
@@ -32,25 +32,36 @@ SITE = "https://sbx.mysmy.top/tools/BluraySubtitle"
 MAX_SIZE = 2**31 - 1
 
 
-def build_record(name: str, commit: str, deadline: float) -> dict:
-    while time.monotonic() < deadline:
+def published_record(name: str) -> dict[str, str]:
+    for attempt in range(3):
         try:
             request = Request(f"{SITE}/{name}.txt?poll={time.time_ns()}", headers={"Cache-Control": "no-cache"})
             with urlopen(request, timeout=25) as response:
-                fields = dict(line.split("=", 1) for line in response.read(65536).decode().splitlines() if "=" in line)
+                return dict(line.split("=", 1) for line in response.read(65536).decode().splitlines() if "=" in line)
         except OSError as error:
-            print(f"Waiting for {name}: {error}", flush=True)
-        else:
-            if fields.get("commit") == commit:
-                if not re.fullmatch("[a-f0-9]{64}", fields["sha256"]):
-                    raise ValueError(f"Invalid binary digest for {name}")
-                index = json.loads(gzip.decompress(base64.b64decode(fields["sources"], validate=True)))
-                if index["platform"] != name.split("_")[1]:
-                    raise ValueError(f"Wrong source index for {name}")
-                print(f"Received {name} at {commit}", flush=True)
-                return {**index, "sha256": fields["sha256"]}
-        time.sleep(45)
-    raise TimeoutError(f"No matching build record for {name} at {commit}")
+            if isinstance(error, HTTPError) and error.code == 404:
+                return {}
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+
+
+def matching_records(commit: str) -> dict[str, dict]:
+    names = ["BluraySubtitle_" + entry for entry in PACKAGES]
+    with ThreadPoolExecutor(len(names)) as pool:
+        records = dict(zip(names, pool.map(published_record, names)))
+    missing = [name for name, record in records.items() if record.get("commit") != commit]
+    if missing:
+        print(f"Skipping sources for {commit}. Missing matching packages: {', '.join(missing)}")
+        return {}
+    for name, fields in records.items():
+        if not re.fullmatch("[a-f0-9]{64}", fields.get("sha256", "")):
+            raise ValueError(f"Invalid binary digest for {name}")
+        index = json.loads(gzip.decompress(base64.b64decode(fields["sources"], validate=True)))
+        if index["platform"] != name.split("_")[1]:
+            raise ValueError(f"Wrong source index for {name}")
+        records[name] = {**index, "sha256": fields["sha256"]}
+    return records
 
 
 def github(repo: str, ref: str) -> str:
@@ -294,20 +305,26 @@ def assemble(records: dict, commit: str, output: Path) -> None:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wait-minutes", type=int, default=180)
-    args = parser.parse_args()
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if os.environ.get("GITHUB_SHA", commit) != commit:
         raise ValueError("The source checkout differs from this workflow commit")
-    deadline = time.monotonic() + 60 * args.wait_minutes
-    names = ["BluraySubtitle_" + entry for entry in PACKAGES]
-    with ThreadPoolExecutor(len(names)) as pool:
-        records = dict(zip(names, pool.map(lambda name: build_record(name, commit, deadline), names)))
+    records = matching_records(commit)
+    if not records:
+        return
+    # Several completion events can see a complete set. A rebuilt binary changes the manifest.
+    inputs = sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
+        previous = published_record(ARCHIVE)
+        if previous.get("commit") == commit and previous.get("inputs") == inputs:
+            print(f"Sources already published for {commit} and these packages.")
+            return
     assemble(records, commit, ROOT / "dist" / ARCHIVE)
     record = subprocess.check_output(["git", "show", "--no-patch", "--format=commit=%H%ncommit_time=%cI", "HEAD"],
                                      cwd=ROOT)
-    (ROOT / "dist" / "source-commit.txt").write_bytes(record)
+    (ROOT / "dist" / "source-commit.txt").write_bytes(record + f"inputs={inputs}\n".encode())
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as stream:
+            print("built=true", file=stream)
 
 
 if __name__ == "__main__":

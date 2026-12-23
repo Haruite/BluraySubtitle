@@ -78,9 +78,22 @@ jobs:
           key: ${{ env.LEGACY_CACHE_PREFIX }}lookup
           restore-keys: ${{ env.LEGACY_CACHE_PREFIX }}
       - name: Resolve current upstream versions and component cache keys
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./setup_macos_environment.sh --mode Build --plan "$BLURAY_MACOS_CACHE_PLAN"
+        run: |
+          ./setup_macos_environment.sh --mode Build --plan "$BLURAY_MACOS_CACHE_PLAN"
+          component=$(jq -er '.components.opencv' "$BLURAY_MACOS_CACHE_PLAN")
+          if [[ ! -s "$BLURAY_SETUP_CACHE_DIR/components/opencv-$component.tar.gz" ]]; then
+            version=$(jq -er '.sources.python.opencv' "$BLURAY_MACOS_CACHE_PLAN")
+            echo "opencv=$version" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Cache OpenCV sources when a native rebuild is needed
+        if: steps.plan.outputs.opencv != ''
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.BLURAY_SETUP_CACHE_DIR }}/components/opencv-source
+          key: opencv-source-v1-${{ steps.plan.outputs.opencv }}
       - name: Build and verify the relocated package
         id: build
         env:

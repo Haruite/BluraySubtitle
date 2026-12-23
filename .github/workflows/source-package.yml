@@ -1,29 +1,46 @@
 name: Publish BluraySubtitle corresponding sources
 
 on:
-  push:
+  workflow_run:
+    workflows:
+      - Publish BluraySubtitle Windows x64
+      - Build BluraySubtitle Windows x64 Compatibility Package
+      - Publish BluraySubtitle Windows ARM64
+      - Publish BluraySubtitle Linux x64
+      - Publish BluraySubtitle Linux ARM64
+      - Publish BluraySubtitle FreeBSD x64
+      - Publish BluraySubtitle macOS Intel
+      - Publish BluraySubtitle macOS Apple Silicon
     branches: [main]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: source-package-website
-  cancel-in-progress: true
-
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    # Only process the current main checkout. An old runner may finish after a newer push.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_sha == github.sha))
+    concurrency:
+      group: source-package-website
+      queue: max
     runs-on: ubuntu-latest
-    timeout-minutes: 225
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Collect matching sources and build scripts
+      - name: Check all package records and collect matching sources
+        id: sources
         run: python3 -u tools/build_source_archive.py
       - name: Publish sources and checkout record
+        if: steps.sources.outputs.built == 'true'
         env:
           SFTP_HOST: ${{ secrets.SFTP_HOST }}
           SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS }}

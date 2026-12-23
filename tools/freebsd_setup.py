@@ -32,7 +32,7 @@ def runtime_recipe():
              ROOT / "tools/macos_media.py", ROOT / "tools/lsmash_ffmpeg_compat.py",
              ROOT / "tools/macos_python_runtime.py", ROOT / "tools/update_third_party_notices.py", ROOT / "tools/package_sources.py",
              ROOT / "tools/build_ass_extension.py", *ASS_EXTENSION_SOURCES,
-             ROOT / "tools/vs_placebo_compat.py", ROOT / "tools/menu_opencv.cmake",
+             ROOT / "tools/vs_placebo_compat.py", ROOT / "tools/menu_opencv.cmake", ROOT / "tools/opencv_source.py",
              ROOT / "tools/vapoursynth_plugin_releases.py", ROOT / "tools/vapoursynth_plugin_versions.py"]
     for pattern in ("tools/freebsd_*", "tools/launch_freebsd_*", "tools/mpv/**/*", "legal/freebsd/*", "legal/*.txt",
                     "third_party/mpv_lazy_shaders/**/*", "resource/mpv/*"):

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from tools.build_ass_extension import SOURCES as ASS_EXTENSION_SOURCES
 from tools.macos_build_support import ROOT, copy, copy_licenses, digest
+from tools.opencv_source import prepare_opencv
 
 PYLIB = Path(f"python/lib/python{sys.version_info.major}.{sys.version_info.minor}")
 SITE = PYLIB / "site-packages"
@@ -54,7 +55,9 @@ def opencv_version():
 def build_menu_opencv(ctx, work, stage, version, site):
     # Current wheels require macOS 15 and there is no upstream FreeBSD wheel.
     # Build a single Python extension with the CPU ONNX reader and image operations.
-    source = ctx.source(f"https://codeload.github.com/opencv/opencv/tar.gz/refs/tags/{version}", work / "opencv")
+    source = work / "opencv"
+    # FreeBSD discards its general downloads before syncing the component cache.
+    prepare_opencv(version, ctx.components / "opencv-source", source)
     build = work / "build"
     ctx.cmake(
         source, build, "-C", ROOT / "tools/menu_opencv.cmake", f"-DPYTHON3_EXECUTABLE={sys.executable}",

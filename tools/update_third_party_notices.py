@@ -218,6 +218,7 @@ def generate_linux_third_party_notices(
     vapoursynth_version: str,
     vapoursynth_components: str,
     uosc_version: str,
+    bluray_version: str,
     plugin_sources: dict[str, str],
 ) -> None:
     """Render Linux notices using the tools and Python libraries selected for staging."""
@@ -248,9 +249,8 @@ def generate_linux_third_party_notices(
         "X265_VERSION": _command_version(
             settings["X265_PATH"], ("--version",), r"HEVC encoder version\s+(\S+)"
         ),
-        "LIBBLURAY_VERSION": _command_version(
-            "/usr/bin/pkg-config", ("--modversion", "libbluray"), rf"^({VERSION})$"
-        ),
+        # Debian's epoch and package revision are not part of the upstream release tag.
+        "LIBBLURAY_VERSION": bluray_version.rsplit(":", 1)[-1].split("-", 1)[0],
         "MPV_VERSION": _command_version(
             settings["MPV_PATH"], ("--version",), r"^mpv\s+(\S+)"
         ),

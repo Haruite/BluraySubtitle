@@ -3734,8 +3734,8 @@ install_menu_opencv() {
   local work="$cache_workspace/menu-opencv" source python_prefix
   source="$work/opencv-$opencv_version"
   mkdir -p "$work" "$opencv_dir"
-  curl -fsSL --retry 3 -o "$work/source.tar.gz" "https://codeload.github.com/opencv/opencv/tar.gz/refs/tags/$opencv_version"
-  tar -xzf "$work/source.tar.gz" -C "$work"
+  "$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/opencv_source.py" "$opencv_version" \
+    "$BLURAY_SETUP_CACHE_DIR/downloads/opencv" "$source"
   # The uv virtual environment supplies NumPy, but CPython's headers and library live in its base installation.
   python_prefix="$("$VAPOURSYNTH_PYTHON" -c 'import sys; print(sys.base_prefix)')"
   cmake -S "$source" -B "$work/build" -G Ninja -C "$SETUP_ROOT/tools/menu_opencv.cmake" \
@@ -3970,7 +3970,7 @@ sys_deps=(
 
 if "$package_build"; then
   sys_deps+=(libarchive-tools patchelf libdouble-conversion3 libegl-dev libgles-dev libass-dev libplacebo-dev xz-utils
-    pipewire-bin libpipewire-0.3-modules)
+    libglib2.0-dev libfribidi-dev libfftw3-dev pipewire-bin libpipewire-0.3-modules)
 else
   sys_deps+=(gedit)
 fi
