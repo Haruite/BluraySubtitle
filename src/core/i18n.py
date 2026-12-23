@@ -8,6 +8,20 @@ from typing import Optional
 import src.core.settings as _core_settings
 
 I18N_ZH_TO_EN = {
+    '请在压制页面下载缺少的 VS 脚本。': 'Download the missing VS scripts on the Encode page.',
+    '下载组件': 'Download components',
+    '下载失败': 'Download failed',
+    '下载 VS 脚本（{count}）': 'Download VS scripts ({count})',
+    '下载 qaac': 'Download qaac',
+    '自动检测 VS 脚本': 'Automatically check for VS scripts',
+    '自动检测 qaac': 'Automatically check for qaac',
+    '下载并校验缺少的脚本，保存到 {path}。vsmlrt 需另装推理插件。': 'Download and verify missing scripts in {path}. vsmlrt requires a separate inference plugin.',
+    '从 GitHub 下载 qaac64。必要时从 Apple 下载安装包并提取 CoreAudioToolbox。': 'Download qaac64 from GitHub. If needed, download the Apple installer to extract CoreAudioToolbox.',
+    '未找到可验证的 qaac 发布包。': 'No verified qaac release was found.',
+    '下载 CoreAudioToolbox 前请先设置 7-Zip 路径。': 'Set the 7-Zip path before downloading CoreAudioToolbox.',
+    '无法验证 Apple 安装包或提取 CoreAudioToolbox。': 'Could not verify or extract Apple CoreAudioToolbox.',
+    '{name} 校验失败。': 'Checksum mismatch for {name}.',
+    '{name} 兼容补丁应用失败。': 'Compatibility patch failed for {name}.',
     '特典内容识别': 'Recognize bonus content',
     '抽帧识别特典中的提示画面、黑场和静帧标题。关闭可加快加载，仍可使用菜单标题、轨道筛选和静帧导出。': 'Sample short clips for notices, black screens and still titles. Turn off for faster loading. Menu labels, track selection and still image export remain available.',
     '根据原盘元数据确认主菜单': 'Menu identified by disc metadata',

@@ -32,6 +32,7 @@ if not (PROJECT_ROOT / ".git").exists():
     )
 
 sys.path.insert(0, str(PROJECT_ROOT))
+from src.core.vs_scripts import SCRIPTS
 from src.core.project_documentation import DOCS_DIRECTORY, README_PAGES
 from tools.build_ass_extension import MODULE as ASS_MODULE, build_ass_extension
 from tools.windows_native_tools import ARM64_NLM_CPU, file_hash, has_pe_machine, pe_imports, pyqt_runtime, runtime_dependencies
@@ -225,7 +226,9 @@ datas = [
     (str(required_path(Path(SETTINGS["LIBUDFREAD_PATH"]).with_name("libudfread-COPYING.txt"),
                        "libudfread license")), "legal"),
     (str(required_path(Path(SETTINGS["SEVEN_ZIP_PATH"]).parent / "License.txt", "7-Zip license")), "legal/7zip"),
+    (str(PROJECT_ROOT / "LICENSE"), "legal"),
     (str(default_config), "."),
+    (str(PROJECT_ROOT / "tools/qaac_runtime.ps1"), "tools"),
     (str(app_icon), "resource"),
     (str(log_icon), "resource"),
     (str(PROJECT_ROOT / "resource" / "menu-glyphs.json"), "resource"),
@@ -237,7 +240,7 @@ datas = [
     *((str(PROJECT_ROOT / readme), ".") for readme in README_PAGES),
     (str(SETTINGS_PATH), "src/core"),
     (str(required_path(Path(SETTINGS["TS_MUXER_PATH"]).with_name("tsmuxer-licenses.txt"), "tsMuxeR notices")), "legal"),
-    *((str(path), "legal") for path in third_party_notices_paths.values()),
+    (str(WORK_PATH / "legal"), "legal"),
     # Keep CPython's DLLs directory available as its platform-library landmark.
     (str(required_path(Path(sys.base_prefix) / "LICENSE.txt", "CPython license")), "DLLs"),
 ]
@@ -352,16 +355,6 @@ for relative in sorted(managed_plugins | plugin_data):
         )
     (datas if relative in plugin_data else binaries).append((str(source), destination.as_posix()))
 datas.append((str(upstream_manifest), "legal"))
-script_root = required_path(
-    PROJECT_ROOT / "third_party" / "vapoursynth_scripts",
-    "repository-managed VapourSynth scripts",
-)
-datas.extend((str(script), ".") for script in sorted(script_root.glob("*.py")))
-for name in ("COPYRIGHT.md", "COPYRIGHT.zh-Hans.md"):
-    datas.append((str(required_path(script_root / name, "VapourSynth script notices")), "legal/vapoursynth_scripts"))
-datas.append((str(required_path(script_root / "licenses", "VapourSynth script licenses")), "legal/vapoursynth_scripts/licenses"))
-
-# VSScript has a regular CPython importer, so give it a standard-library archive.
 # VSScript reads the same NumPy and filter source files as frozen workers.
 shared_python = WORK_PATH / "shared-python"
 shared_python.mkdir(parents=True, exist_ok=True)
@@ -426,10 +419,10 @@ os.environ["PATH"] = os.pathsep.join(dict.fromkeys([
 ass_extension = build_ass_extension(WORK_PATH / "ass-extension")
 a = Analysis(
     [str(entry_script)],
-    pathex=[str(script_root), str(PROJECT_ROOT), str(PROJECT_ROOT / "resource")],
+    pathex=[str(PROJECT_ROOT), str(PROJECT_ROOT / "resource")],
     binaries=[*binaries, (str(ass_extension), ".")],
     datas=datas,
-    hiddenimports=["muvsfunc", "mvsfunc", "vapoursynth"] + ([] if compat_root else [
+    hiddenimports=["vapoursynth"] + ([] if compat_root else [
         "bluraysubtitle_mcp", "PIL.ImageChops", "PIL.ImageStat",
     ]),
     hookspath=[str(PROJECT_ROOT / "tools" / "pyinstaller_hooks")],
@@ -438,9 +431,9 @@ a = Analysis(
     # The assistant's frame comparison script loads Pillow in standalone VSPipe.
     module_collection_mode={} if compat_root else {"PIL": "py"},
     excludes=[
+        *SCRIPTS, "vsutil",
         "cv2",
         ASS_MODULE,  # The explicit binary above takes precedence over source-run builds.
-        # muvsfunc's optional plotting helper is not used by the application.
         "matplotlib",
         "tkinter",
         "_tkinter",

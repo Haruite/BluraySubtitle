@@ -21,6 +21,8 @@ The NLM filter uses 128-bit NEON on both ARM64 platforms, including on processor
 
 Each archive in the download directory has a matching `<archive-name>.txt` containing the SHA-256, Git commit and commit time. Use it to verify the download and identify the build.
 
+The separate `BluraySubtitle_sources.tar.xz` contains the project source, build scripts and upstream source archives. Use `manifest.json` to match the commit, SHA-256 and components to a binary package by name. Running the app does not require this download.
+
 Extract the entire archive. On Windows, run the `.exe` with the same name as the archive. On Linux and FreeBSD, extract with `tar -xJf <archive-name>`, enter `BluraySubtitle/` and run `./BluraySubtitle` as your normal user. Keep `_internal/` beside the launcher. To switch from an earlier Ubuntu-named package, download the matching Linux archive manually once.
 
 ## Windows runtime

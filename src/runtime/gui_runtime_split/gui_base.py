@@ -183,6 +183,7 @@ class BluraySubtitleGuiBase(QWidget):
         self.hdr_to_sdr_checkbox = None
         self.frame_check_checkbox = None
         self.encode_vpy_template_combo = None
+        self.encode_downloads = None
         self.vpy_processing_row = None
         self.vpy_denoise_strength_spin = None
         self.vpy_dehalo_strength_spin = None

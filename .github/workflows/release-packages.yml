@@ -13,7 +13,7 @@ concurrency:
 jobs:
   attach:
     runs-on: ubuntu-latest
-    timeout-minutes: 210
+    timeout-minutes: 255
     env:
       PACKAGE_ROOT: https://sbx.mysmy.top/tools/BluraySubtitle
       RELEASE_ID: ${{ github.event.release.id }}
@@ -42,9 +42,10 @@ jobs:
             BluraySubtitle_freebsd_x64.tar.xz
             BluraySubtitle_macos_x64.zip
             BluraySubtitle_macos_arm64.zip
+            BluraySubtitle_sources.tar.xz
           )
           tag_path=$(jq -rn --arg tag "$GITHUB_REF_NAME" '$tag | @uri')
-          deadline=$((SECONDS + 180 * 60))
+          deadline=$((SECONDS + 225 * 60))
 
           attach_package() (
             archive_name=$1
@@ -57,7 +58,7 @@ jobs:
             echo "Waiting for $archive_name at $GITHUB_SHA."
             while true; do
               if (( SECONDS >= deadline )); then
-                echo "::error::No matching package record for $archive_name after 180 minutes."
+                echo "::error::No matching package record for $archive_name after 225 minutes."
                 exit 1
               fi
               if curl --fail --silent --show-error --location \

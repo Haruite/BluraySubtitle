@@ -76,6 +76,7 @@ def copy_licenses(source, target):
     for pattern in (
         "LICENSE*",
         "COPYING*",
+        "NOTICE",
         "License*",
         "Licence*",
         "license*.txt",

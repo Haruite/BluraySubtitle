@@ -1824,3 +1824,11 @@ Windows checks compared 435 discs with the previous scan, including ISO images. 
 The working tree separates ordered track selection from picture decoding for desktop and batch scans. A bounded pool prepares frames, including gallery items. The scan thread owns OCR and the persistent evidence cache. Cached results retain previews and still export formats while current filters determine which tracks and extras to keep. The bilingual settings, README and disc guide cover the optional recognition switch.
 
 Windows checks included UHD folders, an ISO image, a 72-image gallery, 22 warning playlists and Remux and Encode job plans. Repeated scans reused the picture results. Tests exercise source changes, cancellation and failed reads. Other operating systems and full-length processing were outside these checks.
+
+## Optional encode downloads and source distribution
+
+The Encode page checks per-user VapourSynth scripts, verifies upstream content and applies compatibility changes before replacing individual files. The original havsfunc uses vsutil. VPy and getnative use the same directory across application updates. On Windows, qaac setup shares Apple signature verification and CoreAudioToolbox extraction with the desktop installer.
+
+Each native build records its component versions and source references. The source workflow matches these records by project commit, deduplicates upstream archives, and includes the checkout and build recipes. The release workflow verifies and attaches the source archive alongside the binary packages. Packaging checks cover license files, source records and the exclusion of downloaded filter scripts.
+
+Verification covered Windows x64 packaging, script download and repair, VSPipe output on Windows and WSL, and AAC encoding with the downloaded qaac runtime. Local archive trials used a Windows build and representative input records for the other targets. These checks did not publish a release.

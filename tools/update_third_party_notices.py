@@ -135,6 +135,8 @@ def generate_third_party_notices(
     compatibility: bool = False,
 ) -> None:
     """Render both Windows notices for the components and build architecture."""
+    from tools.package_sources import fdk_version, package_sources, windows_libraries
+
     arm64 = package_architecture == "arm64"
     software_root = Path(str(settings["X265_PATH"])).parent
     mkv_root = Path(str(settings["MKVTOOLNIX_PATH"]))
@@ -163,7 +165,7 @@ def generate_third_party_notices(
 
     versions = {
         **_common_versions(settings, pyinstaller_version, libsndfile_version),
-        "FDK_AAC_VERSION": "2.0.3",
+        "FDK_AAC_VERSION": fdk_version(Path(settings["FDK_AAC_PATH"])),
         "X264_OPTIMIZATIONS": "NEON" if arm64 else "PGO + LTO",
         "X265_VERSION": _marker(software_root / "x265-version.txt"),
         "SEVEN_ZIP_VERSION": _command_version(
@@ -198,6 +200,12 @@ def generate_third_party_notices(
     if compatibility:
         versions["MKVTOOLNIX_QT_SOURCE"] += f" + https://github.com/crystalidea/qt6windows7/tree/v{mkv_qt}"
     render_notices(template_outputs, versions, windows_variant="compat" if compatibility else "standard")
+    plugins = {name: item["source_url"] for name, item in components.items() if "plugin" in item}
+    dependencies = {d["name"]: d["source_url"] for item in components.values()
+                    for d in item.get("source_dependencies", ()) if d.get("source_url")}
+    legal = next(iter(template_outputs.values())).parent
+    package_sources(legal, "windows", versions, plugins, dependencies=dependencies,
+                    libraries=windows_libraries(legal, arm64))
 
 
 def generate_linux_third_party_notices(
@@ -210,8 +218,14 @@ def generate_linux_third_party_notices(
     vapoursynth_version: str,
     vapoursynth_components: str,
     uosc_version: str,
+    plugin_sources: dict[str, str],
 ) -> None:
     """Render Linux notices using the tools and Python libraries selected for staging."""
+    if __package__:
+        from .package_sources import package_sources
+    else:
+        from package_sources import package_sources
+
     python_architecture = {
         "x86_64-linux-gnu": "amd64",
         "aarch64-linux-gnu": "arm64",
@@ -234,6 +248,9 @@ def generate_linux_third_party_notices(
         "X265_VERSION": _command_version(
             settings["X265_PATH"], ("--version",), r"HEVC encoder version\s+(\S+)"
         ),
+        "LIBBLURAY_VERSION": _command_version(
+            "/usr/bin/pkg-config", ("--modversion", "libbluray"), rf"^({VERSION})$"
+        ),
         "MPV_VERSION": _command_version(
             settings["MPV_PATH"], ("--version",), r"^mpv\s+(\S+)"
         ),
@@ -250,7 +267,17 @@ def generate_linux_third_party_notices(
         "PYCOUNTRY_VERSION": version("pycountry"),
         "CRYPTOGRAPHY_VERSION": version("cryptography"),
     }
+    revision = _marker(Path(settings["X264_PATH"]).with_name("x264-version.txt")).split()[0]
+    if not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError(f"Invalid x264 commit: {revision}")
+    versions["X264_VERSION"] = revision
     render_notices(template_outputs, versions)
+    libraries = {}
+    for name, pkg in (("glib2", "glib-2.0"), ("fribidi", "fribidi"), ("libplacebo", "libplacebo"),
+                      ("fftw", "fftw3f")):
+        libraries[name] = _command_version("/usr/bin/pkg-config", ("--modversion", pkg), rf"^({VERSION})$")
+    package_sources(next(iter(template_outputs.values())).parent, "linux", versions, plugin_sources,
+                    libraries=libraries)
 
 
 def render_notices(template_outputs: Mapping[Path, Path], versions: Mapping[str, str], *, windows_variant: str = "") -> None:

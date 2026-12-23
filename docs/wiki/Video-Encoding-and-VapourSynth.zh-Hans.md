@@ -110,6 +110,8 @@ vspipe --container y4m
 
 在**设置 → 外部工具**中将 `VSPIPE_PATH` 设为压制和 FrameCheck 使用的 VSPipe。独立安装的 VapourSynth 需要对应的 Python 绑定和 `mvsfunc.py` 等滤镜脚本。Linux 会将 `PLUGIN_PATH` 指定的兼容插件目录传给所配置的 VSPipe。编码器和 VSEdit 的路径在各自对应的行设置。
 
+**压制**页面只检查 `~/.bluraysubtitle/VapourSynthScripts/` 中的脚本文件是否存在。点击**下载 VS 脚本**只会下载并校验缺少的文件，保留已有脚本的自定义修改。`havsfunc` 使用 HolyWu 原版并配套安装 `vsutil`。程序为 `MCDenoise`、`nnedi3_resample`、`vsTAAmbk` 和 `vsmlrt` 应用兼容补丁。更新程序不清理此目录。
+
 ## 码率控制与 preset 的含义
 
 ### CRF

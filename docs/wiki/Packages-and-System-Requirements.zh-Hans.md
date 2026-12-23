@@ -21,6 +21,8 @@
 
 下载目录中每个压缩包对应一份 `<压缩包名>.txt`，其中记录 SHA-256、Git 提交和提交时间，可用于核对下载文件和构建版本。
 
+`BluraySubtitle_sources.tar.xz` 单独提供项目源码、构建脚本及第三方源码归档。查看 `manifest.json` 可按程序包名称核对提交、SHA-256 和对应的组件。运行程序无需下载源码包。
+
 完整解压所选程序包。Windows 下运行与压缩包同名的 `.exe`。Linux 和 FreeBSD 下用 `tar -xJf <压缩包名>` 解压，进入 `BluraySubtitle/`，以普通用户身份运行 `./BluraySubtitle`。`_internal/` 须与启动程序放在一起。使用早期 Ubuntu 命名包的用户，首次切换时手动下载对应的 Linux 包。
 
 ## Windows 运行环境

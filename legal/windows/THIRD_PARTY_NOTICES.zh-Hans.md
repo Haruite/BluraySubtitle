@@ -2,7 +2,9 @@
 
 **产品：** BluraySubtitle（Windows，PyInstaller 单目录构建）
 
-Windows 打包脚本按所选的随附组件更新版本字段。
+© 2024 Haruite。BluraySubtitle 原创代码采用 [MIT 许可证](LICENSE)。与开源版 PyQt6 组合的桌面应用按 [GNU GPL 第 3 版](GPL-3.0.txt) 分发，不提供担保。独立工具和资源适用各自的许可证。getnative 移植部分保留[上游 MIT 声明](getnative-MIT.txt)。
+
+[下载站](https://sbx.mysmy.top/tools/BluraySubtitle/)和 [GitHub Releases](https://github.com/Haruite/BluraySubtitle/releases) 提供独立的 `BluraySubtitle_sources.tar.xz`。请核对与程序包一致的提交和 SHA-256 记录。
 
 ---
 
@@ -31,38 +33,16 @@ Windows 打包脚本按所选的随附组件更新版本字段。
 
 - **文件：** `flac.exe`、`libFLAC.dll`
 - **版本：** {{FLAC_VERSION}}
-- **许可证：** BSD-3-Clause
+- **许可证：** `flac` 命令行程序采用 GPL-2.0-or-later，`libFLAC` 库采用 BSD-3-Clause。
 - **源码：** https://ftp.osuosl.org/pub/xiph/releases/flac/flac-{{FLAC_VERSION}}.tar.xz
 
 ---
 
-## fdkaac（命令行编码器）+ FDK-AAC（库）
+## fdkaac / FDK-AAC
 
-它们来自**两个独立的上游项目**：`fdkaac` 程序链接或随附 **FDK-AAC** 库的构建产物。
+`fdkaac` v{{FDKAAC_VERSION}} 采用 Zlib 及[随附许可](fdkaac-COPYING.txt)。FDK-AAC v{{FDK_AAC_VERSION}} 采用 [Fraunhofer 许可](FDK-AAC-NOTICE.txt)，不授予专利权。
 
-### fdkaac — https://github.com/nu774/fdkaac
-
-- **随附文件：** `fdkaac.exe`
-- **版本：** **v{{FDKAAC_VERSION}}**
-- **许可证：**
-  - 项目大部分代码采用 **Zlib License**，SPDX 标识为 **`Zlib`**。
-  - 随附源码还包含 **MIT**（如 `parson`）、**BSD-4-clause**（如 `getopt`）和 **BSD 风格许可证**（如 `lpc.c` / `lpc.h`），均列在同一个 `COPYING` 文件中。
-- **许可证全文（此标签）：** https://raw.githubusercontent.com/nu774/fdkaac/v{{FDKAAC_VERSION}}/COPYING
-- **源码（标签对应目录树）：** https://github.com/nu774/fdkaac/tree/v{{FDKAAC_VERSION}}
-- **源码归档（可重复获取的 tar 包）：** https://github.com/nu774/fdkaac/archive/refs/tags/v{{FDKAAC_VERSION}}.tar.gz
-
-### Fraunhofer FDK AAC Codec Library — https://github.com/mstorsjo/fdk-aac
-
-- **随附方式：** 静态链接到 `fdkaac.exe`
-- **版本：** **v{{FDK_AAC_VERSION}}**
-- **许可证：** Fraunhofer 的 **“Software License for The Fraunhofer FDK AAC Codec Library for Android”**，属于**项目专用许可证**（上游以 **`NOTICE`** 文件提供）。它不是 Apache-2.0 或 LGPL，也**没有一个被广泛采用的统一 SPDX 标识**；部分清单根据内部政策使用自定义 `LicenseRef-…`。
-- **许可证全文（此标签）：** https://raw.githubusercontent.com/mstorsjo/fdk-aac/v{{FDK_AAC_VERSION}}/NOTICE
-- **源码（标签对应目录树）：** https://github.com/mstorsjo/fdk-aac/tree/v{{FDK_AAC_VERSION}}
-- **源码归档（可重复获取的 tar 包）：** https://github.com/mstorsjo/fdk-aac/archive/refs/tags/v{{FDK_AAC_VERSION}}.tar.gz
-
-**重新分发说明：** 分发二进制文件时，尤其需要在文档或随附材料中**保留完整许可证文本**，并向二进制文件接收者**免费提供 FDK AAC Codec 的完整源码及你的修改（如有）**。**该许可证不授予专利权**；部分 AAC 用途可能需要另行取得专利许可（上游指向 Via Licensing／专利权人）。
-
-**专利与产品合规：** 本节**不构成法律意见**。向最终用户分发 AAC 编码器时，应针对产品和所在地区单独确认**专利与许可**要求，不能只依据上述版权许可证文本判断。
+[fdkaac](https://github.com/nu774/fdkaac/tree/v{{FDKAAC_VERSION}}) · [FDK-AAC](https://github.com/mstorsjo/fdk-aac/tree/v{{FDK_AAC_VERSION}})
 
 ---
 
@@ -70,7 +50,7 @@ Windows 打包脚本按所选的随附组件更新版本字段。
 
 - **文件：** `x264.exe`、`/usr/bin/x264`
 - **版本：** `{{X264_VERSION}}`
-- **许可证：** GPL-2.0
+- **许可证：** GPL-2.0-or-later
 - **官方仓库：** https://code.videolan.org/videolan/x264.git
 - **构建说明：** 使用 MSYS2 {{WINDOWS_MSYS2_ENVIRONMENT}} 将未经修改的官方源码编译为支持 8/10 位的命令行程序，启用 {{X264_OPTIMIZATIONS}}。
 
@@ -80,7 +60,7 @@ Windows 打包脚本按所选的随附组件更新版本字段。
 
 - **文件：** `x265.exe`、`/usr/bin/x265`
 - **版本：** {{X265_VERSION}}
-- **许可证：** GPL-2.0
+- **许可证：** GPL-2.0-or-later
 - **此构建的源码：** https://github.com/Multicorewareinc/x265/tree/{{X265_VERSION}}
 - **构建说明：** 使用官方源码，构建为静态链接的 8/10/12 位 multilib 命令行程序，并在目标平台上启用原生 HDR10+ JSON 输入支持。受管理的构建会向上游 `dynamicHDR10/json11/json11.cpp` 添加缺失的 `<cstdint>` 头文件，以兼容当前 C++ 编译器。
 
@@ -90,7 +70,7 @@ Windows 打包脚本按所选的随附组件更新版本字段。
 
 - **文件：** `SvtAv1EncApp.exe`
 - **版本：** v{{SVT_AV1_VERSION}}
-- **许可证：** BSD 3-Clause
+- **许可证：** BSD-3-Clause-Clear / BSD-2-Clause
 - **源码：** https://github.com/AOMediaCodec/SVT-AV1/archive/refs/tags/v{{SVT_AV1_VERSION}}.zip
 - **构建说明：** 随附的 Windows 编码器由此标签的未修改上游源码构建。
 
@@ -197,13 +177,6 @@ Windows 打包脚本按所选的随附组件更新版本字段。
 - **版本：** {{NUMPY_VERSION}}
 - **许可证：** BSD-3-Clause；随附依赖的许可说明位于 `numpy-{{NUMPY_VERSION}}.dist-info/licenses/`。
 - **源码：** https://github.com/numpy/numpy/tree/v{{NUMPY_VERSION}}
-
-### VapourSynth Python 滤镜脚本
-
-- **来源：** [AmusementClub/tools 2025H1p](https://github.com/AmusementClub/tools/releases/tag/2025H1p) 的 `vapoursynth_portable_25H1.1p_cpu.7z` 中的 `VapourSynthScripts` 目录。
-- **文件：** 在 `third_party/vapoursynth_scripts/` 中管理的 11 个 Python 模块。
-- **版权、来源与许可：** 随附于 `legal/vapoursynth_scripts/COPYRIGHT.md`，已取得的许可文本位于 `legal/vapoursynth_scripts/licenses/`。各脚本保留其上游署名和许可，程序的 MIT 许可证不对其重新许可。部分文件未明确声明上游许可，详情见该说明。
-- **对应源码：** Python 文件随共用运行时一同提供。
 
 ### 原生滤镜插件
 

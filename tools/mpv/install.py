@@ -38,8 +38,6 @@ SHADER_PATH = "mpv-lazy/shaders"
 PLAYBACK_INCLUDES = (f"include=~~home/{LAZY_PROFILES}", "include=~~home/bluray-defaults.conf")
 SAVED_SETTINGS_TEMPLATE = b"# Settings saved from the mpv context menu\n"
 SHADERS = (
-    ("Ani/Ani4Kv2_ArtCNN_C4F32_i2_dx.glsl", "Ani4Kv2 Upscaling"),
-    ("Ani/AniSD_ArtCNN_C4F32_i4_dx.glsl", "AniSD Upscaling"),
     ("FSRCNNX/FSRCNNX_x2_16_0_4_1.glsl", "FSRCNNX Upscaling"),
     ("EDI/nnedi3_nns64_win8x4.glsl", "NNEDI3 Upscaling"),
     ("Anime4K/Anime4K_Restore_CNN_L.glsl", "Anime4K Restoration"),
@@ -50,8 +48,6 @@ SHADERS = (
     ("Adaptive_sharpen/Adaptive_sharpen_lite_RT.glsl", "Adaptive Sharpen"),
 )
 DOWNLOADED_SHADERS = {
-    "Ani/Ani4Kv2_ArtCNN_C4F32_i2_dx.glsl": "7571cba85f2054b1ba410c2cfec1710594ed086182b8c63adf996b08e4923f8c",
-    "Ani/AniSD_ArtCNN_C4F32_i4_dx.glsl": "5cba020470947f6ddb7eddcec126bedc0a726150b3218d0eaed6cea3c1512647",
     "QCOM/QCOM_SGEDS_ms_RT.glsl": "ac2fe3458bd9524a9842c0983e292439ffa23f594f51b6eee0edeb4174adbf63",
 }
 BEGIN = "# BEGIN BluraySubtitle desktop settings"

@@ -110,6 +110,8 @@ The default script reads elementary video with BestSource. Selected SP and main 
 
 Set `VSPIPE_PATH` in **Settings → External tools** to the VSPipe executable for Encode and FrameCheck. A separate VapourSynth installation needs its own Python bindings and filter scripts such as `mvsfunc.py`. On Linux, `PLUGIN_PATH` supplies the directory of compatible plugins to the selected VSPipe. Set the encoder and VSEdit paths in their corresponding rows.
 
+**Encode** checks only whether the script files exist in `~/.bluraysubtitle/VapourSynthScripts/`. **Download VS scripts** downloads and verifies missing files, preserving any local edits. The app installs HolyWu’s original `havsfunc` with `vsutil` and applies compatibility patches to `MCDenoise`, `nnedi3_resample`, `vsTAAmbk` and `vsmlrt`. Updates preserve this directory.
+
 ## Rate control and the meaning of presets
 
 ### CRF

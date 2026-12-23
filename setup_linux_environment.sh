@@ -12,7 +12,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   tr -d '\r' < "$0" > "$BLURAY_SETUP_SOURCE"
   tar --dereference --exclude=__pycache__ --exclude='*.py[co]' -C "$setup_project_dir" -cf - \
     --exclude="${setup_snapshot_dir##*/}" \
-    config.default.json src tools resource/mpv third_party/vapoursynth_scripts third_party/mpv_lazy_shaders \
+    config.default.json src tools resource/mpv third_party/mpv_lazy_shaders \
     | tar -xf - -C "$setup_snapshot_dir"
 
   setup_config_dir="${BLURAY_SUBTITLE_CONFIG_DIR:-$setup_project_dir}"
@@ -2510,6 +2510,13 @@ resolve_vs_plugin_releases() {
     vs_plugin_sources[$name]="$source_url"
     vs_plugin_digests[$name]="$digest"
   done <<< "$releases"
+  if "$package_build"; then
+    local sources_file
+    sources_file="$(mktemp)"
+    printf '%s\n' "$releases" > "$sources_file"
+    bluray_sudo install -D -m 0644 "$sources_file" "$PLUGIN_PATH/bluraysub-sources.tsv"
+    rm -f -- "$sources_file"
+  fi
 }
 
 vs_plugin_version() {
@@ -2620,16 +2627,6 @@ install_descale() {
 
   rm -rf "$build_dir"
   log "$(msg "descale ${descale_tag} installation complete with blur support (${plugins_dir})" "支持 blur 的 descale ${descale_tag} 安装完成（${plugins_dir}）")"
-}
-
-# ---------------------------------------------------------------------------
-# VapourSynthScripts
-# ---------------------------------------------------------------------------
-
-install_vapoursynth_scripts() {
-  local scripts_dir
-  scripts_dir="$("$VAPOURSYNTH_PYTHON" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
-  "$VAPOURSYNTH_PYTHON" "$SETUP_ROOT/tools/install_vapoursynth_scripts.py" --destination "$scripts_dir"
 }
 
 # ---------------------------------------------------------------------------
@@ -4110,7 +4107,6 @@ resolve_vs_plugin_releases descale lsmas bestsource eedi3m znedi3 addgrain assre
   fmtconv legacy-filters vivtc removegrain sangnom placebo nlm_ispc zsmooth mvtools ccd bm3d rife \
   || die "$(msg 'Failed to resolve stable VapourSynth plugin releases' '查询 VapourSynth 插件稳定版失败')"
 cached_linux_build descale install_descale files "$vapoursynth_cache_abi ${vs_plugin_sources[descale]}" "$PLUGIN_PATH/libdescale.so"
-install_vapoursynth_scripts
 cached_linux_build vsedit install_vapoursynth_editor files \
   "$VSEDIT_SOURCE_REPOSITORY ${VSEDIT_TAG:-} $vapoursynth_cache_abi $qt_cache_abi" \
   "$VSEDIT_BINARY_PATH"

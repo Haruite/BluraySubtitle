@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from src.core.i18n import translate_text
 from src.core.video_format import OutputResolution
+from src.core.vs_scripts import with_script_path
 from src.runtime.hdr_to_sdr import HdrToSdrSource, vpy_hdr_to_sdr
 from src.runtime.video_timeline import VPY_HARDSUB_CALL
 
@@ -43,7 +44,7 @@ def vpy_with_output_format(
 ) -> str:
     """Convert output 0 while preserving the processing graph and other outputs."""
     target = f'{chroma_format.upper()}P{bit_depth}'
-    script = remove_vpy_output_format(script)
+    script = with_script_path(remove_vpy_output_format(script))
     resize = subtitle = ''
     tone_map = vpy_hdr_to_sdr(hdr_to_sdr) if hdr_to_sdr is not None else ''
     apply_tone_map = '    clip = _bluraysub_hdr_to_sdr(clip, vs)\n' if tone_map else ''

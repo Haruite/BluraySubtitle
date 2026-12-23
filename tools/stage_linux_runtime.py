@@ -132,13 +132,6 @@ def stage_python(support: Path, native: Path, stdlib: Path, extensions: list[Pat
         for directory in numpy_package.parent.glob(pattern):
             if not (support / directory.name).exists():
                 shutil.copytree(directory, support / directory.name)
-    scripts = ROOT / "third_party/vapoursynth_scripts"
-    for script in scripts.glob("*.py"):
-        shutil.copy2(script, support / script.name)
-    notices = support / "legal/vapoursynth_scripts"
-    shutil.copytree(scripts / "licenses", notices / "licenses")
-    for doc in scripts.glob("COPYRIGHT*.md"):
-        shutil.copy2(doc, notices / doc.name)
 
 
 def plugin_notice_rows(directory: Path, files: list[Path]) -> str:
@@ -303,6 +296,11 @@ def stage(support: Path, uosc_bundle: Path) -> None:
     # Inspect each Qt tool against its runtime after removing build-time RPATHs.
     qt_executables = [native / "libexec" / name for name in qt_tools]
     stage_qt(support, [path for path in qt_executables if path.is_file()], used_paths)
+    bluray = next(path for name, path in dependencies.items() if name.startswith("libbluray.so."))
+    package = subprocess.check_output(["dpkg-query", "-S", str(bluray.resolve())], text=True).split(":")[0]
+    bluray_notice = Path("/usr/share/doc") / package / "copyright"
+    shutil.copy2(bluray_notice, support / "legal/libbluray-copyright")
+    used_paths.add(bluray_notice)
     for package in ("libglvnd0", "libdrm2", "libva2", "libvdpau1", "libvulkan1",
                     "libpipewire-0.3-modules", "libspa-0.2-modules"):
         copyright_file = Path("/usr/share/doc") / package / "copyright"
@@ -341,6 +339,9 @@ def stage(support: Path, uosc_bundle: Path) -> None:
         vs_version,
         plugin_notice_rows(installed_plugins, plugins),
         uosc_version,
+        {name: url for name, tag, url, *_ in (
+            line.split("\t") for line in (installed_plugins / "bluraysub-sources.tsv").read_text().splitlines()
+        )},
     )
     if apt_paths := os.environ.get("BLURAY_APT_CACHE_PATHS"):
         used_paths.update((Path(sys.executable), stdlib / "os.py", Path(QtCore.__file__)))

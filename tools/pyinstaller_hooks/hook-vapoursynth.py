@@ -2,6 +2,4 @@
 
 module_collection_mode = {
     "numpy": "py",
-    "muvsfunc": "py",
-    "mvsfunc": "py",
 }

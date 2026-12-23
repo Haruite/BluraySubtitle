@@ -145,6 +145,7 @@ def macos_notices(ctx, root):
 
     from src.core.i18n import translate_text
     from tools.update_third_party_notices import render_notices
+    from tools.package_sources import package_sources
 
     legal = root / "legal"
     # Content copies leave SMB's SF_ARCHIVED flags on the source volume.
@@ -153,8 +154,6 @@ def macos_notices(ctx, root):
     (legal / "vapoursynth").mkdir(exist_ok=True)
     vs_license, = (root / SITE).glob("vapoursynth-*.dist-info/licenses/COPYING.LESSER")
     shutil.copyfile(vs_license, legal / "vapoursynth/COPYING.LESSER")
-    shutil.copytree(ROOT / "third_party/vapoursynth_scripts", legal / "vapoursynth_scripts",
-                    ignore=shutil.ignore_patterns("*.py", "__pycache__"), copy_function=shutil.copyfile)
     python = {d.metadata["Name"].lower(): d.version for d in distributions(path=[str(root / SITE)])}
     qt = {d.metadata["Name"].lower(): d.version for d in distributions(path=[str(root / "qt/latest")])}
     media = ctx.versions["media"]
@@ -201,6 +200,12 @@ def macos_notices(ctx, root):
         versions["VAPOURSYNTH_COMPONENTS"] = "\n".join(plugins)
         versions["ADDITIONAL_COMPONENTS"] = "\n".join(f"| {name} | {ref} | {details} |" for name, ref, details in sorted(extra))
         render_notices({ROOT / "legal/macos" / filename: legal / filename}, versions)
+    package_sources(legal, "macos", versions, {name: release["source_url"]
+                    for name, release in ctx.versions["plugins"].items()},
+                    dependencies={key: url for key, (ref, url) in media.items()
+                                  if key in ("libbluray", "lsmash", "libplacebo")},
+                    libraries={row["name"]: row["version"] for row in conda
+                               if row["name"] in ("fribidi", "libplacebo", "libiconv", "fftw")})
 
 
 def macos_icon(work, stage):
@@ -241,9 +246,6 @@ def assemble(ctx, root):
             symlinks=True,
             ignore=shutil.ignore_patterns("libqpdf.dylib") if name == "qt" else None,
         )
-    from tools.install_vapoursynth_scripts import install_scripts
-
-    install_scripts(root / SITE)
     python_library = root / "python/lib/libpython.dylib"
     python_library.symlink_to(f"libpython{sys.version_info.major}.{sys.version_info.minor}.dylib")
     for name in PROGRAMS:
@@ -307,8 +309,7 @@ def application(ctx, app):
     shutil.copytree(ROOT / DOCS_DIRECTORY, project / DOCS_DIRECTORY, copy_function=shutil.copyfile)
     for readme in README_PAGES:
         copy(ROOT / readme, project / readme)
-    for name in ("config.default.json", "LICENSE"):
-        shutil.copyfile(ROOT / name, project / name)
+    shutil.copyfile(ROOT / "config.default.json", project / "config.default.json")
     tools = project / "tools"
     tools.mkdir(parents=True)
     for name in ("macos_entry.py", "macos_update.py", "macos_finish_update.sh"):

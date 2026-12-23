@@ -6,6 +6,7 @@ import functools
 import json
 import math
 import os
+import sys
 import time
 from concurrent.futures import wait
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 
 from src.core.i18n import translate_text
+from src.core.vs_scripts import scripts_directory
 from src.exports.utils import print_terminal_line
 
 
@@ -522,7 +524,15 @@ class _VapourSynthAnalysis:
             self.core.std.LoadAllPlugins(plugin_path)
 
         # Optional filter availability is detected while muvsfunc is imported.
-        from muvsfunc import measurediff, rescale
+        scripts = str(scripts_directory())
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        try:
+            from muvsfunc import measurediff, rescale
+        except ModuleNotFoundError as error:
+            if error.name not in ("mvsfunc", "muvsfunc"):
+                raise
+            raise ValueError(translate_text("Download the missing VS scripts on the Encode page.")) from error
 
         self.measurediff = measurediff
         self.rescale = rescale

@@ -306,7 +306,16 @@ def portable_runtime_paths(runtime: Path) -> dict[str, Path]:
     return paths
 
 
-def _discover_tool_paths(paths: dict[str, str]) -> None:
+def user_qaac_path() -> Path:
+    return Path.home() / ".bluraysubtitle" / "qaac" / "qaac64.exe"
+
+
+def _discover_tool_paths(paths: dict[str, str], *, discover_qaac: bool) -> None:
+    def needs_discovery(name: str) -> bool:
+        return not paths.get(name) and (name != "QAAC_PATH" or discover_qaac)
+
+    if sys.platform == "win32" and needs_discovery("QAAC_PATH") and user_qaac_path().is_file():
+        paths["QAAC_PATH"] = str(user_qaac_path())
     if (sys.platform == "darwin" or sys.platform.startswith("freebsd")) and (runtime := bundle_directory()):
         for key, path in portable_runtime_paths(runtime).items():
             if not paths[key]:
@@ -314,7 +323,7 @@ def _discover_tool_paths(paths: dict[str, str]) -> None:
                     path = default_mpv_config_directory()
                 paths[key] = str(path)
     for name, programs in _EXECUTABLE_CANDIDATES.items():
-        if paths.get(name):
+        if not needs_discovery(name):
             continue
         for program in programs:
             if executable := shutil.which(program):
@@ -330,7 +339,7 @@ def _discover_tool_paths(paths: dict[str, str]) -> None:
     if sys.platform == "win32" or sys.platform.startswith("linux"):
         # Installations prepared by setup may also put tools outside PATH.
         for name in TOOL_PATH_NAMES:
-            if paths.get(name):
+            if not needs_discovery(name):
                 continue
             candidate = getattr(settings, name)
             if name == "MKVTOOLNIX_PATH":
@@ -361,7 +370,7 @@ def _discover_tool_paths(paths: dict[str, str]) -> None:
 
 
 def resolve_tool_paths(
-        configured: Mapping[str, str], config_directory: Path, *, discover: bool = True,
+        configured: Mapping[str, str], config_directory: Path, *, discover: bool = True, discover_qaac: bool = True,
 ) -> Mapping[str, str]:
     paths = dict.fromkeys(TOOL_PATH_NAMES, "")
     for name, path in configured.items():
@@ -372,7 +381,7 @@ def resolve_tool_paths(
         if sys.platform == "darwin" and name == "MPV_PATH" and paths[name].lower().endswith(".app"):
             paths[name] = str(Path(paths[name]) / "Contents/MacOS/iina-cli")
     if discover:
-        _discover_tool_paths(paths)
+        _discover_tool_paths(paths, discover_qaac=discover_qaac)
     paths.update(mkvtoolnix_executables(paths["MKVTOOLNIX_PATH"]))
     return MappingProxyType(paths)
 

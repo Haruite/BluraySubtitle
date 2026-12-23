@@ -54,6 +54,8 @@ def verify(bundle: Path, work: Path) -> None:
         raise RuntimeError(f"Expected the {package_name} package and executable")
     internal = bundle / "_internal"
     verify_application_assets(internal)
+    if not (internal / "tools/qaac_runtime.ps1").is_file():
+        raise RuntimeError("Missing Apple runtime extraction helper")
     verify_udfread(internal / "libudfread.dll")
     opencv = internal / "cv2.pyd"
     if (list(internal.rglob("cv2*.pyd")) != [opencv] or any(internal.rglob("opencv_videoio*.dll"))
@@ -146,7 +148,7 @@ def verify(bundle: Path, work: Path) -> None:
     script.write_text(
         f"import sys\nsys.path.insert(0, {str(internal)!r})\n"
         + VERIFY_ASS_EXTENSION + "\n"
-        "import vapoursynth as vs\nimport mvsfunc\n"
+        "import vapoursynth as vs\n"
         f"{clip_source}\n"
         "clip = vs.core.rgvs.RemoveGrain(clip, mode=1)\n"
         "assert clip.znedi3.nnedi3(field=0, dh=True).get_frame(0).height == 96\n"

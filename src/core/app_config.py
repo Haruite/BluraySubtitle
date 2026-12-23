@@ -177,6 +177,8 @@ class EncodePreferences:
     vpy_antialiasing_strength: float = 0.5
     chroma_format: str = "yuv420"
     default_vpy_template_id: str = "builtin"
+    check_vs_scripts: bool = True
+    check_qaac: bool = True
 
 
 @dataclass(frozen=True)
@@ -699,6 +701,8 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
         ),
         encode=EncodePreferences(
             default_vpy_template_id=_string_value(encode, "default_vpy_template_id", ""),
+            check_vs_scripts=_boolean_value(encode, "check_vs_scripts", EncodePreferences.check_vs_scripts),
+            check_qaac=_boolean_value(encode, "check_qaac", EncodePreferences.check_qaac),
             encoder=encoder,
             bit_depth=bit_depth,
             chroma_format=_encode_chroma_format(encode),

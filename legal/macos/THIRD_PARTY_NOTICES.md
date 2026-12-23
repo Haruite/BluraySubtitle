@@ -2,7 +2,9 @@
 
 **Product:** BluraySubtitle (macOS, {{PYTHON_ARCHITECTURE}})
 
-BluraySubtitle is copyright © 2024 Haruite and distributed under the [MIT License](BluraySubtitle-LICENSE.txt). File paths below start at `Contents/Resources/Runtime/` inside the application.
+© 2024 Haruite. Original BluraySubtitle code is available under the [MIT license](BluraySubtitle-LICENSE.txt). The desktop application combined with open-source PyQt6 is distributed under [GNU GPL version 3](GPL-3.0.txt), without warranty. Independent tools and assets retain their own terms. The getnative adaptation retains its [upstream MIT notice](getnative-MIT.txt).
+
+Find `BluraySubtitle_sources.tar.xz` alongside the binary downloads on the [download site](https://sbx.mysmy.top/tools/BluraySubtitle/) and [GitHub Releases](https://github.com/Haruite/BluraySubtitle/releases). Check the build commit and the SHA-256 records against the included manifest.
 
 ---
 
@@ -20,28 +22,16 @@ BluraySubtitle is copyright © 2024 Haruite and distributed under the [MIT Licen
 
 - **Files:** `bin/flac`
 - **Version:** {{FLAC_VERSION}}
-- **License:** BSD-3-Clause
+- **License:** The `flac` command line uses GPL-2.0-or-later. The `libFLAC` library uses BSD-3-Clause.
 - **Source:** https://ftp.osuosl.org/pub/xiph/releases/flac/flac-{{FLAC_VERSION}}.tar.xz
 
 ---
 
-## fdkaac (command-line encoder) + FDK-AAC (library)
+## fdkaac / FDK-AAC
 
-### fdkaac
+`fdkaac` v{{FDKAAC_VERSION}} uses Zlib and the [included terms](fdkaac/COPYING). FDK-AAC v{{FDK_AAC_VERSION}} uses the [Fraunhofer license](fdk-aac/NOTICE), which grants no patent rights.
 
-- **Files:** `bin/fdkaac`
-- **Version:** v{{FDKAAC_VERSION}}
-- **License:** Zlib, with additional notices in upstream `COPYING`.
-- **Source:** https://github.com/nu774/fdkaac/tree/v{{FDKAAC_VERSION}}
-- **License text:** https://raw.githubusercontent.com/nu774/fdkaac/v{{FDKAAC_VERSION}}/COPYING
-
-### Fraunhofer FDK AAC Codec Library
-
-- **Files:** `lib/libfdk-aac.2.dylib`, loaded by `fdkaac`
-- **Version:** v{{FDK_AAC_VERSION}}
-- **License:** Fraunhofer Software License for the FDK AAC Codec Library for Android.
-- **Source:** https://github.com/mstorsjo/fdk-aac/tree/v{{FDK_AAC_VERSION}}
-- **License text:** https://raw.githubusercontent.com/mstorsjo/fdk-aac/v{{FDK_AAC_VERSION}}/NOTICE
+[fdkaac](https://github.com/nu774/fdkaac/tree/v{{FDKAAC_VERSION}}) · [FDK-AAC](https://github.com/mstorsjo/fdk-aac/tree/v{{FDK_AAC_VERSION}})
 
 ---
 
@@ -58,7 +48,7 @@ BluraySubtitle is copyright © 2024 Haruite and distributed under the [MIT Licen
 
 - **Files:** `bin/x265`
 - **Version:** {{X265_VERSION}}
-- **License:** GPL-2.0
+- **License:** GPL-2.0-or-later
 - **Source:** https://github.com/Multicorewareinc/x265/tree/{{X265_VERSION}}
 
 ---
@@ -67,7 +57,7 @@ BluraySubtitle is copyright © 2024 Haruite and distributed under the [MIT Licen
 
 - **Files:** `bin/SvtAv1EncApp`
 - **Version:** v{{SVT_AV1_VERSION}}
-- **License:** BSD-3-Clause
+- **License:** BSD-3-Clause-Clear / BSD-2-Clause
 - **Source:** https://github.com/AOMediaCodec/SVT-AV1/tree/v{{SVT_AV1_VERSION}}
 
 ---
@@ -156,12 +146,6 @@ The application and VSScript share the CPython runtime and NumPy package in `Con
 - **Source:** https://github.com/numpy/numpy/tree/v{{NUMPY_VERSION}}
 - **Bundled license texts:** `{{SITE_PACKAGES}}/numpy-{{NUMPY_VERSION}}.dist-info/licenses/`
 
-### VapourSynth Python filter scripts
-
-The Python modules shipped next to the shared runtime retain their upstream notices and licenses.
-- **Copyright, sources and licenses:** [COPYRIGHT.md](vapoursynth_scripts/COPYRIGHT.md)
-- **Bundled license texts:** `legal/vapoursynth_scripts/licenses/`
-
 ### Native filter plugins
 
 The table lists the native filters in this build. Versions come from the installation record or the registered plugin version.
@@ -240,7 +224,7 @@ ZNEDI3 includes the [plugin, GraphEngine, and VSXX licenses](znedi3/).
 
 - **Files:** pycountry and the ISO datasets in `pycountry/databases/`
 - **Version:** {{PYCOUNTRY_VERSION}}
-- **License:** LGPL-2.1-or-later; see the upstream notices for the datasets.
+- **License:** LGPL-2.1-only. See the upstream notices for the datasets.
 - **Source:** https://github.com/pycountry/pycountry
 
 ---

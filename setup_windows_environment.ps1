@@ -4182,38 +4182,13 @@ function Install-Qaac {
 
     $itunes = Join-Path $work "iTunes64Setup.exe"
     Invoke-SetupDownload -Uri "https://www.apple.com/itunes/download/win64" -Destination $itunes | Out-Null
-    Assert-ValidAuthenticodeSignature $itunes
-    if ((Get-AuthenticodeSignature -FilePath $itunes).SignerCertificate.Subject -notmatch '(^|,\s*)CN=Apple Inc\.(,|$)') {
-        throw (Get-SetupText "Unexpected iTunes installer publisher." "iTunes 安装包的签名发布者不符。")
-    }
-    Invoke-SetupCommand $script:ToolPaths.SevenZip @("e", $itunes, "iTunes64.msi", "-o$work", "-y") | Out-Null
-    # The cabinet uses MSI File keys instead of the installed DLL names.
-    $installer = New-Object -ComObject WindowsInstaller.Installer
-    $msi = Join-Path $work "iTunes64.msi"
-    $db = $installer.OpenDatabase($msi, 0)
-    $view = $db.OpenView('SELECT `File`, `FileName` FROM `File`')
-    $view.Execute()
-    $files = @{}
-    while ($record = $view.Fetch()) {
-        $name = $record.StringData(2).Split('|')[-1]
-        if ($name -match '^(CoreAudioToolbox|CoreFoundation|libdispatch|objc|ASL|libicuin|libicuuc|icudt\d+|msvc[pr]\w+|vcruntime\w+)\.dll$') {
-            $files[$record.StringData(1)] = $name
-        }
-    }
-    $view.Close()
-    if ($files.Values -notcontains "CoreAudioToolbox.dll") {
-        throw (Get-SetupText "iTunes does not contain CoreAudioToolbox." "iTunes 安装包中缺少 CoreAudioToolbox。")
-    }
     $runtime = Join-Path $exe.DirectoryName "QTfiles64"
     $destination = Split-Path -Parent $script:ToolPaths.Qaac
-    Invoke-SetupCommand $script:ToolPaths.SevenZip (@("e", $msi, "-o$work", "-y") + @($files.Keys)) | Out-Null
-    foreach ($key in $files.Keys) {
-        Install-ConfiguredFile (Join-Path $work $key) (Join-Path $runtime $files[$key])
-    }
+    & (Join-Path $script:SetupDirectory "tools\qaac_runtime.ps1") -Itunes $itunes -SevenZip $script:ToolPaths.SevenZip -Runtime $runtime
     if (-not (Get-QaacVersion $exe.FullName)) {
         throw (Get-SetupText "qaac could not load the extracted Apple runtime." "qaac 无法加载提取的 Apple 运行库。")
     }
-    foreach ($name in $files.Values) {
+    foreach ($name in (Get-ChildItem -LiteralPath $runtime -File -Filter "*.dll").Name) {
         Install-ConfiguredFile (Join-Path $runtime $name) (Join-Path $destination "QTfiles64\$name")
     }
     Install-ConfiguredFile $exe.FullName $script:ToolPaths.Qaac
@@ -4824,22 +4799,6 @@ function Test-VapourSynthClassic {
     catch {
         return $false
     }
-}
-
-function Install-VapourSynthScripts {
-    $installer = Join-Path $script:SetupDirectory "tools\install_vapoursynth_scripts.py"
-    Write-SetupInfo `
-        "Synchronizing repository-managed VapourSynth scripts and copyright notices." `
-        "正在同步仓库中的 VapourSynth 脚本和版权说明。"
-    $result = Invoke-SetupCommand `
-        -FilePath $script:ToolPaths.Python `
-        -Arguments @($installer, "--destination", $script:ToolPaths.VapourSynthSitePackages) |
-        ConvertFrom-Json
-    $status = if ($result.updated -gt 0) { "installed" } else { "satisfied" }
-    Update-ManifestComponent "vapoursynth-scripts" $result.sha256 $status
-    Write-SetupInfo `
-        "Verified $($result.scripts) VapourSynth scripts and their notices; $($result.updated) files updated." `
-        "已校验 $($result.scripts) 个 VapourSynth 脚本及其版权说明；更新了 $($result.updated) 个文件。"
 }
 
 function Install-VapourSynthUpstreamComponents {
@@ -5505,6 +5464,7 @@ function Invoke-WindowsSetup {
         $CompatibilityWorkDirectory = [IO.Path]::GetFullPath($CompatibilityWorkDirectory)
         $script:ManifestPath = Join-Path $CompatibilityWorkDirectory "environment-manifest.json"
         $script:ToolPaths.Msys2Root = Join-Path $script:TempRoot "msys64"
+        $env:BLURAY_MSYS2_ROOT = $script:ToolPaths.Msys2Root
         $script:ToolPaths.Msys2Bash = Join-Path $script:ToolPaths.Msys2Root "usr\bin\bash.exe"
     }
     Initialize-SetupManifest
@@ -5615,7 +5575,6 @@ function Invoke-WindowsSetup {
     }
     else {
         Install-VapourSynthUpstreamComponents
-        Install-VapourSynthScripts
     }
     if ($Mode -eq "Desktop" -and (Test-VisualStudioBuildTools)) {
         Invoke-VisualStudioBuild {

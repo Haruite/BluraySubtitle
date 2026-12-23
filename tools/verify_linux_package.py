@@ -251,10 +251,16 @@ def verify(bundle: Path, work: Path) -> None:
     verify_tsmuxer(run("tsMuxeR", "--help")[0])
     assert json.loads(run("tsMuxeR", "--json", avc)[0])["tracks"][0]["codec"] == "V_MPEG4/ISO/AVC"
     # Plugin registration succeeds even if no Vulkan device can render the first frame.
+    # Exercise the real template with user-installed scripts, never stage them in the package.
+    from src.core.vs_scripts import install_script
+    scripts = work / "VapourSynthScripts"
+    for module in ("mvsfunc", "muvsfunc"):
+        install_script(module, scripts)
     template = (support / "resource/vpy/default.vpy").read_text(encoding="utf-8")
     cpu_script = work / "elementary.vpy"
     cpu_script.write_text(
         f'import os\nos.environ["VK_DRIVER_FILES"] = {str(work / "missing-icd.json")!r}\n'
+        + f'import sys\nsys.path.insert(0, {str(scripts)!r})\n'
         + template.replace('a = r""', f'a = {str(avc)!r}', 1),
         encoding="utf-8",
     )
@@ -271,14 +277,13 @@ def verify(bundle: Path, work: Path) -> None:
 import os
 import sys
 import fractions
-import mvsfunc
 import numpy as np
 import vapoursynth as vs
 
 support = Path({str(support)!r})
 assert Path(sys.prefix) == support / "linux/python"
 assert f"python{{sys.version_info.major}}{{sys.version_info.minor}}.zip" in fractions.__file__
-for module in (mvsfunc, np, vs):
+for module in (np, vs):
     assert Path(module.__file__).resolve().is_relative_to(support), module.__file__
 mapped = {{line.split(maxsplit=5)[-1] for line in Path("/proc/self/maps").read_text().splitlines()
           if "/libpython3." in line}}

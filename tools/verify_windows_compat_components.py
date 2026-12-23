@@ -109,16 +109,6 @@ def verify_filters(internal: Path, vspipe: Path, work: Path, run, environment: d
     if failures:
         raise RuntimeError("VapourSynth plugin verification failed:\n" + "\n".join(failures))
 
-    # VSMLRT is a Python interface for separately installed inference backends.
-    modules = sorted(path.stem for path in internal.glob("*.py") if path.stem != "vsmlrt")
-    script.write_text(
-        sample + f"import importlib\nfor module in {modules!r}:\n    importlib.import_module(module)\n"
-        "clip.set_output()\n",
-        encoding="utf-8",
-    )
-    run(vspipe, "--info", script, "-", env=environment)
-    print(f"Verified VapourSynth Python modules: {', '.join(modules)}", flush=True)
-
 
 def verify_media_tools(internal: Path, work: Path, run) -> None:
     def codec(path: Path) -> str:

@@ -488,6 +488,8 @@ def build_media(ctx, versions, vapoursynth_sdk):
         # in install(). Recompute them to migrate existing archives.
         def recipe(*extra):
             value = recipe_digest(install, builder, *helpers, *extra)
+            if name == "fdk-aac":
+                value = [value, recipe_digest(copy_licenses)]
             return [value, vapoursynth_sdk] if name == "vsedit" else value
 
         previous = recipe(build_tsmuxer) if ctx.previous_keys is not None else None

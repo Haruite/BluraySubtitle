@@ -126,6 +126,7 @@ class SettingsDialog(AnimatedDialog):
         self._config_path = config_path
         self._configured_tools = config.tools
         self._resolved_tools = resolved_tools
+        self._qaac_discovery = config.encode.check_qaac or config.audio.aac_encoder == "qaac"
         self._current_commit = current_commit()
         self._update_network_manager = update_network_manager(self)
         self._update_replies: tuple[QNetworkReply, ...] | None = None
@@ -1164,6 +1165,16 @@ class SettingsDialog(AnimatedDialog):
         description.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(description)
 
+        checks = QHBoxLayout()
+        self.check_vs_scripts_checkbox = QCheckBox(self.t("Automatically check for VS scripts"), tab)
+        self.check_qaac_checkbox = QCheckBox(self.t("Automatically check for qaac"), tab)
+        self.check_qaac_checkbox.setVisible(sys.platform == "win32")
+        self.check_qaac_checkbox.clicked.connect(lambda: self._refresh_external_tool_detection())
+        checks.addWidget(self.check_vs_scripts_checkbox)
+        checks.addWidget(self.check_qaac_checkbox)
+        checks.addStretch()
+        layout.addLayout(checks)
+
         table = SelectionTableWidget(tab)
         table.setRowCount(len(TOOL_PATH_NAMES))
         table.setColumnCount(3)
@@ -1203,7 +1214,7 @@ class SettingsDialog(AnimatedDialog):
         self.external_tools_status_label.setWordWrap(True)
         layout.addWidget(self.external_tools_status_label)
         check = QPushButton(self.t("Check tool paths"), tab)
-        check.clicked.connect(lambda: self._refresh_external_tool_detection(force=True))
+        check.clicked.connect(lambda: self._refresh_external_tool_detection(force=True, check_qaac=True))
         layout.addWidget(check, alignment=Qt.AlignmentFlag.AlignLeft)
         return tab
 
@@ -1216,13 +1227,18 @@ class SettingsDialog(AnimatedDialog):
             self._tool_path_edits[name].setText(path)
             self._tool_path_edited(name)
 
-    def _refresh_external_tool_detection(self, *, force: bool = False) -> bool:
+    def _refresh_external_tool_detection(self, *, force: bool = False, check_qaac: bool = False) -> bool:
         table = self.external_tools_table
         configured = {name: edit.text() for name, edit in self._tool_path_edits.items()}
+        check_qaac = check_qaac or self.check_qaac_checkbox.isChecked()
+        discover_qaac = check_qaac or self.aac_encoder_combo.currentData() == "qaac"
         try:
-            if force or configured != self._configured_tools:
-                self._resolved_tools = resolve_tool_paths(configured, self._config_path.parent)
+            if force or configured != self._configured_tools or discover_qaac != self._qaac_discovery:
+                self._resolved_tools = resolve_tool_paths(
+                    configured, self._config_path.parent, discover_qaac=discover_qaac,
+                )
                 self._configured_tools = configured
+                self._qaac_discovery = discover_qaac
         except ValueError as error:
             self.external_tools_status_label.setText(str(error))
             return False
@@ -1231,11 +1247,12 @@ class SettingsDialog(AnimatedDialog):
             for index in range(1, self.aac_encoder_combo.count()):
                 encoder = self.aac_encoder_combo.itemData(index)
                 problem = ""
-                try:
-                    require_aac_encoder(encoder, refresh=force)
-                except (OSError, ValueError) as error:
-                    problem = str(error)
-                    self._aac_encoder_errors[encoder] = problem
+                if encoder != "qaac" or check_qaac:
+                    try:
+                        require_aac_encoder(encoder, refresh=force)
+                    except (OSError, ValueError) as error:
+                        problem = str(error)
+                        self._aac_encoder_errors[encoder] = problem
                 item = self.aac_encoder_combo.model().item(index)
                 item.setEnabled(not problem)
                 item.setToolTip(problem)
@@ -1253,6 +1270,8 @@ class SettingsDialog(AnimatedDialog):
             item = table.item(row, 2)
             item.setText(path)
             item.setToolTip(path)
+            if name == "QAAC_PATH" and not check_qaac:
+                continue
             checked_tools = MKVTOOLNIX_TOOLS if name == "MKVTOOLNIX_PATH" else (name,)
             if (name not in optional or configured[name]) and not all(
                     tool_path_exists(tool, self._resolved_tools[tool]) for tool in checked_tools
@@ -1381,7 +1400,7 @@ class SettingsDialog(AnimatedDialog):
                 edit.setFocus()
                 return False
             edit.setText(path)
-        if not self._refresh_external_tool_detection():
+        if not self._refresh_external_tool_detection(check_qaac=self.aac_encoder_combo.currentData() == "qaac"):
             AnimatedMessageBox.warning(self, self.t("Settings"), self.external_tools_status_label.text())
             return False
         selected = self.selected_config()
@@ -1401,6 +1420,9 @@ class SettingsDialog(AnimatedDialog):
 
     def _set_controls(self, config: AppConfig) -> None:
         self._vpy_template_editor.set_default(config.encode.default_vpy_template_id)
+        self.check_vs_scripts_checkbox.setChecked(config.encode.check_vs_scripts)
+        self.check_qaac_checkbox.setChecked(config.encode.check_qaac)
+        self._set_combo_data(self.aac_encoder_combo, config.audio.aac_encoder)
         for name, edit in self._tool_path_edits.items():
             edit.setText(config.tools[name])
         self._refresh_external_tool_detection()
@@ -1447,7 +1469,6 @@ class SettingsDialog(AnimatedDialog):
         self.ffmpeg_flac_compression_spin.setValue(
             config.audio.ffmpeg_flac_compression_level
         )
-        self._set_combo_data(self.aac_encoder_combo, config.audio.aac_encoder)
         self.aac_bitrate_spin.setValue(config.audio.aac_bitrate_kbps)
         self.opus_bitrate_spin.setValue(config.audio.opus_bitrate_kbps)
         self.audio_duration_loss_threshold_spin.setValue(
@@ -1619,6 +1640,8 @@ class SettingsDialog(AnimatedDialog):
             ),
             encode=EncodePreferences(
                 default_vpy_template_id=self._vpy_template_editor.default_id(),
+                check_vs_scripts=self.check_vs_scripts_checkbox.isChecked(),
+                check_qaac=self.check_qaac_checkbox.isChecked(),
                 encoder=str(self.default_encoder_combo.currentData()),
                 bit_depth=str(self.default_bit_depth_combo.currentData()),
                 chroma_format=self.encode_device_controls.cpu_box.chroma.currentData() or "yuv420",

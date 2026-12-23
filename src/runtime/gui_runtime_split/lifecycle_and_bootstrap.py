@@ -97,7 +97,10 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._app_config_errors: list[Exception] = []
         try:
             self._app_config = load_app_config(self._app_config_path)
-            self._resolved_tool_paths = resolve_tool_paths(self._app_config.tools, self._app_config_path.parent)
+            self._resolved_tool_paths = resolve_tool_paths(
+                self._app_config.tools, self._app_config_path.parent,
+                discover_qaac=self._app_config.encode.check_qaac or self._app_config.audio.aac_encoder == "qaac",
+            )
         except Exception as error:
             self._app_config = default_app_config()
             self._resolved_tool_paths = resolve_tool_paths(self._app_config.tools, self._app_config_path.parent)

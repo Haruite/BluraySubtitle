@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from src.core.project_documentation import DOCS_DIRECTORY, ENCODE_GUIDES, README_PAGES
+from src.core.vs_scripts import SCRIPTS
 from tools.install_menu_ocr import MODELS
 
 
@@ -15,6 +16,25 @@ _SCRIPTS = (Path("resource/bluraysubtitle_mcp.py"), Path("resource/vpy/default.v
 
 
 def verify_application_assets(support: Path) -> None:
+    runtime = support.parent if support.name == "app" else support
+    legal = runtime / "legal"
+    inputs = json.loads((legal / "source-index.json").read_text(encoding="utf-8"))
+    if not inputs["plugins"] or not all(inputs["versions"].get(component) for component in
+                                        ("ffmpeg", "fdk_aac", "x264", "x265", "mkvtoolnix", "pyqt")):
+        raise ValueError("Missing corresponding source versions")
+    for name in ("GPL-3.0.txt", "getnative-MIT.txt", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.zh-Hans.md"):
+        if not (legal / name).stat().st_size:
+            raise ValueError(f"Missing license material: {name}")
+    if not any((legal / name).is_file() for name in ("LICENSE", "BluraySubtitle-LICENSE.txt")):
+        raise ValueError("Missing BluraySubtitle license")
+    notices = {"windows": "FDK-AAC-NOTICE.txt", "linux": "FDK-AAC-NOTICE.txt",
+               "macos": "fdk-aac/NOTICE", "freebsd": "ports/fdk-aac-*/FRAUNHOFER_FDK_AAC"}
+    if not any("You must retain the complete text" in path.read_text(encoding="utf-8", errors="replace")
+               for path in legal.glob(notices[inputs["platform"]])):
+        raise ValueError("Missing FDK-AAC license")
+    for path in runtime.rglob("*.py"):
+        if path.stem in SCRIPTS:
+            raise ValueError(f"Unexpected downloadable VapourSynth script: {path}")
     folder = support / "resource/menu-ocr"
     record = json.loads((folder / "models.json").read_bytes())
     for name in MODELS:

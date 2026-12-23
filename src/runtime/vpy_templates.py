@@ -11,6 +11,7 @@ from uuid import uuid4
 from src.core.app_config import application_support_directory
 from src.core.atomic_text import write_text_atomic
 from src.core.i18n import translate_text
+from src.core.vs_scripts import with_script_path
 from src.runtime.video_crop import remove_vapoursynth_crop
 from src.runtime.video_timeline import VPY_HARDSUB_CALL, VPY_HARDSUB_PATTERN
 from src.runtime.vpy_legacy import upgrade_legacy_vpy
@@ -76,7 +77,7 @@ def bind_vpy_paths(script: str, source_path: str, subtitle_path: str = '') -> st
             else:
                 line = indent + '# ' + VPY_HARDSUB_CALL
         lines.append(line)
-    return '\n'.join(lines) + '\n'
+    return with_script_path('\n'.join(lines) + '\n')
 
 
 def reusable_vpy(script: str) -> str:

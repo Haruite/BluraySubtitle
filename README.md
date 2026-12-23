@@ -56,7 +56,7 @@ In **Edit tracks**, select a row to see its stream parameters and menu evidence.
 - Remux and Encode remove silent and exact duplicate audio tracks, reporting each removal; standalone single-track audio is excluded.
 - Converted tracks with gaps require a Matroska container.
 - Choose **Settings → Advanced → Audio encoding → AAC encoder** for tracks set to AAC. The default is FDK-AAC. Auto targets 160 kbps for stereo, 384 for 5.1 and 512 for 7.1. A manual rate applies to each track. See the [encoder comparison](docs/development/media-pipeline-and-tool-selection.md#aac-lc-speed-and-quality).
-- Windows desktop setup prepares qaac and its Apple runtime. Release packages use an external installation. Set `QAAC_PATH` under **External tools** if necessary. Native AAC requires FFmpeg 9.1 or later with the AAC encoder enabled.
+- On Windows, select **Download qaac** in **Encode** if qaac is missing. Native AAC requires FFmpeg 9.1 or later with the AAC encoder enabled.
 - **Save .audio-gaps.json during Remux** in **Settings → Advanced → Audio encoding** is off by default. If you plan to encode the Remux output later, enable the option and keep the `.audio-gaps.json` file beside the output so Encode can reuse the audio gap information.
 - Extraction and decoding losses are reported separately. FLAC must preserve the input PCM sample count in every interval. The configurable duration-loss threshold applies to AAC and Opus only (default 1 second). Conversion or validation failure keeps the entire original track.
 
@@ -64,6 +64,7 @@ See [audio formats and conversion targets](docs/wiki/Media-Formats-and-Dolby-Vis
 
 ### Encode controls
 
+- In **Encode**, select **Download VS scripts** to install missing VapourSynth scripts and compatibility patches. App updates preserve the scripts in your home directory. `vsmlrt` also requires a separate inference plugin.
 - x264 supports 8/10-bit, and x265 supports 8/10/12-bit. Standard SVT-AV1 builds support 8/10-bit. The 12-bit choice appears only when the selected encoder supports it.
 - Encode uses all CPU sockets by default. To use a GPU, turn on **Enable GPU encoding** under **Settings → Advanced → Video encoding devices**, select a detected GPU in **Encode**, then assign it to main or SP videos. Videos assigned to different devices can encode concurrently.
 - Source CFR/VFR timing and audio/video synchronization are preserved. VPy processing must preserve frame correspondence; [prefix tests](#how-do-i-run-a-short-encode-test) are also supported.
@@ -131,8 +132,6 @@ Merging subtitles with a BDMV folder requires only the GUI's Python packages abo
 - The VapourSynth runtime and plugins used by your scripts. The default VPy needs BestSource for elementary video from Blu-ray and L-SMASH Works for MKV and M2TS previews.
 - `x264`, `x265`, or `SvtAv1EncApp`, depending on which encoder you select.
 - `vsedit` for VPy previews.
-
-> Edit and check tool paths under **Settings → External tools**. Leave paths empty to look for installed tools automatically. The paths are saved in `config.json`.
 
 ---
 
@@ -251,6 +250,7 @@ Blu-ray authoring can combine footage at different native resolutions, which mak
 ## Credits
 
 - [tsMuxer](https://github.com/Haruite/tsMuxer)
+- [libbluray](https://code.videolan.org/videolan/libbluray)
 - [BluRay](https://github.com/lw/BluRay)
 - [shinya](https://github.com/shimamura-hougetsu/shinya)
 - [ass2bdnxml](https://github.com/Masaiki/ass2bdnxml)

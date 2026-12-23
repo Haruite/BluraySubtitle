@@ -2,7 +2,9 @@
 
 **产品** BluraySubtitle（FreeBSD amd64，构建系统为 {{FREEBSD_VERSION}}）
 
-BluraySubtitle 按 [MIT 许可证](LICENSE) 分发。下文文件路径均相对于 `_internal/`。版本和源码对应构建时选用的组件。
+© 2024 Haruite。BluraySubtitle 原创代码采用 [MIT 许可证](LICENSE)。与开源版 PyQt6 组合的桌面应用按 [GNU GPL 第 3 版](GPL-3.0.txt) 分发，不提供担保。独立工具和资源适用各自的许可证。getnative 移植部分保留[上游 MIT 声明](getnative-MIT.txt)。
+
+[下载站](https://sbx.mysmy.top/tools/BluraySubtitle/)和 [GitHub Releases](https://github.com/Haruite/BluraySubtitle/releases) 提供独立的 `BluraySubtitle_sources.tar.xz`。请核对与程序包一致的提交和 SHA-256 记录。
 
 ---
 
@@ -70,7 +72,7 @@ BluraySubtitle 按 [MIT 许可证](LICENSE) 分发。下文文件路径均相对
 
 - **文件** `libexec/SvtAv1EncApp` 及 SVT-AV1 编码器共享库
 - **版本** {{SVT_AV1_VERSION}}
-- **许可证** {{SVT_AV1_LICENSE}}
+- **许可证** {{SVT_AV1_LICENSE}} (BSD-3-Clause-Clear)
 - **源码** {{SVT_AV1_SOURCE}}
 - **许可原文** {{SVT_AV1_LICENSE_FILES}}
 
@@ -189,10 +191,6 @@ BluraySubtitle 按 [MIT 许可证](LICENSE) 分发。下文文件路径均相对
 - **许可证** {{NUMPY_LICENSE}}
 - **源码** {{NUMPY_SOURCE}}
 - **许可原文** {{NUMPY_LICENSE_FILES}}
-
-### VapourSynth Python 滤镜脚本
-
-随附脚本保留[版权、源码及许可声明](vapoursynth_scripts/COPYRIGHT.zh-Hans.md)。许可原文位于 `legal/vapoursynth_scripts/licenses/`。
 
 ### 原生滤镜插件
 

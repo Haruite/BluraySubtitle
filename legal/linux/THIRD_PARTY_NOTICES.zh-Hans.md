@@ -2,7 +2,9 @@
 
 **产品：** BluraySubtitle（Linux，PyInstaller 单目录构建）
 
-运行 `tools/build_linux_package.sh` 时，会根据所选的随附组件更新版本字段。
+© 2024 Haruite。BluraySubtitle 原创代码采用 [MIT 许可证](LICENSE)。与开源版 PyQt6 组合的桌面应用按 [GNU GPL 第 3 版](GPL-3.0.txt) 分发，不提供担保。独立工具和资源适用各自的许可证。getnative 移植部分保留[上游 MIT 声明](getnative-MIT.txt)。
+
+[下载站](https://sbx.mysmy.top/tools/BluraySubtitle/)和 [GitHub Releases](https://github.com/Haruite/BluraySubtitle/releases) 提供独立的 `BluraySubtitle_sources.tar.xz`。请核对与程序包一致的提交和 SHA-256 记录。
 
 ---
 
@@ -20,28 +22,16 @@
 
 - **文件：** `linux/libexec/flac` 与 libFLAC 共享库
 - **版本：** {{FLAC_VERSION}}
-- **许可证：** BSD-3-Clause
+- **许可证：** `flac` 命令行程序采用 GPL-2.0-or-later，`libFLAC` 库采用 BSD-3-Clause。
 - **源码：** https://ftp.osuosl.org/pub/xiph/releases/flac/flac-{{FLAC_VERSION}}.tar.xz
 
 ---
 
-## fdkaac（命令行编码器）+ FDK-AAC（库）
+## fdkaac / FDK-AAC
 
-### fdkaac
+`fdkaac` v{{FDKAAC_VERSION}} 采用 Zlib 及[随附许可](fdkaac-COPYING.txt)。FDK-AAC v{{FDK_AAC_VERSION}} 采用 [Fraunhofer 许可](FDK-AAC-NOTICE.txt)，不授予专利权。
 
-- **文件：** `linux/libexec/fdkaac`
-- **版本：** v{{FDKAAC_VERSION}}
-- **许可证：** Zlib，附加许可说明见上游 `COPYING`。
-- **源码：** https://github.com/nu774/fdkaac/tree/v{{FDKAAC_VERSION}}
-- **许可原文：** https://raw.githubusercontent.com/nu774/fdkaac/v{{FDKAAC_VERSION}}/COPYING
-
-### Fraunhofer FDK AAC Codec Library
-
-- **文件：** `fdkaac` 加载的 `libfdk-aac.so.2`
-- **版本：** v{{FDK_AAC_VERSION}}
-- **许可证：** Fraunhofer FDK AAC Codec Library for Android 软件许可证。
-- **源码：** https://github.com/mstorsjo/fdk-aac/tree/v{{FDK_AAC_VERSION}}
-- **许可原文：** https://raw.githubusercontent.com/mstorsjo/fdk-aac/v{{FDK_AAC_VERSION}}/NOTICE
+[fdkaac](https://github.com/nu774/fdkaac/tree/v{{FDKAAC_VERSION}}) · [FDK-AAC](https://github.com/mstorsjo/fdk-aac/tree/v{{FDK_AAC_VERSION}})
 
 ---
 
@@ -58,7 +48,7 @@
 
 - **文件：** `linux/libexec/x265`
 - **版本：** {{X265_VERSION}}
-- **许可证：** GPL-2.0
+- **许可证：** GPL-2.0-or-later
 - **源码：** https://github.com/Multicorewareinc/x265/tree/{{X265_VERSION}}
 
 ---
@@ -67,7 +57,7 @@
 
 - **文件：** `linux/libexec/SvtAv1EncApp`
 - **版本：** v{{SVT_AV1_VERSION}}
-- **许可证：** BSD-3-Clause
+- **许可证：** BSD-3-Clause-Clear / BSD-2-Clause
 - **源码：** https://github.com/AOMediaCodec/SVT-AV1/tree/v{{SVT_AV1_VERSION}}
 
 ---
@@ -96,6 +86,12 @@
 - **版本：** {{HDR10PLUS_TOOL_VERSION}}
 - **许可证：** MIT
 - **源码：** https://github.com/quietvoid/hdr10plus_tool/tree/{{HDR10PLUS_TOOL_VERSION}}
+
+---
+
+## libbluray
+
+[libbluray {{LIBBLURAY_VERSION}}](https://code.videolan.org/videolan/libbluray) · [LGPL-2.1](libbluray-copyright)
 
 ---
 
@@ -187,12 +183,6 @@
 - **源码：** https://github.com/numpy/numpy/tree/v{{NUMPY_VERSION}}
 - **随附许可原文：** `numpy-{{NUMPY_VERSION}}.dist-info/licenses/`
 
-### VapourSynth Python 滤镜脚本
-
-与共享运行时一同提供的 Python 模块保留各自的上游声明和许可。
-- **版权、来源与许可：** [COPYRIGHT.md](vapoursynth_scripts/COPYRIGHT.md)
-- **随附许可原文：** `legal/vapoursynth_scripts/licenses/`
-
 ### 原生滤镜插件
 
 下表列出本次构建实际收录的原生滤镜。版本来自安装记录或插件注册信息。
@@ -278,7 +268,7 @@ ZNEDI3 随附[插件本身及 GraphEngine、VSXX 的许可原文](vapoursynth/co
 
 - **文件：** pycountry 和 `pycountry/databases/` 中的 ISO 数据集
 - **版本：** {{PYCOUNTRY_VERSION}}
-- **许可证：** LGPL-2.1-or-later，数据集许可见上游声明。
+- **许可证：** LGPL-2.1-only，数据集许可见上游声明。
 - **源码：** https://github.com/pycountry/pycountry
 
 ---

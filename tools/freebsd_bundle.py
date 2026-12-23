@@ -156,8 +156,6 @@ def copy_python(ctx, runtime, owners):
     for directory in (LOCAL / PYTHON_SITE).glob("numpy.libs"):
         shutil.copytree(directory, site / directory.name)
     shutil.copytree(ctx.prefix / PYTHON_SITE / "vapoursynth", site / "vapoursynth", symlinks=True)
-    for script in (ROOT / "third_party/vapoursynth_scripts").glob("*.py"):
-        copy(script, site / script.name)
 
 
 def copy_native(ctx, runtime, owners):
@@ -247,11 +245,14 @@ def licenses(ctx, runtime, owners, sources, compatibility):
     notices = {"FREEBSD_VERSION": output("freebsd-version", "-u"), "SITE_PACKAGES": (Path("python") / PYTHON_SITE).as_posix()}
     packages = {output("pkg", "which", "-q", owner) for owner in sorted(owners)}
     additional = []
+    libraries = {}
     query = "%n\t%v\t%L\t%o\t%w"
     for package in sorted(packages - {""}):
         metadata = output("pkg", "query", query, package).splitlines()
         versions = [line.split("\t", 4) for line in metadata]
         name, version, _, origin, website = versions[0]
+        if name in ("fribidi", "libplacebo", "glib", "libiconv", "fftw3", "fftw3-float", "libbluray"):
+            libraries[{"fftw3": "fftw", "fftw3-float": "fftw", "glib": "glib2"}.get(name, name)] = version
         license_ids = dict.fromkeys(license_id for row in versions for license_id in row[2].split(", ") if license_id)
         license_types = ", ".join(PORT_LICENSE_NAMES.get(license_id, license_id) for license_id in license_ids)
         recipe = f"https://cgit.freebsd.org/ports/tree/{origin}"
@@ -292,11 +293,10 @@ def licenses(ctx, runtime, owners, sources, compatibility):
     templates = {path: legal / path.name for path in (ROOT / "legal/freebsd").glob("THIRD_PARTY_NOTICES*.md")}
     render_notices(templates, notices | {"ADDITIONAL_COMPONENTS": "\n".join(additional),
                                         "VAPOURSYNTH_COMPONENTS": "\n".join(filters)})
+    from tools.package_sources import package_sources
+    package_sources(legal, "freebsd", notices,
+                    {name[3:]: url for name, (_, url) in sources.items() if name.startswith("vs-")}, libraries=libraries)
     copy(ROOT / "LICENSE", legal / "LICENSE")
-    scripts = ROOT / "third_party/vapoursynth_scripts"
-    for license_file in scripts.glob("COPYRIGHT*.md"):
-        copy(license_file, legal / "vapoursynth_scripts" / license_file.name)
-    shutil.copytree(scripts / "licenses", legal / "vapoursynth_scripts/licenses")
 
 
 def stage_mpv(ctx, runtime):

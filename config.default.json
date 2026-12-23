@@ -79,6 +79,8 @@
     "gpu_enabled": false,
     "lossless_audio_codec": "flac",
     "subtitle_mode": "external",
+    "check_vs_scripts": true,
+    "check_qaac": true,
     "use_getnative": true,
     "auto_crop_black_borders": false,
     "output_comparison_images": true,

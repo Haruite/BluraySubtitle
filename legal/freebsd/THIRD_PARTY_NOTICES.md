@@ -2,7 +2,9 @@
 
 **Product** BluraySubtitle (FreeBSD amd64, built on {{FREEBSD_VERSION}})
 
-BluraySubtitle is distributed under the [MIT License](LICENSE). File paths below start at `_internal/`. Versions and sources reflect the components selected for the build.
+© 2024 Haruite. Original BluraySubtitle code is available under the [MIT license](LICENSE). The desktop application combined with open-source PyQt6 is distributed under [GNU GPL version 3](GPL-3.0.txt), without warranty. Independent tools and assets retain their own terms. The getnative adaptation retains its [upstream MIT notice](getnative-MIT.txt).
+
+Find `BluraySubtitle_sources.tar.xz` alongside the binary downloads on the [download site](https://sbx.mysmy.top/tools/BluraySubtitle/) and [GitHub Releases](https://github.com/Haruite/BluraySubtitle/releases). Check the build commit and the SHA-256 records against the included manifest.
 
 ---
 
@@ -70,7 +72,7 @@ BluraySubtitle is distributed under the [MIT License](LICENSE). File paths below
 
 - **Files** `libexec/SvtAv1EncApp` and the shared SVT-AV1 encoder library
 - **Version** {{SVT_AV1_VERSION}}
-- **License** {{SVT_AV1_LICENSE}}
+- **License** {{SVT_AV1_LICENSE}} (BSD-3-Clause-Clear)
 - **Source** {{SVT_AV1_SOURCE}}
 - **License text** {{SVT_AV1_LICENSE_FILES}}
 
@@ -189,10 +191,6 @@ The application and VSScript share CPython and NumPy in `python/`.
 - **License** {{NUMPY_LICENSE}}
 - **Source** {{NUMPY_SOURCE}}
 - **License text** {{NUMPY_LICENSE_FILES}}
-
-### VapourSynth Python filter scripts
-
-The bundled scripts retain their [copyright, sources and licenses](vapoursynth_scripts/COPYRIGHT.md). License texts are under `legal/vapoursynth_scripts/licenses/`.
 
 ### Native filter plugins
 

@@ -2,7 +2,9 @@
 
 **Product:** BluraySubtitle (Windows, PyInstaller one-folder build)
 
-The Windows packaging specs refresh version fields from the artifacts selected for the package.
+© 2024 Haruite. Original BluraySubtitle code is available under the [MIT license](LICENSE). The desktop application combined with open-source PyQt6 is distributed under [GNU GPL version 3](GPL-3.0.txt), without warranty. Independent tools and assets retain their own terms. The getnative adaptation retains its [upstream MIT notice](getnative-MIT.txt).
+
+Find `BluraySubtitle_sources.tar.xz` alongside the binary downloads on the [download site](https://sbx.mysmy.top/tools/BluraySubtitle/) and [GitHub Releases](https://github.com/Haruite/BluraySubtitle/releases). Check the build commit and the SHA-256 records against the included manifest.
 
 ---
 
@@ -31,38 +33,16 @@ The Windows packaging specs refresh version fields from the artifacts selected f
 
 - **Files:** `flac.exe`, `libFLAC.dll`
 - **Version:** {{FLAC_VERSION}}
-- **License:** BSD-3-Clause
+- **License:** The `flac` command line uses GPL-2.0-or-later. The `libFLAC` library uses BSD-3-Clause.
 - **Source:** https://ftp.osuosl.org/pub/xiph/releases/flac/flac-{{FLAC_VERSION}}.tar.xz
 
 ---
 
-## fdkaac (command-line encoder) + FDK-AAC (library)
+## fdkaac / FDK-AAC
 
-These are **two separate upstreams**: the `fdkaac` program links against or ships with the **FDK-AAC** library build.
+`fdkaac` v{{FDKAAC_VERSION}} uses Zlib and the [included terms](fdkaac-COPYING.txt). FDK-AAC v{{FDK_AAC_VERSION}} uses the [Fraunhofer license](FDK-AAC-NOTICE.txt), which grants no patent rights.
 
-### fdkaac — https://github.com/nu774/fdkaac
-
-- **Bundled file(s):** `fdkaac.exe`
-- **Version:** **v{{FDKAAC_VERSION}}**
-- **License:**
-  - Most of the project: **Zlib License** — SPDX: **`Zlib`**
-  - Bundled sources also include **MIT** (e.g. `parson`), **BSD-4-clause** (e.g. `getopt`), and **BSD-style** (e.g. `lpc.c` / `lpc.h`) as listed in the same `COPYING` file.
-- **Full license text (this tag):** https://raw.githubusercontent.com/nu774/fdkaac/v{{FDKAAC_VERSION}}/COPYING
-- **Source code (tagged tree):** https://github.com/nu774/fdkaac/tree/v{{FDKAAC_VERSION}}
-- **Source archive (reproducible tarball):** https://github.com/nu774/fdkaac/archive/refs/tags/v{{FDKAAC_VERSION}}.tar.gz
-
-### Fraunhofer FDK AAC Codec Library — https://github.com/mstorsjo/fdk-aac
-
-- **Bundled component:** statically linked into `fdkaac.exe`
-- **Version:** **v{{FDK_AAC_VERSION}}**
-- **License:** **Fraunhofer “Software License for The Fraunhofer FDK AAC Codec Library for Android”** — a **project-specific** license (upstream ships it as **`NOTICE`**). It is **not** Apache-2.0 or LGPL; there is **no single widely used SPDX identifier** for it (some manifests use a custom `LicenseRef-…` after internal policy).
-- **Full license text (this tag):** https://raw.githubusercontent.com/mstorsjo/fdk-aac/v{{FDK_AAC_VERSION}}/NOTICE
-- **Source code (tagged tree):** https://github.com/mstorsjo/fdk-aac/tree/v{{FDK_AAC_VERSION}}
-- **Source archive (reproducible tarball):** https://github.com/mstorsjo/fdk-aac/archive/refs/tags/v{{FDK_AAC_VERSION}}.tar.gz
-
-**Redistribution notes:** in particular, binary redistributions are expected to **retain the complete license text** in documentation or accompanying materials, and to **make the complete source of the FDK AAC Codec (and your modifications, if any) available without charge** to recipients of binaries — **and this license does not grant patent rights**; AAC may require separate patent licensing for some uses (upstream points to Via Licensing / patent holders).
-
-**Patent / product compliance:** this section is **not legal advice**. If you distribute AAC encoders to end users, confirm **patent / licensing** requirements for your product and territory separately from “copyright license” text above.
+[fdkaac](https://github.com/nu774/fdkaac/tree/v{{FDKAAC_VERSION}}) · [FDK-AAC](https://github.com/mstorsjo/fdk-aac/tree/v{{FDK_AAC_VERSION}})
 
 ---
 
@@ -70,7 +50,7 @@ These are **two separate upstreams**: the `fdkaac` program links against or ship
 
 - **Files:** `x264.exe`, `/usr/bin/x264`
 - **Version:** `{{X264_VERSION}}`
-- **License:** GPL-2.0
+- **License:** GPL-2.0-or-later
 - **Official repository:** https://code.videolan.org/videolan/x264.git
 - **Build note:** MSYS2 {{WINDOWS_MSYS2_ENVIRONMENT}} builds the unmodified official source as an 8/10-bit CLI with {{X264_OPTIMIZATIONS}}.
 
@@ -80,7 +60,7 @@ These are **two separate upstreams**: the `fdkaac` program links against or ship
 
 - **Files:** `x265.exe`, `/usr/bin/x265`
 - **Version:** {{X265_VERSION}}
-- **License:** GPL-2.0
+- **License:** GPL-2.0-or-later
 - **Source for this build:** https://github.com/Multicorewareinc/x265/tree/{{X265_VERSION}}
 - **Build note:** built from the official source as a statically linked 8/10/12-bit multilib CLI with native HDR10+ JSON input support on the target platform. The managed build adds the missing `<cstdint>` include to upstream `dynamicHDR10/json11/json11.cpp` for compatibility with current C++ compilers.
 
@@ -90,7 +70,7 @@ These are **two separate upstreams**: the `fdkaac` program links against or ship
 
 - **Files:** `SvtAv1EncApp.exe`
 - **Version:** v{{SVT_AV1_VERSION}}
-- **License:** BSD 3-Clause
+- **License:** BSD-3-Clause-Clear / BSD-2-Clause
 - **Source:** https://github.com/AOMediaCodec/SVT-AV1/archive/refs/tags/v{{SVT_AV1_VERSION}}.zip
 - **Build note:** The bundled Windows encoder is built from this unmodified upstream tag.
 
@@ -197,13 +177,6 @@ The application and VSScript share the CPython runtime and NumPy package in `_in
 - **Version:** {{NUMPY_VERSION}}
 - **License:** BSD-3-Clause; bundled dependency notices are included in `numpy-{{NUMPY_VERSION}}.dist-info/licenses/`.
 - **Source:** https://github.com/numpy/numpy/tree/v{{NUMPY_VERSION}}
-
-### VapourSynth Python filter scripts
-
-- **Source distribution:** the `VapourSynthScripts` directory in `vapoursynth_portable_25H1.1p_cpu.7z` from [AmusementClub/tools 2025H1p](https://github.com/AmusementClub/tools/releases/tag/2025H1p).
-- **Files:** the 11 Python modules maintained in `third_party/vapoursynth_scripts/`.
-- **Copyright, provenance, and licenses:** bundled at `legal/vapoursynth_scripts/COPYRIGHT.md`, with the supplied license texts in `legal/vapoursynth_scripts/licenses/`. Individual scripts retain their upstream attribution and licensing; the application MIT license does not relicense them. See the detailed notice for files without an explicit upstream license declaration.
-- **Corresponding source:** the Python files are included beside the shared runtime.
 
 ### Native filter plugins
 

@@ -30,12 +30,12 @@ from tools.verify_freebsd_package import verify_package, verify_runtime
 def runtime_recipe():
     files = [ROOT / "setup_freebsd_environment.sh", ROOT / "LICENSE", ROOT / "tools/macos_build_support.py",
              ROOT / "tools/macos_media.py", ROOT / "tools/lsmash_ffmpeg_compat.py",
-             ROOT / "tools/macos_python_runtime.py", ROOT / "tools/update_third_party_notices.py",
+             ROOT / "tools/macos_python_runtime.py", ROOT / "tools/update_third_party_notices.py", ROOT / "tools/package_sources.py",
              ROOT / "tools/build_ass_extension.py", *ASS_EXTENSION_SOURCES,
              ROOT / "tools/vs_placebo_compat.py", ROOT / "tools/menu_opencv.cmake",
              ROOT / "tools/vapoursynth_plugin_releases.py", ROOT / "tools/vapoursynth_plugin_versions.py"]
-    for pattern in ("tools/freebsd_*", "tools/launch_freebsd_*", "tools/mpv/**/*", "legal/freebsd/*",
-                    "third_party/vapoursynth_scripts/**/*", "third_party/mpv_lazy_shaders/**/*", "resource/mpv/*"):
+    for pattern in ("tools/freebsd_*", "tools/launch_freebsd_*", "tools/mpv/**/*", "legal/freebsd/*", "legal/*.txt",
+                    "third_party/mpv_lazy_shaders/**/*", "resource/mpv/*"):
         files.extend(path for path in ROOT.glob(pattern) if path.is_file() and "__pycache__" not in path.parts)
     release = output("freebsd-version", "-u")
     return fingerprint([release, sorted((str(path.relative_to(ROOT)), digest(path)) for path in files)])

@@ -89,7 +89,6 @@ def verify_runtime(runtime: Path, work: Path):
     script.write_text(f"""from pathlib import Path
 import numpy as np
 from numpy.random import default_rng
-import mvsfunc
 import vapoursynth as vs
 assert Path(vs.__file__).resolve().is_relative_to({str(runtime)!r})
 assert Path(np.__file__).resolve().is_relative_to({str(runtime)!r})

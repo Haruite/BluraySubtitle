@@ -53,6 +53,7 @@ from src.runtime.gui_runtime_classes.output_resolution_controls import OutputRes
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
 from src.runtime.gui_runtime_classes.spin_box import StyledDoubleSpinBox
 from src.runtime.gui_runtime_classes.encode_worker import EncodeWorker
+from src.runtime.gui_runtime_classes.encode_downloads import EncodeDownloads
 from src.runtime.gui_runtime_classes.encode_devices import EncodeDeviceControls
 from src.runtime.hardware_encode import VideoEncodeChoice
 from src.runtime.encode import EncodeRequest, EncodeRow, EncodeSettings, validate_encode_request
@@ -1428,6 +1429,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
     def _refresh_encode_tool_dependent_ui(self, apply_preset: bool = True) -> None:
         if getattr(self, 'encode_tool_combo', None) is None:
             return
+        if self.encode_downloads is not None:
+            self.encode_downloads.refresh()
         enc = self.encode_tool_combo
         if enc.count() == 2:
             try:
@@ -1620,6 +1623,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         template_layout.addWidget(template_label)
         template_layout.addWidget(self.encode_vpy_template_combo)
         template_layout.addStretch()
+        self.encode_downloads = EncodeDownloads(self, template_row)
+        template_layout.addWidget(self.encode_downloads)
         layout.addWidget(template_row)
         self._reload_encode_vpy_templates()
         self.encode_vpy_template_combo.currentIndexChanged.connect(self._apply_encode_batch_vpy_template)

@@ -44,6 +44,29 @@ if [[ "$checksum" != "$digest" || "$commit" != "$GITHUB_SHA" ]]; then
     exit 1
 fi
 
+# Keep each native runner's exact input versions next to its digest. The source
+# builder needs only these small records, not eight large binary downloads.
+if [[ "$archive_name" != BluraySubtitle_sources.tar.xz ]]; then
+    index="$publish_temp/source-index.json"
+    case "$archive_name" in
+        *.7z) "$(cygpath -u "$BUILD_SEVEN_ZIP")" x -so "$archive" \
+            "${archive_name%.7z}/_internal/legal/source-index.json" > "$index" ;;
+        *.zip) unzip -p "$archive" 'BluraySubtitle.app/Contents/Resources/Runtime/legal/source-index.json' > "$index" ;;
+        *.tar.xz) tar -xJOf "$archive" BluraySubtitle/_internal/legal/source-index.json > "$index" ;;
+        *) echo "::error::Unsupported archive $archive_name"; exit 1 ;;
+    esac
+    [[ -s "$index" ]] || { echo "::error::Missing source index"; exit 1; }
+    upload_record="$publish_temp/with-sources.txt"
+    {
+        tr -d '\r' < "$record" | sed '/^sources=/d'
+        printf 'sources='
+        gzip -cn "$index" | base64 | tr -d '\r\n'
+        printf '\n'
+    } > "$upload_record"
+    [[ $(wc -c < "$upload_record") -lt 65536 ]] || { echo "::error::Source index too large"; exit 1; }
+    record="$upload_record"
+fi
+
 agent_environment=$(ssh-agent -a "$publish_temp/agent" -s)
 eval "$agent_environment" >/dev/null
 printf '%s\n' "$SFTP_PRIVATE_KEY" | tr -d '\r' | ssh-add -

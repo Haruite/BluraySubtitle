@@ -56,7 +56,7 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 - Remux 和压制会移除静音及完全重复的音轨，并报告移除结果；独立单轨音频除外。
 - 带空档的音轨转换后须保存在 Matroska 容器中。
 - 选择 AAC 输出时，可在**设置 → 高级 → 音频编码 → AAC 编码器**中更换编码器，默认使用 FDK-AAC。自动码率下，立体声为 160 kbps，5.1 声道为 384 kbps，7.1 声道为 512 kbps。手动码率对每条音轨分别生效。详见[编码器实测](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#aac-lc-编码实测)。
-- Windows 桌面安装脚本会准备 qaac 和 Apple 运行库，发布包使用外部安装的 qaac。需要时可在**外部工具**中指定 `QAAC_PATH`。原生 AAC 要求使用启用了 AAC 编码器的 FFmpeg 9.1 或更高版本。
+- Windows 缺少 qaac 时，可在**压制**页面点击**下载 qaac**。原生 AAC 要求 FFmpeg 9.1 或更高版本且启用 AAC 编码器。
 - **设置 → 高级 → 音频编码**中的 **Remux 时保存 .audio-gaps.json** 默认关闭。如果 Remux 成品要用于后续压制，建议开启，并将 `.audio-gaps.json` 保留在成品旁，供压制时复用音轨间隙检测结果。
 - 提取和解码时发现的音频损失会单独报告。转换为 FLAC 时，每段的样本数必须与输入 PCM 完全一致。设置中的时长损失回退阈值只适用于 AAC 和 Opus，默认 1 秒。转换或校验失败时保留整条原音轨。
 
@@ -64,6 +64,7 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 
 ### 压制控制
 
+- 首次压制时，点击**下载 VS 脚本**安装缺少的 VapourSynth 脚本及兼容补丁。程序更新会保留用户目录中的脚本。`vsmlrt` 还需要单独安装推理插件。
 - x264 支持 8/10-bit，x265 支持 8/10/12-bit。SVT-AV1 标准构建支持 8/10-bit；仅当所选编码器支持时才显示 12-bit 选项。
 - 默认使用全部 CPU 插槽压制。要使用 GPU，请在**设置 → 高级 → 视频压制设备设置**开启**启用 GPU 设备压制**，在**压制**区勾选检测到的 GPU，再为正片或 SP 指定设备。不同正片或 SP 分配不同设备时会并行压制。
 - 保留来源 CFR／VFR 时间轴和音画同步。VPy 处理须保持帧对应关系，也支持[开头截取测试](#如何快速测试压制不跑完整片)。
@@ -131,8 +132,6 @@ python -m pip install PyQt6 numpy soundfile pycountry
 - VapourSynth 运行时和脚本使用的插件。默认 VPy 读取原盘裸流需要 BestSource，读取 MKV 和预览 M2TS 需要 L-SMASH Works。
 - `x264`、`x265` 或 `SvtAv1EncApp`，按所选编码器安装。
 - VPy 预览使用 `vsedit`。
-
-> 在**设置 → 外部工具**中修改和检查路径。路径留空时会自动查找已安装的工具。配置保存在 `config.json` 中。
 
 ---
 
@@ -250,6 +249,7 @@ res = res.std.Trim(first=0, length=720)
 ## 鸣谢（Credits）
 
 - [tsMuxer](https://github.com/Haruite/tsMuxer)
+- [libbluray](https://code.videolan.org/videolan/libbluray)
 - [BluRay](https://github.com/lw/BluRay)
 - [shinya](https://github.com/shimamura-hougetsu/shinya)
 - [ass2bdnxml](https://github.com/Masaiki/ass2bdnxml)
