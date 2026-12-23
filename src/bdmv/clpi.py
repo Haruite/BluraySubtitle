@@ -69,13 +69,14 @@ class CLPI:
         pos = 6
         for _ in range(atc_cnt):
             atc = InfoDict()
-            _spn = unpack_bytes(seq_data, pos, 4)
+            atc["SPNATCStart"] = unpack_bytes(seq_data, pos, 4)
             stc_cnt = unpack_bytes(seq_data, pos + 4, 1)
             stc_pos = pos + 6
             atc["STCSequences"] = []
             for _j in range(stc_cnt):
                 stc = InfoDict()
                 stc["STCID"] = seq_data[pos + 5] + _j
+                stc["SPNSTCStart"] = unpack_bytes(seq_data, stc_pos + 2, 4)
                 stc["PCRPID"] = unpack_bytes(seq_data, stc_pos, 2)
                 stc["PresentationStartTime"] = unpack_bytes(seq_data, stc_pos + 6, 4)
                 stc["PresentationEndTime"] = unpack_bytes(seq_data, stc_pos + 10, 4)
@@ -133,6 +134,20 @@ class CLPI:
             programs.append(p)
         program_info["Programs"] = programs
         return program_info
+
+    def clock(self, stc_id: int):
+        for atc in self.data["SequenceInfo"]["ATCSequences"]:
+            for clock in atc["STCSequences"]:
+                if clock["STCID"] == stc_id:
+                    return clock
+        raise KeyError(stc_id)
+
+    def packet_range(self, stc_id: int):
+        """Source packet interval of this STC, across ATC boundaries."""
+        start = self.clock(stc_id)["SPNSTCStart"]
+        after = min((clock["SPNSTCStart"] for atc in self.data["SequenceInfo"]["ATCSequences"]
+                     for clock in atc["STCSequences"] if clock["SPNSTCStart"] > start), default=None)
+        return start, after
 
     def access_points(self, pid: int) -> list[tuple[int, int]]:
         """Return approximate 90 kHz presentation times and source packet numbers for one PID."""

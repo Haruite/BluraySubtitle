@@ -237,7 +237,9 @@ class TrackDetails(QWidget):
             duration = sum(max(0, min(item.end, b) - max(item.start, a)) for a, b in ranges) if ranges else item.end - item.start
             if duration:
                 active.append(occ)
-            # TextST may come from a separate subpath rather than the main video clip.
+            if 'subpath' in occ:
+                self.extra.append(f"SubPath {occ['subpath']} · SubClip {occ['subclip']}")
+
             clips = [sub[0] for sub in occ['subclips']] if 'subclips' in occ else [item.stem]
             for clip in clips:
                 path = Path(source).parents[1] / 'STREAM' / (clip + '.m2ts')
@@ -252,6 +254,13 @@ class TrackDetails(QWidget):
             self.extra.insert(0, tr('Parameters are compatible within each selected output.'))
         elif fields and ranges and active and all(len({occ.get(f) for occ in active}) == 1 for f in fields):
             self.extra.insert(0, tr('Parameters agree in the main output. Other clips disable this track.'))
+        self.extra = list(dict.fromkeys(self.extra))
+        if row.get('_mpls_bucket') == 'SecondaryVideoStreamEntries':
+            self.extra.insert(0, tr('PiP video'))
+        elif row.get('_mpls_bucket') == 'SecondaryAudioStreamEntries':
+            self.extra.insert(0, tr('Secondary audio'))
+        elif row.get('_mpls_bucket') == 'SecondaryPGStreamEntries':
+            self.extra.insert(0, tr('PiP subtitles'))
         if row.get('_mpls_bucket') == 'DVStreamEntries':
             self.extra.insert(0, tr('Dolby Vision enhancement layer'))
         if row.get('codec_type') == 'video' and note and note.playlist:

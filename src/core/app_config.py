@@ -137,6 +137,7 @@ class RemuxPreferences:
     disc_title_source: str = "auto"
     disc_cover_source: str = "auto"
     trim_opening_logos: bool = False
+    bonus_episodes_as_sp: bool = True
 
 
 @dataclass(frozen=True)
@@ -695,6 +696,7 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
             disc_title_source=title_source,
             disc_cover_source=cover_source,
             trim_opening_logos=_boolean_value(remux, "trim_opening_logos", False),
+            bonus_episodes_as_sp=_boolean_value(remux, "bonus_episodes_as_sp", True),
             ocr_confidence_threshold=_number_value(
                 remux, "ocr_confidence_threshold", RemuxPreferences.ocr_confidence_threshold, MIN_OCR_CONFIDENCE, 100,
             ),

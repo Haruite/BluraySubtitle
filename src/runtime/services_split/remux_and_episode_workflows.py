@@ -293,7 +293,11 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     )
 
             mpls_path = selected_path
-            timeline = Chapter(mpls_path).timeline
+            angle = int(configurations[0].get('angle', 1))
+            if any(int(conf.get('angle', 1)) != angle for conf in configurations):
+                raise ValueError(translate_text('Cannot batch different playlist angles or tracks.'))
+            chapter = Chapter(mpls_path)
+            timeline = (chapter.for_angle(angle) if angle != 1 else chapter).timeline
             windows = main_windows(timeline, configurations, request.movie_mode)
             root = Path(mpls_path).parents[2]
             if request.disc_covers is None:
@@ -367,7 +371,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 slots=tuple(selected_pid_slots),
                 m2ts_file_details=tuple(str(conf.get('m2ts_file_detail') or '').strip() for conf in configurations),
                 track_language_overrides=tuple(languages.items()),
-                movie=bool(configurations[0].get('movie', request.movie_mode)),
+                movie=bool(configurations[0].get('movie', request.movie_mode)), angle=angle,
             ))
 
         if unmatched_keys:

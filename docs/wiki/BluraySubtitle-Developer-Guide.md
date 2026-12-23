@@ -60,8 +60,8 @@ The structured parser uses `InfoDict` records and explicit big-endian byte packi
 `src/bdmv/chapter.py` is the lightweight workflow parser. `Chapter` reads:
 
 - `PlayListStartAddress`;
-- each play item’s clip name, `INTime`, and `OUTTime`; and
-- playlist marks grouped by referenced play item.
+- each play item’s clip, alternative angles, STC references, `INTime` and `OUTTime`
+- the complete mark table in original order and entry marks grouped by play item
 
 It exposes:
 
@@ -72,7 +72,9 @@ mark_info: dict[int, list[int]]
 
 `get_total_time()` sums `(out_time - in_time) / 45000`.
 
-`chapter_play_item_file_ranges()` supplies CLPI presentation ranges for the timing view. `Chapter.timeline` maps PlayItems and chapter marks to 90 kHz playlist ticks. Episode grouping uses the authored marks. The GUI captures the [trimmed or manually selected interval](Blu-ray-Disc-Structure.md#automatic-episode-trimming) as `[cut_start_pts, cut_end_pts)` and computes the duration and M2TS details from it.
+HDMV commands address `raw_marks` by zero-based index. `mark_chapters` maps those targets to entry indices for captions. `mark_info` contains only entry marks.
+
+`Chapter.for_angle()` keeps the same playlist path and time boundaries while resolving each clip and STC. The selected angle travels through main and SP requests into `Source.selection()` so extraction batches stay separate. The timing view, access point search and frame strip use the selected STC’s presentation and packet bounds. `Chapter.timeline` maps PlayItems and chapter marks to 90 kHz playlist ticks. Episode grouping uses the authored marks. The GUI captures the [trimmed or manually selected interval](Blu-ray-Disc-Structure.md#automatic-episode-trimming) as `[cut_start_pts, cut_end_pts)` and computes the duration and M2TS details from it.
 
 ### CLPI
 
@@ -101,6 +103,8 @@ The same directory contains SRT/ASS/SSA models, time/style/event handling, and A
 | Source | Responsibility |
 | --- | --- |
 | `src/runtime/remux.py` | Remux request/domain types and shared remux behavior |
+| `src/runtime/subpath_export.py` | Auxiliary stream groups, independent SubPath clocks, PiP placement records and raw clip copies |
+| `src/bdmv/bdj_runtime.py` | Optional child process for BD-J graphics and navigation events. Disc scanning uses `src/bdmv/inspection.py` without starting the JVM. |
 | `src/runtime/sp.py` | SP entry/job types and M2TS-detail interval parsing |
 | `src/runtime/encode.py` | Encode request/domain types |
 | `src/runtime/audio_conversion.py` | Audio extraction, analysis, conversion, and cleanup helpers |

@@ -3,6 +3,7 @@ from threading import Event
 
 from src.bdmv.access_points import clip_video
 from src.bdmv.chapter import Chapter, PTS_HZ
+from src.bdmv.m2ts import M2TS
 from src.core.disc_stream import media_input
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
@@ -21,7 +22,7 @@ def preview_strip(
     timeline = chapter.timeline
     target = edge - 1 if end else edge
     anchor = next(item for item in timeline.items if item.start <= target < item.end)
-    video = clip_video(chapter.file_path, anchor.stem)
+    video = clip_video(chapter.file_path, anchor.stem, anchor.stc)
     step = PTS_HZ / video.fps
     center = edge + round((offset - int(end)) * step)
     center = max(0, min(timeline.duration - round(step), center))
@@ -34,15 +35,16 @@ def preview_strip(
         positions = [i for i, t in enumerate(times) if item.start <= t < item.end]
         if not positions:
             continue
-        if item.stem != anchor.stem:
-            source = clip_video(chapter.file_path, item.stem)
+        if (item.stem, item.stc) != (anchor.stem, anchor.stc):
+            source = clip_video(chapter.file_path, item.stem, item.stc)
         else:
             source = video
         # Seek before the GOP and let the decoder discard preroll. Include a small tolerance
         # for 45 kHz chapter marks, which can fall a tick either side of the video PTS.
         start = (item.source_in - source.origin + times[positions[0]] - item.start) / PTS_HZ
         seek = max(0, start - 2)
-        with media_input(source.path) as media_url:
+        after = source.after_packet * M2TS.frame_size if source.after_packet is not None else None
+        with media_input(source.path, offset=source.first_packet * M2TS.frame_size, end=after) as media_url:
             command = [
                 ffmpeg, '-nostdin', '-v', 'error', '-ss', f'{seek:.6f}', '-i', media_url,
                 '-ss', f'{max(0, start - seek - 0.001):.6f}', '-map', f'0:i:{source.pid}',

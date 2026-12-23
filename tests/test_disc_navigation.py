@@ -11,7 +11,11 @@ from src.bdmv.chapter import Chapter
 from src.bdmv.clpi import CLPI
 from src.bdmv.control_data import parse_bdjo, playlist_extensions, sound_index
 from src.bdmv.disc import Playlist, PlayItem, Stream, Track
-from src.bdmv.hdmv import HDMV, PSR, Playback
+from src.bdmv.hdmv import HDMV, PSR, Playback, Route
+from src.bdmv.inspection import DiscInfo, Title, navigation_checks
+from src.bdmv.structures.sub_path import SubPath
+from src.runtime.subpath_export import candidates, export_subpaths, plan_exports
+from threading import Event
 from src.bdmv.menu_ocr import Line
 from src.bdmv.menu_text import button_lines, chapter_label_areas
 from src.bdmv.navigation import _page_targets, _random_menu_targets, _trace_buttons, read_navigation
@@ -48,6 +52,51 @@ def bdjo():
 
 
 class NavigationTests(unittest.TestCase):
+    def test_subclip_identity_references_and_raw_export(self):
+        # Two subclips share the same window but use different STCs.
+        block = struct.pack(">H5s4sIBIIHIB5s4sB", 39, b"00042", b"M2TS", 3, 1, 45000, 135000,
+                            0, 90000, 2, b"00043", b"M2TS", 7)
+        path = SubPath(raw=bytes([0, 6, 0, 0, 0, 1]) + block)
+        item, = path.play_items()
+        self.assertEqual(item.clips, (("00042", 1), ("00043", 7)))
+        self.assertEqual(list(path.clip_windows(1)), [("00043", 45000, 135000, 0, 90000)])
+        base = playlist("00010")
+        video = Track("SV1", 6912, Stream(0x1b), ("00043",), 0, 1, ((1,), ()))
+        audios = tuple(Track(f"SA{i}", 6655 + i, Stream(0xa1), ("00043",), 0, 1) for i in (1, 2))
+        primary = replace(base.items[0], tracks=base.items[0].tracks + (video, *audios))
+        pl = replace(base, items=(primary,), subpaths=((6, (item.window(),)),), sub_items=((item,),))
+        choices = list(candidates(pl))
+        self.assertEqual(choices[0].slots, ("SV1", "SA2"))
+        self.assertEqual(choices[0].clock, 0)
+        raw = next(c for c in choices if c.name == "00043.m2ts")
+        with TemporaryDirectory() as folder:
+            root = Path(folder) / "Disc" / "BDMV"
+            stream = root / "STREAM"
+            stream.mkdir(parents=True)
+            (stream / raw.name).write_bytes(b"subclip")
+            dest = Path(folder) / "Output"
+            dest.mkdir()
+            chapter = SimpleNamespace(file_path=str(root / "PLAYLIST/00010.mpls"), angle_count=1)
+            jobs = plan_exports(dest, pl, chapter, [raw])
+            output, = export_subpaths(jobs, Event(), lambda _: None)
+            self.assertEqual(output.read_bytes(), b"subclip")
+            with self.assertRaises(FileExistsError):
+                plan_exports(dest, pl, chapter, [raw])
+
+    def test_navigation_validates_raw_mark_numbers_and_secondary_references(self):
+        pl = playlist("00001")
+        video = Track("SV1", 6912, Stream(0x1b), ("00001",), 7, 0, ((2,), ()))
+        pl = replace(pl, items=(replace(pl.items[0], tracks=pl.items[0].tracks + (video,)),))
+        chapter = SimpleNamespace(raw_marks=((1, 0, 0), (2, 0, 100)), in_out_time=[("00001", 0, 200)])
+        route = Route((Playback("00001", mark=1), Playback("00001", mark=2)))
+        info = DiscInfo(titles=(Title(1, 0, 0, 0, "", route),))
+        with TemporaryDirectory() as root:
+            checks = list(navigation_checks(Path(root), info, {pl.name: pl}, {pl.name: chapter}, None))
+        self.assertIn(("00001", "#1 → Mark 3", "Invalid mark reference"), checks)
+        self.assertEqual(sum(reason == "Invalid mark reference" for _, _, reason in checks), 1)
+        self.assertIn("Invalid SubPath reference", [c[2] for c in checks])
+        self.assertIn("Invalid stream reference", [c[2] for c in checks])
+
     def test_unknown_language_keeps_only_shared_results(self):
         eng = int.from_bytes(b"eng", "big")
         branch = (instruction(0x48400200, PSR + 18, eng) + instruction(0x20810000, 4)

@@ -39,6 +39,10 @@ In Blu-ray Remux and Encode, click a disc’s **Title** or **Cover** to edit the
 
 Right-click the disc path or a playlist name and choose **Disc details** to check menu destinations, title names, video metadata and missing files. **Settings → Disc parsing → Disc navigation** lets you simulate a player’s language, country and region. Reload the disc to apply changes. A matching menu language can select a localized picture version. Track filters remain separate. Disc scanning requires no Java.
 
+In **Disc details → Main playlist selection**, compare the menu targets and candidate scores. On multi-angle discs, select an **Angle** in the playlist table. The SP table offers other angles in full or as separate clips where the footage changes. Use **Play** on an output row to check its time range in mpv.
+
+Use **Disc details → Export PiP and SubPaths** for picture-in-picture video, secondary audio, subtitles and whole auxiliary clips. **Analyze BD-J menu** runs a trusted disc’s application in a separate process and shows the menu overlay and navigation events. It requires external Java 17 or 21 and a BD-J enabled libbluray installation. See [BD-J setup and menu analysis](docs/wiki/Blu-ray-Disc-Structure.md#dynamic-bd-j-menu-analysis).
+
 In **Edit tracks**, select a row to see its stream parameters and menu evidence. For tracks spanning multiple clips, choose a PlayItem to compare them. Remux and Encode write the selected track names to the output MKV.
 
 - **Allow partially missing non-video tracks** is off by default. When enabled, audio or subtitle clips that still fail after individual retries leave gaps. Missing video or a whole selected track still fails. See [missing-track handling](docs/development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback).
@@ -83,6 +87,8 @@ For parameters, filters, preview, and metadata limitations, see [Video Encoding 
 ### SP management
 
 In **Settings → Disc parsing → Bonus features (SP)**, choose which categories to select automatically for Blu-ray Remux and Encode. Recognized items follow their category. Only unclassified clips use the minimum duration, which defaults to 30 seconds.
+
+**Settings → Disc parsing** lists separate OVAs and bonus episodes under SP by default when they appear alongside regular episodes. Turn this option off to include them in episode numbering.
 
 **Recognize bonus content** is on by default. Turn it off for faster loading if you prefer to check notices, black screens and still image titles yourself. Menu labels, track filters and still image export remain available.
 

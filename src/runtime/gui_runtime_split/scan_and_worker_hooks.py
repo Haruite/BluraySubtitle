@@ -226,7 +226,8 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             seconds = parse_time_to_seconds(duration.text()) if duration else 0
             # Explicit menu titles, chapter windows and track attachments take
             # precedence over generic video samples and startup heuristics.
-            protected = bool(getattr(output, 'variant', None) or hasattr(output, 'menu_chapters') or
+            protected = bool(getattr(output, 'variant', None) or hasattr(output, 'menu_chapters')
+                             or hasattr(output, 'angle_part') or
                              note and (note.menu or note.content or note.titles or note.audio_roles
                                        or note.audio_description or note.variant))
             duplicate = bool(note and note.relation and note.relation[0] == 'Identical to {playlist}')
@@ -355,10 +356,13 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                     segment=hasattr(out_item, 'menu_chapters'), startup=payload.get('startup'),
                     threshold=self.table1.ocr_threshold,
                 )
+                if hasattr(out_item, 'angle_part'):
+                    category = ''
                 if category == 'commentary' and note and self._is_movie_mode(volume):
                     root = self._get_disc_root_for_bdmv_index(volume)
                     mains = {os.path.basename(path) for path in selected_playlist_paths(source, root)}
-                    movies = {name: item.playlist for name, item in source.playlist_notes.items() if name in mains}
+                    movies = {name: item.playlist for name, item in source.playlist_notes.items()
+                              if name in mains and item.chapter.angle == note.chapter.angle}
                     out_item.commentary_main = movie_commentary_target(note.playlist, movies)
                 if payload.get('duplicate'):
                     sel_item.exclusion = 'An identical playlist is already listed.'

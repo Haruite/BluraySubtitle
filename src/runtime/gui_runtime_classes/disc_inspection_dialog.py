@@ -4,10 +4,11 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QHeaderView, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QAbstractItemView, QHeaderView, QHBoxLayout, QPushButton, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from src.core.disc_options import PLAYER_FIELDS
+from src.exports.utils import get_time_str
 from .widget_animations import MediaDetailsDialog
 
 
@@ -111,6 +112,62 @@ def _summary(disc, t):
         yield t("Unreadable control file"), name
 
 
+def _selection(disc, t):
+    """Describe the scan result independently of later manual choices."""
+    nav = disc.navigation
+    ranking = disc.profile.ranking
+    ranked = ranking.candidates
+    if not ranked:
+        return
+    languages = dict(nav.picture_languages)
+    labels = dict(nav.menu_labels)
+    order = {name: i for i, name in enumerate(nav.episode_sequence(ranking.primary), 1)}
+    for candidate in ranked:
+        name = candidate.name
+        reasons = []
+        if candidate.path in disc.main_playlists:
+            reasons.append(t("Selected on load"))
+        elif disc.profile.kind == "bonus":
+            reasons.append(t("Bonus disc"))
+        if candidate.path in disc.bonus_episodes:
+            reasons.append(t("OVA and bonus episodes"))
+        if name in ranking.menu_targets:
+            reasons.append(t("Menu target"))
+            if candidate.unique_ticks < ranking.menu_minimum:
+                reasons.append(t("Below 75% of the longest distinct duration"))
+        if candidate is ranked[0]:
+            reasons.append(t("Highest score"))
+        if name == ranking.initial and disc.profile.kind != "bonus":
+            menu = name in ranking.menu_targets and candidate.unique_ticks >= ranking.menu_minimum
+            reasons.append(t("Menu priority" if menu else "Score fallback"))
+        if ranking.initial != ranking.primary and name == ranking.primary:
+            reason = ("Preferred picture language over {playlist}" if name == ranking.localized
+                      else "Preferred presentation over {playlist}")
+            reasons.append(t(reason).format(playlist=ranking.initial))
+        if name in order:
+            reasons.append(t("Disc order {number}").format(number=order[name]))
+        if name in languages:
+            reasons.append(t("On-screen text · {language}").format(language=languages[name].upper()))
+        if name == nav.audio_description:
+            reasons.append(t("Audio description"))
+        if labels.get(name):
+            reasons.append(t(labels[name]))
+        quality = nav.info.quality.get(name)
+        if quality:
+            reasons.append(f"A × {quality[5]} / PG × {quality[6]}")
+            if quality[3]:
+                reasons.append(t("Lossless audio"))
+            if quality[4]:
+                reasons.append(t("Multichannel"))
+        chapter = disc.chapters[candidate.path]
+        links = sum(kind == 2 for kind, _, _ in chapter.raw_marks)
+        if links:
+            reasons.append(t("{entries} chapters and {links} link marks").format(
+                entries=len(chapter.timeline.marks), links=links))
+        yield (name, get_time_str(candidate.unique_ticks / 45000),
+               f"{100 * candidate.score / ranked[0].score:.2f}", " · ".join(dict.fromkeys(reasons)))
+
+
 def _titles(info, t):
     for title in info.titles:
         key = {-1: t("First play"), 0: t("Top menu")}.get(title.number, str(title.number))
@@ -147,7 +204,7 @@ def _java(info, t):
 
 
 class DiscInspectionDialog(MediaDetailsDialog):
-    def __init__(self, gui, disc):
+    def __init__(self, gui, disc, notes=None):
         super().__init__(gui)
         t = gui.t
         self.setWindowTitle(t("Disc details") + " · " + Path(disc.source_path).name)
@@ -158,6 +215,10 @@ class DiscInspectionDialog(MediaDetailsDialog):
         layout.addWidget(self.pages)
         info = disc.navigation.info
         self._tab(t("Overview"), [t("Field"), t("Value")], _summary(disc, t), 1)
+        self._tab(t("Main playlist selection"), ["MPLS", t("Distinct duration"), t("Score (best = 100)"),
+                                                  t("Selection evidence")], _selection(disc, t), 3)
+        self._tab(t("Navigation checks"), ["MPLS", t("Source"), t("Validation")],
+                  ((name, origin, t(issue)) for name, origin, issue in info.validation), 2)
         self._tab(t("Disc navigation"), [t("Title number"), t("Object"), t("Title"), t("First destination"), t("Access")],
                   _titles(info, t), 3)
         self._tab(t("Menu buttons"), ["MPLS", t("Page"), t("Button"), t("Target"), t("Track")],
@@ -168,6 +229,26 @@ class DiscInspectionDialog(MediaDetailsDialog):
                   ((r.name, r.text, r.source, t(r.reason or "Matched")) for r in info.resources), 2)
         self._tab(t("Video metadata"), ["MPLS", t("Details")],
                   ((n, value) for n, p in disc.structures.items() for value in technical_lines(p, t, full=True)), 1)
+
+        actions = QHBoxLayout()
+        actions.addStretch()
+        if any(p.subpaths or "PiP" in p.features for p in disc.structures.values()):
+            from .subpath_dialog import SubpathDialog
+
+            export = QPushButton(t("Export PiP and SubPaths"))
+            export.clicked.connect(lambda: self._open(SubpathDialog(gui, disc, notes or {}, self)))
+            actions.addWidget(export)
+        if info.java:
+            from .bdj_dialog import JavaMenuDialog
+
+            analyze = QPushButton(t("Analyze BD-J menu"))
+            analyze.clicked.connect(lambda: self._open(JavaMenuDialog(gui, disc, self)))
+            actions.addWidget(analyze)
+        layout.addLayout(actions)
+
+    def _open(self, dialog):
+        dialog.exec()
+        dialog.deleteLater()
 
     def _tab(self, caption, columns, rows, stretch):
         rows = list(rows)

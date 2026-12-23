@@ -1872,7 +1872,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 progress.finish()
 
     def on_view_mpls_play_items(self, mpls_path: str) -> None:
-        chapter = Chapter(mpls_path)
+        loaded = self._loaded_playlist(mpls_path)
+        chapter = loaded.chapter if loaded else Chapter(mpls_path)
         rows = chapter_play_item_file_ranges(chapter)
         dialog = MediaDetailsDialog(self)
         dialog.setWindowTitle(f"{self.t('MPLS play items')}: {mpls_path}")
@@ -1883,6 +1884,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         headers = [
             'index',
             'M2TS file',
+            'STC ID',
             'INTime (45 kHz)',
             'OUTTime (45 kHz)',
             'duration',
@@ -1904,12 +1906,13 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             values = [
                 str(index + 1),
                 f'{clip_name}.m2ts',
+                str(chapter.stc_ids[index]),
                 str(in_time),
                 str(out_time),
                 get_time_str((out_time - in_time) / 45000.0),
                 timeline_text(timeline_start),
                 timeline_text(timeline_ticks),
-                self.t('Yes') if file_end is not None and out_time == file_end else self.t('No'),
+                self.t('Yes' if out_time == file_end else 'No') if file_end is not None else '—',
             ]
             for column, value in enumerate(values):
                 table.setItem(index, column, QTableWidgetItem(value))
@@ -1972,7 +1975,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self._refresh_track_selection_config_for_selected_main()
             self._resync_episode_tables_from_main_mpls_selection()
 
-    def on_button_play(self, mpls_path: str, btn: QToolButton, *, window: tuple[int, int] | None = None):
+    def on_button_play(self, mpls_path: str, btn: QToolButton, *, window: tuple[int, int] | None = None,
+                       angle: int | None = None, track_key: str = ''):
         image = disc_files.image_path(mpls_path)
 
         def subtitle_files():
@@ -1997,7 +2001,12 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             return [path for path in list_subtitle_files(folder) if os.path.basename(path).startswith(base)]
 
         is_preview = btn.property('action') == 'preview' or btn.text() in ('preview', self.t('preview'))
-        executable = tool_path("MPV_PATH") if image else self._mpv_playback_executable("x-content/video-bluray")
+        loaded = self._loaded_playlist(mpls_path)
+        if angle is None:
+            angle = loaded.chapter.angle if loaded else 1
+        # A desktop file association cannot carry a playlist interval or an angle.
+        use_mpv = image or window is not None or angle > 1
+        executable = tool_path("MPV_PATH") if use_mpv else self._mpv_playback_executable("x-content/video-bluray")
         if image and not executable:
             self._show_error_dialog(self.t("Configure mpv to preview an ISO image."))
             return
@@ -2013,8 +2022,25 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self.open_file_path(mpls_path)
             return
         arguments = []
+        if angle > 1 or (loaded and loaded.chapter.angle_count > 1):
+            arguments.append(f'--bluray-angle={angle}')
         if window is not None:
+            arguments.extend(('--resume-playback=no', '--save-position-on-quit=no'))
             arguments.extend((f'--start={window[0] / PTS_HZ:.6f}', f'--end={window[1] / PTS_HZ:.6f}'))
+        if loaded and track_key:
+            # mpv can split TrueHD and its AC-3 core. Its track ids are not STN numbers.
+            selected = self._track_selection_config.get(track_key, {})
+            rows = self._selected_playlist_tracks(mpls_path, track_key, main=track_key.startswith('main::'))
+            for kind, option in (('audio', 'alang'), ('subtitle', 'slang')):
+                if kind not in selected or (kind == 'subtitle' and candidates):
+                    continue
+                if not selected[kind]:
+                    arguments.append('--aid=no' if kind == 'audio' else '--sid=no')
+                    continue
+                languages = dict.fromkeys(s['language'] for s in rows or () if s.get('codec_type') == kind
+                                          and s.get('language') not in ('', 'und', None))
+                if languages:
+                    arguments.append(f'--{option}=' + ','.join(languages))
         if len(candidates) > 1:
             display = [os.path.basename(p) for p in candidates]
             item, ok = AnimatedInputDialog.getItem(

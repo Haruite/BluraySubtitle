@@ -125,6 +125,7 @@ class RemuxMainJob:
     m2ts_file_details: tuple[str, ...] = ()
     track_language_overrides: tuple[tuple[str, str], ...] = ()
     movie: bool = False
+    angle: int = 1
 
 
 __all__ = ['RemuxMainJob', 'RemuxRequest', 'main_windows', 'movie_output_names', 'remux_output_directory']

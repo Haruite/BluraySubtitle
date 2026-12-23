@@ -142,14 +142,22 @@ class MPLS:
                         "language": language,
                         "stream_type": stream_type,
                     }
-                    if codec_name == "textst" and "RefToSubPathID" in stream_entry:
+                    if "RefToSubPathID" in stream_entry:
                         subpath = stream_entry["RefToSubPathID"]
-                        if subpath not in subclips:
-                            try:
-                                subclips[subpath] = tuple(self.data["PlayList"]["SubPaths"][subpath].clip_windows())
-                            except (IndexError, KeyError, ValueError):
-                                subclips[subpath] = ()
-                        occurrence["subclips"] = subclips[subpath]
+                        subclip = stream_entry.get("RefToSubClipID", 0)
+                        occurrence.update(subpath=subpath, subclip=subclip)
+                        key = subpath, subclip
+                        try:
+                            path = self.data["PlayList"]["SubPaths"][subpath]
+                            # In-mux PiP and DV use the main PlayItem clock and selected angle.
+                            if stream_entry["StreamType"] == 2 or path["raw"][1] in (4, 5, 6):
+                                if key not in subclips:
+                                    subclips[key] = tuple(path.clip_windows(subclip))
+                                occurrence["subclips"] = subclips[key]
+                        except (IndexError, KeyError, ValueError):
+                            occurrence["subclips"] = ()
+                    if "StreamReferences" in pair:
+                        occurrence["references"] = pair["StreamReferences"]
                     for field in self._TRACK_PARAMETER_FIELDS[codec_type]:
                         if field in attributes:
                             occurrence[field] = attributes[field]

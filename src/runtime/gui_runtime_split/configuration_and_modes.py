@@ -684,6 +684,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                         raise ValueError(self.t('Invalid or overlapping time range in row {row}').format(row=table_row + 1))
                     row = configuration[configuration_key]
                     row['cut_start_pts'], row['cut_end_pts'] = interval
+                    row['angle'] = getattr(detail_item, 'angle', 1)
         return configuration
 
     def _get_approx_episode_duration_seconds(self) -> float | None:

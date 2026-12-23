@@ -1832,3 +1832,19 @@ The Encode page checks per-user VapourSynth scripts, verifies upstream content a
 Each native build records its component versions and source references. The source workflow matches these records by project commit, deduplicates upstream archives, and includes the checkout and build recipes. The release workflow verifies and attaches the source archive alongside the binary packages. Packaging checks cover license files, source records and the exclusion of downloaded filter scripts.
 
 Verification covered Windows x64 packaging, script download and repair, VSPipe output on Windows and WSL, and AAC encoding with the downloaded qaac runtime. Local archive trials used a Windows build and representative input records for the other targets. These checks did not publish a release.
+
+## Playlist marks, output previews and angles
+
+This working tree separates HDMV mark addresses from chapter numbers. Chapter grouping, scoring and export count entry marks. Menu jumps still address the full table. The timing view and frame search use the STC referenced by each clip and angle. Episode previews now use the same playlist and time range as the output, replacing the single-clip prompt for playlist rows.
+
+Remux and Encode capture the selected angle for each playlist. Users can select full alternative angles or just the changed intervals in SP. The scanner records why each main playlist was selected and can place explicitly labelled standalone bonus episodes under SP. The English and Simplified Chinese interface, README and disc and developer guides cover these controls.
+
+Windows verification included folder and ISO chapter exports, regular and NC episode previews, OVA selection, both angle choices in the interface, mpv frame comparisons and short MKV exports checked with MKVToolNix. Regression tests cover raw jumps, multiple STC sequences, distinct angle jobs and menu priority. Multi-clock verification used constructed control files. Full-length encoding and playback on other platforms remain unverified.
+
+## Secondary presentations and BD-J menu analysis
+
+The working tree preserves subclip identifiers and secondary STN references, checks navigation destinations against PlayItems and STC bounds and separates PiP video from mandatory feature video. The export dialog captures auxiliary selections before extraction. Asynchronous streams can use the independent SubPath clock added to tsMuxer. The older CLI can still export an exact whole-clip audio match.
+
+Static scans remain independent of the optional Java process. A trusted disc session displays menu graphics and playback events through an external BD-J runtime. The Windows and Linux desktop scripts have opt-in installation options. The bilingual controls, README and disc guide cover setup and operation.
+
+Verification used folder and ISO PiP extracts, DTS Express, TextST, an independent slideshow audio presentation and a byte-for-byte menu copy. A Linux session exercised actual BD-J key events and title transitions. Native Windows and macOS Java menu execution remains unverified.

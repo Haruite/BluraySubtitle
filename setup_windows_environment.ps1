@@ -3,7 +3,8 @@
     [ValidateSet("Desktop", "Build")][string]$Mode = "Desktop",
     [string]$BuildCacheDirectory,
     [ValidateSet("R79", "Classic")][string]$VapourSynthRuntime = "R79",
-    [string]$CompatibilityWorkDirectory
+    [string]$CompatibilityWorkDirectory,
+    [switch]$InstallJava
 )
 
 $ErrorActionPreference = "Stop"
@@ -56,6 +57,7 @@ function Start-ElevatedSetup {
     if ($VapourSynthRuntime -eq "Classic") {
         $arguments += @("-VapourSynthRuntime", "Classic")
     }
+    if ($InstallJava) { $arguments += "-InstallJava" }
     $argumentLine = ($arguments | ForEach-Object { ConvertTo-NativeArgument $_ }) -join " "
     $workingDirectory = (Get-Location).Path
     try {
@@ -5433,6 +5435,33 @@ function Invoke-WindowsCompatibilityPackageBuild {
     }
 }
 
+function Install-OptionalBdjJava {
+    $homes = @($env:JAVA_HOME)
+    foreach ($vendor in @("Microsoft", "Java", "Eclipse Adoptium")) {
+        $root = Join-Path $env:ProgramFiles $vendor
+        if (Test-Path -LiteralPath $root -PathType Container) {
+            $homes += @(Get-ChildItem -LiteralPath $root -Directory | Select-Object -ExpandProperty FullName)
+        }
+    }
+    foreach ($javaDirectory in $homes) {
+        if (-not $javaDirectory) { continue }
+        $release = Join-Path $javaDirectory "release"
+        if ((Test-Path -LiteralPath $release -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $javaDirectory "bin\server\jvm.dll") -PathType Leaf) -and
+            (Select-String -LiteralPath $release -Pattern '^JAVA_VERSION="(17|21)(\.|")' -Quiet)) {
+            Write-SetupInfo "Using Java for BD-J at {0}" "使用 {0} 中的 Java 分析 BD-J" @($javaDirectory)
+            return
+        }
+    }
+    $manager = Get-Command winget.exe -ErrorAction SilentlyContinue
+    if ($manager) {
+        Write-SetupInfo "Installing Microsoft OpenJDK 17 for BD-J" "安装 Microsoft OpenJDK 17 以分析 BD-J"
+        & $manager.Source install --exact --id Microsoft.OpenJDK.17 --source winget
+        if ($LASTEXITCODE -eq 0) { return }
+    }
+    Write-SetupWarning "Install Java 17 or 21 manually for BD-J analysis." "如需分析 BD-J，请手动安装 Java 17 或 21。"
+}
+
 function Invoke-WindowsSetup {
     $windows = Assert-SupportedWindows
     if ($CompatibilityWorkDirectory -and ($Mode -ne "Build" -or $windows.Architecture -ne "AMD64")) {
@@ -5589,6 +5618,9 @@ function Invoke-WindowsSetup {
         $script:Manifest.system.seven_zip_executable = $script:ToolPaths.SevenZip
     }
     Save-SetupManifest
+    if ($InstallJava -and $Mode -eq "Desktop") {
+        Install-OptionalBdjJava
+    }
 
     if ($script:RestartRequired) {
         Write-SetupWarning `

@@ -14,7 +14,7 @@ from src.core.disc_options import PlayerPreferences
 from src.core.media_language import normalize_track_language
 from .chapter import PTS_HZ
 from .hdmv import PSR
-from .inspection import CONTROL_ERRORS, DiscInfo, MenuAction, index_objects, inspect_disc
+from .inspection import CONTROL_ERRORS, DiscInfo, MenuAction, index_objects, inspect_disc, navigation_checks
 from .project_resources import label_role, menu_background
 from .m2ts import M2TS
 from .mpls import MPLS
@@ -155,12 +155,21 @@ def _startup_prefix(commands):
     return ()
 
 
+def _entry_index(chapter, mark):
+    mapping = getattr(chapter, "mark_chapters", None)
+    if mapping is None or mark is None:
+        return mark
+    return mapping[mark] if 0 <= mark < len(mapping) else None
+
+
 def _mark_target(button, titles, objects, switch, chapters=None):
     """Resolve chapter buttons which use an immediate mark or pass it in a GPR."""
     commands = list(struct.iter_unpack(">III", button["commands"]))
     if len(commands) == 1 and commands[0][0] == 0x42c20000:
         _, name, mark = commands[0]
-        return f"{name:05d}", mark
+        name = f"{name:05d}"
+        index = _entry_index((chapters or {}).get(name), mark)
+        return (name, index) if index is not None else None
     if switch and len(commands) >= 3:
         (test, reg, value), yes, no = commands[-3:]
         if (test == 0x48400200 and reg == switch.register and value in (0, 1)
@@ -219,16 +228,22 @@ def _mark_target(button, titles, objects, switch, chapters=None):
             if playlist is None or not 0 <= values[src] < 65535:
                 continue
             name, mark = f"{playlist:05d}", values[src]
+            chapter = (chapters or {}).get(name)
             if op == 0x42810000:
                 # PlayPLatPI addresses a PlayItem, not an entry in the mark table.
-                chapter = (chapters or {}).get(name)
                 if not chapter or mark >= len(chapter.timeline.items):
                     continue
                 start = chapter.timeline.items[mark].start
                 if start not in chapter.timeline.marks:
                     continue
                 mark = chapter.timeline.marks.index(start)
-            if link is None or mark == registers[link]:
+                if link is not None and mark != _entry_index(chapter, registers[link]):
+                    continue
+            else:
+                if link is not None and mark != registers[link]:
+                    continue
+                mark = _entry_index(chapter, mark)
+            if mark is not None:
                 targets.add((name, mark))
         elif op == 0x50000001 and src == 0x80000004 and title is not None:
             values[dst] = title
@@ -241,7 +256,7 @@ def _mark_target(button, titles, objects, switch, chapters=None):
     return targets.pop() if len(targets) == 1 else None
 
 
-def _chapter_page(buttons, titles, objects, page=None):
+def _chapter_page(buttons, titles, objects, page=None, chapters=None):
     """A static caption belongs to the chapter buttons on its own page."""
     headings = {}
     targets = set()
@@ -250,7 +265,7 @@ def _chapter_page(buttons, titles, objects, page=None):
         if not button["commands"] and len(text) > 2 and (ord(text[0]), ord(text[-1])) in (
                 (0x300c, 0x300d), (0x300e, 0x300f)):
             headings[text[1:-1].strip()] = button
-        elif target := _mark_target(button, titles, objects, None):
+        elif target := _mark_target(button, titles, objects, None, chapters):
             targets.add(target)
     if len(headings) == 1 and all(headings) and _contiguous(targets):
         text, button = headings.popitem()
@@ -571,7 +586,8 @@ def _grid_chapters(tiles, chapters):
         if (len(parts) != len(tiles) or not all(p.start in timeline.marks for p in parts)
                 or not all(a.end == b.start for a, b in zip(parts, parts[1:]))):
             continue
-        if offsets is None or offsets == [timeline.marks.index(p.start) for p in parts]:
+        if offsets is None or ([_entry_index(chapter, m) for m in offsets]
+                               == [timeline.marks.index(p.start) for p in parts]):
             matches.append((name, timeline.marks, parts))
     if len(matches) == 1:
         name, marks, parts = matches[0]
@@ -1266,7 +1282,7 @@ def _trace_buttons(vm, pages, top, entry, menu, chapters):
                     name = play.playlist
                     button["destination"] = (name,)
                     chapter = chapters.get(name)
-                    mark = play.mark
+                    mark = _entry_index(chapter, play.mark)
                     if chapter and play.item is not None and 0 <= play.item < len(chapter.timeline.items):
                         start = chapter.timeline.items[play.item].start
                         if start in chapter.timeline.marks:
@@ -1391,6 +1407,9 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
                           description_slot=java.description_slot)
         except CONTROL_ERRORS:
             pass
+    if chapters and playlists:
+        validation = navigation_checks(bdmv, info, playlists, chapters, check_canceled)
+        info = replace(info, validation=tuple(dict.fromkeys(validation)))
     return _merge_metadata(nav, info, chapters, playlists)
 
 
@@ -1520,7 +1539,7 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
                                              ocr=ocr, chapters=chapters, marks=marks):
                 remember(caption)
             if any(not b["commands"] and b.get("text") for b in buttons):
-                chapter_title = _chapter_page(buttons, titles, objects, page)
+                chapter_title = _chapter_page(buttons, titles, objects, page, chapters)
                 if chapter_title:
                     remember(chapter_title)
             for button in buttons:

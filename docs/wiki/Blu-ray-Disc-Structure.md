@@ -255,7 +255,9 @@ The `PlayListMark` section contains entries with:
 - `EntryESPID`; and
 - `Duration`.
 
-An entry mark commonly becomes a chapter. Its timestamp belongs to the referenced play item’s timebase. To place it on the continuous playlist timeline:
+BluraySubtitle counts entry marks (`0x01`) as chapters. Link marks (`0x02`) retain their original positions in the navigation table. If an entry, a link and another entry appear in that order, a menu jump to the third mark reaches chapter 2. A link between chapters adds no chapter to the output.
+
+The mark timestamp uses the referenced play item’s clock. The following calculation places it on the continuous playlist timeline.
 
 ```text
 chapter_seconds =
@@ -405,6 +407,8 @@ Descriptors and Blu-ray extensions can refine the meaning. A stream type code al
 
 ## Inspecting disc navigation
 
+**Navigation checks** lists discrepancies in title and button destinations, playlist marks, PlayItem boundaries, angle numbers, secondary stream references and SubPaths. A timing check compares each PlayItem to its clip’s selected STC and tolerates one tick at 45 kHz. The tab appears when the scan finds a discrepancy. The scan leaves the original control files intact.
+
 Right-click a disc path or playlist name and choose **Disc details** to see the scan results for that volume. The navigation table lists First Playback, Top Menu and the numbered titles, including hidden entries and restrictions on direct jumps. A destination is the first playback reached from that entry. A button can instead open a page, select a stream or enter a specific PlayItem or mark. PlayItems and marks are displayed starting at 1.
 
 **Settings → Disc parsing → Disc navigation** sets the simulated player's menu, audio and subtitle languages, country and region for the next scan. An unspecified preference remains unknown. The reader follows HDMV comparisons, register operations, calls, returns and playback commands within a fixed instruction budget. When a condition is unknown, only the results shared by the possible paths are reliable. These preferences do not override track filters.
@@ -441,17 +445,19 @@ A chaptered logo can precede the first episode button. The menu index is usable 
 
 A bonus-disc banner or a menu explicitly identifying a recording-session collection can identify a bonus disc. Concert set lists and music video programs use movie mode to keep the program together.
 
+**Disc details → Main playlist selection** shows the initial choices and the evidence for each candidate. Scores are relative to the highest score on this disc, set to 100. A lower-scoring playlist can win when the menu identifies the feature, a picture language matches the preference or a related cut has a more complete track selection. Changing the checkboxes later preserves this record of the scan.
+
 The top menu itself is excluded when identified. A menu choice must cover at least 75% of the longest distinct video duration on the disc to take priority over the estimate below. If several choices qualify, their scores decide. Missing or ambiguous navigation falls back to the same estimate.
 
 ```text
-r = number of distinct (clip, INTime, OUTTime) windows / number of PlayItems
+r = number of distinct (clip, STC ID, INTime, OUTTime) windows / number of PlayItems
 score = distinct video duration
-        × (1 + playlist-mark count × r / 5)
+        × (1 + entry-mark count × r / 5)
         × MPLS file size × r
         × total size of distinct referenced M2TS files
 ```
 
-Overlapping intervals in one clip count once toward duration. Repeating a short menu hundreds of times also duplicates its marks and stream tables, so the estimate discounts both terms. The M2TS size factor is omitted for playlist-only sources. Ties favor the first filename.
+Overlapping intervals on the same clip and clock count once toward duration. Repeating a short menu hundreds of times also duplicates its marks and stream tables, so the estimate discounts both terms. The M2TS size factor is omitted for playlist-only sources. Ties favor the first filename.
 
 For nearly identical cuts, the reader compares the predominant video format, lossless and multichannel audio, and the number of audio and subtitle streams. It favors a regular presentation over a reduced commentary or descriptive version. Both playback duration and distinct source duration must agree within one second, with at least 90% shared material. An explicitly labeled picture branch matching the menu language may share as little as 75% with the identified feature to allow for localized footage. If there is no unique match, the normal selection stands.
 
@@ -501,9 +507,34 @@ Trimming stops at the first unconfirmed clip. A short overlap with the next epis
 
 Under **Settings → Disc parsing**, choose a localized title from disc metadata or use the folder or ISO name directly. The default preference follows the first primary audio language. For labels such as `DISC1`, the program looks for a work title in the parent folders and retains the disc number. The cover normally comes from the selected title's XML thumbnails, preferring the largest valid image by pixel count. The disc folder can also supply `cover.jpg` or `folder.png`, and an ISO can use an image with the same stem. You can prefer external images, restrict automatic selection to disc artwork or disable cover attachments. Per-disc edits take priority for the loaded session. Cover attachments apply to main outputs.
 
+## Dynamic BD-J menu analysis
+
+Open **Disc details → Analyze BD-J menu** and choose **Start analysis** only for a trusted disc. This runs its application in a separate process. Use the arrow and confirmation buttons to inspect the menu graphics and follow the title, MPLS, PlayItem, chapter and stream events. The video background and soundtrack are omitted. A disc may reject input during startup or draw parts of its menu in the background video. **Stop** ends the session. The log records observed choices and leaves output selections untouched.
+
+The analyzer uses a desktop Java 17 or 21 runtime and an external libbluray with matching BD-J and AWT JARs. The application packages omit Java. Ordinary disc scans and navigation checks run independently of this runtime.
+
+- Windows Desktop setup accepts `-InstallJava`. It reuses a compatible Java installation or requests [Microsoft OpenJDK](https://learn.microsoft.com/en-us/java/openjdk/install) through WinGet. Install the BD-J capable library and matching JARs separately.
+- On supported Debian and Ubuntu desktops, run `./setup_linux_environment.sh --with-bdj` to request OpenJDK and [libbluray-bdj](https://packages.ubuntu.com/resolute/all/java/libbluray-bdj). If unavailable, or on other platforms, install the components separately.
+- If detection fails, set `JAVA_HOME` to the runtime directory, `LIBBLURAY_PATH` to the absolute path of the native library and `LIBBLURAY_CP` to the directory containing the matching JARs, with a trailing path separator. Use the same architecture as BluraySubtitle.
+
 ## Main content and SP in this project
 
 **Main MPLS** means a selected playlist for the movie or episodes; a disc may have several. **SP** is the project's category for additional content: other MPLS files, unchecked main-playlist intervals, and useful M2TS files not covered by any playlist. Neither term is a Blu-ray format. SP may contain video, audio, subtitles, menus, or still images.
+
+**Settings → Disc parsing → List separate OVAs and bonus episodes under SP** applies to a series with several main playlists. If the menu clearly labels an extra episode on a separate playlist, it goes to SP and leaves the regular episode numbers unchanged. The SP category controls its checkmark. Fractional episode numbers alone do not trigger this rule. Manual playlist choices take priority.
+
+For a multi-angle playlist, the **Angle** column selects the version for Remux and Encode. Angle 1 is the initial choice. Each other angle appears unchecked in SP. Select its full playlist to export another version, or select individual differences to omit shared footage. Adjacent changed PlayItems form a single interval. A shared middle section separates two differences. If all footage differs, only the full version appears.
+
+**Play** on an output row opens the source playlist in mpv with the selected angle and interval. This includes episode boundaries, confirmed trims, manual adjustments and SP excerpts. Looping menu previews use the same single cycle as export. Playback language preferences cannot distinguish all same-language tracks. **View timing** shows the STC ID for each PlayItem.
+
+### Exporting PiP and SubPaths
+
+In **Disc details → Export PiP and SubPaths**, choose the playlist, scope and output folder. The dialog starts with no rows selected. Files go under `<output>/<disc>/SubPaths/`. For synchronized media, the scope can be a full playlist or a current main output interval. Whole source clips and independently timed tracks require the full scope.
+
+- **PiP with linked tracks** combines a secondary video slot with the audio and PiP subtitle slots explicitly referenced by its STN entry. The video is a separate MKV. A companion JSON records the source intervals, angle, placement and scaling information. The source and PiP time fields use 45 kHz and the output range uses 90 kHz.
+- **PiP video**, **Secondary audio** and subtitle rows export individually as MKV, MKA and MKS. Separate appearances of a secondary video have separate files. A secondary video is excluded from the mandatory feature video selection.
+- A browsable slideshow can use a single frame as its main picture while its audio continues for minutes. That audio and asynchronous PiP use the SubPath’s own clock. Use a tsMuxer build supporting `--subpath-clock`. Older builds can extract a single audio track when the entire clip matches the SubPath exactly.
+- **Whole source clip** copies the referenced M2TS unchanged, including any menu graphics or other streams in it. This can be much larger than an individual track.
 
 ### SP selection and outputs
 

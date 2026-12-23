@@ -87,6 +87,7 @@ class SpEntry:
     commentary_main: str = ""
     filenames: FilenamePreferences = FilenamePreferences()
     menu_images: bool = False
+    angle: int = 1
 
     @classmethod
     def from_mapping(cls, entry: Mapping[str, object]) -> 'SpEntry':
@@ -110,6 +111,7 @@ class SpEntry:
             output_name=str(entry.get('output_name') or '').strip(),
             selected=bool(entry.get('selected', True)),
             chapter_window=entry.get('chapter_window'),
+            angle=int(entry.get('angle', 1)),
             commentary_main=str(entry.get('commentary_main') or ''),
             ocr_threshold=float(entry.get('ocr_threshold', RemuxPreferences.ocr_confidence_threshold)),
             filenames=entry.get('filenames', cls.filenames),

@@ -6,7 +6,7 @@ import struct
 import threading
 import traceback
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
 from types import MappingProxyType
@@ -24,7 +24,7 @@ from src.bdmv.m2ts import M2TSTiming
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
 from src.core.disc_options import PlayerPreferences
-from src.bdmv.selection import DiscProfile, plan_disc
+from src.bdmv.selection import DiscProfile, bonus_episode_paths, plan_disc
 from src.bdmv.track_names import TrackName, playlist_track_names
 from src.core import disc_files
 from src.core.i18n import translate_text
@@ -57,6 +57,15 @@ class PlaylistInventory:
     tracks: list[dict[str, object]]
     stream_timings: Mapping[str, M2TSTiming | None]
 
+    def for_angle(self, angle: int):
+        chapter = self.chapter.for_angle(angle)
+        if chapter is self.chapter:
+            return self
+        detail = BluraySubtitle.m2ts_file_detail_from_mpls_playlist(
+            self.path, chapter=chapter, stream_timings=dict(self.stream_timings))
+        return replace(self, chapter=chapter, detail=detail,
+                       stream_files=tuple(dict.fromkeys(i.stem + '.m2ts' for i in chapter.timeline.items)))
+
 
 @dataclass(frozen=True)
 class DiscPlaylists:
@@ -72,6 +81,7 @@ class DiscPlaylists:
     track_names: dict[str, dict[str, TrackName]] = field(default_factory=dict)
     metadata: DiscMetadata | None = None
     edge_cards: dict[str, ExtraContent] = field(default_factory=dict)
+    bonus_episodes: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -87,7 +97,7 @@ class DiscScanWorker(QThread):
 
     def __init__(self, source_folder: str, function_id: int, mode: str,
                  previous_order: list[str], parent=None, *,
-                 episode_seconds: float | None = None, player=PlayerPreferences()):
+                 episode_seconds: float | None = None, player=PlayerPreferences(), bonus_episodes_as_sp=True):
         super().__init__(parent)
         self._context = copy_context()
         self.source_folder = source_folder
@@ -95,6 +105,7 @@ class DiscScanWorker(QThread):
         self.mode = mode
         self.episode_seconds = episode_seconds
         self.player = player
+        self.bonus_episodes_as_sp = bonus_episodes_as_sp
         self._previous_positions = {path: index for index, path in enumerate(previous_order)}
         self.cancel_event = threading.Event()
         self.discs: dict[str, DiscInventory] = {}
@@ -192,6 +203,11 @@ class DiscScanWorker(QThread):
         # The source table displays filenames, but the episode planner follows the playback chain.
         if len(main) > 1:
             chapters = {path: chapters[path] for path in main} | chapters
+        extras = frozenset()
+        if self.function_id in (3, 4) and profile.kind == 'series' and self.mode != 'movie':
+            extras = bonus_episode_paths(main, navigation)
+            if self.bonus_episodes_as_sp:
+                main = [path for path in main if path not in extras]
         main_names = {Path(p).stem for p in main}
         roles = playlist_audio_roles(Path(root) / 'BDMV', navigation, structures, main_names,
                                      by_name, self.check_canceled)
@@ -208,7 +224,7 @@ class DiscScanWorker(QThread):
                                        self.check_canceled, main_names=main_names, menu=navigation.menu)
         # Show the playlist metadata while the worker reads stream timing.
         disc = DiscPlaylists(root, size, MappingProxyType(chapters), frozenset(main), navigation,
-                             MappingProxyType(structures), roles, popup_free, profile, track_names, metadata, edge_cards)
+                             MappingProxyType(structures), roles, popup_free, profile, track_names, metadata, edge_cards, extras)
         self.playlists_ready.emit(index - 1, disc)
         playlists = self._read_playlists(chapters, tracks)
         standalone = self._read_standalone_streams(stream_dir, playlists) if self.function_id in (3, 4) else {}
@@ -227,6 +243,10 @@ class DiscScanWorker(QThread):
                     path, chapter=chapter, check_canceled=self.check_canceled,
                     stream_timings=stream_timings,
                 )
+                for angle in range(2, chapter.angle_count + 1):
+                    BluraySubtitle.m2ts_file_detail_from_mpls_playlist(
+                        path, chapter=chapter.for_angle(angle), check_canceled=self.check_canceled,
+                        stream_timings=stream_timings)
             playlists[path] = PlaylistInventory(path, chapter, stream_files, detail, tracks.get(path, []), timings_view)
         return playlists
 
@@ -238,7 +258,7 @@ class DiscScanWorker(QThread):
         for playlist in playlists.values():
             self.check_canceled()
             if playlist.path.endswith('.mpls'):
-                referenced.update(playlist.stream_files)
+                referenced.update(stem + '.m2ts' for group in playlist.chapter.sources for stem, _ in group)
             else:
                 for name in playlist.stream_files:
                     detail = filter_m2ts_file_detail_by_basenames(playlist.detail, [name])

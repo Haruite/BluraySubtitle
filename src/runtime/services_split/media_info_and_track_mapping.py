@@ -32,7 +32,7 @@ from .. import TaskCancelled
 # caches; this process cache only keeps one parser per unchanged file so all callers share those results.
 _M2TS_PARSER_CACHE: dict[str, tuple[tuple[int, int], M2TS]] = {}
 _M2TS_PARSER_CACHE_LOCK = threading.RLock()
-_MPLS_PLAY_ROWS_CACHE: dict[str, tuple[tuple[int, int], list]] = {}
+_MPLS_PLAY_ROWS_CACHE: dict[str, tuple[tuple[int, int], Chapter]] = {}
 _MKVMERGE_IDENTIFY_CACHE: dict[
     tuple[str, str], tuple[tuple[int, int], dict[str, object]]
 ] = {}
@@ -98,25 +98,24 @@ def _m2ts_clip_window(timing: M2TSTiming | None, in_time: int, out_time: int) ->
     return True, start, end
 
 
-def _mpls_play_rows_cached(mpls_path: str) -> list:
+def _cached_chapter(mpls_path: str) -> Chapter | None:
     """Cache playlist rows for detail views only while the MPLS file is unchanged."""
     key = _normalized_media_path(mpls_path)
     try:
         if not disc_files.isfile(key):
-            return list(Chapter(key).in_out_time)
+            return Chapter(key)
         signature = disc_files.signature(key)
         cached = _MPLS_PLAY_ROWS_CACHE.get(key)
         if cached and cached[0] == signature:
             return cached[1]
         chapter = Chapter(key)
-        rows = list(chapter.in_out_time or [])
         if chapter.backup:
-            return rows
+            return chapter
     except (OSError, ValueError, TypeError, KeyError, IndexError, struct.error, AssertionError):
         _MPLS_PLAY_ROWS_CACHE.pop(key, None)
-        return []
-    _MPLS_PLAY_ROWS_CACHE[key] = (signature, rows)
-    return rows
+        return None
+    _MPLS_PLAY_ROWS_CACHE[key] = (signature, chapter)
+    return chapter
 
 
 def _svc_cls():
@@ -773,8 +772,13 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
                 mpls = MPLS(mpls_path, strict=False)
             rows = mpls.get_tracks_info()
             counts = Counter(row['pid'] for row in rows)
-            # External TextST files can reuse a PID across distinct subtitle slots.
+            # Keep PiP out of the mandatory feature video selection. The separate
+            # export reads the same STN slots directly, including any authored gaps.
+            main_video = any(r['_mpls_bucket'] == 'PrimaryVideoStreamEntries' for r in rows)
             for row in rows:
+                if main_video and row['_mpls_bucket'] == 'SecondaryVideoStreamEntries':
+                    row.update(_mpls_append_compatible=False,
+                               _mpls_unsupported_reason='Use Export PiP and SubPaths in Disc details.')
                 if counts[row['pid']] > 1:
                     row['index'] = _svc_cls()._mpls_track_selection_key(
                         mpls_path, row['_mpls_bucket'], row['_mpls_slot_index'],
@@ -1018,14 +1022,15 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         playlist_dir = os.path.dirname(os.path.normpath(mp))
         stream_dir = os.path.normpath(os.path.join(playlist_dir, '..', 'STREAM'))
         try:
-            rows = (chapter if chapter is not None else Chapter(mp)).in_out_time
+            chapter = chapter if chapter is not None else Chapter(mp)
+            rows = chapter.in_out_time
         except Exception:
             return ''
         if not rows:
             return ''
         eps = 1e-5
         parts: list[str] = []
-        for fname, in_time, out_time in rows:
+        for index, (fname, in_time, out_time) in enumerate(rows):
             if check_canceled is not None:
                 check_canceled()
             base_name = f'{fname}.m2ts'
@@ -1040,6 +1045,8 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
                     stream_timings[base_name] = timing
             # Full-playlist detail reflects the authored in/out points even for whole files.
             pts = timing[0] if timing is not None else None
+            if getattr(chapter, 'stc_ids', ()):
+                pts = chapter.clock_origins.get((fname, chapter.stc_ids[index]), pts)
             slice_start = max(0.0, (in_time * 2 - pts) / 90000.0) if pts is not None else 0.0
             slice_end = slice_start + clip_sec
             if slice_end <= slice_start + eps:
@@ -1095,13 +1102,14 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
             return ''
         playlist_dir = os.path.dirname(os.path.normpath(mp))
         stream_dir = os.path.normpath(os.path.join(playlist_dir, '..', 'STREAM'))
-        play_rows = chapter.in_out_time if chapter is not None else _mpls_play_rows_cached(mp)
+        chapter = chapter if chapter is not None else _cached_chapter(mp)
+        play_rows = chapter.in_out_time if chapter is not None else ()
         if not play_rows:
             return ''
         eps = overlap_tolerance
         parts: list[str] = []
         acc = 0.0
-        for fname, in_time, out_time in play_rows:
+        for index, (fname, in_time, out_time) in enumerate(play_rows):
             clip_acc = acc
             dur = max(0.0, (out_time - in_time) / 45000.0)
             seg_lo = max(w0, clip_acc)
@@ -1114,6 +1122,10 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
                       else _read_m2ts_timing(os.path.join(stream_dir, base_name)))
             if timing is None:
                 continue
+            if getattr(chapter, 'stc_ids', ()):
+                origin = chapter.clock_origins.get((fname, chapter.stc_ids[index]))
+                if origin is not None:
+                    timing = origin, None
             need, a, b = _m2ts_clip_window(timing, in_time, out_time)
             full_lo = 0.0 if not need else float(a)
             full_hi = float(b)

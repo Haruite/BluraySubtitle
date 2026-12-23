@@ -38,7 +38,7 @@ class DiscJob:
     image: SpJob | None = None
 
 
-def _sources(path, slots, start, end, choices, languages, *, include_video, first_order=0, track_names=None):
+def _sources(path, slots, start, end, choices, languages, *, include_video, first_order=0, track_names=None, angle=1):
     providers = {}
     for order, slot in enumerate(slots, start=first_order):
         if slot['type'] == 'video' and not include_video:
@@ -51,7 +51,8 @@ def _sources(path, slots, start, end, choices, languages, *, include_video, firs
             language=languages.get(key) or languages.get(pid) or slot.get('language') or 'und',
             track_name=title.for_range(start, end) if title else '',
         ))
-    return [Source(provider, tuple(rows), start, end) for provider, rows in providers.items()]
+    return [Source(provider, tuple(rows), start, end, angle if Path(provider) == Path(path) else 1)
+            for provider, rows in providers.items()]
 
 
 def _shared_inputs(sources, timeline_for) -> tuple[Source, ...]:
@@ -64,17 +65,18 @@ def _shared_inputs(sources, timeline_for) -> tuple[Source, ...]:
         playlist = path.suffix.lower() == '.mpls'
         window, key = [], None
         if playlist:
-            window = [(i, item) for i, item in enumerate(timeline_for(source.path).items)
+            window = [(i, item) for i, item in enumerate(timeline_for(source.path, source.angle).items)
                       if item.start < source.end and item.end > source.start]
             if window and all('_mpls_occurrences' in slot for slot in source.slots):
                 key = (path.parent.parent, tuple(
-                    (item.stem, item.source_in + max(0, source.start - item.start),
+                    (item.stem, item.stc, item.source_in + max(0, source.start - item.start),
                      item.source_in + min(item.end, source.end) - item.start) for _, item in window
                 ))
         selected, shared, relations = [], [], set()
         for slot in source.slots:
             occurrences = slot.get('_mpls_occurrences')
-            direct = playlist and occurrences is not None and slot.get('codec_name') != 'textst'
+            direct = (playlist and occurrences is not None and slot.get('codec_name') != 'textst'
+                      and not any(o and 'subclips' in o for o in occurrences))
             if playlist:
                 pairs = ([(item.stem, occurrences[i]['pid']) for i, item in window if occurrences[i]]
                          if direct else slot.get('_mpls_m2ts_pid_pairs', ()))
@@ -114,8 +116,9 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
             linked.setdefault(os.path.normcase(os.path.abspath(job.output_path)), []).append(job)
 
     @cache
-    def timeline_for(path):
-        return Chapter(path).timeline
+    def timeline_for(path, angle=1):
+        chapter = Chapter(path)
+        return (chapter.for_angle(angle) if angle != 1 else chapter).timeline
 
     def chapters_for(path, start, end, *, omit_empty=False):
         names = (chapter_titles or {}).get(os.path.normcase(os.path.normpath(path)))
@@ -124,13 +127,13 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
     def choices(row):
         return dict(zip(map(str, row.audio_tracks), row.audio_codec_choices, strict=True)) if row else {}
 
-    def sp_sources(job, first_order=0):
+    def sp_sources(job, first_order=0, main_angle=1):
         row = sp_rows[job.entry_index - 1] if sp_rows else None
         ext = Path(job.output_path).suffix.lower()
         start, end = 0, 0
         if job.entry.mpls_file:
-            timeline = timeline_for(job.source_path)
-            if job.entry.commentary_main and timeline.items != timeline_for(job.episode_main_mpls_path).items:
+            timeline = timeline_for(job.source_path, job.entry.angle)
+            if job.entry.commentary_main and timeline.items != timeline_for(job.episode_main_mpls_path, main_angle).items:
                 # Chapter marks can differ. The ordered clip windows must still be identical.
                 raise ValueError(translate_text(
                     'SP row {row} does not match the movie timeline or output: {path}'
@@ -145,17 +148,18 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
                 end = timeline.items[job.maximum_clips - 1].end
         return _sources(job.source_path, job.slots, start, end, choices(row), dict(job.track_language_overrides),
                         include_video=ext == '.mkv' and not job.episode_main_mpls_path,
-                        first_order=first_order, track_names=track_names)
+                        first_order=first_order, track_names=track_names, angle=job.entry.angle)
 
     for job in main_jobs:
         for key, name, (start, end) in zip(job.configuration_keys, job.final_outputs, job.windows, strict=True):
             row = main_by_key.get(key)
             sources = _sources(job.mpls_path, job.slots, start, end, choices(row),
-                               dict(job.track_language_overrides), include_video=True, track_names=track_names)
+                               dict(job.track_language_overrides), include_video=True, track_names=track_names,
+                               angle=job.angle)
             # One logical track can have zero, one, or several physical PID relations.
             next_order = len(job.slots)
             for sp in linked.get(os.path.normcase(os.path.abspath(name)), ()):
-                sources.extend(sp_sources(sp, next_order))
+                sources.extend(sp_sources(sp, next_order, job.angle))
                 next_order += len(sp.slots)
             output = row.output_path if row else name
             jobs[output] = DiscJob(tuple(sources), output, chapters_for(job.mpls_path, start, end), job.cover_path)

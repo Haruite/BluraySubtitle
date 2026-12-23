@@ -3973,6 +3973,15 @@ if "$package_build"; then
     libglib2.0-dev libfribidi-dev libfftw3-dev pipewire-bin libpipewire-0.3-modules)
 else
   sys_deps+=(gedit)
+  if [[ " $* " == *" --with-bdj "* ]]; then
+    if apt-get -s install --no-remove libbluray-bdj openjdk-17-jre >/dev/null 2>&1; then
+      sys_deps+=(libbluray-bdj openjdk-17-jre)
+    elif apt-get -s install --no-remove libbluray-bdj openjdk-21-jre >/dev/null 2>&1; then
+      sys_deps+=(libbluray-bdj openjdk-21-jre)
+    else
+      log "$(msg 'Install Java 17 or 21 and libbluray-bdj manually for BD-J analysis.' '如需分析 BD-J，请手动安装 Java 17 或 21 和 libbluray-bdj。')"
+    fi
+  fi
 fi
 
 missing_deps=("${setup_build_packages[@]}")

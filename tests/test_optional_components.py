@@ -1,6 +1,8 @@
 """Regression tests for downloading encode dependencies and publishing corresponding source."""
 
+import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -63,6 +65,51 @@ class OptionalComponentsTests(unittest.TestCase):
             path.write_bytes(b"other build")
             with self.assertRaises(ValueError):
                 fdk_version(path)
+
+    def test_rebuild_downloads_only_missing_or_changed_sources(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "sources.tar.xz"
+            old_url = "https://example.com/lib-1.tar.gz"
+            new_url = "https://example.com/lib-2.tar.gz"
+            shared = "https://example.com/shared.tar.gz"
+            old = {"win": {"lib": old_url, "shared": shared}}
+            current = {"win": {"lib": new_url}, "linux": {"shared": shared}}
+            packages = {url: gzip.compress(url.encode()) for url in (old_url, new_url, shared)}
+            calls = []
+
+            def fetch(url, **kwargs):
+                calls.append(url)
+                return io.BytesIO(packages[url])
+
+            def project_archive(command, **kwargs):
+                Path(command[command.index("-o") + 1]).write_bytes(command[-1].encode())
+
+            with patch.object(build_source_archive, "urlopen", fetch), patch.object(
+                    build_source_archive, "sources", side_effect=lambda item: item), patch.object(
+                    build_source_archive.subprocess, "run", project_archive):
+                build_source_archive.assemble(old, "abc", output)
+                published = output.read_bytes()
+                digest = hashlib.sha256(published).hexdigest()
+                previous = {"commit": "abc", "sha256": digest}
+                url = f"{build_source_archive.SITE}/{build_source_archive.ARCHIVE}?sha256={digest}"
+                packages[url] = published
+                calls.clear()
+                build_source_archive.assemble(current, "def", output, previous)
+                self.assertEqual(calls, [url, new_url])
+                with tarfile.open(output) as archive:
+                    index = json.load(archive.extractfile("manifest.json"))
+                    self.assertEqual(index["packages"], current)
+                    self.assertEqual(archive.extractfile("BluraySubtitle.tar.gz").read(), b"def")
+                    self.assertEqual(set(index["sources"]), {shared, new_url})
+                    for key, entry in index["sources"].items():
+                        self.assertEqual(archive.extractfile(entry["file"]).read(), packages[key])
+
+                # A valid archive served for the wrong digest must not supply any files.
+                packages[url] = published + b"changed"
+                calls.clear()
+                build_source_archive.assemble(current, "ghi", output, previous)
+                self.assertEqual(calls[0], url)
+                self.assertCountEqual(calls[1:], [new_url, shared])
 
     def test_archive_deduplicates_identical_payloads_without_losing_provenance(self):
         with tempfile.TemporaryDirectory() as folder:

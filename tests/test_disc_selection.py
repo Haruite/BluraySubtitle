@@ -16,7 +16,7 @@ from src.bdmv.menu_ocr import Line
 from src.bdmv.menu_text import episode_tiles
 from src.bdmv.menu_versions import credit_switch, replacement_episode
 from src.bdmv.navigation import Navigation, _chapter_page, _choose_menu_branch, _grid_chapters, _linked_headings, _printed_chapters
-from src.bdmv.selection import PlaylistCandidate, plan_disc, series_identity
+from src.bdmv.selection import PlaylistCandidate, bonus_episode_paths, plan_disc, rank_playlists, series_identity
 from src.bdmv.track_names import TrackName, playlist_track_names
 from src.core.filenames import DiscBatchNames, FilenamePreferences
 from src.core import BDMV_LABELS, ENCODE_SP_LABELS, MPLS_INFO_LABELS, REMUX_LABELS
@@ -31,6 +31,18 @@ class DiscSelectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_ova_requires_an_explicit_label_and_regular_episodes(self):
+        mains = ["00042.mpls", "00043.mpls", "00073.mpls"]
+        nav = Navigation(menu_labels=(("00073", "OVA"),))
+        self.assertEqual(bonus_episode_paths(mains, nav), {"00073.mpls"})
+        self.assertFalse(bonus_episode_paths(mains[-1:], nav))
+        self.assertFalse(bonus_episode_paths(mains, Navigation()))
+        scores = [PlaylistCandidate(path, 1200, {}, ticks, score)
+                  for path, ticks, score in zip(mains, [100, 100, 40], [80, 100, 30])]
+        ranking = rank_playlists(scores, replace(nav, feature="00042"))
+        self.assertEqual((ranking.primary, ranking.candidates[0].name), ("00042", "00043"))
+        self.assertEqual(rank_playlists(scores, replace(nav, feature="00073")).primary, "00043")
 
     def test_track_names_require_agreement_with_menu_and_stream(self):
         tracks = tuple(Track(f'A{index}', 4351 + index, Stream(0x81, 'eng', 3), ('00001',), None)

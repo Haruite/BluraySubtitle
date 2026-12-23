@@ -30,10 +30,35 @@ from src.runtime.sp import SpEntry, media_track_key, parse_m2ts_file_detail_segm
 from .gui_base import BluraySubtitleGuiBase
 
 
+def _alternate_angles(chapter, volume, timings):
+    """Offer full alternative angles and each contiguous difference as separate outputs."""
+    reason = 'Select a full alternate angle or just its different clips.'
+    for number in range(1, chapter.angle_count + 1):
+        changes = list(chapter.angle_windows(number))
+        if not changes:
+            continue
+        other = chapter.for_angle(number)
+        full = 0, other.timeline.duration
+        windows = [full] if changes == [full] else [full, *changes]
+        for part, (start, end) in enumerate(windows):
+            clips = dict.fromkeys(item.stem + '.m2ts' for item in other.timeline.items
+                                  if item.start < end and item.end > start)
+            detail = BluraySubtitle.m2ts_file_detail_for_mpls_timeline_window(
+                other.file_path, start / PTS_HZ, end / PTS_HZ, chapter=other, stream_timings=timings)
+            yield {
+                'bdmv_index': volume, 'mpls_file': os.path.basename(other.file_path),
+                'm2ts_files': list(clips), 'm2ts_file_detail': detail, 'duration': (end - start) / PTS_HZ,
+                'angle': number, 'angle_part': part, 'angle_window': (start, end),
+                'default_selected': False, 'default_reason': reason, 'exclusion': reason,
+            }
+
+
 class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
     def _add_sp_entries_for_unchecked_segments(self, mpls_path: str, segments: list[tuple[int, int]], bdmv_index: int,
                                                chapter_to_m2ts: dict = None):
-        timeline = Chapter(mpls_path).timeline
+        playlist = self._loaded_playlist(mpls_path)
+        chapter = playlist.chapter if playlist else Chapter(mpls_path)
+        timeline = chapter.timeline
         if chapter_to_m2ts is None:
             chapter_to_m2ts = {}
 
@@ -155,6 +180,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     self.table3.setItem(row, type_col, QTableWidgetItem(''))
                     self.table3.setItem(row, dur_col, QTableWidgetItem(get_time_str(duration)))
                     out_item = SpOutputNameItem('')
+                    out_item.angle = chapter.angle
                     out_item.menu_chapters = (start_chapter, end_chapter)
                     out_item.setData(Qt.ItemDataRole.UserRole + 3, suffix)
                     out_item.setData(SP_CHAPTER_WINDOW_ROLE, (start_pts, end_pts))
@@ -228,6 +254,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 f'{item.stem}.m2ts' for item in timeline.items if item.start < end and item.end > start
             )
         detail_item = QTableWidgetItem(detail)
+        detail_item.angle = getattr(chapter, "angle", 1)
         detail_item.setData(Qt.ItemDataRole.UserRole, (start, end))
         if not movie and timeline.marks:
             detail_item.menu_chapters = timeline.covered_chapters(start, end)
@@ -446,7 +473,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 info.movie_ranges[chapter.file_path[:-5]] = (first, after)
                 self._last_configuration_34[row].update(
                     chapter_index=first, start_at_chapter=first, end_at_chapter=after)
-                self._set_output_time(row, labels, chapter, first, after)
+                loaded = self._loaded_playlist(chapter.file_path)
+                self._set_output_time(row, labels, loaded.chapter if loaded else chapter, first, after)
                 if self.get_selected_function_id() == 5:
                     self.diy_page.author.apply_chapter_edit()
 
@@ -1270,6 +1298,9 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     for bn in m2ts_files:
                         if bn:
                             all_mpls_m2ts.add(bn)
+                    if ch.angle_count > 1:
+                        all_mpls_m2ts.update(name + '.m2ts' for group in ch.sources for name, _ in group)
+                        entries.extend(_alternate_angles(ch, bdmv_index, playlist.stream_timings if playlist else None))
                     if os.path.basename(mpls_file_path) in selected_main_basename_set:
                         continue
                     # Only trim when the other version is selected. A standalone playlist
@@ -1332,6 +1363,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     entries.append({
                         'bdmv_index': bdmv_index,
                         'mpls_file': os.path.basename(mpls_file_path),
+                        'angle': ch.angle,
                         'm2ts_files': m2ts_files,
                         'm2ts_file_detail': sp_detail_saved,
                         'duration': dur,
@@ -1397,6 +1429,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     int(e.get('bdmv_index') or 0),
                     1 if not str(e.get('mpls_file') or '').strip() else 0,
                     str(e.get('mpls_file') or ''),
+                    e.get('angle', 1), e.get('angle_part', -1),
                     ','.join([str(x) for x in (e.get('m2ts_files') or [])]),
                 )
 
@@ -1410,7 +1443,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             try:
                 self._updating_sp_table = True
                 # A disc's row number changes on reorder, but its source paths stay the same.
-                row_cache: dict[tuple[str, str], dict[str, object]] = {}
+                row_cache: dict[tuple, dict[str, object]] = {}
                 sel_col = ENCODE_SP_LABELS.index('select')
                 bdmv_col = ENCODE_SP_LABELS.index('bdmv_index')
                 mpls_col = ENCODE_SP_LABELS.index('mpls_file')
@@ -1429,7 +1462,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     m2ts_item = self.table3.item(r, m2ts_col)
                     type_item = self.table3.item(r, type_col)
                     source_name = (mpls_item.text() if mpls_item else '') or (m2ts_item.text() if m2ts_item else '')
-                    key = (sel_item.disc_root, source_name, getattr(out_item, 'variant', None))
+                    key = (sel_item.disc_root, source_name, getattr(out_item, 'variant', None),
+                           getattr(out_item, 'angle', 1), getattr(out_item, 'angle_part', None))
                     if out_item and (edited := out_item.data(Qt.ItemDataRole.UserRole)) is not None:
                         self.table1.sp_name_edits[key] = edited
                     row_cache[key] = {
@@ -1457,7 +1491,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     )
                     sel_item.exclusion = e.get('exclusion', '')
                     sel_item.effective_seconds = e.get('effective_seconds')
-                    key = (sel_item.disc_root, mpls_file or m2ts_text, e.get('variant'))
+                    key = (sel_item.disc_root, mpls_file or m2ts_text, e.get('variant'),
+                           e.get('angle', 1), e.get('angle_part'))
                     previous = row_cache.get(key, {})
                     manual_selection = previous.get('manual_selection')
                     if preserve_manual_selection and isinstance(manual_selection, bool):
@@ -1473,6 +1508,10 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     self.table3.setItem(i, type_col, QTableWidgetItem(str(previous.get('m2ts_type') or '')))
                     self.table3.setItem(i, dur_col, QTableWidgetItem(get_time_str(dur)))
                     out_item = SpOutputNameItem(str(previous.get('output_text') or ''))
+                    out_item.angle = e.get('angle', 1)
+                    if 'angle_part' in e:
+                        out_item.angle_part = e['angle_part']
+                        out_item.setData(SP_CHAPTER_WINDOW_ROLE, e['angle_window'])
                     if e.get('variant'):
                         out_item.variant = e['variant']
                         out_item.setData(SP_CHAPTER_WINDOW_ROLE, out_item.variant.window)

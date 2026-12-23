@@ -35,6 +35,18 @@ from src.runtime.services import BluraySubtitle
 from .gui_base import BluraySubtitleGuiBase
 
 
+def _choose_angle(gui, note, index):
+    """Switch just this playlist. Keep chapter controls, time edits and user output names."""
+    path = os.path.normpath(note.chapter.file_path)
+    inventory = gui._bdmv_inventory[gui._bdmv_root_from_mpls_path(path)]
+    playlist = inventory.playlists[path].for_angle(index + 1)
+    inventory.playlists[path] = playlist
+    note.chapter = playlist.chapter
+    labels = gui._table2_labels_for_current_mode()
+    gui._refresh_table2_m2ts_duration_from_widgets(labels)
+    gui.refresh_sp_table(gui._last_configuration_34)
+
+
 class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
     def _bdmv_index_for_table1_folder_norm(self, folder_norm: str) -> int:
         try:
@@ -591,6 +603,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         worker = DiscScanWorker(
             path, function_id, self._app_config.startup.episode_mode, previous_order, self,
             player=self._app_config.player, episode_seconds=self._get_approx_episode_duration_seconds(),
+            bonus_episodes_as_sp=self._app_config.remux.bonus_episodes_as_sp,
         )
         self._disc_scan_worker = worker
         self._bdmv_load_cancel_event = worker.cancel_event
@@ -830,6 +843,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
 
     def _build_disc_row(self, row: int, disc: DiscPlaylists, function_id: int) -> Generator[None, None, None]:
         info_headers = list(MPLS_INFO_TRACKS_LABELS if function_id in (3, 4, 5) else MPLS_INFO_LABELS)
+        if function_id in (3, 4) and any(ch.angle_count > 1 for ch in disc.chapters.values()):
+            info_headers.append('angle')
         chapter_label = self.t('view chapters')
         timing_label = self.t('view timing')
         main_label = self.t('main')
@@ -877,6 +892,15 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             table_widget.setItem(mpls_n, 1, QTableWidgetItem(get_time_str(chapter.get_total_time())))
             table_widget.setItem(mpls_n, info_headers.index('playlist_notes'), note)
             table_widget.playlist_notes[mpls_file] = note
+            if 'angle' in info_headers and chapter.angle_count > 1:
+                selector = StyledComboBox()
+                for number in range(1, chapter.angle_count + 1):
+                    clips = [item.stem for item, group in zip(chapter.for_angle(number).timeline.items, chapter.sources)
+                             if len(group) > 1]
+                    selector.addItem(str(number))
+                    selector.setItemData(number - 1, ', '.join(clips), Qt.ItemDataRole.ToolTipRole)
+                selector.currentIndexChanged.connect(partial(_choose_angle, self, note))
+                table_widget.setCellWidget(mpls_n, info_headers.index('angle'), selector)
             table_widget.episode_plans[os.path.normpath(mpls_path[:-5])] = episode_plan(
                 chapter.timeline, note.titles, standalone=bool(note.position and mpls_path in disc.main_playlists),
             )
@@ -897,6 +921,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             btn2.setToolTip(main_label)
             btn2.setAccessibleName(main_label)
             btn2.setChecked(mpls_path in disc.main_playlists)
+            if mpls_path in disc.bonus_episodes:
+                btn2.clicked.connect(lambda _, button=btn2: button.setProperty('manualBonus', True))
             btn2.clicked.connect(partial(self.on_button_main, mpls_path))
             btn1.clicked.connect(
                 lambda _checked=False, path=mpls_path, source=source_path:

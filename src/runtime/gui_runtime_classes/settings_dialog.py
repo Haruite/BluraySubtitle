@@ -395,6 +395,11 @@ class SettingsDialog(AnimatedDialog):
         form = QFormLayout(recognition)
         self.trim_logos = QCheckBox(self.t("Trim recognized opening distributor logos"), tab)
         form.addRow(self.trim_logos)
+        self.bonus_episodes = QCheckBox(self.t("List separate OVAs and bonus episodes under SP"), tab)
+        self.bonus_episodes.setToolTip(self.t(
+            "Only applies to explicitly labelled extras alongside regular episodes. Manual playlist choices take priority."
+        ))
+        form.addRow(self.bonus_episodes)
 
         self.ocr_confidence_spin = StyledDoubleSpinBox(tab)
         self.ocr_confidence_spin.setDecimals(2)
@@ -1493,6 +1498,7 @@ class SettingsDialog(AnimatedDialog):
         self._set_combo_data(self.title_language_combo, config.remux.disc_title_language)
         self._set_combo_data(self.cover_source_combo, config.remux.disc_cover_source)
         self.trim_logos.setChecked(config.remux.trim_opening_logos)
+        self.bonus_episodes.setChecked(config.remux.bonus_episodes_as_sp)
         self.ocr_confidence_spin.setValue(config.remux.ocr_confidence_threshold)
         self.default_encoder_combo.blockSignals(True)
         try:
@@ -1636,6 +1642,7 @@ class SettingsDialog(AnimatedDialog):
                 disc_title_source=self.title_source_combo.currentData(),
                 disc_cover_source=self.cover_source_combo.currentData(),
                 trim_opening_logos=self.trim_logos.isChecked(),
+                bonus_episodes_as_sp=self.bonus_episodes.isChecked(),
                 ocr_confidence_threshold=self.ocr_confidence_spin.value(),
             ),
             encode=EncodePreferences(

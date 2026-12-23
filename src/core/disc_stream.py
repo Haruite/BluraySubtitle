@@ -64,7 +64,7 @@ class _ClipHandler(BaseHTTPRequestHandler):
 
     def _transfer(self, start, remaining):
         with disc_files.open_binary(self.server.clip) as stream:
-            stream.seek(start)
+            stream.seek(self.server.offset + start)
             while remaining and not self.server.stopped.is_set():
                 data = stream.read(min(remaining, 256 * 1024))
                 if not data:
@@ -74,14 +74,18 @@ class _ClipHandler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def media_input(path):
+def media_input(path, *, offset=0, end=None):
     """Keep the endpoint alive only for the consumer. Real paths need no adapter."""
-    if disc_files.image_path(path) is None:
+    if not offset and end is None and disc_files.image_path(path) is None:
         yield path
         return
     with ThreadingHTTPServer(("127.0.0.1", 0), _ClipHandler) as server:
         server.clip = Path(path).absolute()
-        server.size = disc_files.getsize(server.clip)
+        server.offset = offset
+        size = disc_files.getsize(server.clip)
+        server.size = (size if end is None else min(size, end)) - offset
+        if offset < 0 or server.size <= 0:
+            raise ValueError((offset, end))
         server.context = copy_context()
         server.route = "/" + secrets.token_urlsafe(24) + ".m2ts"
         server.stopped = Event()

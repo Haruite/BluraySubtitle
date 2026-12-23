@@ -313,8 +313,17 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
                              or selected.remux.ocr_confidence_threshold != previous.remux.ocr_confidence_threshold)
             if selected.remux.trim_opening_logos != previous.remux.trim_opening_logos:
                 self._on_auto_trim_toggled()
-            if (rules_changed and self._bdmv_source_state_path and self.get_selected_function_id() in (3, 4)
-                    and not (self.get_selected_function_id() == 4 and self._encode_input_mode == 'remux')):
+            changed_mains = False
+            loaded_disc = (self._bdmv_source_state_path and self.get_selected_function_id() in (3, 4)
+                           and not (self.get_selected_function_id() == 4 and self._encode_input_mode == 'remux'))
+            if loaded_disc and selected.remux.bonus_episodes_as_sp != previous.remux.bonus_episodes_as_sp:
+                for row in range(self.table1.rowCount()):
+                    if source := self.table1.disc_type(row):
+                        changed_mains |= source.apply_bonus_episodes(selected.remux.bonus_episodes_as_sp)
+            if changed_mains:
+                self._refresh_track_selection_config_for_selected_main()
+                self._resync_episode_tables_from_main_mpls_selection()
+            elif rules_changed and loaded_disc:
                 self.refresh_sp_table(self._last_configuration_34)
             self._apply_saved_ui_preferences(previous_ui)
             self._apply_window_opacity(dialog)

@@ -1,18 +1,22 @@
 """Play-item intersections, manual intervals, and chapter-based splitting."""
 
+import struct
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
-from src.bdmv.chapter import PlayInterval, PlaylistTimeline, PTS_HZ
+from src.bdmv.chapter import Chapter, PlayInterval, PlaylistTimeline, PTS_HZ, chapter_play_item_file_ranges
+from src.bdmv.clpi import CLPI
 from src.bdmv.episodes import episode_plan
 from src.bdmv.extra_content import ExtraContent, confirmed_trim
-from src.bdmv.navigation import MenuTitle, _chapter_captions
+from src.bdmv.navigation import MenuTitle, _chapter_captions, _mark_target
 from src.core.filenames import ChapterNames, chapter_title
 from src.runtime.chapter_files import chapter_document, chapter_entries, plan_chapter_files, write_chapter_files
-from src.runtime.remux import main_windows
+from src.runtime.disc_pipeline import plan_outputs
+from src.runtime.remux import RemuxMainJob, main_windows
+from src.runtime.sp import SpEntry, SpJob
 
 
 def _timeline(seconds, marks):
@@ -23,6 +27,73 @@ def _timeline(seconds, marks):
 
 
 class ChapterTimelineTests(unittest.TestCase):
+    def test_menu_jump_uses_raw_mark_ids_but_only_entries_become_chapters(self):
+        items = [dict(ClipInformationFileName="00001", INTime=45000, OUTTime=495000, RefToSTCID=0, Angles=[])]
+        marks = [dict(MarkType=kind, RefToPlayItemID=0, MarkTimeStamp=pts)
+                 for kind, pts in ((1, 45000), (2, 90000), (1, 270000), (2, 270000))]
+        chapter = Chapter("00008.mpls", header={"PlayList": {"PlayItems": items},
+                                                "PlayListMark": {"PlayListMarks": marks}})
+
+        def jump(number):
+            button = {"commands": struct.pack(">III", 0x42c20000, 8, number)}
+            return _mark_target(button, (), (), None, {"00008": chapter})
+
+        self.assertEqual(chapter.timeline.marks, [0, 5 * PTS_HZ])
+        self.assertEqual([n for n, _, _ in chapter.visible_marks()], [1, 2])
+        self.assertEqual(chapter_entries(chapter.timeline, 0, 10 * PTS_HZ), ((0, ""), (5 * PTS_HZ, "")))
+        self.assertIsNone(jump(1))
+        self.assertEqual(jump(2), ("00008", 1))
+        self.assertEqual(jump(3), ("00008", 1))
+        self.assertIsNone(jump(4))
+
+    def test_alternate_clip_clock_and_output_identity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "PLAYLIST" / "00001.mpls"
+            path.parent.mkdir()
+            # The fallback reader must preserve angle-specific STC ids even without a complete STN.
+            data = bytearray(174)
+            struct.pack_into(">4s4xII", data, 0, b"MPLS", 40, 140)
+            struct.pack_into(">H", data, 46, 2)
+            struct.pack_into(">H5s4xHBII", data, 50, 44, b"00001", 16, 0, 45000, 135000)
+            struct.pack_into(">Bx5s4xB", data, 84, 2, b"00002", 7)
+            struct.pack_into(">H5s4xHBII", data, 96, 32, b"00003", 0, 0, 0, 90000)
+            struct.pack_into(">H", data, 144, 2)
+            struct.pack_into(">BHI", data, 147, 1, 0, 45000)
+            struct.pack_into(">BHI", data, 161, 2, 1, 0)
+            path.write_bytes(data)
+            clpi = root / "CLIPINF" / "00002.clpi"
+            clpi.parent.mkdir()
+            data = bytearray(120)
+            struct.pack_into(">4s4xII", data, 0, b"HDMV", 64, 104)
+            struct.pack_into(">IxBIBB", data, 64, 36, 1, 0, 2, 6)
+            struct.pack_into(">HIII", data, 76, 4097, 0, 0, 90000)
+            struct.pack_into(">HIII", data, 90, 4097, 1024, 45000, 135000)
+            struct.pack_into(">I", data, 104, 2)
+            clpi.write_bytes(data)
+            chapter = Chapter(str(path))
+            other = chapter.for_angle(2)
+            self.assertEqual(chapter.mark_chapters, (0, None))
+            self.assertEqual(list(chapter.angle_windows(2)), [(0, 2 * PTS_HZ)])
+            self.assertEqual(other.timeline.items[0].stc, 7)
+            self.assertEqual(other.timeline.items[1], chapter.timeline.items[1])
+            self.assertEqual(other.for_angle(1).timeline.items, chapter.timeline.items)
+            self.assertEqual(chapter_play_item_file_ranges(other)[0][-2:], (45000, 135000))
+            self.assertEqual(other.clock_origins["00002", 7], -PTS_HZ)
+            self.assertEqual(CLPI(clpi).packet_range(6), (0, 1024))
+            with self.assertRaises(ValueError):
+                chapter.for_angle(3)
+
+            window = 0, 2 * PTS_HZ
+            slots = (dict(type="video", codec_name="hevc", pid=4113, index="4113"),)
+            main = RemuxMainJob((0,), 1, (window,), "", str(path), ("film.mkv",), slots, angle=2)
+            entry = SpEntry.from_mapping(dict(mpls_file=path.name, chapter_window=window, angle=1))
+            sp = SpJob(1, entry, str(path), "", "extra.mkv", "", slots, ())
+            plans = plan_outputs([main], [sp])
+            a, b = (job.sources[0] for job in plans.values())
+            self.assertEqual((a.angle, b.angle), (2, 1))
+            self.assertNotEqual(a.selection(), b.selection())
+
     def test_trim_both_edges_including_partial_items_with_cumulative_limit(self):
         timeline = _timeline([100, 10, 80, 10, 100], {})
         for lo, hi, expected in [

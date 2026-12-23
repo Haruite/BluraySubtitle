@@ -47,13 +47,16 @@ class STNTable(InfoDict):
                 # Secondary audio refers to primary audio. Secondary video has
                 # separate reference lists for secondary audio and PiP subtitles.
                 start = read_index
+                refs = []
                 for _ in range(references.get(name, 0)):
                     count = unpack_bytes(data, read_index, 1)
+                    refs.append(tuple(data[read_index + 2:read_index + 2 + count]))
                     read_index += 2 + count + count % 2
                     if read_index > len(data):
                         raise ValueError("Truncated secondary stream reference list")
                 if read_index != start:
                     info_pair["References"] = data[start:read_index]
+                    info_pair["StreamReferences"] = tuple(refs)
                 self[name].append(info_pair)
         return self
 

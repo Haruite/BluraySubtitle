@@ -1086,6 +1086,7 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
             'chapters': 'Chapters',
             'm2ts_timing': 'M2TS timing',
             'playlist_notes': 'Prompt',
+            'angle': 'Angle',
             'play': 'play',
             'video_encode_device': 'Video encoding device',
         }

@@ -649,7 +649,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _play_m2ts_path(self, m2ts_path: str):
         raise NotImplementedError
 
-    def _play_mpls_path(self, mpls_path: str, window: tuple[int, int] | None=None):
+    def _play_mpls_path(self, mpls_path: str, window: tuple[int, int] | None=None, *, angle: int=1, track_key: str=''):
         raise NotImplementedError
 
     def _populate_encode_from_remux_folder(self):
@@ -1055,7 +1055,7 @@ class BluraySubtitleGuiBase(QWidget):
     def on_button_main(self, mpls_path: str, clicked_checked: Optional[bool]=None):
         raise NotImplementedError
 
-    def on_button_play(self, mpls_path: str, btn: QToolButton, *, window: tuple[int, int] | None=None):
+    def on_button_play(self, mpls_path: str, btn: QToolButton, *, window: tuple[int, int] | None=None, angle: int | None=None, track_key: str=''):
         raise NotImplementedError
 
     def on_chapter_combo(self, subtitle_index: int):

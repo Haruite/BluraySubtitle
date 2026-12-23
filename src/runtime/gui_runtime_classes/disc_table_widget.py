@@ -365,7 +365,7 @@ def playlist_notes(disc, series, t, threshold):
                 relations[name] = 'Same timeline as {playlist}', group[0]
             originals.setdefault(digest, name)
     positions = {}
-    if series and len(mains) > 1:
+    if series and mains and (len(mains) > 1 or disc.bonus_episodes):
         sequence = nav.episode_sequence(Path(mains[0]).stem)
         positions = {name: i for i, name in enumerate(sequence, 1)}
     # The source table is a file index. Its row numbers are independent of playback order.
@@ -450,9 +450,23 @@ class DiscTypeWidget(QWidget):
         menu.addAction(self.gui.t('Disc details')).triggered.connect(self._inspect)
 
     def _inspect(self):
-        dialog = DiscInspectionDialog(self.gui, self.disc)
+        dialog = DiscInspectionDialog(self.gui, self.disc, self.info.playlist_notes)
         dialog.exec()
         dialog.deleteLater()
+
+    def apply_bonus_episodes(self, as_sp):
+        changed = False
+        for row in range(self.info.rowCount()):
+            path = self.info.item(row, 0).data(Qt.ItemDataRole.UserRole)
+            if path not in self.disc.bonus_episodes:
+                continue
+            button = self.info.cellWidget(row, MPLS_INFO_LABELS.index('main'))
+            if not button.property('manualBonus') and button.isChecked() == as_sp:
+                button.setChecked(not as_sp)
+                changed = True
+        if changed:
+            self.refresh()
+        return changed
 
     def _choose(self, index):
         self.override = self.combo.itemData(index)

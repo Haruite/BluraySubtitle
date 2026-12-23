@@ -15,6 +15,7 @@ from .control_data import PiP, StaticHDR, extensions as _extensions, playlist_ex
 from .m2ts import M2TS
 from .navigation import index_objects
 from .structures import MPLSHeader, STNTable, StreamEntry, SubPath
+from .structures.sub_path import SubPlayItem
 from src.core import disc_files
 from src.core.i18n import translate_text
 
@@ -60,6 +61,8 @@ class Track:
     stream: Stream
     sources: tuple[str, ...]
     subpath: int | None
+    subclip: int = 0
+    references: tuple[tuple[int, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -91,6 +94,7 @@ class Playlist:
     source_digest: bytes = field(default=b"", compare=False)
     hdr: tuple[StaticHDR, ...] = ()
     pip: tuple[PiP, ...] = ()
+    sub_items: tuple[tuple[SubPlayItem, ...], ...] = ()
 
     @property
     def clips(self):
@@ -313,7 +317,7 @@ def _stereo_paths(data):
         pos += 4 + path["Length"]
         if pos > len(data):
             raise ValueError("SubPath_extension")
-        yield path["raw"][1], tuple(path.clip_windows())
+        yield path
 
 
 def _stereo_tracks(data, items, paths):
@@ -356,7 +360,7 @@ def playlist_structure(name: str, header: MPLSHeader) -> Playlist:
     """Describe a parsed playlist without requiring a disc inventory or a transport probe."""
     main = header["PlayList"]
     mask = header["AppInfoPlayList"]["UOMaskTable"]["raw"]
-    subpaths = tuple((s["raw"][1], tuple(s.clip_windows())) for s in main["SubPaths"])
+    paths = list(main["SubPaths"])
     features = set()
     if header["VersionNumber"] == "0300":
         features.add("UHD")
@@ -366,7 +370,10 @@ def playlist_structure(name: str, header: MPLSHeader) -> Playlist:
         extensions = {(group, kind): data for group, kind, data in _extensions(header["ExtensionData"].to_bytes())}
     if (2, 2) in extensions:
         features.add("3D")
-        subpaths += tuple(_stereo_paths(extensions[2, 2]))
+        paths.extend(_stereo_paths(extensions[2, 2]))
+    sub_items = tuple(tuple(path.play_items()) for path in paths)
+    subpaths = tuple((path["raw"][1], tuple(item.window() for item in items))
+                     for path, items in zip(paths, sub_items))
     if (2, 1) in extensions:
         features.add("3D")
         for index, track in _stereo_tracks(extensions[2, 1], main["PlayItems"], subpaths):
@@ -393,17 +400,22 @@ def playlist_structure(name: str, header: MPLSHeader) -> Playlist:
                 pid = entry["RefToStreamPID"]
                 subpath = entry.get("RefToSubPathID")
                 sources = (clip, *angles)
-                if subpath is not None:
-                    kind, windows = subpaths[subpath]
-                    # One asynchronous IG clip can serve every PlayItem.
-                    sources = tuple(w[0] for w in windows if w[3] == number or len(windows) == 1)
-                    if kind == 10 and sources == (clip,):
+                subclip = entry.get("RefToSubClipID", 0)
+                if subpath is not None and subpath < len(subpaths):
+                    kind = subpaths[subpath][0]
+                    subs = sub_items[subpath]
+                    sources = tuple(sub.clips[subclip][0] for sub in subs if subclip < len(sub.clips)
+                                    and (sub.sync_item == number or len(subs) == 1))
+                    if kind in (7, 10) and sources == (clip,):
                         sources += angles
-                    if not sources or entry.get("RefToSubClipID", 0):
+                    if not sources:
                         features.add("SubPath")
+                elif subpath is not None:
+                    sources = ()
+                    features.add("SubPath")
                 stream = Stream(attrs["StreamCodingType"], attrs.get("LanguageCode", ""),
                                 attrs.get("AudioFormat", 0), attrs.get("SampleRate", 0))
-                tracks.append(Track(slot, pid, stream, sources, subpath))
+                tracks.append(Track(slot, pid, stream, sources, subpath, subclip, pair.get("StreamReferences", ())))
                 slots[slot].append(pid)
         tracks.extend(stereo[number])
         items.append(PlayItem(clip, pi["INTime"], pi["OUTTime"], pi["RefToSTCID"],
@@ -428,7 +440,7 @@ def playlist_structure(name: str, header: MPLSHeader) -> Playlist:
     if pip:
         features.add("PiP")
     return Playlist(name, tuple(items), subpaths, sum(m["MarkType"] == 1 for m in marks),
-                    frozenset(features), mask, header.source_digest, hdr, pip)
+                    frozenset(features), mask, header.source_digest, hdr, pip, sub_items)
 
 
 def popup_free_copies(bdmv, playlists, chapters, check_canceled):
@@ -494,9 +506,10 @@ def _playlist(disc, name, raw):
 
 def _link(disc, playlist):
     name = playlist.name
-    for _, windows in playlist.subpaths:
-        for clip, *_ in windows:
-            disc.references[clip].add(name)
+    for path in playlist.sub_items:
+        for sub in path:
+            for clip, _ in sub.clips:
+                disc.references[clip].add(name)
     for number, item in enumerate(playlist.items):
         for clip, stc in zip((item.clip, *item.angles), (item.stc, *item.angle_stcs)):
             disc.references[clip].add(name)

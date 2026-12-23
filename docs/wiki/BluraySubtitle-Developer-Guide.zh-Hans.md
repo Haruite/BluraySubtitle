@@ -60,8 +60,8 @@
 `src/bdmv/chapter.py` 是工作流使用的轻量解析器。`Chapter` 会读取：
 
 - `PlayListStartAddress`；
-- 每个播放项的片段名称、`INTime` 和 `OUTTime`；
-- 按所引用播放项分组的播放列表标记。
+- 每个播放项的片段名称、备用角度、STC 引用、`INTime` 和 `OUTTime`
+- 按原始顺序排列的完整标记表，以及按播放项分组的入口标记
 
 它公开：
 
@@ -72,7 +72,9 @@ mark_info: dict[int, list[int]]
 
 `get_total_time()` 对 `(out_time - in_time) / 45000` 求和。
 
-`chapter_play_item_file_ranges()` 为时间查看界面提供 CLPI 呈现范围。`Chapter.timeline` 把播放项和章节点映射到 90 kHz 的播放列表时间轴。分集仍使用原盘章节点。界面将[自动裁剪或手动选定的区间](Blu-ray-Disc-Structure.zh-Hans.md#分集自动裁剪)记录为 `[cut_start_pts, cut_end_pts)`，并据此计算时长和 M2TS 明细。
+HDMV 命令按从 0 开始的索引访问 `raw_marks`。`mark_chapters` 将这些目标映射为入口索引以匹配标题。`mark_info` 只包含入口标记。
+
+`Chapter.for_angle()` 在保持播放列表路径和时间边界的同时解析各片段及其 STC。正片和 SP 请求将所选角度传递给 `Source.selection()`，使不同角度分批提取。查看时间、搜索随机访问点和预览相邻帧时，程序采用所选 STC 的呈现时间和数据包范围。`Chapter.timeline` 把播放项和章节点映射到 90 kHz 的播放列表时间轴。分集仍使用原盘章节点。界面将[自动裁剪或手动选定的区间](Blu-ray-Disc-Structure.zh-Hans.md#分集自动裁剪)记录为 `[cut_start_pts, cut_end_pts)`，并据此计算时长和 M2TS 明细。
 
 ### CLPI
 
@@ -101,6 +103,8 @@ mark_info: dict[int, list[int]]
 | 源码 | 职责 |
 | --- | --- |
 | `src/runtime/remux.py` | Remux 请求／领域类型和共享行为 |
+| `src/runtime/subpath_export.py` | 辅助轨道组合、独立 SubPath 时钟、画中画位置记录及源片段复制 |
+| `src/bdmv/bdj_runtime.py` | 处理 BD-J 图层和导航事件的可选子进程。原盘扫描使用 `src/bdmv/inspection.py`，无需启动 JVM。 |
 | `src/runtime/sp.py` | SP 条目／任务类型和 M2TS detail 区间解析 |
 | `src/runtime/encode.py` | Encode 请求／领域类型 |
 | `src/runtime/audio_conversion.py` | 音频提取、分析、转换和清理辅助逻辑 |

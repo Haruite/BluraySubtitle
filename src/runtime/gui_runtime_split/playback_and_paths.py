@@ -12,14 +12,15 @@ from PyQt6 import sip
 from PyQt6.QtCore import QProcess, QProcessEnvironment, Qt, QUrl
 from PyQt6.QtWidgets import QToolButton
 
+from src.bdmv.chapter import Chapter
 from src.core import ENCODE_SP_LABELS, disc_files
+from src.runtime.sp import SpEntry, media_track_key
 from src.core.disc_stream import media_input
 from src.core.tool_paths import is_bundled_tool, tool_path
 from src.exports.utils import print_terminal_line, run_command, system_tool_environment
 from src.runtime.desktop_integration import supports_desktop_entries
 from src.runtime.mpv_environment import read_desktop_runtime
 from src.runtime.mpv_menu import mpv_language_options
-from src.runtime.gui_runtime_classes.sp_table_items import SP_CHAPTER_WINDOW_ROLE
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedInputDialog, AnimatedMessageBox
 from .gui_base import BluraySubtitleGuiBase
 
@@ -114,11 +115,12 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             return ''
         return os.path.normpath(os.path.join(stream_dir, str(item)))
 
-    def _play_mpls_path(self, mpls_path: str, window: tuple[int, int] | None = None):
+    def _play_mpls_path(self, mpls_path: str, window: tuple[int, int] | None = None, *,
+                        angle: int = 1, track_key: str = ''):
         btn = QToolButton()
         btn.setText(self.t('play'))
         btn.setProperty('action', 'play')
-        self.on_button_play(mpls_path, btn, window=window)
+        self.on_button_play(mpls_path, btn, window=window, angle=angle, track_key=track_key)
 
     def _mpv_playback_executable(self, mime_type: str) -> str:
         executable = tool_path("MPV_PATH")
@@ -289,7 +291,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                 bdmv_index = int(bdmv_item.text().strip()) if bdmv_item and bdmv_item.text().strip() else 0
             except Exception:
                 bdmv_index = 0
-            if bdmv_item and self._is_movie_mode(bdmv_index):
+            if bdmv_item:
                 sm = str(bdmv_item.data(Qt.ItemDataRole.UserRole) or '').strip()
                 if sm:
                     mpls_path = sm if sm.lower().endswith('.mpls') else sm + '.mpls'
@@ -297,7 +299,9 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                     if disc_files.control_exists(mpls_path):
                         labels = self.table2.property('columnKeys')
                         detail = self.table2.item(row_index, labels.index('m2ts_file_detail'))
-                        self._play_mpls_path(mpls_path, detail.data(Qt.ItemDataRole.UserRole) if detail else None)
+                        self._play_mpls_path(
+                            mpls_path, detail.data(Qt.ItemDataRole.UserRole) if detail else None,
+                            angle=getattr(detail, 'angle', 1), track_key=media_track_key('main', mpls_path))
                         return
                     AnimatedMessageBox.information(self, " ", self.t('MPLS file not found:\n{mpls_path}').format(mpls_path=mpls_path))
                     return
@@ -318,8 +322,8 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                 bdmv_index = 0
             mpls_item = self.table3.item(row_index, mpls_col)
             mpls_file = (mpls_item.text().strip() if mpls_item and mpls_item.text() else '')
-            output = self.table3.item(row_index, ENCODE_SP_LABELS.index('output_name'))
             if mpls_file:
+                entry = SpEntry.from_mapping(self._table3_get_sp_entry_for_row(row_index))
                 playlist_dir = self._get_playlist_dir_for_bdmv_index(bdmv_index)
                 if not playlist_dir:
                     AnimatedMessageBox.information(self, " ",
@@ -327,7 +331,24 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                     return
                 mpls_path = os.path.normpath(os.path.join(playlist_dir, mpls_file))
                 if disc_files.control_exists(mpls_path):
-                    self._play_mpls_path(mpls_path, output.data(SP_CHAPTER_WINDOW_ROLE) if output else None)
+                    window = entry.chapter_window
+                    if not window and (target := entry.commentary_main):
+                        labels = self._table2_labels_for_current_mode()
+                        for row in range(self.table2.rowCount()):
+                            disc = self.table2.item(row, labels.index('bdmv_index'))
+                            if disc and disc.text() == str(bdmv_index):
+                                stem = Path(str(disc.data(Qt.ItemDataRole.UserRole))).stem
+                                if stem == Path(target).stem:
+                                    detail = self.table2.item(row, labels.index('m2ts_file_detail'))
+                                    window = detail.data(Qt.ItemDataRole.UserRole)
+                                    break
+                    if not window:
+                        loaded = self._loaded_playlist(mpls_path)
+                        chapter = loaded.chapter if loaded else Chapter(mpls_path)
+                        chapter = chapter.for_angle(entry.angle)
+                        count = chapter.loop_clip_count()
+                        window = (0, chapter.timeline.items[count - 1].end if count else chapter.timeline.duration)
+                    self._play_mpls_path(mpls_path, window, angle=entry.angle, track_key=entry.track_key)
                     return
                 AnimatedMessageBox.information(self, " ", self.t('MPLS file not found:\n{mpls_path}').format(mpls_path=mpls_path))
                 return

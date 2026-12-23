@@ -208,6 +208,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             'm2ts_file': m2ts_item.text().strip() if m2ts_item and m2ts_item.text() else '',
             'm2ts_file_detail': det_txt,
             'chapter_window': out_item.data(SP_CHAPTER_WINDOW_ROLE) if out_item else None,
+            'angle': getattr(out_item, 'angle', 1),
             'commentary_main': getattr(out_item, 'commentary_main', ''),
             'ocr_threshold': self.table1.ocr_threshold,
             'filenames': self.table1.filenames,
@@ -603,7 +604,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         mpls_item = self.table3.item(row, mpls_col)
         mpls_file = mpls_item.text().strip() if mpls_item and mpls_item.text() else ''
         dit = self.table3.item(row, det_col)
-        if getattr(self.table3.item(row, ENCODE_SP_LABELS.index('output_name')), 'variant', None):
+        output = self.table3.item(row, ENCODE_SP_LABELS.index('output_name'))
+        if getattr(output, 'variant', None) or hasattr(output, 'angle_part'):
             return
         if self._bdmv_inventory and dit is not None and dit.text().strip():
             # The disc worker already read this row's detail and clip order.
@@ -771,7 +773,14 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 if content and content.preview:
                     out_item.menu_preview = content.preview
                 variant = getattr(out_item, 'variant', None)
-                if variant:
+                if hasattr(out_item, 'angle_part'):
+                    label = self.t('Angle {number}').format(number=out_item.angle)
+                    if out_item.angle_part:
+                        label += ' · ' + self.t('Difference {number}').format(number=out_item.angle_part)
+                    else:
+                        label += ' · ' + self.t('Full playlist')
+                    menu_title = fallback_title = label
+                elif variant:
                     start, end = variant.window
                     original_start, original_end = note.variant.window
                     version = 'NC' if mpls_file == variant.alternate + '.mpls' else self.t('Credits on')

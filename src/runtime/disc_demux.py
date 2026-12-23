@@ -37,9 +37,11 @@ class Source:
     slots: tuple[dict, ...]
     start: int = 0
     end: int = 0
+    angle: int = 1
+    subpath_clock: int | None = None
 
     def selection(self) -> tuple:
-        return self.path, tuple((_selector(s), s['codec_name']) for s in self.slots)
+        return self.path, self.angle, self.subpath_clock, tuple((_selector(s), s['codec_name']) for s in self.slots)
 
 
 @dataclass(frozen=True)
@@ -157,6 +159,8 @@ class DiscDemuxer:
         target.mkdir()
         meta = work / 'input.meta'
         flags = ['MUXOPT', '--demux', '--no-chapters', '--check-pmt', '--demux-result=result.json']
+        if source.subpath_clock is not None:
+            flags.append(f'--subpath-clock={source.subpath_clock}')
         if windows:
             flags.append('--playlist-ranges=' + ','.join(f'{a}:{b}' for a, b in windows))
         if self.ffmpeg and any(s['type'] == 'audio' for s in slots):
@@ -172,6 +176,8 @@ class DiscDemuxer:
             selector = _selector(slot)
             key = 'stn' if ':' in selector else 'track'
             fields = [codec, f'"{playlist}"', f'{key}={selector}']
+            if source.angle != 1:
+                fields.append(f'angle={source.angle}')
             if codec == 'A_LPCM':
                 fields.append('w64')
             if codec == 'S_HDMV/PGS':
@@ -188,7 +194,9 @@ class DiscDemuxer:
             detail = (result.stderr or result.stdout or str(result.returncode))[-1500:]
             if self.error_log:
                 self.error_log.write('demuxFailed', input=source.path, returncode=result.returncode, error=detail)
-            if not report.is_file() and (not result.returncode or '--playlist-ranges' in detail or '--check-pmt' in detail):
+            if source.subpath_clock is not None and '--subpath-clock' in detail:
+                detail = translate_text('Update tsMuxer to a version that supports --subpath-clock.')
+            elif not report.is_file() and (not result.returncode or '--playlist-ranges' in detail or '--check-pmt' in detail):
                 detail = translate_text('Use the tsMuxer executable from Haruite/tsMuxer.')
             raise DemuxError(f"{source.path}: {detail}")
         try:
@@ -202,6 +210,7 @@ class DiscDemuxer:
             rows = doc['ranges']
             windows = windows or [(0, doc['duration'])]
             if (doc['format'] != 1 or doc['timeBase'] != PTS_HZ or Path(doc['source']) != Path(playlist)
+                    or doc.get('subPathClock') != source.subpath_clock
                     or [(r['start'], r['end']) for r in rows] != windows):
                 raise ValueError
             failed = False
@@ -245,7 +254,7 @@ class DiscDemuxer:
         for n, part in enumerate(track['parts']):
             if part['status'] == 'failed':
                 error = _part_error(track, part)
-                if video or not self.service.allow_partial_missing_non_video_tracks or not source.end:
+                if video or not self.service or not self.service.allow_partial_missing_non_video_tracks or not source.end:
                     raise _no_data(source.path, part['failedPid'], error)
                 if retry is None:
                     occ = part['occurrences'][0]
@@ -337,6 +346,8 @@ class DiscDemuxer:
     def extract_ranges(self, sources: tuple[Source, ...], work: Path,
                        progress: Callable[[int], None] | None = None) -> list[DiscMedia]:
         first = sources[0]
+        if any(source.selection() != first.selection() for source in sources[1:]):
+            raise ValueError(translate_text('Cannot batch different playlist angles or tracks.'))
         windows = [(s.start, s.end) for s in sources] if first.end else []
         folder, rows, estimated = self._request(first, first.slots, windows, work, progress)
         try:
