@@ -57,7 +57,7 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 
 - Remux 保留有损音轨，默认将无损音轨转换为 FLAC；转换开关和压缩等级可在**高级**中配置。
 - **Remux 时将 DTS:X 和 TrueHD Atmos 转换为 FLAC**默认关闭，因为 FLAC 无法保留对象元数据。
-- Remux 和压制会移除静音及完全重复的音轨，并报告移除结果；独立单轨音频除外。
+- Remux 和压制默认移除静音轨和重复音轨，可在**设置 → 高级 → 音频编码**中分别开关。
 - 带空档的音轨转换后须保存在 Matroska 容器中。
 - 选择 AAC 输出时，可在**设置 → 高级 → 音频编码 → AAC 编码器**中更换编码器，默认使用 FDK-AAC。自动码率下，立体声为 160 kbps，5.1 声道为 384 kbps，7.1 声道为 512 kbps。手动码率对每条音轨分别生效。详见[编码器实测](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#aac-lc-编码实测)。
 - Windows 缺少 qaac 时，可在**压制**页面点击**下载 qaac**。原生 AAC 要求 FFmpeg 9.1 或更高版本且启用 AAC 编码器。
@@ -129,7 +129,7 @@ python -m pip install PyQt6 numpy soundfile pycountry
 | FLAC 或 AAC 音轨转换 | FLAC 使用 `flac` 1.5.0 及以上版本。AAC 可选 `fdkaac`、Windows 上的 qaac 或 FFmpeg 9.1 及以上版本的原生编码器 |
 | 原盘 Remux、压制和 DIY | [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) 的 `tsMuxeR` |
 | 读取 ISO 镜像（合并字幕、原盘 Remux、压制和 DIY） | [libudfread](https://code.videolan.org/videolan/libudfread) |
-| [动态分析 BD-J 菜单](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#动态分析-bd-j-菜单) | Java 17 或 21。源码运行和 Windows 7 兼容版还需 libbluray 及配套 BD-J JAR。 |
+| [动态分析 BD-J 菜单](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#动态分析-bd-j-菜单) | Java 17 或 21。Desktop 安装脚本默认安装 Java。 |
 | 动态 HDR 元数据 | Dolby Vision 用 `dovi_tool`，HDR10+ 用 `hdr10plus_tool` |
 | ASS 字幕渲染、原盘 DIY 文本转 PGS | `libass` |
 | Windows 打包版自动更新 | 随包提供的 7-Zip |

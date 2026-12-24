@@ -106,7 +106,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 caption = None
             rows.append((sub_index, bdmv_index, movie, playlist, caption))
             if not movie:
-                ordinals.append(caption.output_ordinal if caption else '')
+                ordinals.append(caption.output_ordinal if caption and caption.can_name(self.table1.ocr_threshold) else '')
 
         prefixes = iter(episode_prefixes(ordinals, mixed=batch.mixed))
         sequence = Counter()

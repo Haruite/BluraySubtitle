@@ -3973,15 +3973,20 @@ if "$package_build"; then
     libglib2.0-dev libfribidi-dev libfftw3-dev pipewire-bin libpipewire-0.3-modules)
 else
   sys_deps+=(gedit)
-  if [[ " $* " == *" --with-bdj "* ]]; then
-    if apt-get -s install --no-remove libbluray-bdj openjdk-17-jre >/dev/null 2>&1; then
-      sys_deps+=(libbluray-bdj openjdk-17-jre)
-    elif apt-get -s install --no-remove libbluray-bdj openjdk-21-jre >/dev/null 2>&1; then
-      sys_deps+=(libbluray-bdj openjdk-21-jre)
-    else
-      log "$(msg 'Install Java 17 or 21 and libbluray-bdj manually for BD-J analysis.' '如需分析 BD-J，请手动安装 Java 17 或 21 和 libbluray-bdj。')"
-    fi
+  # Prefer a supported desktop runtime already installed on the system.
+  java_packages=(openjdk-17-jre openjdk-21-jre)
+  if dpkg-query -W -f='${Status}\n' openjdk-21-jre 2>/dev/null | grep -qx 'install ok installed'; then
+    java_packages=(openjdk-21-jre openjdk-17-jre)
   fi
+  bdj_jre=
+  for jre in "${java_packages[@]}"; do
+    if apt-get -s install --no-remove libbluray-bdj "$jre" >/dev/null 2>&1; then
+      bdj_jre="$jre"
+      break
+    fi
+  done
+  [[ -n "$bdj_jre" ]] || die "$(msg 'Could not install OpenJDK 17 or 21 and libbluray-bdj. Check your APT sources.' '无法安装 OpenJDK 17 或 21 和 libbluray-bdj，请检查 APT 软件源。')"
+  sys_deps+=(libbluray-bdj "$bdj_jre")
 fi
 
 missing_deps=("${setup_build_packages[@]}")

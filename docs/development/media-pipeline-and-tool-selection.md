@@ -209,7 +209,9 @@ Positions and durations use 90 kHz ticks unless a field specifies seconds. PlayI
 
 ### Audio cleanup
 
-Final Matroska outputs remove tracks below `-60 dB` decoded maximum volume and exact decoded duplicates within the same codec family and channel count. Tracks with different known languages are kept; duplicates retain the earliest source track. Every removal is reported. Standalone single-track audio skips this cleanup.
+The `audio.remove_silent_tracks` and `audio.remove_duplicate_tracks` settings both default to `true`. With both disabled, tracks copied directly skip analysis unless disc error logging is enabled. Standalone single-track audio skips cleanup.
+
+The silence check removes tracks with a decoded peak below `-60 dB`. The duplicate check keeps the first track in source order when the decoded audio, timeline, codec family and channel count match. Tracks with different known languages are kept. Each removal is reported.
 
 ### Audio conversion policy
 

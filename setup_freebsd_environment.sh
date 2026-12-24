@@ -56,9 +56,6 @@ pkg_command update -q
 python_package=$(pkg rquery -U '%dn' python3)
 case "$python_package" in python3[0-9]*) ;; *) exit 1 ;; esac
 packages=$(tr -d '\r' < "$root/tools/freebsd_packages.txt" | sed "s/^py-/py${python_package#python}-/")
-if [ "$mode" = Build ]; then
-    packages="$packages java/openjdk17"
-fi
 # shellcheck disable=SC2046
 pkg_command install -y $packages
 exec python3 -B "$root/tools/freebsd_setup.py" "$mode" "$output"

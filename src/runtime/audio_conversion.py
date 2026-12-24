@@ -39,6 +39,16 @@ class AudioEncodingSettings(AudioPreferences):
 
     standalone_m4a: bool = False
 
+    @property
+    def cleanup_enabled(self) -> bool:
+        return self.remove_silent_tracks or self.remove_duplicate_tracks
+
+    @property
+    def cleanup_progress(self) -> str:
+        if self.remove_silent_tracks and self.remove_duplicate_tracks:
+            return 'Analyzing silent and duplicate audio'
+        return 'Analyzing silent audio tracks' if self.remove_silent_tracks else 'Analyzing duplicate audio tracks'
+
     def aac_bitrate(self, channels: int) -> int:
         """Auto uses a total bitrate per track, including the LFE channel."""
         return self.aac_bitrate_kbps or channels * (80 if channels <= 2 else 64)
@@ -555,7 +565,7 @@ def _extract_selected_audio_tracks(
             )
 
     def extraction_command(track_ids: tuple[int, ...]) -> list[str]:
-        command = [ffmpeg, '-y']
+        command = [ffmpeg, '-y', '-v', 'error', '-nostats']
         uses_copyts = any(
                 run.timeline_duration_seconds is not None
                 for track_id in track_ids
@@ -577,9 +587,12 @@ def _extract_selected_audio_tracks(
                         ),
                     ])
                 elif detect_timeline_gaps:
+                    # A shared stderr log can interleave frames from parallel filters.
+                    # Keep input timestamps separate while writing continuous PCM.
                     command.extend([
-                        '-af',
-                        f'ashowinfo@track_{track_id},asetpts=N/SR/TB',
+                        '-af', 'asetpts=N/SR/TB',
+                        '-stats_enc_pre', run.wave64_path + '.timing',
+                        '-stats_enc_pre_fmt', '{ptsi} {tbi} {samp}',
                     ])
                 elif uses_copyts:
                     # ``-copyts`` is input-global. Reset the timestamps for a
@@ -596,52 +609,48 @@ def _extract_selected_audio_tracks(
                 ])
         return command
 
-    frame_pattern = re.compile(
-        r'ashowinfo@track_(\d+).*?\bpts_time:(\S+).*?\brate:(\d+)\s+nb_samples:(\d+)', re.I,
-    )
-
-    def detected_runs_from_log(log_path, track_ids):
-        # Keep one record per interval, not one Python object per decoded frame.
-        runs = {track: [] for track in track_ids}
-        ends = {}
-        with open(log_path, 'r', encoding='utf-8', errors='ignore') as stream:
+    def read_intervals(run: _ExtractedAudioRun) -> tuple[tuple[float, float, int, int], ...]:
+        pcm = run.pcm
+        rate = pcm.samplerate
+        intervals = []
+        end = -math.inf
+        samples = 0
+        timing = run.wave64_path + '.timing'
+        error = translate_text('Could not detect audio timeline: {path}').format(path=source_path)
+        with open(timing, encoding='ascii') as stream:
             for line in stream:
-                match = frame_pattern.search(line)
-                if not match:
-                    continue
-                track, at, rate, count = int(match[1]), float(match[2]), int(match[3]), int(match[4])
-                if track not in runs or count <= 0:
-                    continue
-                intervals = runs[track]
-                delta = at - ends.get(track, at)
-                if rate <= 0 or delta < -0.05 or (intervals and rate != intervals[-1][4]):
-                    raise RuntimeError(translate_text('Could not detect audio timeline: {path}').format(path=source_path))
+                pts, timebase, size = line.split()
+                numerator, denominator = map(int, timebase.split('/'))
+                count = int(size)
+                if numerator <= 0 or denominator <= 0 or count <= 0:
+                    raise RuntimeError(error)
+                at = int(pts) * numerator / denominator
+                if at < end - 0.05:
+                    raise RuntimeError(error)
                 # Matroska timestamps normally round to milliseconds.
-                if not intervals or delta > 0.0021:
-                    offset = intervals[-1][2] + intervals[-1][3] if intervals else 0
-                    intervals.append((at, count / rate, offset, count, rate))
+                if at > end + 0.0021:
+                    intervals.append((at, samples, count))
                 else:
-                    start, _, offset, previous, _ = intervals[-1]
-                    intervals[-1] = (start, (previous + count) / rate, offset, previous + count, rate)
-                ends[track] = max(ends.get(track, at), at + count / rate)
-        return {track: tuple(parts) for track, parts in runs.items()}
+                    start, offset, previous = intervals[-1]
+                    intervals[-1] = (start, offset, previous + count)
+                samples += count
+                end = max(end, at + count / rate)
+        os.remove(timing)
+        if samples != pcm.frames:
+            raise RuntimeError(error)
+        return tuple((start, count / rate, offset, count) for start, offset, count in intervals)
 
     def materialize_detected_runs(
             track_id: int,
-            detected_runs: tuple[tuple[float, float, int, int, int], ...],
+            detected_runs: tuple[tuple[float, float, int, int], ...],
     ) -> tuple[_ExtractedAudioRun, ...]:
-        if not detected_runs:
-            raise RuntimeError(
-                translate_text('Could not detect audio timeline: {path}').format(path=source_path)
-            )
         original_path = extracted_audio_by_track[track_id][0].wave64_path
         if len(detected_runs) == 1:
             start, duration, *_ = detected_runs[0]
             return (_ExtractedAudioRun(start, duration, original_path),)
         command = [ffmpeg, '-y', '-i', original_path]
         result_runs: list[_ExtractedAudioRun] = []
-        for run_index, (start, duration, pcm_start, sample_count, _rate) in enumerate(
-                detected_runs):
+        for run_index, (start, duration, pcm_start, sample_count) in enumerate(detected_runs):
             run_path = os.path.join(
                 work_folder, f'track-{track_id}-run-{run_index:03d}.w64'
             )
@@ -669,52 +678,30 @@ def _extract_selected_audio_tracks(
         os.remove(original_path)
         return tuple(result_runs)
 
-    def run_extraction(
-            track_ids: tuple[int, ...],
-            log_name: str,
-    ) -> tuple[object, dict[int, tuple[tuple[float, float, int, int, int], ...]]]:
-        log_path = os.path.join(work_folder, log_name)
-        if not detect_timeline_gaps:
-            return run_command(
-                extraction_command(track_ids),
-                log_template='Audio extraction command: {command}',
-            ), {}
-        with open(log_path, 'w', encoding='utf-8', errors='ignore') as log_stream:
-            result = run_command(
-                extraction_command(track_ids),
-                stdout=subprocess.DEVNULL,
-                stderr=log_stream,
-                log_template='Audio extraction command: {command}',
+    def run_extraction(track_ids: tuple[int, ...]) -> dict[int, tuple[_ExtractedAudioRun, ...]]:
+        result = run_command(
+            extraction_command(track_ids),
+            log_template='Audio extraction command: {command}',
+        )
+        if result.returncode or not all(
+                os.path.isfile(run.wave64_path) and os.path.getsize(run.wave64_path) > 104
+                for track_id in track_ids for run in extracted_audio_by_track[track_id]
+        ):
+            raise RuntimeError(
+                translate_text('Audio extraction failed for track {track}: {path}').format(
+                    track=','.join(str(track_id) for track_id in track_ids), path=source_path,
+                )
             )
-        detected = detected_runs_from_log(log_path, track_ids) if result.returncode == 0 else {}
-        os.remove(log_path)
-        return result, detected
+        # Preserve the original extraction plan for retries if any track fails.
+        outputs = {track_id: extracted_audio_by_track[track_id] for track_id in track_ids}
+        if detect_timeline_gaps:
+            for track_id, runs in outputs.items():
+                if runs[0].timeline_duration_seconds is None:
+                    outputs[track_id] = materialize_detected_runs(track_id, read_intervals(runs[0]))
+        return outputs
 
-    def track_outputs_exist(track_id: int) -> bool:
-        return all(os.path.isfile(run.wave64_path) and os.path.getsize(run.wave64_path) > 104
-                   for run in extracted_audio_by_track[track_id])
-
-    batch_error: Exception | None = None
     try:
-        extract_result, detected_by_track = run_extraction(
-            selected_audio, 'audio-timeline-batch.log'
-        )
-        batch_succeeded = extract_result.returncode == 0 and all(
-            track_outputs_exist(track_id) for track_id in selected_audio
-        )
-        if batch_succeeded:
-            if detect_timeline_gaps:
-                for track_id in selected_audio:
-                    extracted_audio_by_track[track_id] = materialize_detected_runs(
-                        track_id, detected_by_track[track_id]
-                    )
-            return extracted_audio_by_track
-        batch_error = RuntimeError(
-            translate_text('Audio extraction failed for track {track}: {path}').format(
-                track=','.join(str(track_id) for track_id in selected_audio),
-                path=source_path,
-            )
-        )
+        return run_extraction(selected_audio)
     except (OSError, RuntimeError, ValueError) as error:
         batch_error = error
 
@@ -731,24 +718,9 @@ def _extract_selected_audio_tracks(
 
     recovered_audio_by_track: dict[int, tuple[_ExtractedAudioRun, ...]] = {}
     for track_id, extracted_runs in extracted_audio_by_track.items():
-        track_error: Exception | None = None
         try:
-            track_result, detected_by_track = run_extraction(
-                (track_id,), f'audio-timeline-track-{track_id}.log'
-            )
-            if track_result.returncode == 0 and track_outputs_exist(track_id):
-                if detect_timeline_gaps:
-                    extracted_runs = materialize_detected_runs(
-                        track_id, detected_by_track[track_id]
-                    )
-                recovered_audio_by_track[track_id] = extracted_runs
-                continue
-            track_error = RuntimeError(
-                translate_text('Audio extraction failed for track {track}: {path}').format(
-                    track=track_id,
-                    path=source_path,
-                )
-            )
+            recovered_audio_by_track.update(run_extraction((track_id,)))
+            continue
         except (OSError, RuntimeError, ValueError) as error:
             track_error = error
         for extracted_run in extracted_runs:
@@ -1179,19 +1151,22 @@ def _analyze_audio_track(
         source_path: str,
         track_id: int,
         *,
+        settings: AudioEncodingSettings,
         inputs: list[str] | None = None,
         wave64_output: str = '',
         cancel_event=None,
         diagnostics: Callable[[str, int], None] | None = None,
 ) -> tuple[float, str]:
-    """Measure volume and fingerprint, optionally writing decoded PCM in the same pass."""
+    """Run only the requested checks, optionally writing decoded PCM in the same pass."""
     wave = ['-map', '0:a:0', '-c:a', 'pcm_s24le', '-f', 'w64', wave64_output] if wave64_output else []
     logging = ['-loglevel', 'repeat+level+info', '-stats_period', '0.1', '-progress', 'pipe:2'] if diagnostics else []
+    volume = ['-af', 'volumedetect'] if settings.remove_silent_tracks else []
+    output_args = (['-ar', '8000', '-c:a', 'pcm_s16le', '-f', 'hash', '-hash', 'sha256', '-']
+                   if settings.remove_duplicate_tracks else ['-f', 'null', '-'])
     result = run_command(
         [
             ffmpeg, '-nostdin', '-hide_banner', '-nostats', '-n', *logging, *(inputs or ['-i', extracted_audio]), *wave,
-            '-map', '0:a:0', '-af', 'volumedetect',
-            '-ar', '8000', '-c:a', 'pcm_s16le', '-f', 'hash', '-hash', 'sha256', '-',
+            '-map', '0:a:0', *volume, *output_args,
         ],
         capture_output=True,
         text=True,
@@ -1208,14 +1183,15 @@ def _analyze_audio_track(
         flags=re.IGNORECASE,
     )
     fingerprint_match = re.search(r'\bSHA256=([0-9a-f]+)\b', output, flags=re.IGNORECASE)
-    if result.returncode != 0 or not volume_match or not fingerprint_match:
+    if (result.returncode or (settings.remove_silent_tracks and not volume_match)
+            or (settings.remove_duplicate_tracks and not fingerprint_match)):
         raise RuntimeError(
             translate_text('Audio analysis failed for track {track}: {path}').format(
                 track=track_id,
                 path=source_path,
             )
         )
-    return float(volume_match.group(1)), fingerprint_match.group(1).lower()
+    return (float(volume_match[1]) if volume_match else 0.0, fingerprint_match[1].lower() if fingerprint_match else '')
 
 
 def _selected_audio_after_cleanup(
@@ -1225,6 +1201,7 @@ def _selected_audio_after_cleanup(
         selected_audio: tuple[int, ...],
         language_by_track: dict[int, str],
         extracted_audio_by_track: dict[int, tuple[_ExtractedAudioRun, ...]],
+        settings: AudioEncodingSettings = AudioEncodingSettings(),
 ) -> list[int]:
     """Remove silent and timeline-identical duplicates in source order."""
     kept_audio: list[int] = []
@@ -1236,7 +1213,7 @@ def _selected_audio_after_cleanup(
         track_id = int(track['id'])
         if track_id not in selected_audio:
             continue
-        if track_id not in extracted_audio_by_track:
+        if not settings.cleanup_enabled or track_id not in extracted_audio_by_track:
             kept_audio.append(track_id)
             continue
         properties = track.get('properties') if isinstance(track.get('properties'), dict) else {}
@@ -1250,6 +1227,7 @@ def _selected_audio_after_cleanup(
                     extracted_run.wave64_path,
                     source_path,
                     track_id,
+                    settings=settings,
                 )
                 for extracted_run in extracted_runs
             ]
@@ -1263,14 +1241,16 @@ def _selected_audio_after_cleanup(
                 flush=True,
             )
             continue
-        maximum_volume = max(result[0] for result in analyses)
-        if maximum_volume < -60.0:
+        if settings.remove_silent_tracks and (maximum_volume := max(result[0] for result in analyses)) < -60.0:
             print(
                 translate_text(
                     'Silent audio track {track} was removed ({level:.1f} dB): {path}'
                 ).format(track=track_id, level=maximum_volume, path=source_path),
                 flush=True,
             )
+            continue
+        if not settings.remove_duplicate_tracks:
+            kept_audio.append(track_id)
             continue
         try:
             channel_count = int(properties.get('audio_channels') or 0)
@@ -1326,7 +1306,7 @@ def validate_audio_conversion_tools(
         source_file: str,
         selected_audio_tracks: tuple[str, ...],
         audio_codec_choices: tuple[str, ...],
-        aac_encoder: str,
+        settings: AudioEncodingSettings,
 ) -> None:
     """Check tools required by automatic cleanup and requested conversions."""
     if selected_audio_tracks == ():
@@ -1350,7 +1330,6 @@ def validate_audio_conversion_tools(
                     path=source_file
                 )
             )
-    validate_audio_cleanup_tools()
     requires_aac = False
     requires_duration_probe = False
     for raw_track_id, raw_target_codec in zip(selected_audio_tracks, audio_codec_choices):
@@ -1378,10 +1357,12 @@ def validate_audio_conversion_tools(
         requires_duration_probe = True
         if target_codec == 'aac':
             requires_aac = True
+    if settings.cleanup_enabled or requires_duration_probe:
+        validate_audio_cleanup_tools()
     if requires_duration_probe:
         require_tool_path("FFPROBE_PATH")
     if requires_aac:
-        require_aac_encoder(aac_encoder)
+        require_aac_encoder(settings.aac_encoder)
 
 
 def mux_with_audio_conversion(
@@ -1538,9 +1519,12 @@ def mux_with_audio_conversion(
                 continue
             conversion_tracks.add(track_id)
 
-        kept_audio = []
+        kept_audio = [track_id for track_id in source_audio if track_id in selected_audio]
+        decode_tracks = selected_audio if audio_encoding.cleanup_enabled else tuple(
+            track_id for track_id in selected_audio if track_id in conversion_tracks
+        )
         extracted_audio_by_track = {}
-        if selected_audio:
+        if decode_tracks:
             sidecar = load_audio_gap_sidecar(source_path, tracks)
             if not ffmpeg:
                 raise FileNotFoundError(translate_text('ffmpeg executable does not exist'))
@@ -1550,19 +1534,16 @@ def mux_with_audio_conversion(
                 source_path,
                 work_folder,
                 audio_index_by_track,
-                selected_audio,
+                decode_tracks,
                 audio_timeline_by_track=sidecar,
                 detect_timeline_gaps=sidecar is None,
             )
-            report_progress('Analyzing silent and duplicate audio')
-            kept_audio = _selected_audio_after_cleanup(
-                ffmpeg,
-                source_path,
-                audio_tracks,
-                selected_audio,
-                language_by_track,
-                extracted_audio_by_track,
-            )
+            if audio_encoding.cleanup_enabled:
+                report_progress(audio_encoding.cleanup_progress)
+                kept_audio = _selected_audio_after_cleanup(
+                    ffmpeg, source_path, audio_tracks, selected_audio, language_by_track,
+                    extracted_audio_by_track, audio_encoding,
+                )
             conversion_tracks.intersection_update(extracted_audio_by_track)
         for track in audio_tracks:
             track_id = int(track['id'])

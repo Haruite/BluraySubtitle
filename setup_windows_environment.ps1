@@ -4,7 +4,8 @@
     [string]$BuildCacheDirectory,
     [ValidateSet("R79", "Classic")][string]$VapourSynthRuntime = "R79",
     [string]$CompatibilityWorkDirectory,
-    [switch]$InstallJava
+    [switch]$SkipJava,
+    [switch]$InstallJava = (-not $SkipJava)
 )
 
 $ErrorActionPreference = "Stop"
@@ -57,7 +58,7 @@ function Start-ElevatedSetup {
     if ($VapourSynthRuntime -eq "Classic") {
         $arguments += @("-VapourSynthRuntime", "Classic")
     }
-    if ($InstallJava) { $arguments += "-InstallJava" }
+    if (-not $InstallJava) { $arguments += "-SkipJava" }
     $argumentLine = ($arguments | ForEach-Object { ConvertTo-NativeArgument $_ }) -join " "
     $workingDirectory = (Get-Location).Path
     try {
@@ -5588,7 +5589,7 @@ function Get-BdjJdk {
         if (-not $javaDirectory) { continue }
         $release = Join-Path $javaDirectory "release"
         if ((Test-Path -LiteralPath $release -PathType Leaf) -and
-            (Test-Path -LiteralPath (Join-Path $javaDirectory "bin\server\jvm.dll") -PathType Leaf) -and
+            (Test-SetupBinary (Join-Path $javaDirectory "bin\server\jvm.dll")) -and
             (Test-Path -LiteralPath (Join-Path $javaDirectory "bin\javac.exe") -PathType Leaf) -and
             (Select-String -LiteralPath $release -Pattern '^JAVA_VERSION="(17|21)(\.|")' -Quiet)) {
             return $javaDirectory
@@ -5596,17 +5597,28 @@ function Get-BdjJdk {
     }
 }
 
-function Install-OptionalBdjJava {
+function Install-BdjJava {
     $javaDirectory = Get-BdjJdk
-    $manager = Get-Command winget.exe -ErrorAction SilentlyContinue
-    if (-not $javaDirectory -and $manager) {
-        Write-SetupInfo "Installing Microsoft OpenJDK 17 for BD-J" "安装 Microsoft OpenJDK 17 以分析 BD-J"
-        & $manager.Source install --exact --id Microsoft.OpenJDK.17 --source winget
-        if ($LASTEXITCODE -eq 0) { $javaDirectory = Get-BdjJdk }
-    }
     if (-not $javaDirectory) {
-        Write-SetupWarning "Install JDK 17 or 21 manually for BD-J analysis." "如需分析 BD-J，请手动安装 JDK 17 或 21。"
-        return
+        Write-SetupInfo "Installing Microsoft OpenJDK 17 for BD-J" "安装 Microsoft OpenJDK 17 以分析 BD-J"
+        $manager = Get-Command winget.exe -ErrorAction SilentlyContinue
+        if ($manager) {
+            & $manager.Source install --exact --id Microsoft.OpenJDK.17 --source winget
+        } else {
+            # Windows Server and some desktop installations do not include WinGet.
+            $arch = if ($script:IsArm64) { "aarch64" } else { "x64" }
+            $name = "microsoft-jdk-17-windows-$arch.msi"
+            $installer = Join-Path $script:TempRoot $name
+            Invoke-SetupDownload -Uri "https://aka.ms/download-jdk/$name" -Destination $installer | Out-Null
+            Assert-ValidAuthenticodeSignature $installer
+            Invoke-SetupInstaller -FilePath (Join-Path $env:SystemRoot "System32\msiexec.exe") -Arguments @(
+                "/i", $installer, "/qn", "/norestart", "ADDLOCAL=FeatureMain"
+            )
+        }
+        $javaDirectory = Get-BdjJdk
+        if (-not $javaDirectory) {
+            throw (Get-SetupText "Could not find JDK 17 or 21 after installation." "安装后未找到 JDK 17 或 21。")
+        }
     }
     Write-SetupInfo "Using Java for BD-J at {0}" "使用 {0} 中的 Java 分析 BD-J" @($javaDirectory)
     $versions = Join-Path (Split-Path -Parent $script:ToolPaths.Mpv) "legal\mpv\versions.json"
@@ -5778,7 +5790,7 @@ function Invoke-WindowsSetup {
     }
     Save-SetupManifest
     if ($InstallJava -and $Mode -eq "Desktop") {
-        Install-OptionalBdjJava
+        Install-BdjJava
     }
 
     if ($script:RestartRequired) {

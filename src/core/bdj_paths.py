@@ -21,7 +21,8 @@ def java_home(*, compiler: bool = False) -> Path:
         for folder in ("Eclipse Adoptium", "Java", "Microsoft"):
             homes.extend(sorted((programs / folder).glob("*"), reverse=True))
     elif sys.platform == "darwin":
-        homes.extend(Path("/Library/Java/JavaVirtualMachines").glob("*/Contents/Home"))
+        for directory in (Path.home() / "Library/Java/JavaVirtualMachines", Path("/Library/Java/JavaVirtualMachines")):
+            homes.extend(directory.glob("*/Contents/Home"))
         for root in ("/opt/homebrew", "/usr/local"):
             for version in (17, 21):
                 homes.append(Path(root) / f"opt/openjdk@{version}/libexec/openjdk.jdk/Contents/Home")

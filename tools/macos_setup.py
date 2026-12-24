@@ -14,15 +14,45 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.core.app_config import app_config_path
+from src.core.bdj_paths import java_home
 from src.core.tool_paths import MKVTOOLNIX_TOOLS, TOOL_DIRECTORY_NAMES, portable_runtime_paths
 from tools.install_menu_ocr import install_models
-from tools.macos_build_support import ROOT, Build, message, run
+from tools.macos_build_support import ROOT, Build, message, output, run
 from tools.macos_bundle import archive, archive_name, assemble, build_assets
 from tools.macos_media import build_media, hdr_providers, releases
 from tools.macos_plugins import build_plugins, plugin_releases
 from tools.macos_python_runtime import build_python, python_releases
 from tools.setup_tool_paths import prepare_tool_paths, read_tool_paths
 from tools.vapoursynth_plugin_releases import SOURCES, PluginRelease, latest_tag
+
+
+def install_desktop_jdk(ctx: Build) -> None:
+    try:
+        java_home(compiler=True)
+        return
+    except RuntimeError:
+        pass
+    print(message("Installing Eclipse Temurin 17 for BD-J"), flush=True)
+    arch = "aarch64" if ctx.arch == "arm64" else "x64"
+    url = ("https://api.adoptium.net/v3/assets/latest/17/hotspot"
+           f"?architecture={arch}&image_type=jdk&os=mac&vendor=eclipse")
+    assets = json.loads(output("curl", "-fsSL", "--retry", "4", "--connect-timeout", "20", url))
+    package = assets[0]["binary"]["package"] if assets else {}
+    checksum = package.get("checksum")
+    if not checksum or not package.get("link", "").startswith("https://"):
+        raise ValueError(message("Missing JDK download URL or checksum."))
+    directory = Path.home() / "Library/Java/JavaVirtualMachines"
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        jdk = ctx.source(package["link"], Path(tmp) / "jdk", checksum)
+        home = jdk / "Contents/Home"
+        run(home / "bin/javac", "-version")
+        if not (home / "lib/server/libjvm.dylib").is_file():
+            raise FileNotFoundError(home / "lib/server/libjvm.dylib")
+        target = directory / f"temurin-17-{arch}.jdk"
+        if target.exists():
+            raise FileExistsError(target)
+        jdk.rename(target)
 
 
 def desktop(ctx, target: Path, config_path: Path, configured: dict[str, str]) -> None:
@@ -127,6 +157,8 @@ def main():
             ctx.hdr = hdr_providers(ctx, media)
             filters = plugin_releases()
         if not ctx.planning:
+            if args.mode == "Desktop":
+                install_desktop_jdk(ctx)
             ctx.start_install()
         vapoursynth_sdk = build_python(ctx, python)
         build_media(ctx, media, vapoursynth_sdk)

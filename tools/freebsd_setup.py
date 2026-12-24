@@ -119,7 +119,7 @@ def main():
     args = parser.parse_args()
     cache = Path(os.environ["BLURAY_SETUP_CACHE_DIR"])
     runtime = cache / "runtime"
-    recipe = fingerprint([runtime_recipe(), args.mode])
+    recipe = runtime_recipe()
     if args.mode == "Build":
         for path in (args.destination / ARCHIVE, args.destination / (ARCHIVE + ".txt")):
             if os.path.lexists(path):
@@ -149,8 +149,7 @@ def main():
                     staged = work / "runtime"
                     staged.mkdir()
                     stage_runtime(ctx, staged, sources, recipe)
-                    if args.mode == "Build":
-                        stage_bdj(staged, ctx.downloads)
+                    stage_bdj(staged, ctx.downloads)
                     manifest = staged / "runtime.json"
                     current = json.loads(manifest.read_text())
                     manifest.write_text(json.dumps({**current, "ports": version_key}, sort_keys=True) + "\n")

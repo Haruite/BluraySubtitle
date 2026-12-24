@@ -57,7 +57,7 @@ In **Edit tracks**, select a row to see its stream parameters and menu evidence.
 
 - Remux preserves lossy audio and converts lossless audio to FLAC by default. Configure conversion and compression levels under **Advanced**.
 - **Convert DTS:X and TrueHD Atmos to FLAC during Remux** starts disabled because FLAC cannot retain object metadata.
-- Remux and Encode remove silent and exact duplicate audio tracks, reporting each removal; standalone single-track audio is excluded.
+- Remux and Encode remove silent and duplicate audio tracks by default. Toggle each check under **Settings → Advanced → Audio encoding**.
 - Converted tracks with gaps require a Matroska container.
 - Choose **Settings → Advanced → Audio encoding → AAC encoder** for tracks set to AAC. The default is FDK-AAC. Auto targets 160 kbps for stereo, 384 for 5.1 and 512 for 7.1. A manual rate applies to each track. See the [encoder comparison](docs/development/media-pipeline-and-tool-selection.md#aac-lc-speed-and-quality).
 - On Windows, select **Download qaac** in **Encode** if qaac is missing. Native AAC requires FFmpeg 9.1 or later with the AAC encoder enabled.
@@ -129,7 +129,7 @@ Merging subtitles with a BDMV folder requires only the GUI's Python packages abo
 | FLAC or AAC audio conversion | `flac` 1.5.0 or later for FLAC. AAC supports `fdkaac`, qaac on Windows or native FFmpeg 9.1+ |
 | Blu-ray Remux, Encode and DIY | `tsMuxeR` from [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) |
 | ISO input for Merge Subtitles, Blu-ray Remux, Encode and DIY | [libudfread](https://code.videolan.org/videolan/libudfread) |
-| [Dynamic BD-J menu analysis](docs/wiki/Blu-ray-Disc-Structure.md#dynamic-bd-j-menu-analysis) | Java 17 or 21. Source and Windows 7 builds also need libbluray and matching BD-J JARs. |
+| [Dynamic BD-J menu analysis](docs/wiki/Blu-ray-Disc-Structure.md#dynamic-bd-j-menu-analysis) | Java 17 or 21. Desktop setup installs Java by default. |
 | Dynamic HDR metadata | `dovi_tool` for Dolby Vision, `hdr10plus_tool` for HDR10+ |
 | ASS rendering and DIY text-to-PGS conversion | `libass` |
 | Windows package updates | Bundled 7-Zip |

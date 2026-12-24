@@ -127,23 +127,18 @@ def safe_menu_text(text):
 
 
 def episode_prefixes(ordinals: list[str], *, mixed: bool) -> list[str]:
-    """Count regular outputs in playback order and keep unique fractional inserts."""
-    counts = Counter(ordinals)
-    inserts = {i: value for i, value in enumerate(ordinals) if "." in value and counts[value] == 1}
-    # Shift the starting number only if printed ordinals agree on the same
-    # offset throughout the selection, including at least one regular episode.
-    positions = list(accumulate(i not in inserts for i in range(len(ordinals))))
+    """Use printed episode numbers, counting fractional inserts outside the regular sequence."""
+    positions = list(accumulate("." not in value for value in ordinals))
+    # Fill missing titles from a common numbering offset only within one series.
     offset = 0
-    if inserts and not mixed and any(value.isdecimal() for value in ordinals):
+    if not mixed and any(value.isdecimal() for value in ordinals):
         offsets = {int(value.partition(".")[0]) - pos for value, pos in zip(ordinals, positions) if value}
         if len(offsets) == 1:
             offset = max(0, offsets.pop())
-    width = len(str(max(len(ordinals), offset + len(ordinals) - len(inserts))))
-    numbers = []
-    for i, pos in enumerate(positions):
-        whole, dot, fraction = inserts.get(i, str(pos + offset)).partition(".")
-        numbers.append(whole.zfill(width) + dot + fraction)
-    return numbers
+    numbers = [value or str(pos + offset) for value, pos in zip(ordinals, positions)]
+    parts = [number.partition(".") for number in numbers]
+    width = max(len(str(len(numbers))), max((len(whole) for whole, _, _ in parts), default=0))
+    return [whole.zfill(width) + dot + fraction for whole, dot, fraction in parts]
 
 
 def _image_filename(template, index, title, page, state, pid):

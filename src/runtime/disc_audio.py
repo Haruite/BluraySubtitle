@@ -29,7 +29,8 @@ def _intervals(track: Track) -> list[list[Piece]]:
 
 
 def _decode(ffmpeg, interval: list[Piece], path: Path, cancel_event, *,
-            clean: bool, convert: bool, track_id: int, error_log: DiscErrorLog | None) -> _ExtractedAudioRun:
+            cleanup: AudioEncodingSettings | None, convert: bool, track_id: int,
+            error_log: DiscErrorLog | None) -> _ExtractedAudioRun:
     first = interval[0]
     analysis = None
     pcm_input = len(interval) == 1 and first.path.lower().endswith('.w64')
@@ -45,9 +46,10 @@ def _decode(ffmpeg, interval: list[Piece], path: Path, cancel_event, *,
                     escaped = Path(piece.path).absolute().as_posix().replace("'", "'\\''")
                     stream.write("file '" + escaped + "'\n")
             inputs = ['-f', 'concat', '-safe', '0', '-i', str(manifest)]
-        if clean:
+        if cleanup:
             analysis = _analyze_audio_track(
-                ffmpeg, first.path, first.path, track_id, inputs=inputs, wave64_output=wave, cancel_event=cancel_event,
+                ffmpeg, first.path, first.path, track_id, settings=cleanup, inputs=inputs,
+                wave64_output=wave, cancel_event=cancel_event,
                 diagnostics=partial(error_log.decoder, [p.path for p in interval]) if error_log else None,
             )
         else:
@@ -72,10 +74,12 @@ def _decode(ffmpeg, interval: list[Piece], path: Path, cancel_event, *,
     return _ExtractedAudioRun(first.timeline_start / PTS_HZ, duration, first.path if pcm_input else wave, analysis)
 
 
-def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings, *,
+def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings | None, *,
                   clean: bool, lossless: bool = False, immersive: bool = False,
                   cancel_event=None, progress=None, error_log: DiscErrorLog | None = None) -> DiscMedia:
     audio = {i: t for i, t in enumerate(media.tracks) if t.kind == 'audio'}
+    settings = settings or AudioEncodingSettings()
+    clean = clean and settings.cleanup_enabled
     process = clean or lossless or any(t.target for t in audio.values())
     if not audio or not (error_log or process):
         return media
@@ -111,7 +115,7 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings,
             intervals = _intervals(track)
             decoded[i] = tuple(
                 _decode(ffmpeg, group, work / f'pcm-{i}-{n}.w64', cancel_event,
-                        clean=clean, convert=bool(convert), track_id=i, error_log=error_log)
+                        cleanup=settings if clean else None, convert=bool(convert), track_id=i, error_log=error_log)
                 for n, group in enumerate(intervals)
             )
             if convert:
@@ -126,8 +130,8 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings,
     kept = tuple(audio)
     if clean:
         if progress:
-            progress(text=translate_text('Analyzing silent and duplicate audio'))
-        kept = _selected_audio_after_cleanup(ffmpeg, str(work), originals, kept, {}, decoded)
+            progress(text=translate_text(settings.cleanup_progress))
+        kept = _selected_audio_after_cleanup(ffmpeg, str(work), originals, kept, {}, decoded, settings)
     processed = []
     for i, track in enumerate(media.tracks):
         if i in audio and i not in kept:

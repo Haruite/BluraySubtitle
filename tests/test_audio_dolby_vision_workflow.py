@@ -120,7 +120,7 @@ class AudioConversionTests(unittest.TestCase):
     def setUp(self) -> None:
         analysis_patcher = patch(
             'src.runtime.audio_conversion._analyze_audio_track',
-            side_effect=lambda _ffmpeg, _extracted, _source, track_id: (
+            side_effect=lambda _ffmpeg, _extracted, _source, track_id, *, settings: (
                 -20.0,
                 f'track-{track_id}',
             ),
@@ -255,17 +255,29 @@ class AudioConversionTests(unittest.TestCase):
             _track(5, 'audio', 'A_AC3', language='eng', channels=6),
             _track(6, 'audio', 'A_AC3', language='eng'),
         ]
-        self.audio_analysis.side_effect = [
+        analyses = [
             (-20.0, 'same-pcm'), (-20.0, 'same-pcm'), (-20.0, 'same-pcm'),
             (float('-inf'), 'silence'), (-20.0, 'same-pcm'), (-60.0, 'quiet-pcm'),
         ]
         extracted = {track['id']: (
             _ExtractedAudioRun(0.0, 60.0, f"{track['id']}.w64"),
         ) for track in tracks}
-        kept = _selected_audio_after_cleanup(
-            'ffmpeg', 'source.mkv', tracks, (1, 2, 3, 4, 5, 6), {}, extracted,
-        )
-        self.assertEqual(kept, [1, 3, 5, 6])
+        for silent, duplicates, expected in (
+            (True, True, [1, 3, 5, 6]),
+            (True, False, [1, 2, 3, 5, 6]),
+            (False, True, [1, 3, 4, 5, 6]),
+            (False, False, [1, 2, 3, 4, 5, 6]),
+        ):
+            with self.subTest(silent=silent, duplicates=duplicates):
+                settings = AudioEncodingSettings(remove_silent_tracks=silent, remove_duplicate_tracks=duplicates)
+                self.audio_analysis.reset_mock()
+                self.audio_analysis.side_effect = analyses
+                kept = _selected_audio_after_cleanup(
+                    'ffmpeg', 'source.mkv', tracks, tuple(extracted), {}, extracted, settings,
+                )
+                self.assertEqual(kept, expected)
+                if not silent and not duplicates:
+                    self.audio_analysis.assert_not_called()
 
     def test_disc_flac_compares_pcm_even_when_extraction_is_short(self) -> None:
         from src.runtime.disc_audio import prepare_audio

@@ -292,6 +292,7 @@ exec "$base/libexec/vsedit" "$@"
     copy(ctx.prefix / "share/BluraySubtitle.icns", root / "share/BluraySubtitle.icns")
     latest = relocation(ctx, root)
     macos_notices(ctx, root)
+    stage_bdj(root, ctx.downloads)
     (root / "legal/sources.json").write_text(json.dumps(ctx.versions, sort_keys=True, indent=2) + "\n")
     manifest = {
         "architecture": ctx.arch,
@@ -309,7 +310,6 @@ def application(ctx, app):
     contents = app / "Contents"
     runtime = contents / "Resources/Runtime"
     assemble(ctx, runtime)
-    stage_bdj(runtime, ctx.downloads)
     project = runtime / "app"
     for name in ("src", "resource"):
         shutil.copytree(

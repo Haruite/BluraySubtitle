@@ -80,9 +80,11 @@ class RemuxRequest:
 def validate_remux_tools(request: RemuxRequest) -> None:
     require_tool_path('TS_MUXER_PATH')
     require_tool_path('MKV_MERGE_PATH')
-    if request.clean_audio_tracks or request.convert_lossless_audio_to_flac or request.save_disc_error_log:
+    process_audio = (request.clean_audio_tracks and request.audio_encoding.cleanup_enabled
+                     or request.convert_lossless_audio_to_flac)
+    if process_audio or request.save_disc_error_log:
         validate_audio_cleanup_tools()
-    if request.clean_audio_tracks or request.convert_lossless_audio_to_flac:
+    if process_audio:
         require_tool_path('FFPROBE_PATH')
 
 

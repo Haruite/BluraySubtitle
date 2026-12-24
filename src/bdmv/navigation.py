@@ -57,7 +57,7 @@ class MenuTitle:
         """Keep fractional labels out of the integer episode IDs used by NC switches."""
         if self.episode:
             return str(self.episode)
-        if self.episode_label and self.usable:
+        if self.episode_label:
             match = re.search(r"([0-9]+)[.]([0-9]+)", normalize("NFKC", self.episode_label))
             if match and int(match[2]):
                 return f"{int(match[1])}.{match[2].rstrip('0')}"

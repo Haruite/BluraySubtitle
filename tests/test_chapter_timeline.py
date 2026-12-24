@@ -12,7 +12,7 @@ from src.bdmv.clpi import CLPI
 from src.bdmv.episodes import episode_plan
 from src.bdmv.extra_content import ExtraContent, confirmed_trim
 from src.bdmv.navigation import MenuTitle, _chapter_captions, _mark_target
-from src.core.filenames import ChapterNames, chapter_title
+from src.core.filenames import ChapterNames, chapter_title, episode_prefixes
 from src.runtime.chapter_files import chapter_document, chapter_entries, plan_chapter_files, write_chapter_files
 from src.runtime.disc_pipeline import plan_outputs
 from src.runtime.remux import RemuxMainJob, main_windows
@@ -130,6 +130,13 @@ class ChapterTimelineTests(unittest.TestCase):
             self.assertEqual(confirmed_trim(timeline, bounds, {other: black}), (bounds, ()))
         longer = timeline.chapter_range(1, 3)
         self.assertEqual(confirmed_trim(timeline, longer, {key: black}), (longer, ()))
+
+    def test_episode_prefixes_follow_menu_numbers_and_skip_fractional_inserts(self):
+        self.assertEqual(episode_prefixes(['25', '', '27', '27.5', '28'], mixed=False),
+                         ['25', '26', '27', '27.5', '28'])
+        self.assertEqual(episode_prefixes(['37', '39', '38'], mixed=False), ['37', '39', '38'])
+        self.assertEqual(episode_prefixes(['25', '', '3.5', '4'], mixed=True), ['25', '02', '03.5', '04'])
+        self.assertEqual(episode_prefixes(['', ''], mixed=False), ['1', '2'])
 
     def test_menu_jumps_keep_an_extended_episode_and_exclude_the_trailing_logo(self):
         timeline = _timeline([1440, 1440, 1440, 8], {0: [0, 90], 1: [0, 90], 2: [0, 90], 3: [7]})

@@ -38,6 +38,7 @@ math/fftw3-float
 devel/xxhash
 multimedia/l-smash
 multimedia/libbluray
+java/openjdk17
 multimedia/libdvdnav
 multimedia/libass
 multimedia/libudfread

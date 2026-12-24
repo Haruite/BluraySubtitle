@@ -506,10 +506,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
         require_tool_path("MKV_MERGE_PATH")
         if pending_video_rows and request.input_mode == "remux":
             require_tool_path("MKV_EXTRACT_PATH")
-    if request.input_mode == 'bdmv' and any(
-            row.audio_tracks or row.audio_codec_choices
-            for row, _is_sp_row in pending_rows
-    ):
+    if request.input_mode == 'bdmv' and any(row.audio_tracks for row, _ in pending_rows):
         validate_audio_cleanup_tools()
     if request.input_mode == 'bdmv' and any(
             'aac' in row.audio_codec_choices or row.output_path.lower().endswith('.m4a')
@@ -525,7 +522,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                 row.source_path,
                 row.audio_tracks,
                 row.audio_codec_choices,
-                request.settings.audio_encoding.aac_encoder,
+                request.settings.audio_encoding,
             )
     if request.input_mode == 'bdmv' and pending_rows:
         require_tool_path('TS_MUXER_PATH')

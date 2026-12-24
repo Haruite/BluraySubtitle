@@ -495,6 +495,8 @@ BluraySubtitle 依靠按 MPLS 切割的模型处理这两种布局。程序使�
 
 菜单不完整时，程序会查找时长相近、分界处有章节点的播放项。如果整卷正片只有一个连续片段，则检查各组章节的时长是否相近，是否周期性出现约 90 秒的片头或片尾。仍无法确定边界时，参考同一剧集其他已选卷的单集时长中位数。缺少参考时按 24 分钟估算。
 
+文件名中的 `{ep}` 优先使用原盘菜单话数，包括 `18.5` 等小数话数。缺少话数时，如果同一部剧的编号偏移一致，就按该偏移推算，否则按输出顺序编号。小数集不占用后续正片的序号。
+
 手动输入分钟数后，改为按时长估算分集。按时长估算时，已分配字幕的行以字幕结束时间为目标。分集切点仍落在章节点上，之后可以手动更改章节范围或微调输出时间。
 
 ### 分集自动裁剪
@@ -513,12 +515,14 @@ BluraySubtitle 依靠按 MPLS 切割的模型处理这两种布局。程序使�
 
 **等待菜单操作**表示原盘设置了无时限静帧，可用方向键选择并按回车继续。定时静帧会在倒计时结束后自动继续，也可点击**结束静帧**提前跳过等待。
 
-动态分析需要单独安装与 BluraySubtitle 架构一致、带桌面支持的 **Java 17 或 21**。普通原盘扫描和导航检查无需 Java。
+动态分析需要与 BluraySubtitle 架构一致、带桌面支持的 **Java 17 或 21**。普通原盘扫描和导航检查无需 Java。
 
 Windows 标准版、macOS、Linux 和 FreeBSD 发布包已包含 libbluray 及其配套的 BD-J 和 AWT 文件 `libbluray-j2se-<版本号>.jar` 和 `libbluray-awt-j2se-<版本号>.jar`，分析器和内置 mpv 会自动查找这两个文件。Windows 7 兼容版还需自行提供支持 BD-J 的 libbluray 及其配套 JAR。
 
-- 在 Windows 上从源码运行时，Desktop 安装脚本可加 `-InstallJava`。脚本会复用 JDK 17 或 21，缺少时通过 WinGet 安装 [Microsoft OpenJDK](https://learn.microsoft.com/en-us/java/openjdk/install)，并为随 mpv 安装的 libbluray 编译配套 JAR，保存到 `%USERPROFILE%\.bluraysubtitle\bdj`。
-- 在支持的 Debian 和 Ubuntu 桌面环境中从源码运行时，可运行 `./setup_linux_environment.sh --with-bdj` 安装 OpenJDK 和 [libbluray-bdj](https://packages.ubuntu.com/resolute/all/java/libbluray-bdj)。其他源码运行环境需自行提供支持 BD-J 的 libbluray 和两个配套 JAR。
+从源码运行时，直接执行 Desktop 安装脚本即可准备 Java 和 BD-J 文件，无需额外参数。
+
+- Windows 优先复用 JDK 17 或 21，缺少时通过 WinGet 安装 [Microsoft OpenJDK 17](https://learn.microsoft.com/en-us/java/openjdk/install)。如果系统没有 WinGet，脚本会下载微软的 MSI 安装包并校验签名。脚本会为随 mpv 安装的 libbluray 编译配套 JAR，保存到 `%USERPROFILE%\.bluraysubtitle\bdj`。
+- Debian 和 Ubuntu 使用 OpenJDK 和 [libbluray-bdj](https://packages.ubuntu.com/resolute/all/java/libbluray-bdj)。FreeBSD 使用 OpenJDK 17 软件包。macOS 找不到受支持的 JDK 时，会在用户的 Java 目录中安装 Eclipse Temurin 17。
 - 如果检测失败，可将 `JAVA_HOME` 设为运行时目录，`LIBBLURAY_PATH` 设为动态库的绝对路径，`LIBBLURAY_CP` 设为存放配套 JAR 的目录，并在末尾加上路径分隔符。组件架构需与 BluraySubtitle 一致。
 
 ## 本项目中的正片与 SP

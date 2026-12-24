@@ -495,6 +495,8 @@ An episode button can jump to a chapter, start a PlayItem or open a separate pag
 
 Without a complete menu, the reader checks for similar PlayItems joined at chapter marks. In a continuous stream it looks for repeating groups of chapters with similar durations and a recurring opening or ending of about 90 seconds. If the boundaries remain uncertain, it estimates the length from the median episode duration on other selected volumes of the same series, falling back to 24 minutes.
 
+In filenames, `{ep}` uses the menu episode number, including fractional numbers such as `18.5`. If a number is missing, the program uses the series’ numbering offset when it is consistent, or the output order otherwise. Fractional episodes do not advance the regular count.
+
 Enter a duration in minutes to use timing instead of automatic boundaries. When timing determines the cut, an assigned subtitle supplies the target end time for its row. The program still cuts at chapter marks. You can adjust the chapter range or fine-tune the output time separately.
 
 ### Automatic episode trimming
@@ -513,12 +515,14 @@ Open **Disc details → Analyze BD-J menu** and choose **Start analysis** only f
 
 **Waiting for menu input** means the disc is holding a still image with no time limit. Use the menu controls to continue. Timed stills advance automatically. **End still** skips the remaining wait on a timed still.
 
-For dynamic analysis, install **Java 17 or 21 with desktop support** for the same architecture as BluraySubtitle. Ordinary disc scans and navigation checks work without Java.
+Dynamic analysis requires **Java 17 or 21 with desktop support** for the same architecture as BluraySubtitle. Ordinary disc scans and navigation checks work without Java.
 
 The standard Windows, macOS, Linux and FreeBSD packages include libbluray and its matching BD-J and AWT files, `libbluray-j2se-<version>.jar` and `libbluray-awt-j2se-<version>.jar`. The analyzer and bundled mpv locate them automatically. The Java runtime is a separate installation. The Windows 7 compatibility package also requires an external BD-J enabled libbluray and its matching JARs.
 
-- When running from source on Windows, run Desktop setup with `-InstallJava`. It reuses JDK 17 or 21 or requests [Microsoft OpenJDK](https://learn.microsoft.com/en-us/java/openjdk/install) through WinGet. For the libbluray installed with mpv, it builds the matching JARs in `%USERPROFILE%\.bluraysubtitle\bdj`.
-- When running from source on supported Debian and Ubuntu desktops, run `./setup_linux_environment.sh --with-bdj` to request OpenJDK and [libbluray-bdj](https://packages.ubuntu.com/resolute/all/java/libbluray-bdj). For other source installations, provide a BD-J enabled libbluray and both matching JARs.
+For source installations, run the Desktop setup script without arguments to prepare Java and the BD-J files.
+
+- Windows reuses JDK 17 or 21 or installs [Microsoft OpenJDK 17](https://learn.microsoft.com/en-us/java/openjdk/install) through WinGet. If WinGet is unavailable, setup downloads and verifies Microsoft’s signed MSI installer. For the libbluray installed with mpv, setup builds the matching JARs in `%USERPROFILE%\.bluraysubtitle\bdj`.
+- Debian and Ubuntu use OpenJDK and [libbluray-bdj](https://packages.ubuntu.com/resolute/all/java/libbluray-bdj). FreeBSD uses the OpenJDK 17 package. On macOS, setup installs Eclipse Temurin 17 in the user’s Java library if it cannot find a supported JDK.
 - If detection fails, set `JAVA_HOME` to the runtime directory, `LIBBLURAY_PATH` to the absolute path of the native library and `LIBBLURAY_CP` to the directory containing the matching JARs, with a trailing path separator. Use the same architecture as BluraySubtitle.
 
 ## Main content and SP in this project

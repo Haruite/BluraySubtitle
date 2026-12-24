@@ -902,6 +902,10 @@ class SettingsDialog(AnimatedDialog):
         )
         bitrate_hint.setWordWrap(True)
         audio_form.addRow(bitrate_hint)
+        self.remove_silent_tracks = QCheckBox(self.t("Detect and remove silent audio tracks"), audio_group)
+        self.remove_duplicate_tracks = QCheckBox(self.t("Detect and remove duplicate audio tracks"), audio_group)
+        audio_form.addRow(self.remove_silent_tracks)
+        audio_form.addRow(self.remove_duplicate_tracks)
         self.remux_flac_default_checkbox = QCheckBox(
             self.t("Convert lossless audio to FLAC by default"),
             audio_group,
@@ -1503,6 +1507,8 @@ class SettingsDialog(AnimatedDialog):
         self.audio_duration_loss_threshold_spin.setValue(
             config.audio.duration_loss_fallback_threshold_seconds
         )
+        self.remove_silent_tracks.setChecked(config.audio.remove_silent_tracks)
+        self.remove_duplicate_tracks.setChecked(config.audio.remove_duplicate_tracks)
         self.remux_flac_default_checkbox.setChecked(
             config.remux.convert_lossless_audio_to_flac
         )
@@ -1637,6 +1643,8 @@ class SettingsDialog(AnimatedDialog):
             ),
             tools=self._configured_tools.copy(),
             audio=AudioPreferences(
+                remove_silent_tracks=self.remove_silent_tracks.isChecked(),
+                remove_duplicate_tracks=self.remove_duplicate_tracks.isChecked(),
                 flac_compression_level=self.flac_compression_spin.value(),
                 ffmpeg_flac_compression_level=(
                     self.ffmpeg_flac_compression_spin.value()

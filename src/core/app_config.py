@@ -123,6 +123,8 @@ class AudioPreferences:
     aac_bitrate_kbps: int = 0
     opus_bitrate_kbps: int = 0
     duration_loss_fallback_threshold_seconds: float = 1.0
+    remove_silent_tracks: bool = True
+    remove_duplicate_tracks: bool = True
 
 
 @dataclass(frozen=True)
@@ -642,6 +644,8 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
         ),
         tools={name: _string_value(tools, name, value) for name, value in default_tool_paths().items()},
         audio=AudioPreferences(
+            remove_silent_tracks=_boolean_value(audio, "remove_silent_tracks", True),
+            remove_duplicate_tracks=_boolean_value(audio, "remove_duplicate_tracks", True),
             flac_compression_level=_integer_value(
                 audio,
                 "flac_compression_level",
