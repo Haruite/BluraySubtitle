@@ -6,32 +6,28 @@ import traceback
 from collections.abc import Generator
 from functools import partial
 from time import monotonic
-from typing import Optional
 
 from PyQt6.QtCore import Qt, QSignalBlocker, QTimer, QThread, QObject, QModelIndex
 from PyQt6.QtWidgets import QTableWidget, QToolButton, QTableWidgetItem, \
     QAbstractItemView
 
-from src.bdmv import Chapter
 from src.bdmv.episodes import episode_plan
 from src.core import disc_files
 from src.core import BDMV_LABELS, \
-    ENCODE_REMUX_LABELS, ENCODE_REMUX_SP_LABELS, SUBTITLE_LABELS, ENCODE_LABELS, \
+    ENCODE_REMUX_LABELS, ENCODE_LABELS, \
     REMUX_LABELS, CURRENT_UI_LANGUAGE, MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
-from src.domain import Subtitle
-from src.domain.subtitles import list_subtitle_files
-from src.exports.utils import get_time_str, print_exc_terminal, parse_time_to_seconds
+from src.exports.utils import get_time_str
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_scan_worker import DiscPlaylists, DiscScanWorker, PlaylistInventory
 from src.runtime.gui_runtime_classes.disc_table_widget import (
     DiscTypeWidget, playlist_notes, selected_playlist_paths,
 )
-from src.runtime.gui_runtime_classes.file_path_table_widget_item import FilePathTableWidgetItem
 from src.runtime.gui_runtime_classes.remux_worker import RemuxWorker
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
+from src.runtime.output_files import validate_output_directory
+from src.runtime.remux import RemuxRequest, mkv_output_name, validate_remux_tools
 from src.runtime.sp import SpEntry
-from src.runtime.remux import RemuxRequest, validate_remux_tools
-from src.runtime.services import BluraySubtitle
+from src.runtime.track_files import MuxRequest, check_demux_bases
 from .gui_base import BluraySubtitleGuiBase
 
 
@@ -80,49 +76,6 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             pass
         return out
 
-    def _folder_path_for_bdmv_index_from_table1(self, bdmv_index: int) -> str:
-        """Bluray root folder for disc column bdmv_index (1-based, same as table1 row + 1)."""
-        try:
-            r = int(bdmv_index) - 1
-            if 0 <= r < self.table1.rowCount():
-                it = self.table1.item(r, 0)
-                t = str(it.text() or '').strip() if it else ''
-                if t:
-                    return os.path.normpath(t)
-        except Exception:
-            pass
-        return ''
-
-    @staticmethod
-    def _folder_set_mains_from_configuration(last_cfg: dict[int, dict[str, int | str]]) -> dict[str, set[str]]:
-        out: dict[str, set[str]] = {}
-        for _, c in (last_cfg or {}).items():
-            if not isinstance(c, dict):
-                continue
-            fn = os.path.normpath(str(c.get('folder') or ''))
-            m = os.path.normpath(str(c.get('selected_mpls') or ''))
-            if fn and m:
-                out.setdefault(fn, set()).add(m)
-        return out
-
-    @staticmethod
-    def _folder_set_mains_from_selected(selected: list[tuple[str, str]]) -> dict[str, set[str]]:
-        out: dict[str, set[str]] = {}
-        for folder, m in selected or []:
-            fn = os.path.normpath(str(folder))
-            out.setdefault(fn, set()).add(os.path.normpath(str(m)))
-        return out
-
-    def _folders_with_changed_main_selection(
-            self,
-            selected: list[tuple[str, str]],
-            last_cfg: dict[int, dict[str, int | str]],
-    ) -> set[str]:
-        cur = self._folder_set_mains_from_selected(selected)
-        prev = self._folder_set_mains_from_configuration(last_cfg)
-        keys = set(cur.keys()) | set(prev.keys())
-        return {fn for fn in keys if cur.get(fn, set()) != prev.get(fn, set())}
-
     def _get_remux_source_path_from_table2_row(self, row_index: int) -> str:
         try:
             out_col = ENCODE_REMUX_LABELS.index('output_name')
@@ -139,23 +92,6 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 return os.path.normpath(os.path.join(folder, item.text().strip()))
         return ''
 
-    def _get_remux_source_path_from_table3_row(self, row_index: int) -> str:
-        try:
-            out_col = ENCODE_REMUX_SP_LABELS.index('output_name')
-        except Exception:
-            out_col = 1
-        item = self.table3.item(row_index, out_col)
-        if item:
-            data = item.data(Qt.ItemDataRole.UserRole)
-            if isinstance(data, str) and data:
-                return os.path.normpath(data)
-        if hasattr(self, 'remux_folder_path'):
-            folder = self._normalize_path_input(self.remux_folder_path.text())
-            sp_folder = os.path.join(folder, 'SPs') if folder else ''
-            if sp_folder and item and item.text().strip():
-                return os.path.normpath(os.path.join(sp_folder, item.text().strip()))
-        return ''
-
     def _get_selected_main_mpls_paths(self) -> list[str]:
         out: list[str] = []
         for bdmv_index in range(self.table1.rowCount()):
@@ -169,279 +105,15 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             out.extend(selected_playlist_paths(info, root))
         return out
 
-    def _merge_volume_part_from_last_cfg(
-            self,
-            part: dict[int, dict[str, int | str]],
-            last_cfg: dict[int, dict[str, int | str]],
-            bdmv_index: int,
-    ) -> None:
-        """Restore end_at_chapter / disc_output_name on regenerated no-sub rows when episode keys match."""
-        if not part or not last_cfg or bdmv_index <= 0:
+    def _resync_episode_tables_from_main_mpls_selection(self, *, changed_path: str = '', changed_disc: str = '') -> None:
+        """Rebuild changed playlists while retaining complete edited ranges on the others."""
+        if self.get_selected_function_id() not in (1, 2, 3, 4):
             return
-        prev_rows = [
-            dict(v)
-            for _, v in sorted(last_cfg.items(), key=lambda kv: int(kv[0]))
-            if int(v.get('bdmv_index') or 0) == int(bdmv_index)
-        ]
-        if not prev_rows:
-            return
-
-
-        def _copy_prefs(new_c: dict[str, int | str], pr: dict[str, int | str]) -> None:
-            don = str(pr.get('disc_output_name') or '').strip()
-            if don:
-                new_c['disc_output_name'] = don
-            try:
-                ei = int(pr.get('end_at_chapter'))
-                st = int(new_c.get('chapter_index') or 1)
-                try:
-                    tr = int(self._chapter_node_data(str(new_c.get('selected_mpls') or '').strip()).get('rows') or 0)
-                except Exception:
-                    tr = 0
-                if tr > 0 and ei > st and ei <= tr + 1:
-                    new_c['end_at_chapter'] = ei
-            except Exception:
-                pass
-
-        items = sorted(part.items(), key=lambda kv: int(kv[0]))
-        if len(items) == len(prev_rows):
-            seq_ok = True
-            for (_, nc), pr in zip(items, prev_rows):
-                if str(nc.get('selected_mpls') or '').strip() != str(pr.get('selected_mpls') or '').strip():
-                    seq_ok = False
-                    break
-                if int(nc.get('chapter_index') or 1) != int(pr.get('chapter_index') or 1):
-                    seq_ok = False
-                    break
-            if seq_ok:
-                for (_, new_c), pr in zip(items, prev_rows):
-                    _copy_prefs(new_c, pr)
-                return
-
-        used: set[int] = set()
-        for _, new_c in items:
-            mpl_n = str(new_c.get('selected_mpls') or '').strip()
-            if not mpl_n:
-                continue
-            ch_n = int(new_c.get('chapter_index') or 1)
-            strict = [
-                j
-                for j, pr in enumerate(prev_rows)
-                if j not in used
-                   and str(pr.get('selected_mpls') or '').strip() == mpl_n
-                   and int(pr.get('chapter_index') or 1) == ch_n
-            ]
-            pick = strict[0] if len(strict) == 1 else -1
-            if pick < 0:
-                for j, pr in enumerate(prev_rows):
-                    if j in used:
-                        continue
-                    if str(pr.get('selected_mpls') or '').strip() == mpl_n:
-                        pick = j
-                        break
-            if pick < 0:
-                continue
-            used.add(pick)
-            pr = prev_rows[pick]
-            _copy_prefs(new_c, pr)
-
-    def _refresh_movie_subtitle_table2(self, rows: Optional[list[tuple[str, str]]] = None):
-        if self.get_selected_function_id() != 1:
-            return
-        selected_mpls = self.get_selected_mpls_no_ext()
-        if not selected_mpls:
-            return
-
-        discs: list[tuple[int, str]] = []
-        for folder, mpls_no_ext in selected_mpls:
-            discs.append((self._bdmv_index_for_table1_folder_norm(folder), mpls_no_ext))
-        discs.sort(key=lambda x: x[0])
-
-        file_rows: list[tuple[str, str, Optional[float]]] = []
-        if rows:
-            for p, d in rows:
-                if not p:
-                    continue
-                dur_str = str(d or '').strip()
-                file_rows.append((str(p).strip(), dur_str, parse_time_to_seconds(dur_str, None)))
-        else:
-            folder = self.subtitle_folder_path.text().strip()
-            if folder and os.path.isdir(folder):
-                paths = list_subtitle_files(folder)
-                for p in paths:
-                    try:
-                        sec = float(Subtitle(p).max_end_time())
-                        file_rows.append((p, get_time_str(sec), sec))
-                    except Exception:
-                        file_rows.append((p, 'Unknown', None))
-
-        sub_duration_col = SUBTITLE_LABELS.index('sub_duration')
-        ep_duration_col = SUBTITLE_LABELS.index('ep_duration')
-        bdmv_col = SUBTITLE_LABELS.index('bdmv_index')
-        chapter_col = SUBTITLE_LABELS.index('chapter_index')
-        offset_col = SUBTITLE_LABELS.index('offset')
-        warn_col = SUBTITLE_LABELS.index('warning')
-
-        self.table2.clear()
-        self.table2.setColumnCount(len(SUBTITLE_LABELS))
-        self._set_table_headers(self.table2, SUBTITLE_LABELS)
-        self._set_table2_subtitle_column_order()
-        self.table2.setRowCount(len(discs))
-
-        for i, (bdmv_index, mpls_no_ext) in enumerate(discs):
-            check_item = QTableWidgetItem()
-            check_item.setFlags(check_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            check_item.setCheckState(Qt.CheckState.Checked)
-            self.table2.setItem(i, 0, check_item)
-
-            if i < len(file_rows):
-                p, dur, sub_sec = file_rows[i]
-                self.table2.setItem(i, 1, FilePathTableWidgetItem(p))
-                self.table2.setItem(i, sub_duration_col, QTableWidgetItem(dur))
-            else:
-                self.table2.setItem(i, 1, FilePathTableWidgetItem(''))
-                self.table2.setItem(i, sub_duration_col, QTableWidgetItem(''))
-                sub_sec = None
-
-            try:
-                total_time = Chapter(mpls_no_ext + '.mpls').get_total_time()
-                self.table2.setItem(i, ep_duration_col, QTableWidgetItem(get_time_str(total_time)))
-            except Exception:
-                self.table2.setItem(i, ep_duration_col, QTableWidgetItem('Unknown'))
-                total_time = None
-
-            bdmv_item = QTableWidgetItem(str(bdmv_index))
-            bdmv_item.setData(Qt.ItemDataRole.UserRole, str(mpls_no_ext))
-            self.table2.setItem(i, bdmv_col, bdmv_item)
-
-            chapter_combo = StyledComboBox(self.table2)
-            chapter_combo.addItems(['1'])
-            chapter_combo.setCurrentIndex(0)
-            chapter_combo.setEnabled(False)
-            self.table2.setCellWidget(i, chapter_col, chapter_combo)
-
-            self.table2.setItem(i, offset_col, QTableWidgetItem('0'))
-
-            warn_item = QTableWidgetItem('')
-            try:
-                if isinstance(sub_sec, (int, float)) and isinstance(total_time, (int, float)) and total_time > 0:
-                    if float(sub_sec) <= float(total_time) / 2.0:
-                        warn_item.setText('!')
-                        warn_item.setToolTip(self.t('May require series mode'))
-            except Exception:
-                pass
-            self.table2.setItem(i, warn_col, warn_item)
-
-        self.sub_check_state = [2 for _ in range(self.table2.rowCount())]
-        try:
-            self.table2.cellClicked.disconnect(self.on_subtitle_select)
-        except Exception:
-            pass
-        self.table2.cellClicked.connect(self.on_subtitle_select)
-
-        self._resize_table_columns_for_language(self.table2)
-        self._scroll_table_to_primary_column(self.table2)
-        self._update_main_row_play_button()
-
-    def _resolve_remux_output_folder(self, base_folder: str) -> str:
-        if self.get_selected_function_id() == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux':
-            remux_folder = self._normalize_path_input(
-                self.remux_folder_path.text() if hasattr(self, 'remux_folder_path') else '')
-            if remux_folder:
-                folder_name = os.path.basename(remux_folder.rstrip(os.sep))
-                if folder_name:
-                    return os.path.join(base_folder, folder_name)
-        return base_folder
-
-    def _subtitle_files_for_segmentation(self) -> list[str]:
-        # Sparse assignments describe existing outputs, not how many episodes the disc contains.
-        if self._episode_subtitle_edits or len(self._episode_folder_subtitles) < self.table2.rowCount():
-            return []
-        return list(self._episode_folder_subtitles)
-
-    def _resync_episode_tables_from_main_mpls_selection(self) -> None:
-        """After main MPLS toggles, refresh only affected main-mpls configuration."""
-        if self.get_selected_function_id() not in (3, 4):
-            return
-        # A changed volume may have crossed the boundary between main content and bonus-only.
-        if any(source.kind != 'series' for row in range(self.table1.rowCount())
-               if (source := self.table1.disc_type(row)) is not None):
-            self._full_refresh_remux_encode_tables_for_mode()
-            return
-        try:
-            selected = self.get_selected_mpls_no_ext()
-            if not selected:
-                self.table2.setRowCount(0)
-                self.refresh_sp_table({})
-                self._last_configuration_34 = {}
-                self._selected_main_mpls_prev = set()
-                return
-            current_set = {os.path.normpath(str(m)) for _, m in selected}
-            prev_set = set(getattr(self, '_selected_main_mpls_prev', set()) or set())
-            last_cfg = dict(getattr(self, '_last_configuration_34', {}) or {})
-            sub_files = self._subtitle_files_for_segmentation()
-            bs = BluraySubtitle(
-                self.bdmv_folder_path.text(),
-                sub_files,
-                self.checkbox1.isChecked(),
-                None,
-                approx_episode_duration_seconds=self._get_approx_episode_duration_seconds(),
-            )
-            bs.bluray_folders = self._table1_bluray_folder_order()
-            plans = self._automatic_episode_plans(selected)
-            affected = self._folders_with_changed_main_selection(selected, last_cfg)
-            if sub_files or not last_cfg or not prev_set:
-                full_cfg = (
-                    self._generate_configuration_from_ui_inputs()
-                    if self.table2.rowCount() > 0
-                    else bs.generate_configuration_from_selected_mpls(selected, episode_plans=plans)
-                )
-                configuration = {
-                    i: dict(c) if isinstance(c, dict) else c
-                    for i, (_, c) in enumerate(sorted((full_cfg or {}).items(), key=lambda kv: int(kv[0])))
-                }
-            else:
-                if not affected:
-                    configuration = {
-                        i: dict(c) if isinstance(c, dict) else c
-                        for i, (_, c) in enumerate(sorted(last_cfg.items(), key=lambda kv: int(kv[0])))
-                    }
-                else:
-                    merged_list: list[dict[str, int | str]] = []
-                    for folder_norm in self._table1_bluray_folder_order():
-                        if folder_norm in affected:
-                            vol_pairs = [(f, m) for f, m in selected if os.path.normpath(str(f)) == folder_norm]
-                            if vol_pairs:
-                                part = bs._volume_configuration_no_sub_files(vol_pairs, episode_plans=plans)
-                                bi_merge = self._bdmv_index_for_table1_folder_norm(folder_norm)
-                                if bi_merge > 0:
-                                    self._merge_volume_part_from_last_cfg(part, last_cfg, bi_merge)
-                                for _, c in sorted(part.items(), key=lambda kv: int(kv[0])):
-                                    merged_list.append(dict(c))
-                        else:
-                            bi = self._bdmv_index_for_table1_folder_norm(folder_norm)
-                            if bi <= 0:
-                                continue
-                            for _, c in sorted(last_cfg.items(), key=lambda kv: int(kv[0])):
-                                if not isinstance(c, dict):
-                                    continue
-                                try:
-                                    cbi = int(c.get('bdmv_index') or 0)
-                                except Exception:
-                                    cbi = 0
-                                if cbi == bi:
-                                    merged_list.append(dict(c))
-                    configuration = {i: c for i, c in enumerate(merged_list)}
-                    configuration = BluraySubtitle._finalize_configuration_episode_rows(configuration)
-            self._selected_main_mpls_prev = current_set
-            if configuration:
-                # Track providers and category exclusions depend on the entire current selection.
-                self.on_configuration(configuration, update_sp_table=True)
-            else:
-                self.table2.setRowCount(0)
-                self.refresh_sp_table({})
-        except Exception:
-            print_exc_terminal()
+        inputs = self._collect_config_inputs()
+        existing = set(inputs['row_mpls'].values())
+        rebuild = {path for folder, path in inputs['selected_mpls']
+                   if path not in existing or path == changed_path or folder == changed_disc}
+        self.on_configuration(self._disc_episode_configuration(inputs, rebuild=rebuild))
 
     def _align_output_rows_to_selected_discs(self) -> None:
         """Keep edited output cells with their source before regenerating names."""
@@ -483,18 +155,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             if function_id in (3, 4):
                 self._align_output_rows_to_selected_discs()
                 self._refresh_track_selection_config_for_selected_main()
-                self._full_refresh_remux_encode_tables_for_mode()
-            elif function_id == 1 and self.table2.rowCount():
-                if not self.get_selected_mpls_no_ext():
-                    for row in range(self.table2.rowCount()):
-                        for label in ('bdmv_index', 'chapter_index', 'offset', 'ep_duration'):
-                            column = SUBTITLE_LABELS.index(label)
-                            self.table2.removeCellWidget(row, column)
-                            self.table2.setItem(row, column, None)
-                elif self._is_movie_mode():
-                    self._refresh_movie_subtitle_table2()
-                else:
-                    self.on_subtitle_drop()
+            if function_id in (1, 2, 3, 4):
+                self._resync_episode_tables_from_main_mpls_selection()
         finally:
             self._disc_refresh_active = False
             # Busy-dialog updates can deliver another checkbox or sort event.
@@ -515,7 +177,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         return out
 
     def _update_main_row_play_button(self):
-        subtitle = self._has_subtitle_in_table2()
+        subtitle = self.match_panels[1].has_selection()
         for bdmv_index in range(self.table1.rowCount()):
             info: QTableWidget = self.table1.playlists(bdmv_index)
             if not info:
@@ -528,16 +190,6 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                         play_btn.setProperty('action', 'preview' if subtitle else 'play')
                         play_btn.setText(self.t('preview') if subtitle else self.t('play'))
                         info.resizeColumnsToContents()
-
-    def get_mkv_files_in_table_order(self):
-        """Return MKV paths in their current visible table order."""
-        path_col = 0 if self.get_selected_function_id() == 2 else 1
-        mkv_files = []
-        for row_index in range(self.table2.rowCount()):
-            item = self.table2.item(row_index, path_col)
-            if item and item.text():
-                mkv_files.append(item.text())
-        return mkv_files
 
     def on_bdmv_folder_path_change(self):
         if self._close_pending:
@@ -578,11 +230,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             self._bdmv_load_pending = False
             self._bdmv_source_state_path = ''
             self._clear_bdmv_tables(keep_secondary_table=function_id in (1, 2))
-            output = self.output_folder_path.text().strip()
-            if output == self._auto_output_folders.get(function_id):
-                self._auto_output_folders[function_id] = ''
-                self.output_folder_path.clear()
-            if self.subtitle_folder_path.text().strip():
+            if function_id in (3, 4) and self.subtitle_folder_path.text().strip():
                 self.on_subtitle_folder_path_change()
             return
 
@@ -683,16 +331,13 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             return
 
         self._bdmv_load_dialog.setLabelText(self.t('Updating table rows...'))
-        self._bdmv_inventory = worker.discs
-        has_discs = bool(worker.discs)
+        inventory = worker.discs
+        has_discs = bool(inventory)
         skipped_rows = worker.skipped_rows
-        output = self.output_folder_path.text().strip()
-        if not output or output == self._auto_output_folders.get(function_id):
-            auto_output = os.path.normpath(os.path.dirname(current_path))
-            self._auto_output_folders[function_id] = auto_output
-            self.output_folder_path.setText(auto_output)
 
         def apply_inventory() -> Generator[None, None, None]:
+            # A small PLAYLIST can finish before the queued source reset even starts.
+            self._bdmv_inventory = inventory
             # Queued playlist updates use the original row numbers, even if a later stream read failed.
             if skipped_rows and not has_discs:
                 self._clear_bdmv_tables(keep_secondary_table=function_id in (1, 2))
@@ -710,14 +355,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 self._refresh_track_selection_config_for_selected_main()
                 yield
                 yield from self._build_remux_encode_tables_for_mode()
-            elif has_discs and function_id == 1:
-                # Preserve manually loaded subtitle rows and bind them to the new main playlists.
-                if self._is_movie_mode():
-                    rows = self._subtitle_durations_from_table()
-                    if rows or not self.subtitle_folder_path.text().strip():
-                        self._refresh_movie_subtitle_table2([(path, get_time_str(value)) for path, value in rows.items()])
-                elif self.table2.rowCount() and not self.subtitle_folder_path.text().strip():
-                    self.on_subtitle_drop()
+            elif function_id in (1, 2):
+                self._bind_disc_files()
             if skipped_rows:
                 message = self.t('Skipped unreadable discs ({count}). See the log for details.').format(
                     count=len(skipped_rows))
@@ -788,9 +427,6 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._bdmv_load_dialog = None
         self._bdmv_load_cancel_event = None
         self._bdmv_load_error = ''
-        # Keep stream attributes and menu roles through filter changes and reordering.
-        if self.get_selected_function_id() not in (3, 4):
-            self._bdmv_inventory = {}
         for table in (self.table1, self.table2, self.table3):
             table.setEnabled(True)
             if not self._bdmv_load_replaced:
@@ -800,7 +436,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         if self._bdmv_load_pending:
             self._bdmv_load_timer.start()
         elif (not self._close_pending and self.subtitle_folder_path.text().strip()
-              and (self._bdmv_source_state_path or self.get_selected_function_id() in (1, 2))):
+              and self._bdmv_source_state_path and self.get_selected_function_id() in (3, 4)):
             self.on_subtitle_folder_path_change()
         if self.get_selected_function_id() == 4 and not self._bdmv_load_pending:
             self._refresh_encode_vpy_bindings()
@@ -811,6 +447,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         path = os.path.normpath(path)
         root = self._bdmv_root_from_mpls_path(path)
         disc = self._bdmv_inventory.get(root)
+        if disc is None or path not in disc.playlists:
+            disc = self._bdmv_inventory.get(os.path.dirname(path))
         return disc.playlists.get(path) if disc is not None else None
 
     def _clear_bdmv_tables(self, *, keep_secondary_table: bool = False) -> None:
@@ -818,7 +456,10 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         with QSignalBlocker(self.table1):
             self.table1.setRowCount(0)
         self.table1.sync_selection()
-        if not keep_secondary_table:
+        if keep_secondary_table:
+            # The matching panel owns the external files independently of the disc.
+            self._bind_disc_files()
+        else:
             self.table2.setRowCount(0)
         self.table3.setRowCount(0)
         self._last_configuration_34 = {}
@@ -826,8 +467,9 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._episode_subtitle_edits.clear()
         self._episode_folder_subtitles = ()
         self._last_config_inputs = {}
+        self._chapter_combo_debounce.stop()
+        self._pending_chapter_edit = None
         self._whole_main_match_track_info_by_main = {}
-        self._selected_main_mpls_prev = set()
         self._available_track_selection_config = {}
         self._track_selection_config = {}
         self._manual_main_tracks = {}
@@ -955,16 +597,13 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         ):
             return False
         try:
-            output_folder = os.path.normpath(
-                self.output_folder_path.text().strip()
-            ) if hasattr(self, 'output_folder_path') else ''
-            if not output_folder:
-                raise ValueError(self.t('Output folder is not selected'))
-            if not os.path.isdir(output_folder):
-                raise FileNotFoundError(self.t('Output folder does not exist'))
+            output_folder = self._normalize_path_input(self.output_folder_path.text())
+            validate_output_directory(output_folder)
 
             selected_mpls = self.get_selected_mpls_no_ext()
-            self._validate_main_audio()
+            demux = self.demux_radio.isChecked()
+            if not demux:
+                self._validate_main_audio()
             normalized_selected_mpls: list[tuple[str, str]] = []
             for folder, mpls_no_extension in selected_mpls:
                 folder_path = os.path.normpath(str(folder or '').strip())
@@ -1007,11 +646,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 raise ValueError(self.t(
                     'The number of subtitle languages ({language_count}) must match the task row count ({row_count})'
                 ).format(language_count=len(episode_subtitle_languages), row_count=len(configuration)))
-            for row_number, output_name in enumerate(episode_output_names, start=1):
-                if not str(output_name or '').strip():
-                    raise ValueError(
-                        self.t('Episode output name is empty in row {row}').format(row=row_number)
-                    )
+            filenames = [mkv_output_name(name, row) for row, name in enumerate(episode_output_names, 1)]
 
             dovi_checkbox = getattr(self, 'mux_dolby_vision_checkbox', None)
             flac_checkbox = getattr(self, 'remux_flac_checkbox', None)
@@ -1019,7 +654,16 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 raise RuntimeError(self.t('Dolby Vision option is unavailable'))
             if flac_checkbox is None:
                 raise RuntimeError(self.t('FLAC audio conversion option is unavailable'))
+            selection = copy.deepcopy(self._track_selection_config)
+            if not demux:
+                # A previous Demux edit may have deselected some of the mandatory Remux video tracks.
+                for key, chosen in selection.items():
+                    available = self._available_track_selection_config.get(key, {})
+                    if 'video' in available:
+                        chosen['video'] = list(available['video'])
             request = RemuxRequest(
+                demux=demux,
+                export_chapters=demux and self.export_chapters_checkbox.isChecked(),
                 bdmv_path=os.path.normpath(self.bdmv_folder_path.text().strip()),
                 subtitle_files=tuple(sub_files),
                 complete_bluray_folder=bool(self.checkbox1.isChecked()),
@@ -1052,7 +696,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                     ))
                 ),
                 audio_encoding=self._captured_audio_encoding_settings(),
-                track_selection_config=copy.deepcopy(getattr(self, '_track_selection_config', {}) or {}),
+                track_selection_config=selection,
                 track_language_config=copy.deepcopy(getattr(self, '_track_language_config', {}) or {}),
                 main_alternate_mpls={
                     str(main_path): tuple(
@@ -1066,6 +710,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 },
             )
             validate_remux_tools(request)
+            if demux:
+                check_demux_bases((os.path.join(output_folder, name) for name in filenames), chapters=request.export_chapters)
         except Exception:
             self._show_error_dialog(
                 f"{self.t('Failed to build the task from the current GUI configuration')}"
@@ -1073,8 +719,15 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             )
             return False
 
+        self._start_remux_worker(request)
+        return True
+
+    def _start_remux_worker(self, request: RemuxRequest | MuxRequest) -> None:
+        files = isinstance(request, MuxRequest)
+        demux = not files and request.demux
         cancel_event = threading.Event()
         self._current_cancel_event = cancel_event
+        self.remux_mode_row.setEnabled(False)
         self._exe_button_default_text = self.exe_button.text()
         self._update_exe_button_progress(0, 'Preparing')
 
@@ -1098,21 +751,24 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
 
         def cleanup():
             self._current_cancel_event = None
+            self.remux_mode_row.setEnabled(True)
             self._reset_exe_button()
             self._remux_thread = None
             self._remux_worker = None
 
         def on_finished():
             cleanup()
-            self._show_bottom_message('Blu-ray remux completed!')
+            self._show_bottom_message('Muxing completed!' if files else 'Demux completed!' if demux
+                                      else 'Blu-ray remux completed!')
 
         def on_canceled():
             cleanup()
 
         def on_finished_with_warnings(message: str):
             cleanup()
-            self._show_bottom_message('Blu-ray remux completed with warnings')
-            self._show_task_summary(self.t('Blu-ray remux completed with warnings'), message)
+            title = 'Demux completed with warnings' if demux else 'Blu-ray remux completed with warnings'
+            self._show_bottom_message(title)
+            self._show_task_summary(self.t(title), message)
 
         def on_failed(message: str):
             cleanup()
@@ -1123,4 +779,3 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._remux_worker.canceled.connect(on_canceled)
         self._remux_worker.failed.connect(on_failed)
         self._remux_thread.start()
-        return True

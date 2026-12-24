@@ -87,14 +87,16 @@ Keep both language versions of these standards synchronized, and record confirme
 
 Keep only product semantics and exceptions that are easy to misinterpret. Describe routine operations in user guides and implementation details in development documents.
 
-- Within one MPLS, identify a logical track by **STN category and ordinal**, even if its PID changes or it appears in only some clips. Across playlists, compare sets of `(absolute M2TS path, PID)` pairs. Persist the source MPLS and STN slot with the selection.
-- Prefer [disc navigation](../wiki/Blu-ray-Disc-Structure.md#how-the-automatic-main-playlist-estimate-works) for the initial main playlists and episode order. Fall back to playlist scoring when navigation is inconclusive. Repeated menu items must not inflate the score. A checked disc with no main playlists supplies only bonus features. An unchecked disc supplies no outputs.
-- In series mode, attach an SP only when its clips, order and intervals match uniquely. Prefer a complete main playlist, then a single episode. Partial matches spanning episodes remain separate. In movie mode, apply the SP category and track filters to commentary. A selected commentary adds distinct tracks to the unique movie with the same complete video timeline on that disc and follows its cuts. Other movie SPs remain separate. See [SP rules](../wiki/Blu-ray-Disc-Structure.md#sp-tracks-and-mpls-hidden-tracks).
-- **Allow partially missing non-video tracks** applies only to audio or subtitles with usable segments after individual retries. Fail on a wholly missing track, a missing video segment or a format conflict. See [Remux fallback](media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback).
-- Preserve **authored gaps** and early audio endings without padding them with silence. Retain the entire original track if any converted interval fails validation. Automatic removal is limited to silent tracks and exact decoded duplicates. Report each removal.
-- Treat an unidentified **Dolby Vision** enhancement layer as FEL. Remux may convert to P8.1 only when it preserves the image residual. Otherwise keep P7. Encode may omit FEL residuals or incompatible HDR metadata and must report any loss.
-- Encode preserves source MKV presentation timestamps and the video start offset. VPy must preserve frame correspondence. Above 1080 pixels of actual source height, skip automatic getnative even when selected and report the skip.
-- When resuming an Encode from Remux, skip existing nonempty main and SP files, expected directories, external subtitles and companion files. Empty video files, wrong path types and duplicate output paths within the request remain errors.
+- Prefer [disc navigation](../wiki/Blu-ray-Disc-Structure.md#how-the-automatic-main-playlist-estimate-works) for main playlists and episode order. Fall back to scoring without counting menu loops repeatedly. A selected disc with no selected feature supplies only extras.
+- Identify tracks by STN category and ordinal within an MPLS, even across PID changes or gaps. Across playlists, compare sets of `(absolute M2TS path, PID)` pairs. Save the source MPLS and STN slot with each selection.
+- Blu-ray Remux, Encode, Merge Subtitles and Add Chapters share episode ranges. Moving chapter marks leaves cuts and subtitle offsets unchanged. For shorter MKVs, omit out-of-range marks without rescaling.
+- Back up, verify and restore only the byte ranges changed by in-place MKV edits. Undo must restore those bytes exactly.
+- [Merging SPs](../wiki/Blu-ray-Disc-Structure.md#sp-tracks-and-mpls-hidden-tracks) requires a unique match. For series, prefer a whole playlist, then one episode. For movies, merge only same-disc commentary with an identical video timeline. Follow the main cuts and exclude duplicate tracks.
+- [Missing track recovery](media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback) applies only to audio or subtitles partly recoverable after retries. Missing tracks, missing video segments and format conflicts remain errors.
+- Never pad authored gaps or early audio endings. If any converted interval fails validation, keep the entire original track. Automatically remove only silent tracks or exact decoded duplicates and report each removal.
+- Treat unknown Dolby Vision enhancement layers as FEL. Remux to P8.1 only if the residual survives. Otherwise keep P7. Encode must report discarded FEL residuals or incompatible HDR metadata.
+- Preserve MKV presentation timestamps, video start offset and VPy frame correspondence. Above 1080 pixels of source height, skip automatic getnative and report it.
+- Resuming Encode from Remux may skip nonempty main and SP files, expected directories, external subtitles and companion files. Empty videos, wrong path types and duplicate outputs within a batch remain errors.
 
 ## 11. Testing and Change Reporting
 

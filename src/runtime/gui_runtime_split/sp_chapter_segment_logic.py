@@ -6,7 +6,7 @@ from dataclasses import replace
 from functools import partial
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QTableWidgetItem, QToolButton, QComboBox, QTableWidget, QHeaderView
 
 from src.bdmv.chapter import Chapter, PTS_HZ
@@ -14,7 +14,7 @@ from src.bdmv.auto_selection import bonus_category, select_tracks
 from src.core.disc_options import sp_default
 from src.bdmv.extra_content import confirmed_trim
 from src.core import disc_files
-from src.core import ENCODE_SP_LABELS, SUBTITLE_LABELS, MKV_LABELS, ENCODE_LABELS, REMUX_LABELS, MPLS_INFO_LABELS
+from src.core import ENCODE_SP_LABELS, EPISODE_LABELS, ENCODE_LABELS, REMUX_LABELS, MPLS_INFO_LABELS
 from src.exports.utils import (
     get_index_to_m2ts_and_offset,
     get_time_str,
@@ -25,9 +25,15 @@ from src.runtime.gui_runtime_classes.custom_table_widget import StyledComboBox
 from src.runtime.gui_runtime_classes.disc_table_widget import selected_playlist_paths
 from src.runtime.gui_runtime_classes.time_adjustment import TimeAdjustmentDialog
 from src.runtime.gui_runtime_classes.disc_scan_worker import SP_ORPHAN_M2TS_SKIP_DURATION_BYTES
-from src.runtime.gui_runtime_classes.sp_table_items import SP_CHAPTER_WINDOW_ROLE, SpOutputNameItem, SpSelectionItem
+from src.runtime.gui_runtime_classes.disc_file_rows import set_file_time
+from src.runtime.gui_runtime_classes.sp_table_items import SP_CHAPTER_WINDOW_ROLE, SpOutputNameItem, SpSelectionItem, output_name
 from src.runtime.sp import SpEntry, media_track_key, parse_m2ts_file_detail_segments
 from .gui_base import BluraySubtitleGuiBase
+
+
+def _checked_run_end(first, checked):
+    """The first unchecked chapter starts just outside the current half-open range."""
+    return next((i + 1 for i in range(first, len(checked)) if not checked[i]), len(checked) + 1)
 
 
 def _alternate_angles(chapter, volume, timings):
@@ -233,13 +239,57 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         bounds = timeline.chapter_range(first, after)
         default = bounds
         removed = ()
-        if 'adjust_time' in labels and self.auto_trim_checkbox.isChecked():
+        files = labels == EPISODE_LABELS
+        if not files and 'adjust_time' in labels and self.auto_trim_checkbox.isChecked():
             source = self.table1.disc_type(disc - 1)
             default, removed = confirmed_trim(timeline, bounds, source.edge_cards,
                                               self._app_config.remux.trim_opening_logos)
         key = (os.path.normcase(os.path.abspath(chapter.file_path)), movie, *bounds)
-        adjustment = self._time_adjustments.get(key) if 'adjust_time' in labels else None
+        adjustable = 'adjust_time' in labels
+        adjustment = self._time_adjustments.get(key) if adjustable else None
         start, end = adjustment[:2] if adjustment else default
+        if files:
+            set_file_time(self, row, start, end)
+        else:
+            self._set_output_details(row, labels, chapter, movie, start, end)
+        if not adjustable:
+            return
+        button = QToolButton(self.table2)
+        button.setText(self.t('Adjusted' if adjustment else 'Adjust time'))
+        button.setEnabled(end > start)
+        button.setToolTip(f'{get_time_str(start / PTS_HZ)} – {get_time_str(end / PTS_HZ)}')
+        self.table2.setCellWidget(row, labels.index('adjust_time'), button)
+
+        def adjust():
+            playlist = self._loaded_playlist(chapter.file_path)
+            preview = playlist is not None and playlist.can_preview
+            source = self.table1.playlists(disc - 1)
+            note = source.playlist_notes.get(os.path.basename(chapter.file_path)) if source is not None else None
+            names = note.chapter_names(self.table1).for_timing() if note is not None else None
+            dialog = TimeAdjustmentDialog(self, chapter, bounds, default, adjustment, removed, preview=preview,
+                                          names=names)
+            try:
+                self._apply_window_opacity(dialog)
+                if not dialog.exec() or dialog.selection == adjustment:
+                    return
+                if dialog.selection is None:
+                    self._time_adjustments.pop(key, None)
+                else:
+                    self._time_adjustments[key] = dialog.selection
+                self._set_output_time(row, labels, chapter, first, after)
+                if self.get_selected_function_id() == 5:
+                    self.diy_page.author.rebuild()
+                elif files:
+                    self.match_panels[self.get_selected_function_id()].rematch()
+                else:
+                    self._refresh_adjusted_outputs(labels, disc)
+            finally:
+                dialog.deleteLater()
+
+        button.clicked.connect(adjust)
+
+    def _set_output_details(self, row, labels, chapter, movie, start, end):
+        timeline = chapter.timeline
         if movie and (start, end) == (0, timeline.duration):
             detail = self._m2ts_file_detail_from_mpls_path(chapter.file_path)
         else:
@@ -263,35 +313,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         files.setToolTip(files.text())
         self.table2.setItem(row, labels.index('m2ts_file'), files)
         self.table2.setItem(row, labels.index('ep_duration'), QTableWidgetItem(get_time_str((end - start) / PTS_HZ)))
-        if 'adjust_time' not in labels:
-            return
-        button = QToolButton(self.table2)
-        button.setText(self.t('Adjusted' if adjustment else 'Adjust time'))
-        button.setEnabled(end > start)
-        button.setToolTip(f'{get_time_str(start / PTS_HZ)} – {get_time_str(end / PTS_HZ)}')
-        self.table2.setCellWidget(row, labels.index('adjust_time'), button)
-
-        def adjust():
-            dialog = TimeAdjustmentDialog(self, chapter, bounds, default, adjustment, removed)
-            try:
-                self._apply_window_opacity(dialog)
-                if not dialog.exec():
-                    return
-                if dialog.selection == adjustment:
-                    return
-                if dialog.selection is None:
-                    self._time_adjustments.pop(key, None)
-                else:
-                    self._time_adjustments[key] = dialog.selection
-                self._set_output_time(row, labels, chapter, first, after)
-                if self.get_selected_function_id() == 5:
-                    self.diy_page.author.rebuild()
-                else:
-                    self._refresh_adjusted_outputs(labels, disc)
-            finally:
-                dialog.deleteLater()
-
-        button.clicked.connect(adjust)
 
     def _apply_end_combo_min_constraint(self, combo: QComboBox, min_allowed: int):
         model = combo.model()
@@ -452,7 +473,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             self._set_output_time(r, labels, chapter, j1, j2)
             yield
 
-    def _set_output_chapter_widgets(self, row: int, labels: list[str], chapter: Chapter, first: int, after: int) -> None:
+    def _set_output_chapter_widgets(self, row: int, labels: list[str], chapter: Chapter, first: int, after: int,
+                                    *, range_changed=None) -> None:
         marks = chapter.timeline.marks
         rows = len(marks)
         has_beginning = bool(marks and marks[0] > PTS_HZ / 1000)
@@ -462,9 +484,16 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             start.addItem(self._chapter_label_text(value, rows, has_beginning), value)
         start.setCurrentIndex(first - 1)
         start._prev_start_value = first
-        end = self._build_end_chapter_combo(rows, has_beginning, first, after)
+        end = self._build_end_chapter_combo(max(1, rows), has_beginning, first, after)
         disc = int(self.table2.item(row, labels.index('bdmv_index')).text())
-        if rows and self._is_movie_mode(disc):
+        if rows and range_changed is not None:
+            def file_changed(reason, _index):
+                self._apply_end_combo_min_constraint(end, start.currentData() + 1)
+                range_changed(reason, start.currentData(), end.currentData())
+
+            start.currentIndexChanged.connect(partial(file_changed, 'start'))
+            end.currentIndexChanged.connect(partial(file_changed, 'end'))
+        elif rows and self._is_movie_mode(disc):
             def change_range():
                 first = start.currentData()
                 self._apply_end_combo_min_constraint(end, first + 1)
@@ -481,8 +510,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             start.currentIndexChanged.connect(change_range)
             end.currentIndexChanged.connect(change_range)
         elif rows:
-            start.currentIndexChanged.connect(partial(self.on_chapter_combo, row))
-            end.currentIndexChanged.connect(partial(self._on_end_chapter_combo_changed, row, labels))
+            start.currentIndexChanged.connect(partial(self.on_chapter_combo, row, 'start'))
+            end.currentIndexChanged.connect(partial(self.on_chapter_combo, row, 'end'))
         else:
             start.setEnabled(False)
             end.setEnabled(False)
@@ -511,7 +540,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     break
         if selected_idx >= 0:
             combo.setCurrentIndex(selected_idx)
-        combo._prev_end_value = int(combo.currentData() or (combo.currentIndex() + 1))
         return combo
 
     def _finalize_movie_mode_table2_layout(self, labels: list[str]) -> None:
@@ -571,69 +599,38 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         else:
             playlist = self._loaded_playlist(path)
             chapter = playlist.chapter if playlist is not None else Chapter(path)
-        index_to_m2ts, index_to_offset = get_index_to_m2ts_and_offset(chapter)
-        rows = sum(map(len, chapter.mark_info.values()))
-        offsets: dict[int, float] = {}
-        for i in range(1, rows + 1):
-            offsets[i] = float(index_to_offset.get(i, 0.0))
-        offsets[rows + 1] = float(chapter.get_total_time())
-        m2ts_map: dict[int, str] = {}
-        for i in range(1, rows + 1):
-            m2ts_map[i] = str(index_to_m2ts.get(i) or '')
-        has_beginning = bool(offsets.get(1, 0.0) > 0.001)
-        return {'rows': rows, 'offsets': offsets, 'm2ts': m2ts_map, 'has_beginning': has_beginning}
+        clips, offsets = get_index_to_m2ts_and_offset(chapter)
+        # Chapter one includes the lead-in. A playlist with no marks still has one playable window.
+        rows = max(1, len(chapter.timeline.marks))
+        offsets[1] = 0.0
+        offsets[rows + 1] = chapter.timeline.duration / PTS_HZ
+        return {'rows': rows, 'offsets': offsets, 'm2ts': clips}
 
-    def _closest_endpoint(self, start_idx: int, target_sec: float, rows: int, offsets: dict[int, float],
-                          m2ts: dict[int, str], checked: list[bool],
-                          approx_episode_sec: Optional[float] = None, episode_starts: tuple[int, ...] = ()) -> int:
-        # An unchecked chapter segment ends the current selectable run. Its start node is still the
-        # valid exclusive endpoint for the preceding checked segment, even when it is inside one M2TS.
-        checked_run_end = next(
-            (endpoint for endpoint in range(start_idx + 1, rows + 1) if not checked[endpoint - 1]),
-            rows + 1,
-        )
+    def _closest_endpoint(self, first: int, seconds: float, offsets: dict[int, float], m2ts: dict[int, str],
+                          checked: list[bool], episode_starts: tuple[int, ...] = ()) -> int:
+        end = _checked_run_end(first, checked)
         if episode_starts:
-            # Manual starts and unchecked segments can shorten an authored episode.
-            return next((i for i in episode_starts if start_idx < i < checked_run_end), checked_run_end)
-        checked_run_end_offset = float(offsets.get(checked_run_end, offsets.get(rows + 1, 0.0)))
-        min_tail_sec = 0.0
-        if approx_episode_sec is not None:
-            try:
-                min_tail_sec = max(0.0, float(approx_episode_sec) - 300.0)
-            except (TypeError, ValueError):
-                min_tail_sec = 0.0
-        candidates = []
-        for endpoint in range(start_idx + 1, checked_run_end + 1):
-            remaining = checked_run_end_offset - float(offsets.get(endpoint, checked_run_end_offset))
-            if endpoint == checked_run_end or remaining >= min_tail_sec:
-                candidates.append(endpoint)
-        if not candidates:
-            return checked_run_end
-        chapter_end = min(candidates, key=lambda e: abs(
-            (offsets.get(e, offsets[rows + 1]) - offsets.get(start_idx, 0.0)) - target_sec))
-        file_candidates = []
-        for e in candidates:
-            if e == checked_run_end:
-                file_candidates.append(e)
-                continue
-            prev_f = m2ts.get(e - 1, '')
-            cur_f = m2ts.get(e, '')
-            if e == 1 or cur_f != prev_f:
-                file_candidates.append(e)
-        if not file_candidates:
-            result = chapter_end
-        else:
-            file_end = min(file_candidates, key=lambda e: abs(
-                (offsets.get(e, offsets[rows + 1]) - offsets.get(start_idx, 0.0)) - target_sec))
-            diff_file = (offsets.get(file_end, offsets[rows + 1]) - offsets.get(start_idx, 0.0)) - target_sec
-            if (-target_sec * 0.25) <= diff_file <= (target_sec * 0.5):
-                result = file_end
-            else:
-                diff_ch = (offsets.get(chapter_end, offsets[rows + 1]) - offsets.get(start_idx, 0.0)) - target_sec
-                score_file = diff_file if diff_file >= 0 else (-2.0 * diff_file)
-                score_ch = diff_ch if diff_ch >= 0 else (-2.0 * diff_ch)
-                result = file_end if score_file <= score_ch else chapter_end
-        return result
+            return next((i for i in episode_starts if first < i < end), end)
+
+        # Leave room for a final episode in this run, or include the entire tail.
+        min_tail = max(0.0, seconds - 300.0)
+        candidates = [i for i in range(first + 1, end) if offsets[end] - offsets[i] >= min_tail]
+        candidates.append(end)
+        boundaries = [i for i in candidates if i == end or m2ts.get(i) != m2ts.get(i - 1)]
+
+        def deviation(i):
+            return offsets[i] - offsets[first] - seconds
+
+        file_end = min(boundaries, key=lambda i: abs(deviation(i)))
+        if -seconds * 0.25 <= deviation(file_end) <= seconds * 0.5:
+            return file_end
+        chapter_end = min(candidates, key=lambda i: abs(deviation(i)))
+
+        def penalty(i):
+            delta = deviation(i)
+            return delta if delta >= 0 else -2 * delta
+
+        return min((file_end, chapter_end), key=penalty)
 
     def _filtered_chapter_visible_layout(self, mpls_path: str) -> tuple[list[int], dict[int, str]]:
         """Keep selection indices in the same order as the visible chapter rows."""
@@ -641,28 +638,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         chapter = playlist.chapter if playlist else Chapter(mpls_path)
         marks = list(chapter.visible_marks())
         return [n for n, _, _ in marks], {row: clip for row, (_, _, clip) in enumerate(marks, 1)}
-
-    def _has_subtitle_in_table2(self) -> bool:
-        try:
-            function_id = self.get_selected_function_id()
-            if self.table2.rowCount() <= 0:
-                return False
-            if function_id == 1:
-                col = SUBTITLE_LABELS.index('path')
-            elif function_id == 2:
-                col = MKV_LABELS.index('path')
-            elif function_id in (3, 4):
-                labels = ENCODE_LABELS if function_id == 4 else REMUX_LABELS
-                col = labels.index('sub_path')
-            else:
-                return False
-            for r in range(self.table2.rowCount()):
-                it = self.table2.item(r, col)
-                if it and it.text() and it.text().strip():
-                    return True
-            return False
-        except Exception:
-            return False
 
     @staticmethod
     def _is_auto_chapter_segment_sp_item(out_item: Optional[QTableWidgetItem]) -> bool:
@@ -695,98 +670,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 main_btn = info.cellWidget(mpls_i, MPLS_INFO_LABELS.index('main'))
                 return isinstance(main_btn, QToolButton) and main_btn.isChecked()
         return False
-
-    def _on_end_chapter_combo_changed(self, row: int, labels: list[str]):
-        if row < 0 or row >= self.table2.rowCount():
-            return
-        start_col = labels.index('start_at_chapter')
-        end_col = labels.index('end_at_chapter')
-        start_combo = self.table2.cellWidget(row, start_col)
-        end_combo = self.table2.cellWidget(row, end_col)
-        if isinstance(start_combo, QComboBox) and isinstance(end_combo, QComboBox):
-            start_v = int(start_combo.currentData() or (start_combo.currentIndex() + 1))
-            old_v = int(
-                getattr(end_combo, '_prev_end_value', end_combo.currentData() or (end_combo.currentIndex() + 1)))
-            self._apply_end_combo_min_constraint(end_combo, start_v + 1)
-            new_v = int(end_combo.currentData() or (end_combo.currentIndex() + 1))
-            if new_v != old_v:
-                bdmv_col = labels.index('bdmv_index')
-                b_item = self.table2.item(row, bdmv_col)
-                try:
-                    bdmv_index = int(b_item.text().strip()) if b_item and b_item.text() else 0
-                except Exception:
-                    bdmv_index = 0
-                bdmv_to_mpls = self._bdmv_to_first_main_mpls_from_table1()
-                mpls_no_ext = str(b_item.data(Qt.ItemDataRole.UserRole) or '').strip() if b_item else ''
-                if not mpls_no_ext:
-                    mpls_no_ext = bdmv_to_mpls.get(bdmv_index, '')
-                self._chapter_pending_remove_row = -1
-                # Following episode rows must be matched on the same main MPLS.
-                following_rows_same_mpls: list[int] = []
-                for r2 in range(row + 1, self.table2.rowCount()):
-                    b2 = self.table2.item(r2, bdmv_col)
-                    try:
-                        b2i = int(b2.text().strip()) if b2 and b2.text() else 0
-                    except Exception:
-                        b2i = 0
-                    m2 = str(b2.data(Qt.ItemDataRole.UserRole) or '').strip() if b2 else ''
-                    if not m2:
-                        m2 = bdmv_to_mpls.get(b2i, '')
-                    if m2 != mpls_no_ext:
-                        continue
-                    following_rows_same_mpls.append(r2)
-                if mpls_no_ext:
-                    mpls_path = mpls_no_ext + '.mpls'
-                    checked_states = list(self._chapter_checkbox_states.get(mpls_path, []))
-                    try:
-                        total_rows = int(self._chapter_node_data(mpls_no_ext).get('rows') or 0)
-                    except Exception:
-                        total_rows = 0
-                    if len(checked_states) < total_rows:
-                        checked_states += [True] * (total_rows - len(checked_states))
-                    next_start = max(1, min(int(new_v), max(1, total_rows)))
-                    if checked_states and total_rows > 0:
-                        found = next((i for i in range(next_start, total_rows + 1) if checked_states[i - 1]), None)
-                        if found is not None:
-                            next_start = int(found)
-                    consumed_rows: list[int] = []
-                    next_row_same_mpls = following_rows_same_mpls[0] if following_rows_same_mpls else -1
-                    if new_v > old_v:
-                        next_row_same_mpls = -1
-                        for r2 in following_rows_same_mpls:
-                            if total_rows > 0 and int(new_v) >= (total_rows + 1):
-                                consumed_rows.append(r2)
-                                continue
-                            following_end_combo = self.table2.cellWidget(r2, end_col)
-                            if isinstance(following_end_combo, QComboBox):
-                                following_end = int(
-                                    following_end_combo.currentData()
-                                    or (following_end_combo.currentIndex() + 1)
-                                )
-                                if following_end <= new_v:
-                                    consumed_rows.append(r2)
-                                    continue
-                            next_row_same_mpls = r2
-                            break
-                    if consumed_rows:
-                        self._chapter_pending_remove_row = tuple(consumed_rows)
-                    if next_row_same_mpls >= 0 and (total_rows == 0 or new_v <= total_rows):
-                        # Keep following row start synced to the current end.
-                        nxc = self.table2.cellWidget(next_row_same_mpls, start_col)
-                        if isinstance(nxc, QComboBox):
-                            for i in range(nxc.count()):
-                                if int(nxc.itemData(i) or (i + 1)) == int(next_start):
-                                    nxc.blockSignals(True)
-                                    nxc.setCurrentIndex(i)
-                                    nxc.blockSignals(False)
-                                    nxc._prev_start_value = int(next_start)
-                                    break
-                self._chapter_combo_force_mode = ('end', int(row))
-            end_combo._prev_end_value = int(end_combo.currentData() or (end_combo.currentIndex() + 1))
-        self._chapter_change_reason = 'end'
-        self._apply_start_chapter_constraints(labels)
-        # End changes also trigger configuration regeneration.
-        self.on_chapter_combo(row)
 
     def _on_sp_table_scan_finished(self):
         """Finalize all applied SP results and publish table3 as task-ready.
@@ -846,28 +729,10 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         if self.get_selected_function_id() not in (3, 4):
             return
         try:
-            forced = getattr(self, '_chapter_combo_force_mode', None)
-            reason = str(getattr(self, '_chapter_change_reason', '') or '').strip()
-            self._chapter_change_reason = ''
-            try:
-                cur_inputs = self._collect_config_inputs()
-                mode, _ = self._diff_config_inputs(getattr(self, '_last_config_inputs', {}), cur_inputs)
-            except Exception:
-                mode = 'segments'
-            if reason in ('start', 'end', 'segments'):
-                mode = reason
-            if isinstance(forced, tuple) and len(forced) == 2:
-                try:
-                    mode = str(forced[0] or mode)
-                except Exception:
-                    pass
             configuration = self._generate_configuration_from_ui_inputs()
-            # Only view-chapters (segment checkbox) changes should refresh SP table.
-            update_sp_table = mode == 'segments'
-            self.on_configuration(configuration, update_sp_table=update_sp_table)
-            if not update_sp_table:
-                # Start/end edits avoid an SP rescan, but linked SP paths still depend on the rebuilt episode rows.
-                self._recompute_sp_output_names()
+            self.on_configuration(configuration, update_sp_table=False)
+            # Linked SP names follow the edited episodes without a new disc scan.
+            self._recompute_sp_output_names()
         except Exception:
             self._show_error_dialog(traceback.format_exc())
 
@@ -938,22 +803,13 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     continue
                 if not mpls_no_ext:
                     mpls_no_ext = bdmv_to_mpls.get(bdmv_index, '')
-                checked_states: list[bool] = []
-                if mpls_no_ext:
-                    checked_states = list(self._chapter_checkbox_states.get(mpls_no_ext + '.mpls', []))
-                if checked_states:
-                    model = e.model()
-                    ending_value = int(e.itemData(e.count() - 1) or e.count())
-                    last_chapter_checked = bool(checked_states[-1]) if checked_states else True
+                states = self._chapter_checkbox_states.get(mpls_no_ext + '.mpls', ())
+                if False in states[start_v:]:
+                    # A manual end may reach the gap, but cannot include excluded SP chapters.
+                    limit = _checked_run_end(start_v, states)
                     for i in range(e.count()):
-                        v = int(e.itemData(i) or (i + 1))
-                        item = model.item(i) if hasattr(model, 'item') else None
-                        if item is None:
-                            continue
-                        if v == ending_value:
-                            item.setEnabled(bool(last_chapter_checked))
-                        elif 2 <= v <= len(checked_states) + 1:
-                            item.setEnabled(item.isEnabled() and bool(checked_states[v - 2]))
+                        if e.itemData(i) > limit:
+                            e.model().item(i).setEnabled(False)
 
     def _unchecked_segments_from_checkbox_states(self, mpls_path: str) -> tuple[list[tuple[int, int]], dict[int, str]]:
         """Group unchecked chapter rows into consecutive segments."""
@@ -984,100 +840,25 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             segments.append((start, prev))
         return segments, chapter_to_m2ts
 
-    def on_chapter_combo(self, subtitle_index: int):
-        if self.get_selected_function_id() in (3, 4, 5):
-            if str(getattr(self, '_chapter_change_reason', '') or '') != 'end':
-                self._chapter_change_reason = 'start'
-            labels = ENCODE_LABELS if self.get_selected_function_id() == 4 else REMUX_LABELS
-            try:
-                row = int(subtitle_index)
-            except Exception:
-                row = -1
-            if 0 <= row < self.table2.rowCount():
-                start_col = labels.index('start_at_chapter')
-                end_col = labels.index('end_at_chapter')
-                bdmv_col = labels.index('bdmv_index')
-
-                start_combo = self.table2.cellWidget(row, start_col)
-                if isinstance(start_combo, QComboBox):
-                    new_start = int(start_combo.currentData() or (start_combo.currentIndex() + 1))
-                    old_start = int(getattr(start_combo, '_prev_start_value', new_start))
-                    if new_start != old_start:
-                        # A later start also unchecks the skipped nodes. Force the owning start-edit rule so
-                        # the resulting segment-state change cannot be mistaken for a view-chapters edit.
-                        self._chapter_combo_force_mode = ('start', int(row))
-                    if new_start > old_start:
-                        b_cur = self.table2.item(row, bdmv_col)
-                        try:
-                            bdmv_cur = int(b_cur.text().strip()) if b_cur and b_cur.text() else 0
-                        except Exception:
-                            bdmv_cur = 0
-                        mpls_cur = str(b_cur.data(Qt.ItemDataRole.UserRole) or '').strip() if b_cur else ''
-                        gap_start = old_start
-                        if row > 0:
-                            prev_end_combo = self.table2.cellWidget(row - 1, end_col)
-                            prev_end = int(
-                                prev_end_combo.currentData()
-                                or (prev_end_combo.currentIndex() + 1)
-                            ) if isinstance(prev_end_combo, QComboBox) else 0
-                            b_prev = self.table2.item(row - 1, bdmv_col)
-                            try:
-                                bdmv_prev = int(
-                                    b_prev.text().strip()
-                                ) if b_prev and b_prev.text() else 0
-                            except Exception:
-                                bdmv_prev = 0
-                            mpls_prev = str(
-                                b_prev.data(Qt.ItemDataRole.UserRole) or ''
-                            ).strip() if b_prev else ''
-                            if (
-                                    bdmv_cur == bdmv_prev
-                                    and mpls_cur
-                                    and mpls_cur == mpls_prev
-                                    and prev_end > 0
-                            ):
-                                gap_start = prev_end
-                        if mpls_cur and new_start > gap_start:
-                            self._set_segment_states_for_range(
-                                mpls_cur, gap_start, new_start - 1, False
-                            )
-                    start_combo._prev_start_value = new_start
+    def on_chapter_combo(self, row: int, reason: str):
+        if self.get_selected_function_id() not in (3, 4, 5) or not 0 <= row < self.table2.rowCount():
+            return
+        labels = ENCODE_LABELS if self.get_selected_function_id() == 4 else REMUX_LABELS
+        if reason == 'start':
+            start = self.table2.cellWidget(row, labels.index('start_at_chapter'))
+            first = start.currentData()
+            if first > start._prev_start_value:
+                source = self.table2.item(row, labels.index('bdmv_index'))
+                self._set_segment_states_for_range(source.data(Qt.ItemDataRole.UserRole),
+                                                   start._prev_start_value, first - 1, False)
+            start._prev_start_value = first
             self._sync_end_chapter_min_constraints(labels)
-            self._pending_chapter_combo_index = int(subtitle_index)
-            if hasattr(self, '_chapter_combo_debounce') and isinstance(self._chapter_combo_debounce, QTimer):
-                self._chapter_combo_debounce.start()
-            else:
-                self._run_chapter_combo_update()
+        self._pending_chapter_edit = (reason, row)
+        if self.get_selected_function_id() == 5:
+            self._chapter_combo_debounce.start()
         else:
-            selected_rows = [
-                row for row in range(self.table2.rowCount())
-                if self.sub_check_state[row] == 2
-            ]
-            sub_files = [self.table2.item(row, 1).text() for row in selected_rows]
-            subtitle_chapters = {}
-            bdmv_col = SUBTITLE_LABELS.index('bdmv_index')
-            chapter_col = SUBTITLE_LABELS.index('chapter_index')
-            for selected_index, row in enumerate(selected_rows):
-                w = self.table2.cellWidget(row, chapter_col)
-                if isinstance(w, QComboBox) and w.isEnabled():
-                    mpls_item = self.table2.item(row, bdmv_col)
-                    subtitle_chapters[selected_index] = (
-                        str(mpls_item.data(Qt.ItemDataRole.UserRole) or ''), w.currentIndex() + 1,
-                    )
-            bs = BluraySubtitle(
-                self.bdmv_folder_path.text(),
-                sub_files,
-                self.checkbox1.isChecked(),
-                None,
-                approx_episode_duration_seconds=self._get_approx_episode_duration_seconds()
-            )
-            bs.bluray_folders = self._table1_bluray_folder_order()
-            selected = self.get_selected_mpls_no_ext()
-            configuration = bs.generate_configuration_from_selected_mpls(
-                selected, subtitle_chapters, subtitle_index,
-                subtitle_durations=self._subtitle_durations_from_table(), movie_playlists=self._movie_playlists(selected),
-            )
-            self.on_configuration(configuration)
+            # Execute can capture the time cells as soon as the selector changes.
+            self._run_chapter_combo_update()
 
     def _refresh_adjusted_outputs(self, labels, disc=None):
         """Time edits change output coverage, not the SP inventory or its media probes."""
@@ -1471,7 +1252,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                             sel_item.checkState() == Qt.CheckState.Checked
                             if sel_item.data(Qt.ItemDataRole.UserRole) == 'user' else None
                         ),
-                        'output_text': out_item.text().strip() if out_item else '',
+                        'output_text': output_name(out_item).strip() if out_item else '',
                         'special': out_item.data(Qt.ItemDataRole.UserRole + 2) if out_item else '',
                         'suffix': out_item.data(Qt.ItemDataRole.UserRole + 3) if out_item else '',
                         'm2ts_type': type_item.text().strip() if type_item else '',

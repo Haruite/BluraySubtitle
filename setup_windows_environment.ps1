@@ -1987,13 +1987,14 @@ function Test-SevenZip {
     if (-not $version -or (Compare-SetupVersion $version "23.00") -lt 0) {
         return $false
     }
-    if ($Mode -eq "Desktop") {
-        return $true
-    }
+    # Desktop also needs archive handlers for 7z and RAR subtitle files.
     $directory = Split-Path -Parent $script:ToolPaths.SevenZip
     $library = Get-Item -LiteralPath (Join-Path $directory "7z.dll") -ErrorAction SilentlyContinue
-    return ($null -ne $library -and (Test-SetupBinary $library.FullName) -and $library.VersionInfo.ProductVersion -eq $version) -and
-        (Test-Path -LiteralPath (Join-Path $directory "License.txt") -PathType Leaf)
+    if ($null -eq $library -or -not (Test-SetupBinary $library.FullName)) {
+        return $false
+    }
+    return $Mode -eq "Desktop" -or ($library.VersionInfo.ProductVersion -eq $version -and
+        (Test-Path -LiteralPath (Join-Path $directory "License.txt") -PathType Leaf))
 }
 
 function Get-PythonVersionFromExecutable {

@@ -4,19 +4,20 @@ import os
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QLineEdit, QStyle
+from PyQt6.QtWidgets import QStyle
 
 from src.domain.subtitles import SUBTITLE_EXTENSIONS
+from .custom_box import PathEdit
 from .file_dialog import SUBTITLE_FILTER, choose_path
 from .file_path_table_widget_item import FilePathTableWidgetItem
 from .widget_animations import exec_popup_menu
 
 
-class EpisodeSubtitleEdit(QLineEdit):
+class EpisodeSubtitleEdit(PathEdit):
     """Keep the table item used by previews and workers in sync with the visible field."""
 
     def __init__(self, gui, key, row, column, language, matched):
-        super().__init__(gui.table2)
+        super().__init__(gui.table2, directory=False, hint='Drop a subtitle file here')
         self.gui = gui
         self.key = key
         self.language = language
@@ -24,6 +25,7 @@ class EpisodeSubtitleEdit(QLineEdit):
         self.item = FilePathTableWidgetItem('')
         gui.table2.setItem(row, column, self.item)
         self.setReadOnly(True)
+        self.setAcceptDrops(True)
         self.setProperty('tableValueEditor', True)
         self.remove_file = self.addAction(
             self.style().standardIcon(QStyle.StandardPixmap.SP_LineEditClearButton), self.ActionPosition.TrailingPosition)
@@ -40,7 +42,7 @@ class EpisodeSubtitleEdit(QLineEdit):
 
     def retranslate(self):
         select = self.gui.t('Select subtitle file')
-        self.setPlaceholderText(select)
+        self.setPlaceholderText(self.gui.t('Drop a subtitle file here'))
         self.setAccessibleName(select)
         self.browse.setToolTip(select)
         self.remove_file.setToolTip(self.gui.t('Clear this episode’s subtitle'))
@@ -73,7 +75,9 @@ class EpisodeSubtitleEdit(QLineEdit):
                            name_filter=SUBTITLE_FILTER)
         if not path or sip.isdeleted(self):
             return
-        path = os.path.normpath(path)
+        self.accept_path(os.path.normpath(path))
+
+    def accept_path(self, path: str) -> None:
         if not path.lower().endswith(SUBTITLE_EXTENSIONS):
             self.gui._show_error_dialog(self.gui.t('Unsupported subtitle format: {path}').format(path=path))
             return

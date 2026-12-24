@@ -17,9 +17,7 @@ class MergeSubtitleRequest:
     subtitle_files: tuple[str, ...]
     complete_bluray_folder: bool
     selected_mpls: tuple[tuple[str, str], ...]
-    subtitle_suffix: str = ''
-    movie_tasks: tuple[tuple[str, str, str], ...] = ()
-    series_configuration: tuple[tuple[str, str, int, str], ...] = ()
+    assignments: tuple[tuple[str, str, str, str], ...]
 
 
 class MergeWorker(QObject):
@@ -55,23 +53,16 @@ class MergeWorker(QObject):
                 list(request.subtitle_files),
                 request.complete_bluray_folder,
                 progress_cb,
-                movie_mode=bool(request.movie_tasks),
                 disc_folders=list(dict.fromkeys(folder for folder, _ in request.selected_mpls)),
             )
             service.merge_subtitles(
-                list(request.selected_mpls),
-                movie_tasks=list(request.movie_tasks),
-                series_configuration=list(request.series_configuration),
-                subtitle_suffix=request.subtitle_suffix,
+                request.assignments,
                 cancel_event=self.cancel_event,
             )
             service.completion()
             if self.cancel_event.is_set():
                 raise TaskCancelled()
-            if request.movie_tasks:
-                print_terminal_line('[BluraySubtitle] Merge worker (movie mode): finished successfully.')
-            else:
-                print_terminal_line('[BluraySubtitle] Merge worker: finished successfully.')
+            print_terminal_line('[BluraySubtitle] Merge worker: finished successfully.')
         except TaskCancelled:
             print_terminal_line('[BluraySubtitle] Merge worker: canceled.')
             self.canceled.emit()

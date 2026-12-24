@@ -7,7 +7,7 @@ from threading import Event
 
 from PyQt6.QtCore import QThread, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidgetItem, QVBoxLayout,
+    QAbstractItemView, QFormLayout, QHBoxLayout, QLabel, QPushButton, QTableWidgetItem, QVBoxLayout,
 )
 
 from src.bdmv.chapter import PTS_HZ
@@ -17,6 +17,7 @@ from src.core import disc_files
 from src.exports.utils import get_time_str
 from src.runtime import TaskCancelled
 from src.runtime.subpath_export import candidates, export_subpaths, plan_exports
+from .custom_box import PathEdit
 from .custom_table_widget import SelectionTableWidget, StyledComboBox
 from .file_dialog import choose_path
 from .scan_progress_dialog import ScanProgressDialog
@@ -86,7 +87,8 @@ class SubpathDialog(MediaDetailsDialog):
         layout.addWidget(help_text)
         destination = QHBoxLayout()
         destination.addWidget(QLabel(t("Output Folder")))
-        self.folder = QLineEdit(gui.output_folder_path.text(), self)
+        self.folder = PathEdit(self)
+        self.folder.setText(gui._output_parent_folder())
         destination.addWidget(self.folder)
         browse = QPushButton(t("Browse"))
         browse.clicked.connect(self._browse)

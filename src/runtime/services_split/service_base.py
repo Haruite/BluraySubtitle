@@ -19,6 +19,8 @@ from src.core.app_config import RemuxPreferences
 from src.core.disc_options import DiscSelection
 from src.core.filenames import ChapterNames, FilenamePreferences
 from src.core.video_format import OutputResolution
+from src.runtime.chapter_files import ChapterMode, ChapterTarget
+from src.runtime.matroska_input import ContainerEdits
 from src.runtime.audio_conversion import AudioEncodingSettings
 from src.runtime.remux import RemuxMainJob, RemuxRequest
 from src.runtime.encode import EncodeRequest, EncodeRow
@@ -92,10 +94,6 @@ class BluraySubtitleServiceBase:
     def _encode_rows(self, request: EncodeRequest, main_rows: list[EncodeRow], sp_rows: list[EncodeRow], cancel_event: Optional[threading.Event], *, companion_root: str='', disc_jobs: Optional[dict[str, DiscJob]]=None) -> EncodeBatchResult:
         raise NotImplementedError
 
-    @staticmethod
-    def _enrich_configuration_chapter_bounds(configuration: dict[int, dict[str, int | str]]) -> None:
-        raise NotImplementedError
-
     def _export_sp_images(self, job: SpJob, output_path: str, *, cancel_event: Optional[threading.Event]=None) -> None:
         raise NotImplementedError
 
@@ -103,15 +101,7 @@ class BluraySubtitleServiceBase:
         raise NotImplementedError
 
     @staticmethod
-    def _finalize_configuration_episode_rows(configuration: dict[int, dict[str, int | str]]) -> dict[int, dict[str, int | str]]:
-        raise NotImplementedError
-
-    @staticmethod
     def _frame_discriminability_score(image_path: str) -> float:
-        raise NotImplementedError
-
-    @staticmethod
-    def _group_selected_mpls_by_folder_runs(selected_mpls: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
         raise NotImplementedError
 
     def _infer_native_resolution(self, video_path: str, *, cancel_event: Optional[threading.Event]=None) -> Optional[dict]:
@@ -165,10 +155,10 @@ class BluraySubtitleServiceBase:
     def _preload_subtitles_single(self, file_paths: list[str], cancel_event: Optional[threading.Event]=None):
         raise NotImplementedError
 
-    def _prepare_remux_main_jobs(self, request: RemuxRequest, *, destination: str='') -> tuple[str, list[RemuxMainJob]]:
+    def _prepare_remux_main_jobs(self, request: RemuxRequest) -> tuple[str, list[RemuxMainJob]]:
         raise NotImplementedError
 
-    def _prepare_sp_jobs(self, entries: tuple[SpEntry, ...], destination_folder: str, main_jobs: list[RemuxMainJob], track_selection_config: dict[str, dict[str, list[str]]] | None, track_language_config: dict[str, dict[str, str]]) -> list[SpJob]:
+    def _prepare_sp_jobs(self, entries: tuple[SpEntry, ...], destination_folder: str, main_jobs: list[RemuxMainJob], track_selection_config: dict[str, dict[str, list[str]]] | None, track_language_config: dict[str, dict[str, str]], *, demux: bool=False) -> list[SpJob]:
         raise NotImplementedError
 
     @staticmethod
@@ -190,7 +180,7 @@ class BluraySubtitleServiceBase:
         raise NotImplementedError
 
     @staticmethod
-    def _selected_pid_slots_for_mpls(mpls_path: str, track_configuration: dict[str, object], *, alternate_mpls_paths: tuple[str, ...]=(), windows: tuple[tuple[int, int], ...]=()) -> list[dict[str, object]]:
+    def _selected_pid_slots_for_mpls(mpls_path: str, track_configuration: dict[str, object], *, alternate_mpls_paths: tuple[str, ...]=(), windows: tuple[tuple[int, int], ...]=(), optional_video: bool=False) -> list[dict[str, object]]:
         raise NotImplementedError
 
     def _sp_m2ts_detail_for_entry(self, bdmv_index: int, mpls_file: str, m2ts_files: list[str]) -> str:
@@ -208,10 +198,7 @@ class BluraySubtitleServiceBase:
     def _video_frame_count_static(media_path: str, progress_callback: Optional[Callable[[int, float, Optional[float], Optional[float]], None]]=None, cancel_event: Optional[threading.Event]=None, max_frames: Optional[int]=None) -> int:
         raise NotImplementedError
 
-    def _volume_configuration_no_sub_files(self, volume_selected: list[tuple[str, str]], cancel_event: Optional[threading.Event]=None, episode_plans: dict[str, EpisodePlan] | None=None) -> dict[int, dict[str, int | str]]:
-        raise NotImplementedError
-
-    def add_chapters_to_mkv(self, mkv_targets: list[tuple[str, str]], selected_mpls: list[str], edit_original: bool, cancel_event: Optional[threading.Event]=None, chapter_titles: dict[str, ChapterNames] | None=None) -> None:
+    def add_chapters_to_mkv(self, mkv_targets: tuple[ChapterTarget, ...], mode: ChapterMode, cancel_event: Optional[threading.Event]=None, *, undo_path: str='') -> None:
         raise NotImplementedError
 
     def build_movie_mode_configuration(self, selected_mpls: list[tuple[str, str]], formats: FilenamePreferences=FilenamePreferences()) -> tuple[dict[int, dict[str, int | str]], list[str]]:
@@ -223,16 +210,13 @@ class BluraySubtitleServiceBase:
     def completion(self):
         raise NotImplementedError
 
-    def encode_task(self, output_file: str, vpy_path: str, encoder_parameters: str, subtitle_mode: str, *, source_file: str, encoder: str, bit_depth: str, selected_audio_tracks: tuple[str, ...], selected_subtitle_tracks: tuple[str, ...], audio_codec_choices: tuple[str, ...], track_language_overrides: tuple[tuple[str, str], ...], subtitle_path: str='', subtitle_language: str='', compress_pgs: bool=False, audio_encoding: AudioEncodingSettings=AudioEncodingSettings(), disc_media: Optional[DiscMedia]=None, auto_crop_black_borders: bool=False, vpy_denoise_strength: float=0.6, vpy_dehalo_strength: float=0.0, vpy_dering_strength: float=0.0, vpy_deband_strength: float=0.5, vpy_antialiasing_strength: float=0.5, materialized_vpy: bool=False, check_corrupted_frames: bool=False, frame_check_luma_psnr_threshold_db: float=30.0, frame_check_chroma_psnr_threshold_db: float=30.0, progress_name: str='', frame_progress: Callable[[int, int], None] | None=None, cancel_event: Optional[threading.Event]=None, hardware_device: GpuEncodeDevice | None=None, cpu_command: CpuEncodeCommand | None=None, chroma_format: str='yuv420', output_resolution: OutputResolution=OutputResolution(), hdr_to_sdr: bool=False, input_mode: str='remux') -> None:
+    def encode_task(self, output_file: str, vpy_path: str, encoder_parameters: str, subtitle_mode: str, *, source_file: str, encoder: str, bit_depth: str, selected_audio_tracks: tuple[str, ...], selected_subtitle_tracks: tuple[str, ...], audio_codec_choices: tuple[str, ...], track_language_overrides: tuple[tuple[str, str], ...], subtitle_path: str='', subtitle_language: str='', compress_pgs: bool=False, audio_encoding: AudioEncodingSettings=AudioEncodingSettings(), disc_media: Optional[DiscMedia]=None, auto_crop_black_borders: bool=False, vpy_denoise_strength: float=0.6, vpy_dehalo_strength: float=0.0, vpy_dering_strength: float=0.0, vpy_deband_strength: float=0.5, vpy_antialiasing_strength: float=0.5, materialized_vpy: bool=False, check_corrupted_frames: bool=False, frame_check_luma_psnr_threshold_db: float=30.0, frame_check_chroma_psnr_threshold_db: float=30.0, progress_name: str='', frame_progress: Callable[[int, int], None] | None=None, cancel_event: Optional[threading.Event]=None, hardware_device: GpuEncodeDevice | None=None, cpu_command: CpuEncodeCommand | None=None, chroma_format: str='yuv420', output_resolution: OutputResolution=OutputResolution(), hdr_to_sdr: bool=False, input_mode: str='remux', container_edits: ContainerEdits=ContainerEdits()) -> None:
         raise NotImplementedError
 
     def episodes_encode(self, request: EncodeRequest, cancel_event: Optional[threading.Event]=None) -> EncodeBatchResult:
         raise NotImplementedError
 
     def episodes_remux(self, request: RemuxRequest, cancel_event: Optional[threading.Event]=None) -> None:
-        raise NotImplementedError
-
-    def generate_configuration_from_selected_mpls(self, selected_mpls: list[tuple[str, str]], subtitle_chapters: Optional[dict[int, tuple[str, int]]]=None, subtitle_index: Optional[int]=None, cancel_event: Optional[threading.Event]=None, subtitle_durations: Optional[dict[str, float]]=None, movie_playlists: frozenset[str]=frozenset(), episode_plans: dict[str, EpisodePlan] | None=None) -> dict[int, dict[str, int | str]]:
         raise NotImplementedError
 
     def get_default_main_mpls(self, bluray_folder: str, checked: bool, movie_mode: bool=False, *, chapters: dict[str, Chapter] | None=None, check_canceled: Callable[[], None] | None=None, navigation: Navigation | None=None) -> list[str]:
@@ -258,7 +242,7 @@ class BluraySubtitleServiceBase:
     def m2ts_file_detail_whole_stream_file(m2ts_path: str) -> str:
         raise NotImplementedError
 
-    def merge_subtitles(self, selected_mpls: list[tuple[str, str]], movie_tasks: Optional[list[tuple[str, str, str]]]=None, series_configuration: Optional[list[tuple[str, str, int, str]]]=None, subtitle_suffix: str='', cancel_event: Optional[threading.Event]=None) -> list[str]:
+    def merge_subtitles(self, assignments: tuple[tuple[str, str, str, str], ...], cancel_event: Optional[threading.Event]=None) -> list[str]:
         raise NotImplementedError
 
     @staticmethod

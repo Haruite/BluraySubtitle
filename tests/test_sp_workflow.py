@@ -67,7 +67,7 @@ def _main_job(
     )
 
 
-def _selected_pid_slots_for_test(path, selected_tracks):
+def _selected_pid_slots_for_test(path, selected_tracks, *, optional_video=False):
     return [
         {
             'type': track_type,
@@ -309,7 +309,11 @@ class TrackAlignmentTests(unittest.TestCase):
                 configuration,
                 alternate_mpls_paths=(alternate_mpls,),
             )
+            audio_only = MediaInfoTrackMappingMixin._selected_pid_slots_for_mpls(
+                main_mpls, configuration, alternate_mpls_paths=(alternate_mpls,), optional_video=True,
+            )
 
+        self.assertEqual(audio_only, selected[1:])
         self.assertEqual(
             [(slot['type'], slot['pid']) for slot in selected],
             [('video', 0x1011), ('audio', 0x1100), ('audio', 0x1101)],

@@ -3,10 +3,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 import threading
-from typing import Optional
 
 from src.bdmv import Chapter
-from src.bdmv.episodes import EpisodePlan
 from src.core import disc_files
 from src.bdmv.auto_selection import bonus_category, compilation_parts, covered_tracks
 from src.bdmv.disc import Playlist, playlist_metadata
@@ -16,13 +14,10 @@ from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
 from src.core.app_config import RemuxPreferences
 from src.core.filenames import DiscBatchNames, FilenamePreferences, safe_menu_text
-from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS
-from src.exports.utils import get_time_str
 from src.runtime.remux import movie_output_names
 from src.runtime.sp import m2ts_file_detail_segments_contained_in, filter_m2ts_file_detail_by_basenames
 from .media_info_and_track_mapping import MediaInfoTrackMappingMixin
 from .service_base import BluraySubtitleServiceBase
-from .. import TaskCancelled
 
 _MOVIE_SP_MAIN_DURATION_EPS = 0.001
 
@@ -37,13 +32,6 @@ class BatchPlaylist:
     content: str | None
     titles: tuple
     group_kind: str | None
-
-
-def planned_episode_rows(folder, playlist, index, title, plan):
-    """Seed the same chapter ranges for output rows and subtitle assignments."""
-    for window in plan.windows:
-        yield dict(folder=folder, selected_mpls=playlist, bdmv_index=index, chapter_index=window.first,
-                   end_at_chapter=window.after, offset=get_time_str(window.offset), disc_output_name=title)
 
 
 def _movie_sp_duration_matches_main(sp_duration_sec: float, main_duration_sec: float) -> bool:
@@ -82,106 +70,6 @@ def _movie_main_duration_by_bdmv_from_mpls_paths(
 
 
 class MiscWorkflowsMixin(BluraySubtitleServiceBase):
-    @staticmethod
-    def _group_selected_mpls_by_folder_runs(selected_mpls: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
-        if not selected_mpls:
-            return []
-        groups: list[list[tuple[str, str]]] = []
-        cur_fn = os.path.normpath(str(selected_mpls[0][0]))
-        cur: list[tuple[str, str]] = [selected_mpls[0]]
-        for t in selected_mpls[1:]:
-            fn = os.path.normpath(str(t[0]))
-            if fn == cur_fn:
-                cur.append(t)
-            else:
-                groups.append(cur)
-                cur_fn = fn
-                cur = [t]
-        groups.append(cur)
-        return groups
-
-    def _volume_configuration_no_sub_files(
-            self,
-            volume_selected: list[tuple[str, str]],
-            cancel_event: Optional[threading.Event] = None,
-            episode_plans: dict[str, EpisodePlan] | None = None,
-    ) -> dict[int, dict[str, int | str]]:
-        """Episode rows for one disc's selected main MPLS list (no subtitle files). Keys 0..n-1 local."""
-        if self.sub_files:
-            raise ValueError('_volume_configuration_no_sub_files requires empty sub_files')
-        if not volume_selected:
-            return {}
-        configuration: dict[int, dict[str, int | str]] = {}
-        sub_index = 0
-        fallback = float(
-            getattr(self, 'approx_episode_duration_seconds', DEFAULT_APPROX_EPISODE_DURATION_SECONDS)
-            or DEFAULT_APPROX_EPISODE_DURATION_SECONDS)
-        folder_to_bdmv_index: dict[str, int] = {}
-        for i, f in enumerate(getattr(self, 'bluray_folders', []) or []):
-            try:
-                folder_to_bdmv_index[os.path.normpath(str(f))] = int(i + 1)
-            except Exception:
-                pass
-        for folder, selected_mpls_no_ext in volume_selected:
-            if cancel_event and cancel_event.is_set():
-                raise TaskCancelled()
-            folder_n = os.path.normpath(str(folder))
-            if folder_n not in folder_to_bdmv_index:
-                folder_to_bdmv_index[folder_n] = len(folder_to_bdmv_index) + 1
-            bdmv_index = folder_to_bdmv_index[folder_n]
-            disc_output_name = self._resolve_disc_output_name(selected_mpls_no_ext)
-            plan = (episode_plans or {}).get(selected_mpls_no_ext)
-            if plan and plan.windows:
-                for row in planned_episode_rows(folder, selected_mpls_no_ext, bdmv_index, disc_output_name, plan):
-                    configuration[sub_index] = row
-                    sub_index += 1
-                continue
-            approx_end_time = plan.seconds if plan else fallback
-            chapter = Chapter(selected_mpls_no_ext + '.mpls')
-            start_time = 0
-            sub_end_time = approx_end_time
-            left_time = chapter.get_total_time()
-            configuration[sub_index] = {'folder': folder, 'selected_mpls': selected_mpls_no_ext,
-                                        'bdmv_index': bdmv_index, 'chapter_index': 1, 'offset': '0',
-                                        'disc_output_name': disc_output_name}
-            j = 1
-            for i, play_item_in_out_time in enumerate(chapter.in_out_time):
-                play_item_marks = chapter.mark_info.get(i)
-                chapter_num = len(play_item_marks or [])
-                if play_item_marks:
-                    play_item_duration_time = play_item_in_out_time[2] - play_item_in_out_time[1]
-                    time_shift = (start_time + play_item_marks[0] - play_item_in_out_time[1]) / 45000
-                    if time_shift > sub_end_time - 300:
-                        if left_time > approx_end_time - 180:
-                            sub_index += 1
-                            sub_end_time = (time_shift + approx_end_time)
-                            configuration[sub_index] = {'folder': folder, 'selected_mpls': selected_mpls_no_ext,
-                                                        'bdmv_index': bdmv_index, 'chapter_index': j,
-                                                        'offset': get_time_str(time_shift),
-                                                        'disc_output_name': disc_output_name}
-
-                    if play_item_duration_time / 45000 > 2600 and sub_end_time - time_shift < 1800:
-                        k = j
-                        for mark in play_item_marks[1:]:
-                            k += 1
-                            time_shift = (start_time + mark - play_item_in_out_time[1]) / 45000
-                            if time_shift > sub_end_time and (
-                                    play_item_in_out_time[2] - mark) / 45000 > 1200:
-                                sub_index += 1
-                                sub_end_time = (time_shift + approx_end_time)
-                                configuration[sub_index] = {'folder': folder, 'selected_mpls': selected_mpls_no_ext,
-                                                            'bdmv_index': bdmv_index, 'chapter_index': k,
-                                                            'offset': get_time_str(time_shift),
-                                                            'disc_output_name': disc_output_name}
-
-                j += chapter_num
-                start_time += play_item_in_out_time[2] - play_item_in_out_time[1]
-                left_time += (play_item_in_out_time[1] - play_item_in_out_time[2]) / 45000
-
-            sub_index += 1
-        return configuration
-
-
     def _sp_m2ts_detail_for_entry(self, bdmv_index: int, mpls_file: str, m2ts_files: list[str]) -> str:
         mpls_name = str(mpls_file or '').strip()
         playlist_dir = os.path.normpath(

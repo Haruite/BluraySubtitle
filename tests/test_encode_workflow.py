@@ -26,6 +26,7 @@ from src.runtime.encode_results import (
 from src.runtime.encode_source import ActualEncodeSource
 from src.runtime import hardware_encode
 from src.runtime.hardware_encode import GpuEncodeDevice, VideoEncodeChoice, hardware_encode_command
+from src.runtime.matroska_input import signature
 from src.runtime.video_timeline import VideoTimeline
 from src.runtime import TaskCancelled
 from src.runtime.services_split.encode_and_audio_tasks import EncodeAudioTasksMixin
@@ -368,6 +369,30 @@ class EncodeWorkflowTests(unittest.TestCase):
                         self.assertNotEqual(artifact, output_path)
                         self.assertEqual((artifact / 'frame.png').read_bytes(), b'partial image')
                         self.assertFalse(output_path.exists())
+
+    def test_nested_remux_rows_keep_their_parent_and_reject_replaced_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source'
+            output = root / 'output'
+            script = root / 'test.vpy'
+            script.write_text('clip = None', encoding='utf-8')
+            rows = []
+            for name in ('Vol1/EP1.mkv', 'Vol2/EP1.mkv', 'SPs/CD/audio.mka'):
+                file = source / name
+                file.parent.mkdir(parents=True)
+                file.write_bytes(b'source')
+                rows.append(EncodeRow(str(file), str(output / name), str(script) if name.endswith('.mkv') else '',
+                                      source_signature=signature(file)))
+            request = EncodeRequest('remux', str(source), str(output), tuple(rows), (), _settings())
+            validate_encode_request(request)
+            wrong = replace(rows[1], output_path=str(output / 'EP1.mkv'))
+            with self.assertRaises(ValueError):
+                validate_encode_request(replace(request, main_rows=(rows[0], wrong)))
+            Path(rows[1].source_path).write_bytes(b'different tracks')
+            with self.assertRaisesRegex(ValueError, 'Source changed'):
+                validate_encode_request(request)
+            self.assertFalse(output.exists())
 
     def test_preflight_rejects_duplicates_and_only_allows_existing_remux_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

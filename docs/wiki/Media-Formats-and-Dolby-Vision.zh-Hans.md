@@ -95,6 +95,14 @@ FLAC 保留解码 PCM，不保留 DTS:X 或 TrueHD Atmos 对象元数据。项�
 - AAC 和 Opus 按每段的 PCM 时长减去转换结果时长，取最大正差。超过设置阈值（默认 1 秒）时保留整条原音轨。若两段分别短 0.6 秒和 0.7 秒，判断值为 0.7 秒。
 - 从已有 MKV 压制时，程序[读取空档记录或检测时间戳间断](../development/media-pipeline-and-tool-selection.zh-Hans.md#4-轨道处理和输出)，再按实际解码的 PCM 校验转换结果。
 
+## Demux 与重新封装
+
+Demux 在封装前导出所选轨道，允许不选视频。输出名末尾的 `.*` 代指各轨道的后缀。同一集的文件共用前缀，例如 `EP01.T02.eng DELAY 32ms - Commentary.ac3` 和 `EP01.chapters.txt`。文件名容纳不下的轨道信息保存在同编号的文本文件中。
+
+分段音频可用单轨 MKA 保留片段之间的空档。文件名中的延迟只决定整条轨道的起点。若编辑时已把延迟写入轨道时间轴，重新封装时应将延迟设为 0。
+
+重新封装可识别本程序、eac3to 和 DGDemux 的常见命名。各子目录分别匹配轨道、章节和封面，输出文件名相同的轨道按表格顺序封装。输出保留相对目录，复制附带文件，跳过未勾选的轨道。
+
 ## 字幕模型
 
 字幕大体分为两类：
@@ -216,6 +224,17 @@ TextST 是 stream type `0x92` 对应的蓝光文本字幕格式。尽管 SRT、A
 | 硬字幕 | 已编码进视频像素 | 否 | 编码完成后不需要 |
 
 ASS 转 PGS 会保留字幕可选择性，但会按指定分辨率和帧率／时间模型栅格化外观。硬字幕则直接栅格化进视频，再参与视频编码。
+
+## 外挂章节与 MKV 章节
+
+| 同名外挂 | 用途 |
+| --- | --- |
+| `EP01.pbf` | PotPlayer 书签，时间精度为毫秒。按 `H` 查看。装有 `bluray_chapters.lua` 的 mpv 和 mpv-lazy 也能读取。 |
+| `EP01.chapters.ffmetadata` | 供 mpv 使用，保留原盘 90 kHz 时间轴上的章节点。 |
+
+内置 mpv 已包含加载脚本。独立安装的 Windows 版 mpv 可将 `bluray_chapters.lua` 从打包版的 `_internal/mpv-defaults/scripts` 或源码的 `tools/mpv` 复制到 `%APPDATA%/mpv/scripts`。mpv-lazy 使用播放器目录下的 `portable_config/scripts`。重启播放器后，脚本优先读取同名 PBF，再尝试 `EP01.chapters.ffmetadata` 和 `EP01.ffmetadata`。手动指定的 [mpv 章节文件](https://mpv.io/manual/stable/#options-chapters-file)优先。
+
+直接编辑 MKV 时，保留原有章节会把新章节设为默认版本，原有章节另存为独立版本。替换模式只写入新章节。撤销前核对文件标识、长度和改动区间，恢复时只写回这些区间。下一次直接编辑会覆盖撤销记录，生成外挂文件不影响该记录。
 
 ## Linux 桌面 mpv 播放
 

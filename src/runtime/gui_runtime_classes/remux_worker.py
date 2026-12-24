@@ -8,6 +8,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 from src.core.i18n import translate_text
 from src.exports.utils import mkvmerge_cancellation_scope, print_tb_string_terminal, print_terminal_line
 from src.runtime.remux import RemuxRequest
+from src.runtime.track_files import MuxRequest, mux_track_files
 from src.runtime import TaskCancelled
 from src.runtime.services import BluraySubtitle
 
@@ -20,7 +21,7 @@ class RemuxWorker(QObject):
     canceled = pyqtSignal()
     failed = pyqtSignal(str)
 
-    def __init__(self, request: RemuxRequest, cancel_event: threading.Event):
+    def __init__(self, request: RemuxRequest | MuxRequest, cancel_event: threading.Event):
         super().__init__()
         self._context = copy_context()
         self.request = request
@@ -44,20 +45,21 @@ class RemuxWorker(QObject):
                 if self.cancel_event.is_set():
                     raise TaskCancelled()
 
-            # Folder completion must not rediscover skipped discs. SP-only discs may have no main playlist.
-            disc_folders = [folder for folder, _ in request.selected_mpls]
-            disc_folders.extend(entry.bdmv_root for entry in request.sp_entries if entry.selected and entry.output_name)
-            bs = BluraySubtitle(
-                request.bdmv_path,
-                list(request.subtitle_files),
-                request.complete_bluray_folder,
-                progress_cb,
-                movie_mode=request.movie_mode,
-                mux_dolby_vision=request.mux_dolby_vision,
-                disc_folders=list(dict.fromkeys(disc_folders)),
-            )
             with mkvmerge_cancellation_scope(self.cancel_event):
-                bs.episodes_remux(request, cancel_event=self.cancel_event)
+                if isinstance(request, MuxRequest):
+                    mux_track_files(request, progress_cb, self.cancel_event)
+                    warnings = ()
+                else:
+                    # SP-only discs may have no main playlist. Never rediscover skipped discs.
+                    disc_folders = [folder for folder, _ in request.selected_mpls]
+                    disc_folders.extend(entry.bdmv_root for entry in request.sp_entries if entry.selected and entry.output_name)
+                    bs = BluraySubtitle(
+                        request.bdmv_path, list(request.subtitle_files), request.complete_bluray_folder, progress_cb,
+                        movie_mode=request.movie_mode, mux_dolby_vision=request.mux_dolby_vision,
+                        disc_folders=list(dict.fromkeys(disc_folders)),
+                    )
+                    bs.episodes_remux(request, cancel_event=self.cancel_event)
+                    warnings = tuple(getattr(bs, 'remux_warnings', ()) or ())
             if self.cancel_event.is_set():
                 raise TaskCancelled()
         except TaskCancelled:
@@ -68,7 +70,6 @@ class RemuxWorker(QObject):
             print_tb_string_terminal(tb)
             self.failed.emit(tb)
         else:
-            warnings = tuple(getattr(bs, 'remux_warnings', ()) or ())
             if warnings:
                 print_terminal_line(translate_text(
                     '[BluraySubtitle] Remux worker: finished with warnings.'

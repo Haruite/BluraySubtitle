@@ -8,12 +8,15 @@ import struct
 import tempfile
 import threading
 import unittest
+import zipfile
 from contextlib import chdir
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from src.core.episode_files import subtitle_suffix, version_suffixes
 from src.domain import Subtitle
+from src.runtime.matching_files import scan_files
 from src.domain.subtitles import ass_model
 from src.runtime import TaskCancelled
 from src.runtime.services import BluraySubtitle  # Import the composed service before its split mixins.
@@ -37,9 +40,8 @@ class MergeSubtitleWorkflowTests(unittest.TestCase):
         service = SimpleNamespace(
             sub_files=subtitle_files,
             _subtitle_cache={},
-            configuration={},
             _progress=lambda *args, **kwargs: None,
-            generate_configuration_from_selected_mpls=lambda *args, **kwargs: configuration,
+            assignments=tuple((row['folder'], row['selected_mpls'], row['offset'], row.get('suffix', '')) for row in configuration.values()),
         )
 
         def preload(paths: list[str], cancel_event=None) -> None:
@@ -197,6 +199,31 @@ class MergeSubtitleWorkflowTests(unittest.TestCase):
                              packet(0, 0xFFFFFFFF - 89999) + packet(90000, 45000, b'graphics'))
             self.assertEqual(Subtitle.read_duration(str(root / 'cut.sup')), 1.0)
 
+    def test_archive_language_folders_and_filename_tags_produce_independent_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / 'show.zip'
+            with zipfile.ZipFile(archive, 'w') as package:
+                for path in ('chs/Show.01.srt', 'cht/Show.01.srt', 'Show [03].chs.srt', 'Show [03].cht.srt'):
+                    package.writestr(path, '1\n00:00:00,000 --> 00:00:01,000\n' + path + '\n\n')
+                package.writestr('fonts/font.ttf', 'ignored')
+            rows, errors = scan_files([archive], False, (), directory, lambda: None, lambda *_: None)
+            self.assertFalse(errors)
+            self.assertEqual([(row.number, row.suffix) for row in rows],
+                             [(1, '.chs'), (1, '.cht'), (3, '.chs'), (3, '.cht')])
+            self.assertEqual(subtitle_suffix('Show [02].Kamigami.chs&jpn.ass'), '.Kamigami.chs&jpn')
+            self.assertEqual(version_suffixes(['Show.01.full.ass', 'Show.01.lite.ass']), {0: '.full', 1: '.lite'})
+            service = self._service([row.path for row in rows], {})
+            assignments = tuple((str(root / 'Series'), str(root / '00001'),
+                                 '0' if row.number == 1 else '00:00:10', row.suffix) for row in rows)
+            outputs = SubtitleChapterPipelineMixin.merge_subtitles(service, assignments)
+            self.assertEqual(len(outputs), 4)
+            for lang, other in [('chs', 'cht'), ('cht', 'chs')]:
+                text = (root / f'00001.{lang}.srt').read_text(encoding='utf-8-sig')
+                self.assertIn(lang + '/Show.01.srt', text)
+                self.assertIn('00:00:10,000', text)
+                self.assertNotIn(other, text)
+
     def test_series_merge_writes_one_output_pair_after_mapping_all_rows(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -209,15 +236,14 @@ class MergeSubtitleWorkflowTests(unittest.TestCase):
             folder_base = str(root / 'Disc')
             playlist_base = str(playlist_directory / '00001')
             configuration = {
-                0: {'folder': folder_base, 'selected_mpls': playlist_base, 'bdmv_index': 1, 'offset': '0'},
-                1: {'folder': folder_base, 'selected_mpls': playlist_base, 'bdmv_index': 1, 'offset': '00:00:10'},
+                0: {'folder': folder_base, 'selected_mpls': playlist_base, 'offset': '00:00:10', 'suffix': '.en'},
+                1: {'folder': folder_base, 'selected_mpls': playlist_base, 'offset': '00:00:00.200', 'suffix': '.en'},
             }
-            service = self._service([str(first_path), str(second_path)], configuration)
+            service = self._service([str(second_path), str(first_path)], configuration)
 
             output_paths = SubtitleChapterPipelineMixin.merge_subtitles(
                 service,
-                [(folder_base, playlist_base)],
-                subtitle_suffix='.en',
+                service.assignments,
                 cancel_event=threading.Event(),
             )
 
@@ -227,7 +253,7 @@ class MergeSubtitleWorkflowTests(unittest.TestCase):
             )
             output_text = Path(output_paths[0]).read_text(encoding='utf-8-sig')
             self.assertEqual(output_text.strip(), (
-                '1\n00:00:00,000 --> 00:00:01,000\nFirst\n\n'
+                '1\n00:00:00,200 --> 00:00:01,200\nFirst\n\n'
                 '2\n00:00:10,000 --> 00:00:11,000\nSecond'
             ))
 
@@ -241,11 +267,11 @@ class MergeSubtitleWorkflowTests(unittest.TestCase):
             playlists = image / 'BDMV' / 'PLAYLIST'
             playlist_base = str(playlists / '00001')
             configuration = {
-                0: {'folder': str(image), 'selected_mpls': playlist_base, 'bdmv_index': 1, 'offset': '00:00:10'},
+                0: {'folder': str(image), 'selected_mpls': playlist_base, 'offset': '00:00:10', 'suffix': '.en'},
             }
             service = self._service([str(subtitle)], configuration)
             outputs = SubtitleChapterPipelineMixin.merge_subtitles(
-                service, [(str(image), playlist_base)], subtitle_suffix='.en',
+                service, service.assignments,
             )
             self.assertEqual(outputs, [str(root / 'Disc.en.srt')])
             self.assertEqual(Path(outputs[0]).read_text(encoding='utf-8-sig').strip(),
@@ -254,7 +280,7 @@ class MergeSubtitleWorkflowTests(unittest.TestCase):
             self.assertEqual(image.read_bytes(), b'original image')
             with self.assertRaises(FileExistsError):
                 SubtitleChapterPipelineMixin.merge_subtitles(
-                    service, [(str(image), playlist_base)], subtitle_suffix='.en',
+                    service, service.assignments,
                 )
 
     def test_matching_image_and_directory_names_collide_before_the_first_write(self) -> None:
@@ -267,10 +293,10 @@ class MergeSubtitleWorkflowTests(unittest.TestCase):
             subtitle = root / 'episode.srt'
             self._write_srt(subtitle, 'Episode')
             selected = [(str(source), str(source / 'BDMV/PLAYLIST/00001')) for source in (disc, image)]
-            service = self._service([str(subtitle)], {})
+            service = self._service([str(subtitle)] * 2, {})
             with self.assertRaisesRegex(ValueError, 'Duplicate output path'):
                 SubtitleChapterPipelineMixin.merge_subtitles(
-                    service, selected, movie_tasks=[(str(subtitle), *pair) for pair in selected],
+                    service, tuple((*pair, '0', '') for pair in selected),
                 )
             self.assertFalse((root / 'Volume.srt').exists())
             self.assertFalse((disc / 'BDMV/PLAYLIST/00001.srt').exists())
@@ -288,14 +314,14 @@ class MergeSubtitleWorkflowTests(unittest.TestCase):
             existing_output = Path(folder_base + '.srt')
             existing_output.write_text('existing', encoding='utf-8')
             configuration = {
-                0: {'folder': folder_base, 'selected_mpls': playlist_base, 'bdmv_index': 1, 'offset': '0'},
+                0: {'folder': folder_base, 'selected_mpls': playlist_base, 'offset': '0'},
             }
             service = self._service([str(subtitle_path)], configuration)
 
             with self.assertRaises(FileExistsError):
                 SubtitleChapterPipelineMixin.merge_subtitles(
                     service,
-                    [(folder_base, playlist_base)],
+                    service.assignments,
                     cancel_event=threading.Event(),
                 )
 
@@ -312,25 +338,25 @@ class MergeSubtitleWorkflowTests(unittest.TestCase):
             folder_base = str(root / 'Disc')
             playlist_base = str(root / '00001')
             one_row = {
-                0: {'folder': folder_base, 'selected_mpls': playlist_base, 'bdmv_index': 1, 'offset': '0'},
+                0: {'folder': folder_base, 'selected_mpls': playlist_base, 'offset': '0'},
             }
             incomplete_service = self._service([str(srt_path), str(sup_path)], one_row)
 
             with self.assertRaises(ValueError):
                 SubtitleChapterPipelineMixin.merge_subtitles(
                     incomplete_service,
-                    [(folder_base, playlist_base)],
+                    incomplete_service.assignments,
                 )
 
             two_rows = {
                 **one_row,
-                1: {'folder': folder_base, 'selected_mpls': playlist_base, 'bdmv_index': 1, 'offset': '00:00:10'},
+                1: {'folder': folder_base, 'selected_mpls': playlist_base, 'offset': '00:00:10'},
             }
             mixed_service = self._service([str(srt_path), str(sup_path)], two_rows)
             with self.assertRaises(ValueError):
                 SubtitleChapterPipelineMixin.merge_subtitles(
                     mixed_service,
-                    [(folder_base, playlist_base)],
+                    mixed_service.assignments,
                 )
 
             self.assertFalse(os.path.exists(folder_base + '.srt'))

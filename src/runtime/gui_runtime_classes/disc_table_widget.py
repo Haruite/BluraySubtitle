@@ -24,6 +24,7 @@ from src.core import BDMV_LABELS, MPLS_INFO_LABELS
 from src.core import disc_files
 from src.core.app_config import RemuxPreferences, TablePreferences
 from src.core.filenames import ChapterNames, DiscBatchNames, FilenamePreferences
+from src.runtime.gui_runtime_classes.sp_table_items import output_name
 from src.core.i18n import translate_text
 from src.runtime.diy import video_timeline
 from .custom_table_widget import CustomTableWidget, PathCellDelegate, StyledComboBox
@@ -60,6 +61,7 @@ class PlaylistNoteItem(QTableWidgetItem):
         self.random_menu = False
         self.captions: dict[int, MenuTitle] = {}
         self.edits: dict[int, str] = {}
+        self.chapter_times: dict[int, int] = {}
         self.filename = Path(chapter.file_path).name
         self.menu = menu
         self.audio_description = audio_description
@@ -109,7 +111,7 @@ class PlaylistNoteItem(QTableWidgetItem):
         names = {number: caption.heading for number, caption in self.captions.items()
                  if caption.heading and caption.can_name(table.ocr_threshold)}
         return ChapterNames(table.filenames.chapter_title, names, dict(self.edits),
-                            table.filenames.chapter_title_untitled)
+                            table.filenames.chapter_title_untitled, dict(self.chapter_times))
 
     def _structure_details(self, t):
         playlist = self.playlist
@@ -472,7 +474,7 @@ class DiscTypeWidget(QWidget):
     def _choose(self, index):
         self.override = self.combo.itemData(index)
         self.refresh()
-        self.gui._apply_episode_mode_to_table2()
+        self.gui._apply_episode_mode_to_table2(self.root)
 
     def refresh(self):
         self.refresh_metadata()
@@ -810,7 +812,7 @@ class DiscTableWidget(RowDragTable):
         key = getattr(item, 'episode_key', None)
         if key is None:
             return
-        text = item.text().strip()
+        text = output_name(item).strip()
         if text and text != item.data(Qt.ItemDataRole.UserRole):
             self.episode_name_edits[key] = text
         else:

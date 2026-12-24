@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import shutil
 from functools import cache
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from src.core.app_config import application_support_directory
+from src.core.atomic_text import write_text_atomic
 
 
 def menu_labels() -> dict[str, str]:
@@ -39,6 +41,21 @@ def prepare_mpv_config(runtime: Path, config: Path) -> None:
             if not target.exists():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
+            elif source.name == 'bluray_chapters.lua' and target.is_file() and not target.is_symlink():
+                # Upgrade only the unmodified FFmetadata-only loader from the previous package.
+                previous = '9adbe8cabd76644751d9ea5ef43acce8741964a21664dc220427627e78e2b005'
+                if sha256(target.read_bytes()).hexdigest() == previous:
+                    write_text_atomic(target, source.read_text(encoding='utf-8'))
+
+
+def chapter_loader(config: str, runtime: Path | None) -> Path | None:
+    """Use the shipped script when a custom player configuration has no chapter loader."""
+    name = "bluray_chapters.lua"
+    if config and (Path(config) / "scripts" / name).is_file():
+        return None
+    support = application_support_directory()
+    candidates = ((runtime or support) / "mpv-defaults/scripts", support / "resource/mpv/scripts", support / "tools/mpv")
+    return next((directory / name for directory in candidates if (directory / name).is_file()), None)
 
 
 def mpv_language_options(language: str, config: Path) -> tuple[list[str], TemporaryDirectory[str] | None]:

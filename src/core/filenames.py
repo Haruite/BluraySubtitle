@@ -1,7 +1,7 @@
 """User-defined formats for filenames and chapter titles."""
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import accumulate
 from string import Formatter
 from unicodedata import normalize
@@ -73,11 +73,16 @@ def chapter_title(template: str, index: int, title: str) -> str:
 
 @dataclass(frozen=True)
 class ChapterNames:
-    """Plain source-indexed strings. Render only once the output chapter number is known."""
+    """Source-indexed titles and optional chapter positions in playlist ticks."""
     template: str
     recognized: dict[int, str]
     edits: dict[int, str] = field(default_factory=dict)
     untitled_template: str = ""
+    times: dict[int, int] = field(default_factory=dict)
+
+    def for_timing(self):
+        """Keep edited and recognized titles independent of the output naming templates."""
+        return replace(self, template="{title}", untitled_template="{index}")
 
     def resolve(self, source: int, index: int) -> str:
         if source in self.edits:

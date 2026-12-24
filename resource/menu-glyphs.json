@@ -61,7 +61,7 @@
   "short_ordinal": "^((\\d{1,3})[話话])(.*)$",
   "episode_frame": "第話",
   "controls": ["本編", "本編再生", "連続再生", "再生", "全編再生", "全て再生", "チャプター", "メニュー", "トップメニュー", "字幕", "音声", "映像特典", "特典", "play", "play all", "chapters", "chapter", "back", "top menu", "main menu", "episodes", "extras", "special", "bonus", "special features"],
-  "chapter_labels": ["アバン", "オープニング", "エンディング", "次回予告", "こぼれ話", "opening", "ending", "avant", "OP", "ED", "next"],
+  "chapter_labels": ["アバン", "オープニング", "エンディング", "次回予告", "こぼれ話", "opening", "ending", "avant", "OP", "ED", "next", "trailer"],
   "labels": {
     "総集編": "Recap",
     "オーディオコメンタリー": "Audio commentary",

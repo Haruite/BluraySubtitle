@@ -89,9 +89,9 @@ Duration prefers PCR and falls back to PTS. Single-frame input may have equal fi
 
 ### Matroska
 
-`src/domain/media/mkv_container.py` includes a small EBML reader used to obtain duration directly from `Segment/Info`, avoiding a full `mkvinfo` scan for this common query. It also exposes chapter operations through configured MKVToolNix tools.
+`src/domain/media/mkv_container.py` reads the duration directly from `Segment/Info`. `chapter_files.py` writes [external chapters](Media-Formats-and-Dolby-Vision.md#external-and-embedded-mkv-chapters) as PBF or FFmetadata files.
 
-This reader is deliberately narrow. General Matroska identification, remuxing, track extraction, metadata editing, append, and split behavior remain MKVToolNix responsibilities.
+For direct edits, `mkv_chapter_patch.py` runs `mkvpropedit` on a temporary sparse file containing only metadata and compares the bytes before and after the edit. `chapter_undo.py` verifies and writes only the changed ranges and saves their original bytes for undo. Keeping existing chapters also requires reading them with `mkvextract` first.
 
 ### Subtitles
 
@@ -115,14 +115,15 @@ The same directory contains SRT/ASS/SSA models, time/style/event handling, and A
 | `src/runtime/services_split/subtitle_and_chapter_pipeline.py` | Subtitles, chapters and SP images |
 | `src/runtime/services_split/media_info_and_track_mapping.py` | Media probing and identifier mapping |
 | `src/runtime/services_split/encode_and_audio_tasks.py` | Video encoding and output verification |
-| `src/runtime/gui_runtime_split/sp_chapter_segment_logic.py` | Main segment/SP GUI relationship |
+| `src/runtime/gui_runtime_split/configuration_and_modes.py`, `sp_chapter_segment_logic.py` | Disc episode boundaries, chapter range edits and SP selection |
+| `src/runtime/matching_files.py` | Subtitle and MKV discovery and matching to existing episodes |
 | `src/runtime/gui_runtime_split/scan_and_worker_hooks.py` | Scan launch and worker integration |
 
 The GUI is the execution contract. The workflow captures visible selection, order, output names, chapter ranges, commands, track choices, languages, audio policies, subtitle mode, and Dolby Vision setting into plain request data before launching a worker.
 
 ## Discovery model
 
-A simplified discovery pipeline is:
+Blu-ray Remux and Encode use the following discovery steps for disc input.
 
 ```text
 Locate BDMV roots
@@ -142,9 +143,7 @@ Build MPLS track choices from STN; inspect raw-M2TS SP metadata
 Populate track selection and output planning
 ```
 
-Automatic main-playlist selection is a convenience, not an authority. Manual selection remains necessary for branching, obfuscated, compilation, and unusual multi-title discs.
-
-`get_default_main_mpls()` in `src/runtime/services_split/lifecycle_and_configuration.py` implements the [main-playlist estimate](Blu-ray-Disc-Structure.md#how-the-automatic-main-playlist-estimate-works). With `checked=True`, the M2TS-size factor is replaced by `1`.
+During a GUI disc scan, `playlist_candidates()` builds the candidate list using the [main-playlist scoring rules](Blu-ray-Disc-Structure.md#how-the-automatic-main-playlist-estimate-works). `plan_disc()` selects main content using the disc type and menu navigation. The batch movie Remux script calls `get_default_main_mpls()`. Review the selection on branching, obfuscated or multi-title discs.
 
 ## Timing model
 
@@ -169,48 +168,24 @@ Use the [MPLS-to-M2TS window formulas](Blu-ray-Disc-Structure.md#intime-and-outt
 
 ## Episode configuration
 
-Changing the approximate episode length regroups the selected series playlists. Three other inputs trigger recalculation.
+`_disc_episode_configuration()` builds episode ranges from the selected discs and main playlists. The GUI then matches subtitles or MKVs to those ranges. Subtitle file counts and end times do not affect the split. In movie mode, each selected main playlist supplies one range. Playlists without chapter marks retain their full duration.
 
-1. MPLS segment check states in **`table1 → view chapters`**
-2. Per-row **`start_at_chapter`** in **`table2`**
-3. Per-row **`end_at_chapter`** in **`table2`**
+**Automatic boundaries and manual duration**
 
-**Priority 1: `view chapters` checkbox changes → full recompute**
+1. Automatic mode first uses [episode starts detected from menus or playlist structure](Blu-ray-Disc-Structure.md#automatic-episode-boundaries). An episode ends at the next detected start or the end of the current run of checked chapters, whichever comes first.
+2. If reliable starts are unavailable, `episode_plans()` uses the median duration of detected episodes in selected playlists from the same series. With no samples, the GUI defaults to 24 minutes. A manual episode length overrides automatic detection.
+3. For duration-based splits, `_closest_endpoint()` considers only the current run of checked chapters. It excludes candidates that would leave less than `max(0, target seconds - 300)` before the end of that run. The end of the run is always eligible.
+4. Find the file boundary and chapter mark closest to the target duration. A change of M2TS between consecutive chapter marks makes the latter mark a file boundary. The end of the run also counts as a file boundary. Prefer the file boundary if its duration is 75% to 150% of the target. Otherwise compare absolute errors, doubling the penalty for a short interval. Ties favor the file boundary.
 
-1. First **checked** segment starts episode 1’s `start_at_chapter`.
-2. On an **unchecked** segment start, the current episode **ends** there; `end_at_chapter` is set; the next episode starts after that segment.
-3. In automatic mode, use the next [detected episode start](Blu-ray-Disc-Structure.md#automatic-episode-boundaries) or the end of the checked run, whichever comes first. If no reliable starts are available or a manual length was entered, continue with the timing rules below. The target is the subtitle end time for that row, if available, or the approximate episode length.
-4. To avoid creating a short tail episode, define minimum useful tail length as **`max(0, approx episode length − 300 seconds)`**. Before comparing endpoints, discard every non-ending candidate whose remaining time to the MPLS end is shorter than this threshold. This filter applies to both file-boundary and chapter candidates; **`ending`** is always eligible.
-5. Two end candidates are selected from the eligible checked nodes:
-   - **A**: nearest **file boundary** (from chapter view: this node vs previous node **changes m2ts**);
-   - **B**: nearest **chapter** node.
-6. Pick end:
-   - if A’s error is in **`[-¼ × target, +½ × target]`**, prefer **A**;
-   - else multiply **negative** error by **−2**, compare A vs B, take the smaller adjusted error as `end_at_chapter`.
-   - If no useful non-ending candidate remains, use **`ending`** and absorb the tail into the current episode.
+**Editing chapter ranges**
 
-**Priority 2: `start_at_chapter` changes → recompute from first changed episode**
+Each episode uses `[start_at_chapter, end_at_chapter)` with `1 ≤ start_at_chapter < end_at_chapter ≤ ending`. The start must be checked and cannot precede the previous episode's end on the same playlist. The latest possible endpoint is the end of the current run of checked chapters. For example, starting at chapter 1 with chapter 7 as the first unchecked chapter, selecting chapter 7 as the end keeps chapters 1–6. The playlist end, `ending`, is available if the run includes the last chapter.
 
-1. Compare with the previous configuration and locate the changed MPLS and its earliest changed episode.
-2. Episodes before that row and episodes belonging to other MPLS playlists stay unchanged.
-3. The edited start is authoritative. From that episode onward on the same MPLS, recompute every end and every later start/end with the same rules; do not reuse stale later bounds.
-4. Sync uncheck: checked nodes between the previous episode end and the new start are unchecked; for the first episode on an MPLS, nodes before the new start are unchecked. The next generated range starts at the first still-checked node.
-5. Remove invalid or fully consumed rows and add continuation rows as needed until the checked MPLS tail is covered.
+- Changing the estimated episode length regroups the selected series playlists. Changing selections in **View chapters** recalculates affected playlists from their first checked chapter.
+- A start edit keeps the new start, unchecks any chapters skipped by moving it later and recalculates the current end and subsequent ranges.
+- An end edit preserves both bounds of the current episode. Later ranges are rebuilt from that end or the first checked chapter after it. Fully covered and zero-length rows are removed.
 
-**Priority 3: `end_at_chapter` changes → expand / shrink**
-
-1. The edited episode’s start and explicit end are authoritative. Episodes before it and episodes belonging to other MPLS playlists stay unchanged.
-2. If `end_at_chapter` is **moved earlier**, recompute all following ranges on the same MPLS and add continuation rows until its checked tail is covered.
-3. If `end_at_chapter` is **moved later**, remove every following row fully covered by the new end. The first remaining range starts at the first still-checked node at or after the new end, then all following ranges are recomputed with the same endpoint rules.
-4. Automatically generated continuation rows never reuse old later bounds, and zero-length rows are discarded.
-
-Each playlist retains its own chapter ranges. Editing the boundaries on one volume can shift later output numbers while preserving the chapter selections on other playlists.
-
-**Dropdown constraints**
-
-- Nodes **unchecked** in `view chapters` must be **disabled** in both `start_at_chapter` and `end_at_chapter` combos.
-- Still require **`end_at_chapter > start_at_chapter`**.
-- Every emitted series row must satisfy **`1 ≤ start_at_chapter < end_at_chapter ≤ ending`**. Invalid, reversed, zero-length, and `ending`-as-start rows are removed before rebuilding the GUI.
+Manual boundary edits affect only the edited row and subsequent ranges on the same playlist. Other playlists retain their ranges, although later output numbers can change.
 
 ## Track identity model
 
@@ -226,11 +201,9 @@ At minimum, the workflow deals with:
 | Matroska track number/UID | final container |
 | GUI row and selection order | user contract |
 
-`properties.number` from MKVToolNix is not a transport PID. SP append/recovery requires a real `stream_id` or `original_transport_stream_id`. If no valid PID can be mapped, the selected job fails instead of guessing.
-
 Logical-track identity and authored visibility follow the [STN model](Blu-ray-Disc-Structure.md#stn-table). GUI compatibility checks cover codec, video format/frame rate/dynamic range, audio format/sample rate, and TextST character code. Keep the captured source MPLS/STN slot separate from per-PlayItem PIDs and tool-local IDs.
 
-During [track extraction](../development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback), tsMuxer resolves the PID of each STN slot per PlayItem. Final muxing uses the track ID of each single-track input.
+During [track extraction](../development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback), `disc_demux.py` selects logical tracks with `stn=category:index` and tsMuxer resolves the PID for each PlayItem. Physical streams use `track=PID`. Final muxing uses the MKVToolNix track ID for each input. Never infer a transport PID from the Matroska track number `properties.number`.
 
 ## Main remux pipeline
 
@@ -258,7 +231,9 @@ Validate selected sources, captured tracks, output paths and required tools befo
 
 ## Subtitle processing
 
-Subtitle maximum end times inform episode-duration estimates, and selected SRT/ASS/SSA/SUP files map to main output rows in visible order. A merged subtitle output must use one format. Invalid subtitle duration is a source-data problem to fix, not a reason to silently reorder or truncate rows. Output packaging follows the [subtitle modes](Media-Formats-and-Dolby-Vision.md#softsub-hardsub-and-external-subtitles).
+Blu-ray Remux and Encode use `match_files()` to assign files from a subtitle folder to existing main output rows. When both sides have episode numbers, a number must occur exactly once on each side to match. If either side has no usable numbers, files are assigned in order. Manual row assignments take priority.
+
+**Merge Subtitles** uses each checked file's assigned episode and suffix. The offset comes from the start of the selected range on the playlist clock. The table shows subtitle duration for review. `merge_subtitles()` groups files by disc source, playlist and suffix, then merges each group in ascending offset order. Each group must use one subtitle format. See [subtitle and chapter timing](Blu-ray-Disc-Structure.md#subtitle-and-chapter-timing) and [subtitle modes](Media-Formats-and-Dolby-Vision.md#softsub-hardsub-and-external-subtitles).
 
 ## Error and verification rules
 
@@ -269,16 +244,16 @@ Apply the [preflight and failure requirements](../development/code-standards.md#
 | Test file | Main coverage |
 | --- | --- |
 | `tests/test_m2ts_parser.py` | TS/M2TS timing and MPLS logical tracks across clips |
-| `tests/test_sp_workflow.py` | SP matching, physical track deduplication, missing tracks, sparse append |
-| `tests/test_remux_workflow.py` | Main remux contracts and fallbacks |
+| `tests/test_sp_workflow.py` | SP matching, commentary variants and physical track deduplication |
+| `tests/test_remux_workflow.py` | Main playlist selection, extraction retries, Demux and muxing track files |
 | `tests/test_encode_workflow.py` | Encode collisions, resumability, cancellation, retained failure artifacts |
 | `tests/test_video_crop.py` | Crop aggregation and safe VPy edits |
 | `tests/test_audio_dolby_vision_workflow.py` | Audio gaps, FLAC sample counts, AAC and Opus duration fallback, deduplication, Dolby Vision crop edits |
-| `tests/test_add_chapters_workflow.py` | Main playlist order and chapter-to-MKV mapping |
+| `tests/test_add_chapters_workflow.py` | MKV matching, chapter truncation, sidecars and byte-level undo |
 | `tests/test_ass2sup.py` | ASS-to-SUP generation |
 | `tests/test_configuration_state.py` | Isolated configuration snapshots and scan races |
-| `tests/test_chapter_timeline.py` | Chapter tail-trim windows and content preservation |
-| `tests/test_merge_subtitle_workflow.py` | Subtitle merge offsets and write collisions |
+| `tests/test_chapter_timeline.py` | Episode boundaries, trimming both ends, chapter timing and names |
+| `tests/test_merge_subtitle_workflow.py` | Multiple subtitle versions in archives, merge offsets and write collisions |
 | `tests/test_getnative.py` | Curve selection and height ranking |
 
 Choose which tests to run or modify under the [testing policy](../development/code-standards.md#11-testing-and-change-reporting). Run a module with `python3 -B -m unittest tests.test_sp_workflow`; use `python3 run_tests.py` when a full regression run is warranted.

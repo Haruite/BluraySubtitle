@@ -30,6 +30,7 @@ from src.exports.utils import (
     run_command,
 )
 from src.runtime import TaskCancelled
+from src.runtime.matroska_input import ContainerEdits
 from src.runtime.encode_source import SourceColorMetadata, matroska_static_hdr_arguments
 
 
@@ -1256,7 +1257,8 @@ def _selected_audio_after_cleanup(
             channel_count = int(properties.get('audio_channels') or 0)
         except (TypeError, ValueError):
             channel_count = 0
-        language = language_by_track.get(track_id) or str(properties.get('language') or 'und')
+        language = language_by_track.get(track_id) or str(
+                properties.get('language_ietf') or properties.get('language') or 'und')
         normalized_language = normalize_track_language(language)
         if codec_id in ('A_PCM/INT/LIT', 'A_PCM/INT/BIG'):
             codec_family = 'pcm'
@@ -1384,6 +1386,7 @@ def mux_with_audio_conversion(
         preserve_failure_artifacts: bool = False,
         progress_callback: Optional[Callable[[str], None]] = None,
         warning_callback: Callable[[str], None] | None = None,
+        container_edits: ContainerEdits = ContainerEdits(),
 ) -> None:
     """Clean selected Matroska tracks, convert requested audio, and mux atomically."""
     def report_progress(message_source: str, **values: object) -> None:
@@ -1579,6 +1582,12 @@ def mux_with_audio_conversion(
                     warning_callback(message)
 
         input_arguments: list[str] = []
+        if container_edits.chapters is not None:
+            input_arguments.append('--no-chapters')
+            if container_edits.chapters.strip():
+                edited = Path(work_folder) / 'chapters.txt'
+                edited.write_text(container_edits.chapters, encoding='utf-8-sig')
+                input_arguments += ['--chapters', str(edited)]
         if encoded_video_file:
             input_arguments.append('-D')
         source_audio_to_keep = [
@@ -1650,7 +1659,8 @@ def mux_with_audio_conversion(
                 video_id = int(first_video_track['id'])
                 video_properties = first_video_track.get('properties') \
                     if isinstance(first_video_track.get('properties'), dict) else {}
-                video_language = language_by_track.get(video_id) or str(video_properties.get('language') or 'und')
+                video_language = language_by_track.get(video_id) or str(
+                    video_properties.get('language_ietf') or video_properties.get('language') or 'und')
                 input_arguments.extend(['--language', f'0:{video_language}'])
                 video_name = str(video_properties.get('track_name') or '')
                 if video_name:
@@ -1753,6 +1763,7 @@ def mux_with_audio_conversion(
                 translate_text('mkvmerge failed for: {path}').format(path=output_path)
             )
 
+        container_edits.apply_attachments(temporary_output)
         output_tracks = _identify_tracks(temporary_output)
         if len(output_tracks) != len(track_order):
             raise RuntimeError(

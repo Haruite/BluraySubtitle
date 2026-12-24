@@ -94,6 +94,7 @@ from src.runtime.program_update import (
     update_executable,
 )
 
+from .custom_box import PathEdit
 from .custom_table_widget import PathCellDelegate, SelectionTableWidget, StyledComboBox
 from .encode_devices import EncodeDeviceControls, GpuProbeThread
 from .encode_preset_editor import validate_custom_preset_names
@@ -680,7 +681,7 @@ class SettingsDialog(AnimatedDialog):
         row = QWidget(parent)
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
-        edit = QLineEdit(row)
+        edit = PathEdit(row, directory=not image)
         edit.setClearButtonEnabled(image)
         select_button = QPushButton(self.t("Select"), row)
 
@@ -709,8 +710,8 @@ class SettingsDialog(AnimatedDialog):
         form = QFormLayout(tab)
         remux_row, self.remux_output_edit = self._path_row(tab)
         encode_row, self.encode_output_edit = self._path_row(tab)
-        form.addRow(self.t("Remux default output folder"), remux_row)
-        form.addRow(self.t("Encode default output folder"), encode_row)
+        form.addRow(self.t("Remux default parent folder"), remux_row)
+        form.addRow(self.t("Encode default parent folder"), encode_row)
 
         main_background_row, self.main_background_edit = self._path_row(tab, image=True)
         form.addRow(self.t("Main window background image"), main_background_row)
@@ -1229,7 +1230,7 @@ class SettingsDialog(AnimatedDialog):
             cell_layout = QHBoxLayout(cell)
             cell_layout.setContentsMargins(3, 2, 3, 2)
             cell_layout.setSpacing(3)
-            edit = QLineEdit(cell)
+            edit = PathEdit(cell, directory=name in TOOL_DIRECTORY_NAMES)
             edit.setToolTip(self.t("Edit the path directly or use Browse."))
             edit.editingFinished.connect(lambda name=name: self._tool_path_edited(name))
             self._tool_path_edits[name] = edit

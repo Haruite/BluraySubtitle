@@ -65,7 +65,8 @@ def verify_player(runtime: Path, work: Path, environment: dict, vsscript: Path) 
     ziggy = programs / ("ziggy-windows.exe" if windows else "ziggy-darwin")
     config = work / "mpv config"
     prepare_mpv_config(runtime, config)
-    for path in (ziggy, vsscript, config / install.UOSC_DIR / "main.lua", config / "menu.zh.conf",
+    for path in (ziggy, vsscript, config / install.UOSC_DIR / "main.lua", config / "scripts/bluray_chapters.lua",
+                 config / "menu.zh.conf",
                  config / "menu.en.conf", config / "mpv.conf", runtime / "legal/uosc/LICENSE.LGPL"):
         if not path.is_file():
             raise FileNotFoundError(path)

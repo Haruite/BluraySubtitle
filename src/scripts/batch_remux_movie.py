@@ -125,14 +125,14 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
         for name, chapter in chapters.items()
     }
 
-    # The service appends the disc name itself. Only mirror its parent directories here.
+    # Preserve the input hierarchy and strip the extension from ISO volume names.
     relative = Path(bdmv_folder).relative_to(movie_root)
     parent = Path(output_root) / relative.parent
     request = RemuxRequest(
         bdmv_path=bdmv_folder,
         subtitle_files=('',) * len(names),
         complete_bluray_folder=False,
-        output_folder=str(parent),
+        output_folder=remux_output_directory(str(parent), bdmv_folder),
         configuration=configuration,
         selected_mpls=tuple(selected),
         track_selection_config=selection,
@@ -160,7 +160,7 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
             print(message, flush=True)
 
     bd_size = _folder_size_gib(bdmv_folder)
-    remux_size = _folder_size_gib(remux_output_directory(request.output_folder, bdmv_folder))
+    remux_size = _folder_size_gib(request.output_folder)
     summary = translate_text(
         'Remux {path} completed: BDMV size {bd_size} GiB, remux size {remux_size} GiB, '
         'reduced size {reduced_size:.3f} GiB.'

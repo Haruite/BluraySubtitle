@@ -35,6 +35,10 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 
 ### Remux controls
 
+**Demux** uses the Remux audio settings. Clear **Convert lossless audio to FLAC** to keep the original lossless tracks. When renaming files, preserve the [track information and accompanying text files](docs/wiki/Media-Formats-and-Dolby-Vision.md#demux-and-remuxing).
+
+**Mux track files** combines tracks with the same output name in the same folder into one MKV. Set a track's delay to 0 if you already corrected it elsewhere. Keep the output folder outside the input folder.
+
 In Blu-ray Remux and Encode, click a disc’s **Title** or **Cover** to edit the title, replace the image or choose **No cover**. **Settings → Disc parsing** controls title and cover sources, the preferred title language, the OCR confidence threshold and opening logo trimming. Manual edits take priority.
 
 Right-click the disc path or a playlist name and choose **Disc details** to check menu destinations, title names, video metadata and missing files. **Settings → Disc parsing → Disc navigation** lets you simulate a player’s language, country and region. Reload the disc to apply changes. A matching menu language can select a localized picture version. Track filters remain separate. Disc scanning requires no Java.
@@ -66,6 +70,13 @@ In **Edit tracks**, select a row to see its stream parameters and menu evidence.
 
 See [audio formats and conversion targets](docs/wiki/Media-Formats-and-Dolby-Vision.md#lossless-audio-conversion-decisions) for format choices, and [media processing](docs/development/media-pipeline-and-tool-selection.md#audio-processing) for cleanup and validation rules.
 
+### Merge subtitles and add chapters
+
+You can add chapters to a BDRip with a [reduced disc](docs/wiki/Blu-ray-Disc-Structure.md#files-to-keep-in-a-reduced-disc-copy). Drop `PLAYLIST` alone if you only need chapter times. Episode ranges exclude the end chapter.
+
+- Use a different suffix for each subtitle version of an episode. Missing episodes leave later [subtitle offsets](docs/wiki/Blu-ray-Disc-Structure.md#subtitle-and-chapter-timing) unchanged.
+- The default [PBF sidecar](docs/wiki/Media-Formats-and-Dolby-Vision.md#external-and-embedded-mkv-chapters) works with PotPlayer and with mpv using the supplied script. Chapter marks beyond a shorter MKV are omitted. Only the last batch of in-place edits can be undone.
+
 ### Encode controls
 
 - In **Encode**, select **Download VS scripts** to install missing VapourSynth scripts and compatibility patches. App updates preserve the scripts in your home directory. `vsmlrt` also requires a separate inference plugin.
@@ -75,7 +86,8 @@ See [audio formats and conversion targets](docs/wiki/Media-Formats-and-Dolby-Vis
 - Built-in presets are read-only. Manage user presets under **Advanced** or edit encoder parameters directly.
 - For CPU encoding, edit **Encoder command** to use another encoder such as aomenc or rav1e. [Command examples](docs/wiki/Video-Encoding-and-VapourSynth.md#cpu-encoder-command)
 - Each main/SP row can specify a VPy and per-track FLAC/AAC/Opus conversion. Subtitle modes are external, softsub, and hardsub; Remux sources also support chapter/attachment editing.
-- A subtitle folder fills the main rows in order. Manual choices take priority.
+- With **Remux** input, one table lists MKV and MKA files from every subfolder. Both filename columns show relative paths. Renaming an output keeps its subfolder. MKA rows use audio processing only. Language, chapter and attachment edits apply only to new outputs. Separate multiple video tracks before encoding.
+- Subtitle folders match main videos by episode number when available. Manual choices take priority. You can assign subtitles individually to videos under SPs.
 - The generated VPy provides denoise, dehalo, dering, deband, and anti-aliasing strength controls.
 - Open **AI encode assistant** to design a VPy and encoder parameters from sample frames, check playlists and episodes, or recommend encoder settings. Select an AI client to start or continue a conversation in the assistant. [AI encode assistant guide](docs/wiki/AI-Encode-Assistant.md)
 - Automatic getnative can use substantial time and memory and skips sources taller than 1080 pixels. Use the [getnative script](src/scripts/getnative_file.py) for higher-resolution analysis.
@@ -120,15 +132,17 @@ Additional packages depend on the features you use.
 
 ### External tools
 
-Merging subtitles with a BDMV folder requires only the GUI's Python packages above.
+Merging loose subtitles or ZIP files with a BDMV folder requires only the GUI's Python packages above.
 
 | Feature | Tools |
 | --- | --- |
-| Remux, muxing encoded output, and adding MKV chapters | MKVToolNix (`mkvmerge`, `mkvinfo`, `mkvextract`, `mkvpropedit`) |
-| Media inspection, decoding, and audio conversion | `ffmpeg`, `ffprobe` |
+| 7z and RAR subtitle archives | 7-Zip on Windows, `bsdtar` from `libarchive-tools` on Linux or system `tar` on macOS and FreeBSD |
+| Blu-ray Remux, Mux track files and muxing encoded output | MKVToolNix (`mkvmerge`, `mkvinfo`, `mkvextract`, `mkvpropedit`) |
+| Add Chapters To MKV | External chapter files need no MKVToolNix tools. Direct edits require `mkvpropedit`. Keeping existing chapters also requires `mkvextract`. |
+| Media inspection, decoding, chapter frame previews and audio conversion | `ffmpeg`, `ffprobe` |
 | FLAC or AAC audio conversion | `flac` 1.5.0 or later for FLAC. AAC supports `fdkaac`, qaac on Windows or native FFmpeg 9.1+ |
 | Blu-ray Remux, Encode and DIY | `tsMuxeR` from [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) |
-| ISO input for Merge Subtitles, Blu-ray Remux, Encode and DIY | [libudfread](https://code.videolan.org/videolan/libudfread) |
+| ISO input for Merge Subtitles, Add Chapters To MKV, Blu-ray Remux, Encode and DIY | [libudfread](https://code.videolan.org/videolan/libudfread) |
 | [Dynamic BD-J menu analysis](docs/wiki/Blu-ray-Disc-Structure.md#dynamic-bd-j-menu-analysis) | Java 17 or 21. Desktop setup installs Java by default. |
 | Dynamic HDR metadata | `dovi_tool` for Dolby Vision, `hdr10plus_tool` for HDR10+ |
 | ASS rendering and DIY text-to-PGS conversion | `libass` |
@@ -223,16 +237,14 @@ On FreeBSD amd64, run `sh setup_freebsd_environment.sh` from the repository root
 
 ## Troubleshooting
 
-- **Wrong episode mapping**
-  - Check **main MPLS**; play the MPLS and pick the correct one.
-  - Check chapter ends.
-  - Check subtitle row order (sort by filename column).
-  - Check subtitle durations. For unusually long subtitles, open the subtitle editor from the context menu. The editor shows the lines with the latest end times first. Correct the end times and save, or select the affected lines and delete them from the context menu.
-- **Bonus / extra disc**
-  - Uncheck **main MPLS** for that bonus-disc volume.
+- **Incorrect episode boundaries or matches**
+  - Check the main playlists, estimated episode length and chapter ranges, then verify the episode assigned to each file.
+- **Subtitles stay on screen too long**
+  - Right-click a text subtitle in the matching table to edit it. Check the lines with the latest end times first.
+- **Bonus discs**
+  - To output only extras, keep the disc checked and clear all its main playlists. Uncheck the disc to skip it entirely.
 - **Preview won’t start**
-  - Check **`vsedit`** path.
-  - Check VPy file and plugins.
+  - Check the `vsedit` path, the VPy file and its plugins.
 - **Linux playback issues**
   - Check the display connection and the selected mpv executable.
 

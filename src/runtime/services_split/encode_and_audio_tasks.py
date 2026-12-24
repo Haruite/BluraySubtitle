@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from ...bdmv.chapter import PTS_HZ
+from src.runtime.matroska_input import ContainerEdits
 from ...core.tool_paths import bundle_directory, is_bundled_tool, tool_path
 from ...core.video_format import OutputResolution, yuv_format_matches
 from .service_base import BluraySubtitleServiceBase
@@ -1486,6 +1487,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             output_resolution: OutputResolution = OutputResolution(),
             hdr_to_sdr: bool = False,
             input_mode: str = 'remux',
+            container_edits: ContainerEdits = ContainerEdits(),
     ) -> None:
         vpy_path = os.path.normpath(os.path.abspath(str(vpy_path or '').strip()))
         if not os.path.isfile(vpy_path):
@@ -2224,6 +2226,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                 mux_with_audio_conversion(
                     source_media,
                     output_file,
+                    container_edits=container_edits,
                     selected_audio_tracks=selected_audio_tracks,
                     selected_subtitle_tracks=selected_subtitle_tracks,
                     audio_codec_choices=audio_codec_choices,

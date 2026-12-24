@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,6 +23,15 @@ def remux_output_directory(output_folder: str, source_root: str) -> str:
     if disc_files.is_image(source_root):
         name = os.path.splitext(name)[0]
     return os.path.join(os.path.normpath(output_folder), name)
+
+
+def mkv_output_name(name: str, row: int) -> str:
+    if not name.strip():
+        raise ValueError(translate_text('Episode output name is empty in row {row}').format(row=row))
+    if (name.rstrip(' .') != name or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
+            or re.fullmatch(r'CON|PRN|AUX|NUL|(?:COM|LPT)[1-9]', name.split('.')[0], re.I)):
+        raise ValueError(translate_text('Invalid episode output name in row {row}: {name}').format(row=row, name=name))
+    return name if name.lower().endswith('.mkv') else name + '.mkv'
 
 
 def movie_output_names(
@@ -44,7 +54,7 @@ def movie_output_names(
 
 @dataclass(frozen=True)
 class RemuxRequest:
-    """Complete GUI snapshot consumed by one Remux worker."""
+    """Complete GUI snapshot. output_folder is the final directory, including the visible leaf name."""
 
     bdmv_path: str
     subtitle_files: tuple[str, ...]
@@ -75,11 +85,14 @@ class RemuxRequest:
     chapter_titles: dict[str, ChapterNames] | None = None
     track_names: dict[str, dict[str, OutputTrackName]] | None = None
     disc_covers: dict[str, str] | None = None
+    demux: bool = False
+    export_chapters: bool = False
 
 
 def validate_remux_tools(request: RemuxRequest) -> None:
     require_tool_path('TS_MUXER_PATH')
-    require_tool_path('MKV_MERGE_PATH')
+    if not request.demux:
+        require_tool_path('MKV_MERGE_PATH')
     process_audio = (request.clean_audio_tracks and request.audio_encoding.cleanup_enabled
                      or request.convert_lossless_audio_to_flac)
     if process_audio or request.save_disc_error_log:
@@ -130,4 +143,5 @@ class RemuxMainJob:
     angle: int = 1
 
 
-__all__ = ['RemuxMainJob', 'RemuxRequest', 'main_windows', 'movie_output_names', 'remux_output_directory']
+__all__ = ['RemuxMainJob', 'RemuxRequest', 'main_windows', 'mkv_output_name', 'movie_output_names',
+           'remux_output_directory']

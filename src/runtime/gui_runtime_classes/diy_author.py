@@ -7,7 +7,7 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, QSignalBlocker
 from PyQt6.QtGui import QFont, QFontDatabase, QRawFont
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from src.bdmv import bdj
@@ -17,6 +17,7 @@ from src.core.tool_paths import require_tool_path
 from src.domain.subtitles import SUBTITLE_EXTENSIONS
 from src.runtime.disc_author import RejectedDisc, SubtitleEdit, SubtitlePart, authoring_scope, plan_authoring, plan_batch
 from src.runtime.diy import prepare_preflight, video_groups
+from .custom_box import PathEdit
 from .disc_scan_worker import DiscPlaylists
 from .diy_audio_editor import AudioEditor
 from .diy_tracks import TrackEditor, _label
@@ -51,7 +52,8 @@ class DiyAuthor(TrackEditor):
         self.layout().insertWidget(self.layout().count() - 1, self.footer)
         self.summary = _label()
         layout.addWidget(self.summary)
-        self.output = QLineEdit()
+        self.output = PathEdit(hint="Enter a new folder or drop its parent here",
+                               on_drop=lambda path: self.output.setText(self.default_output(path)))
         self.output.textChanged.connect(self.update_button)
         destination = QHBoxLayout()
         destination.addWidget(QLabel(self.t("New disc folder")))
@@ -67,7 +69,6 @@ class DiyAuthor(TrackEditor):
 
     def retranslate(self):
         self.audio.retranslate()
-        self.output.setPlaceholderText(self.t("New folder for the complete disc"))
         self.tracks.setHorizontalHeaderLabels([self.t(s) for s in (
             "bdmv index", "MPLS", "Source PG", "PID", "Format", "sub language", "Action", "Output PG", "Status")])
         self.table.setHorizontalHeaderLabels([self.t(s) for s in (
@@ -145,9 +146,7 @@ class DiyAuthor(TrackEditor):
 
     def _reset_chapter_edits(self):
         self.gui._chapter_combo_debounce.stop()
-        self.gui._chapter_change_reason = ""
-        self.gui._chapter_combo_force_mode = None
-        self.gui._chapter_pending_remove_row = -1
+        self.gui._pending_chapter_edit = None
 
     def clear(self):
         self.ready = False

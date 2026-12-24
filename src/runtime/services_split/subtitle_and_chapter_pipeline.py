@@ -1,22 +1,27 @@
 """Auto-generated split target: subtitle_and_chapter_pipeline."""
 
+from collections import Counter
 from io import BytesIO
 import os
 import shutil
 import tempfile
 import threading
+from pathlib import Path
 from typing import Optional
 
-from src.bdmv import Chapter, M2TS
+from src.bdmv import M2TS
+from src.bdmv.chapter import PTS_HZ
 from src.bdmv.menu_ocr import MenuOCR, gallery_heading
-from src.core.filenames import ChapterNames
+from src.runtime.chapter_files import (
+    ChapterMode, ChapterTarget, chapter_document, check_chapter_outputs, write_chapter_sidecar,
+)
+from src.runtime.chapter_undo import apply_edits, file_signature, prepare_edit
 from src.core import disc_files
 from src.core.disc_stream import media_input
 from src.core.i18n import translate_text
 from src.core.tool_paths import tool_path
 from src.domain import MKV, Subtitle
-from src.exports.utils import append_ogm_chapter_lines, \
-    force_remove_file, print_terminal_line, parse_time_to_seconds, run_command
+from src.exports.utils import print_terminal_line, parse_time_to_seconds, run_command
 from .service_base import BluraySubtitleServiceBase
 from src.runtime.sp import SpJob
 from .. import TaskCancelled
@@ -25,18 +30,17 @@ from .. import TaskCancelled
 class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
     def merge_subtitles(
             self,
-            selected_mpls: list[tuple[str, str]],
-            movie_tasks: Optional[list[tuple[str, str, str]]] = None,
-            series_configuration: Optional[list[tuple[str, str, int, str]]] = None,
-            subtitle_suffix: str = '',
+            assignments: tuple[tuple[str, str, str, str], ...],
             cancel_event: Optional[threading.Event] = None,
     ) -> list[str]:
         """Merge the selected subtitle rows and write every planned output without overwriting files."""
-        movie_tasks = list(movie_tasks or [])
-        series_configuration = list(series_configuration or [])
-        subtitle_files = [task[0] for task in movie_tasks] if movie_tasks else list(self.sub_files or [])
+        subtitle_files = self.sub_files or []
         if not subtitle_files:
             raise ValueError(translate_text('Subtitle file is not selected'))
+        if len(assignments) != len(subtitle_files):
+            raise ValueError(translate_text(
+                'Could not map all selected subtitle files to the selected main playlists'
+            ))
 
         def check_cancel():
             if cancel_event and cancel_event.is_set():
@@ -44,93 +48,38 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
 
         self._progress(text='Loading Subtitles')
         self._preload_subtitles(subtitle_files, cancel_event=cancel_event)
-        suffix = str(subtitle_suffix or '')
         output_jobs: list[tuple[Subtitle, str, Optional[str]]] = []
 
-        def output_bases(folder: str, selected_mpls_no_ext: str,
-                         playlist_rows: list[tuple[str, str]]) -> tuple[str, Optional[str]]:
-            folder_key = os.path.normcase(os.path.normpath(folder))
-            folder_playlists = {
-                os.path.normcase(os.path.normpath(mpls_no_ext))
-                for row_folder, mpls_no_ext in playlist_rows
-                if os.path.normcase(os.path.normpath(row_folder)) == folder_key
-            }
-            iso_source = disc_files.is_image(folder)
-            if iso_source:
-                folder = os.path.splitext(folder)[0]
-            if len(folder_playlists) > 1:
-                folder += '_' + os.path.basename(selected_mpls_no_ext)
-            # ISO members are read-only. Write subtitles only beside the image.
-            return folder + suffix, None if iso_source else selected_mpls_no_ext + suffix
-
-        if movie_tasks:
-            playlist_rows = [(folder, selected_mpls_no_ext) for _, folder, selected_mpls_no_ext in movie_tasks]
-            for subtitle_path, folder, selected_mpls_no_ext in movie_tasks:
-                output_jobs.append((
-                    self._subtitle_cache[subtitle_path].clone(),
-                    *output_bases(folder, selected_mpls_no_ext, playlist_rows),
-                ))
-        else:
-            if series_configuration:
-                configuration_rows = [
-                    {
-                        'folder': folder,
-                        'selected_mpls': selected_mpls_no_ext,
-                        'bdmv_index': bdmv_index,
-                        'offset': offset,
-                    }
-                    for folder, selected_mpls_no_ext, bdmv_index, offset in series_configuration
-                ]
-                configuration = {index: row for index, row in enumerate(configuration_rows)}
-            else:
-                self._progress(text='Generating Configuration')
-                configuration = self.generate_configuration_from_selected_mpls(
-                    selected_mpls,
-                    cancel_event=cancel_event,
-                )
-                if not configuration:
-                    raise ValueError(translate_text('Task configuration is empty'))
-                configuration_rows = [configuration[key] for key in sorted(configuration, key=int)]
-            if len(configuration_rows) != len(subtitle_files):
-                raise ValueError(translate_text(
-                    'Could not map all selected subtitle files to the selected main playlists'
-                ))
-
-            playlist_rows = [
-                (str(row['folder']), str(row['selected_mpls']))
-                for row in configuration_rows
-            ]
+        # File order may cross disc boundaries. Group by the assigned playlist, then follow its clock.
+        groups: dict[tuple[str, str, str], list[tuple[float, str]]] = {}
+        for subtitle_path, (folder, playlist, offset, suffix) in zip(subtitle_files, assignments):
+            groups.setdefault((folder, playlist, suffix), []).append((float(parse_time_to_seconds(offset)), subtitle_path))
+        playlist_counts = Counter(folder for folder, _ in {(folder, playlist) for folder, playlist, _ in groups})
+        processed = 0
+        for (folder, playlist, suffix), rows in groups.items():
             merged_subtitle = None
-            current_playlist = ''
-            output_folder_base = ''
-            output_mpls_base = ''
-            for subtitle_index, (subtitle_path, row) in enumerate(zip(subtitle_files, configuration_rows)):
+            for seconds, subtitle_path in sorted(rows, key=lambda row: row[0]):
                 check_cancel()
+                processed += 1
                 self._progress(
-                    int((subtitle_index + 1) / len(subtitle_files) * 700),
-                    f'Merging {subtitle_index + 1}/{len(subtitle_files)}',
+                    int(processed / len(subtitle_files) * 700),
+                    translate_text('Merging {current}/{total}').format(current=processed, total=len(subtitle_files)),
                 )
                 parsed_subtitle = self._subtitle_cache[subtitle_path]
-                selected_mpls_no_ext = str(row['selected_mpls'])
-                playlist_key = os.path.normcase(os.path.normpath(selected_mpls_no_ext))
-                offset_seconds = float(parse_time_to_seconds(row['offset']))
-                if current_playlist != playlist_key:
-                    if merged_subtitle is not None:
-                        output_jobs.append((merged_subtitle, output_folder_base, output_mpls_base))
-                    merged_subtitle = parsed_subtitle.clone().shift(offset_seconds, check_cancel=check_cancel)
-                    current_playlist = playlist_key
+                if merged_subtitle is None:
+                    merged_subtitle = parsed_subtitle.clone().shift(seconds, check_cancel=check_cancel)
                 else:
                     if merged_subtitle.output_extension() != parsed_subtitle.output_extension():
                         raise ValueError(translate_text(
                             'Subtitle formats cannot be mixed within one merged output'
                         ))
-                    merged_subtitle.append_subtitle(parsed_subtitle, offset_seconds, check_cancel=check_cancel)
-                output_folder_base, output_mpls_base = output_bases(
-                    str(row['folder']), selected_mpls_no_ext, playlist_rows,
-                )
-            if merged_subtitle is not None:
-                output_jobs.append((merged_subtitle, output_folder_base, output_mpls_base))
-            self.configuration = configuration
+                    merged_subtitle.append_subtitle(parsed_subtitle, seconds, check_cancel=check_cancel)
+            # ISO members are read-only. Write subtitles only beside the image.
+            iso_source = disc_files.is_image(folder)
+            folder_base = os.path.splitext(folder)[0] if iso_source else folder
+            if playlist_counts[folder] > 1:
+                folder_base += '_' + os.path.basename(playlist)
+            output_jobs.append((merged_subtitle, folder_base + suffix, None if iso_source else playlist + suffix))
 
         # Plan and validate every destination before the first file is created.
         output_paths: list[str] = []
@@ -155,130 +104,68 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
             check_cancel()
             self._progress(
                 700 + int(output_index / len(output_jobs) * 300),
-                f'Writing Subtitle File {output_index}/{len(output_jobs)}',
+                translate_text('Writing Subtitle File {current}/{total}').format(
+                    current=output_index, total=len(output_jobs)),
             )
             merged_subtitle.dump(folder_base, mpls_base, check_cancel=check_cancel)
         self._progress(1000, 'Done')
         return output_paths
 
     def add_chapters_to_mkv(
-            self,
-            mkv_targets: list[tuple[str, str]],
-            selected_mpls: list[str],
-            edit_original: bool,
-            cancel_event: Optional[threading.Event] = None,
-            chapter_titles: dict[str, ChapterNames] | None = None,
+            self, mkv_targets: tuple[ChapterTarget, ...], mode: ChapterMode,
+            cancel_event: Optional[threading.Event] = None, *, undo_path: str = '',
     ) -> None:
-        """Match ordered MKVs to ordered playlists and apply the resulting chapter documents."""
+        """Check the entire captured batch before changing even one MKV or creating a sidecar."""
         if not mkv_targets:
             raise ValueError(translate_text('MKV file is not selected'))
-        if not selected_mpls:
-            raise ValueError(translate_text('Main MPLS is not selected'))
-
-        for _, output_path in mkv_targets:
-            if not edit_original and os.path.exists(output_path):
-                raise FileExistsError(
-                    translate_text('Output file already exists: {path}').format(path=output_path)
-                )
-
-        durations = []
-        for target_index, (mkv_path, _) in enumerate(mkv_targets):
+        check_chapter_outputs(mkv_targets, mode)
+        external = mode == ChapterMode.EXTERNAL
+        if not external and not undo_path:
+            raise ValueError(translate_text('No chapter backup path is available.'))
+        signatures = []
+        file_ids = set()
+        durations = {}
+        total = len(mkv_targets)
+        for index, target in enumerate(mkv_targets):
             if cancel_event and cancel_event.is_set():
                 raise TaskCancelled()
-            durations.append(MKV(mkv_path).get_duration())
-            self._progress(int((target_index + 1) / len(mkv_targets) * 250), 'Preparing')
+            if not external:
+                signature = file_signature(target.source)
+                file_id = tuple(signature[:2])
+                if signature[1] and file_id in file_ids:
+                    raise ValueError(translate_text('Duplicate output path: {path}').format(path=target.source))
+                file_ids.add(file_id)
+                signatures.append(signature)
+            if target.source not in durations:
+                durations[target.source] = MKV(target.source).get_duration()
+            duration = durations[target.source]
+            if (duration != target.duration or not target.entries or target.entries[0][0] < 0
+                    or target.entries[-1][0] >= duration * PTS_HZ
+                    or any(a[0] >= b[0] for a, b in zip(target.entries, target.entries[1:]))):
+                raise ValueError(translate_text('No usable chapters or chapter beyond the end of {path}.').format(
+                    path=target.source))
+            self._progress(int((index + 1) / total * 100), 'Preparing')
 
-        # Each matching chapter mark closes the current MKV. The remaining marks at
-        # the end of one playlist belong to that playlist's final unmatched MKV.
-        chapter_documents: list[tuple[str, str, str]] = []
-        target_index = 0
-        for selected_mpls_no_ext in selected_mpls:
-            if target_index >= len(mkv_targets):
-                break
-            if cancel_event and cancel_event.is_set():
-                raise TaskCancelled()
-            mpls_path = selected_mpls_no_ext
-            if not mpls_path.lower().endswith('.mpls'):
-                mpls_path += '.mpls'
-            chapter = Chapter(mpls_path)
-            titles = (chapter_titles or {}).get(os.path.normcase(os.path.normpath(mpls_path)))
-            source_chapter = 0
-            current_duration = durations[target_index]
-            play_item_duration = 0.0
-            completed_episode_duration = 0.0
-            chapter_number = 0
-            chapter_lines: list[str] = []
-
-            for play_item_id, (_, in_time, out_time) in enumerate(chapter.in_out_time):
-                if target_index >= len(mkv_targets):
-                    break
+        if external:
+            for index, target in enumerate(mkv_targets, 1):
                 if cancel_event and cancel_event.is_set():
                     raise TaskCancelled()
-                for mark_timestamp in chapter.mark_info.get(play_item_id) or []:
+                write_chapter_sidecar(target)
+                self._progress(100 + int(index / total * 900), 'Writing chapter files')
+        else:
+            edits = []
+            with tempfile.TemporaryDirectory(prefix='bluray-subtitle-chapters-') as directory:
+                chapter_path = Path(directory) / 'chapters.xml'
+                for index, (target, signature) in enumerate(zip(mkv_targets, signatures), 1):
                     if cancel_event and cancel_event.is_set():
                         raise TaskCancelled()
-                    relative_time = play_item_duration + (
-                        mark_timestamp - in_time
-                    ) / 45000 - completed_episode_duration
-                    if abs(relative_time - current_duration) < 0.1:
-                        source_path, output_path = mkv_targets[target_index]
-                        chapter_documents.append(
-                            (source_path, output_path, '\n'.join(chapter_lines))
-                        )
-                        completed_episode_duration += relative_time
-                        target_index += 1
-                        if target_index >= len(mkv_targets):
-                            break
-                        current_duration = durations[target_index]
-                        chapter_number = 0
-                        chapter_lines = []
-                        relative_time = 0.0
-
-                    source_chapter += 1
-                    chapter_number += 1
-                    append_ogm_chapter_lines(
-                        chapter_lines,
-                        chapter_number,
-                        max(0.0, float(relative_time)),
-                        titles.resolve(source_chapter, chapter_number) if titles else '',
-                    )
-                play_item_duration += (out_time - in_time) / 45000
-
-            if target_index < len(mkv_targets):
-                source_path, output_path = mkv_targets[target_index]
-                chapter_documents.append((source_path, output_path, '\n'.join(chapter_lines)))
-                target_index += 1
-
-        if target_index < len(mkv_targets):
-            unmatched_path = mkv_targets[target_index][0]
-            raise ValueError(
-                translate_text(
-                    'Could not map all MKV files to the selected main playlists: {path}'
-                ).format(path=unmatched_path)
-            )
-
-        with tempfile.TemporaryDirectory(prefix='bluray-subtitle-chapters-') as temporary_directory:
-            total = len(chapter_documents)
-            for document_index, (source_path, output_path, chapter_text) in enumerate(
-                    chapter_documents, start=1):
-                if cancel_event and cancel_event.is_set():
-                    raise TaskCancelled()
-                chapter_path = os.path.join(
-                    temporary_directory, f'chapter-{document_index:04d}.txt'
-                )
-                with open(chapter_path, 'w', encoding='utf-8-sig') as chapter_file:
-                    chapter_file.write(chapter_text)
-                try:
-                    MKV(source_path).add_chapter(
-                        edit_original,
-                        chapter_path,
-                        None if edit_original else output_path,
-                    )
-                except TaskCancelled:
-                    if not edit_original and os.path.isfile(output_path):
-                        force_remove_file(output_path)
-                    raise
-                self._progress(250 + int(document_index / total * 750), 'Writing Chapters')
+                    original = MKV(target.source).extract_chapters() if mode == ChapterMode.KEEP else ''
+                    chapter_path.write_text(chapter_document(target.entries, 'xml', original=original), encoding='utf-8')
+                    edit = prepare_edit(os.path.abspath(target.source), str(chapter_path), signature, cancel_event)
+                    if edit:
+                        edits.append(edit)
+                    self._progress(100 + int(index / total * 800), 'Checking chapter changes')
+            apply_edits(Path(undo_path), edits, cancel_event, self._progress)
         self._progress(1000, 'Done')
 
     def completion(self):
@@ -286,7 +173,7 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
         if self.checked:
             self._progress(text='Completing Blu-ray folder layout')
             for folder in self.bluray_folders:
-                if disc_files.is_image(folder):
+                if disc_files.is_image(folder) or not os.path.isdir(os.path.join(folder, 'BDMV')):
                     continue
                 bdmv = os.path.join(folder, 'BDMV')
                 backup = os.path.join(bdmv, 'BACKUP')

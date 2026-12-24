@@ -3961,7 +3961,7 @@ fi
 
 sys_deps=(
   python3 python3-pip python3-venv build-essential cmake ninja-build git ccache
-  curl wget unzip fonts-wqy-microhei flac libudfread-dev
+  curl wget unzip libarchive-tools fonts-wqy-microhei flac libudfread-dev
   libegl1 libopengl0 libglib2.0-0 libglib2.0-bin libxkbcommon0 libxkbcommon-x11-0 libdbus-1-3 libx11-6
   libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0
   libxcb-xinerama0 libxcb-xinput0 libxcb-render-util0
@@ -3969,7 +3969,7 @@ sys_deps=(
 )
 
 if "$package_build"; then
-  sys_deps+=(libbluray-bdj libarchive-tools patchelf libdouble-conversion3 libegl-dev libgles-dev libass-dev libplacebo-dev xz-utils
+  sys_deps+=(libbluray-bdj patchelf libdouble-conversion3 libegl-dev libgles-dev libass-dev libplacebo-dev xz-utils
     libglib2.0-dev libfribidi-dev libfftw3-dev pipewire-bin libpipewire-0.3-modules)
 else
   sys_deps+=(gedit)
@@ -4025,6 +4025,7 @@ else
   log "$(msg 'All system dependencies already installed, skipping' '系统依赖已全部安装，跳过')"
 fi
 
+command -v bsdtar >/dev/null 2>&1 || die "$(msg 'Opening 7z and RAR subtitles requires bsdtar (libarchive-tools).' '读取 7z 和 RAR 字幕需要 bsdtar（libarchive-tools）。')"
 export PATH="/usr/lib/ccache:$PATH"
 load_configured_tool_paths
 if "$package_build"; then

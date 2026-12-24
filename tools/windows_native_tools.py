@@ -244,6 +244,8 @@ def mpv_runtime_files(stage: Path, media: Path, vs: Path, libass: Path) -> dict[
         for path in (stage / directory).rglob("*"):
             if path.is_file():
                 files[path.relative_to(stage).as_posix()] = path
+    # Cached native builds can predate the chapter loader.
+    files["mpv-defaults/scripts/bluray_chapters.lua"] = Path(__file__).parent / "mpv/bluray_chapters.lua"
     return files
 
 

@@ -79,6 +79,9 @@ class Track:
     order: int = 0
     early_end_ticks: int = 0
     name: str = ""
+    forced: bool = False
+    default: bool = False
+    fps: str = ''
 
 
 @dataclass(frozen=True)

@@ -89,9 +89,9 @@ HDMV 命令按从 0 开始的索引访问 `raw_marks`。`mark_chapters` 将这�
 
 ### Matroska
 
-`src/domain/media/mkv_container.py` 包含一个小型 EBML 读取器，直接从 `Segment/Info` 获取时长，避免仅为时长执行完整 `mkvinfo` 扫描。它还通过配置的 MKVToolNix 工具提供章节操作。
+`src/domain/media/mkv_container.py` 直接读取 `Segment/Info` 中的时长。`chapter_files.py` 将[外挂章节](Media-Formats-and-Dolby-Vision.zh-Hans.md#外挂章节与-mkv-章节)写成 PBF 或 FFmetadata 文件。
 
-该读取器有意保持很窄的职责。一般 Matroska 识别、重混流、轨道提取、元数据编辑、追加和切割仍由 MKVToolNix 负责。
+直接编辑章节时，`mkv_chapter_patch.py` 在只含元数据的临时稀疏文件上运行 `mkvpropedit`，比较编辑前后的字节。`chapter_undo.py` 只对变动区间进行校验和写入，并保存撤销所需的原始字节。保留原有章节时，先用 `mkvextract` 读取已有章节。
 
 ### 字幕
 
@@ -115,14 +115,15 @@ HDMV 命令按从 0 开始的索引访问 `raw_marks`。`mark_chapters` 将这�
 | `src/runtime/services_split/subtitle_and_chapter_pipeline.py` | 字幕、章节和 SP 图片 |
 | `src/runtime/services_split/media_info_and_track_mapping.py` | 媒体探测和标识符映射 |
 | `src/runtime/services_split/encode_and_audio_tasks.py` | 视频压制与成品校验 |
-| `src/runtime/gui_runtime_split/sp_chapter_segment_logic.py` | 主片段与 SP 的 GUI 关系 |
+| `src/runtime/gui_runtime_split/configuration_and_modes.py`、`sp_chapter_segment_logic.py` | 原盘分集、章节范围调整与 SP 划分 |
+| `src/runtime/matching_files.py` | 扫描字幕与 MKV，匹配已有分集 |
 | `src/runtime/gui_runtime_split/scan_and_worker_hooks.py` | 扫描启动和 Worker 集成 |
 
 GUI 是执行契约。工作流会在启动 Worker 前，把当前可见选择、顺序、输出名、章节范围、命令、轨道、语言、音频策略、字幕模式和 Dolby Vision 设置捕获为普通请求数据。
 
 ## 内容发现模型
 
-简化后的扫描管线：
+原盘 Remux 和原盘压制使用以下扫描流程。
 
 ```text
 定位 BDMV 根目录
@@ -142,9 +143,7 @@ GUI 是执行契约。工作流会在启动 Worker 前，把当前可见选择�
 填充选轨与输出规划
 ```
 
-自动主播放列表选择只是便利功能，不是最终权威。对于分支、混淆、合集和多标题等异常原盘，仍需人工选择。
-
-默认估算由 `src/runtime/services_split/lifecycle_and_configuration.py` 中的 `get_default_main_mpls()` 实现，评分规则见[主播放列表估算](Blu-ray-Disc-Structure.zh-Hans.md#自动估算主播放列表的方式)；`checked=True` 时将 M2TS 体积因子替换为 `1`。
+GUI 扫描原盘时，`playlist_candidates()` 根据[主播放列表评分规则](Blu-ray-Disc-Structure.zh-Hans.md#自动估算主播放列表的方式)生成候选列表。`plan_disc()` 结合原盘类型和菜单导航选择正片。电影批量 Remux 脚本通过 `get_default_main_mpls()` 选择主播放列表。遇到分支、混淆或多标题原盘，请核对选择结果。
 
 ## 时间模型
 
@@ -169,50 +168,24 @@ GUI 是执行契约。工作流会在启动 Worker 前，把当前可见选择�
 
 ## 分集配置
 
-更改预计单集时长会重新划分已选的剧集播放列表。下列输入发生变化时也会触发重算。
+`_disc_episode_configuration()` 根据勾选的原盘和主播放列表生成分集。界面随后将字幕或 MKV 匹配到已有分集。字幕文件的数量和字幕结束时间均不参与分集。电影模式下，每条已选主播放列表对应一个区间。没有章节点的播放列表保留整段。
 
-1. `table1 -> view chapters` 中 MPLS 各段勾选状态
-2. `table2` 各行 `start_at_chapter`
-3. `table2` 各行 `end_at_chapter`
+**自动分集与手动时长**
 
-处理优先级（按变化源判断）：
+1. 自动模式优先使用[从菜单或播放列表结构识别的分集起点](Blu-ray-Disc-Structure.zh-Hans.md#自动识别分集边界)。当前集在下一集起点或当前连续勾选区间的终点结束，取较早者。
+2. 未识别出可靠起点时，`episode_plans()` 汇总同一系列各已选播放列表中识别出的单集，取时长中位数。没有样本时，默认按 24 分钟估算。手动指定**预计单集时长**后，直接用该值估算。
+3. 按时长估算时，`_closest_endpoint()` 只在当前连续勾选区间内找终点。若候选点至该区间末尾的剩余时长小于 `max(0, 目标秒数 - 300)`，则排除该点。区间末尾本身始终是候选点。
+4. 分别找出最接近目标时长的文件边界和章节点。相邻章节点对应的 M2TS 不同时，后一个节点是文件边界。区间末尾也计入文件边界。若文件边界对应的时长在目标的 75% 至 150% 之间，优先采用该边界。否则比较绝对偏差，偏短的偏差按两倍计算，得分相同取文件边界。
 
-**第一优先：view chapters 勾选变化（全量重算）**
+**修改章节范围**
 
-1. 从第一个“被勾选区间”开始作为第一集 `start_at_chapter`。
-2. 一旦遇到“未勾选区间起点”，当前集立即结束，`end_at_chapter` 设在该处；下一集从该区间末端重新开始。
-3. 自动模式使用[识别到的下一集起点](Blu-ray-Disc-Structure.zh-Hans.md#自动识别分集边界)和当前连续勾选范围的终点中较早的一个。如果没有可靠的起点，或用户手动指定了时长，则按下列时长规则估算。有字幕的行以字幕结束时间为目标，其余行使用预计单集时长。
-4. 为尽量避免产生短尾集，定义最短有效尾段为 `max(0, approx episode length - 300 秒)`。比较终点前，排除所有“到 MPLS 结尾的剩余时长小于该阈值”的非结尾候选；文件边界和章节点都执行此过滤，`ending` 始终可选。
-5. 从仍被勾选且符合尾段条件的节点中选择两个候选终点：
-   - 候选 A：最接近目标时长的“文件结束点”（从 view chapters 中判断该节点与上一个节点 m2ts 是否变化）；
-   - 候选 B：最接近目标时长的“章节点”。
-6. 终点选择规则：
-   - 若候选 A 的偏差在 `[-1/4*目标时长, +1/2*目标时长]`，优先选候选 A；
-   - 否则将负偏差乘以 `-2` 后再比较 A/B，取偏差更小者作为 `end_at_chapter`。
-   - 若没有有效的非结尾候选，则使用 `ending`，将尾段并入当前集。
+分集范围为 `[start_at_chapter, end_at_chapter)`，满足 `1 ≤ start_at_chapter < end_at_chapter ≤ ending`。起点必须位于勾选的章节，同一播放列表中不得早于上一集终点。终点最远可选到当前连续勾选区间的末尾。例如，从第 1 章开始，第 7 章是首个未勾选的章节时，可选第 7 章的起点作为终点，保留第 1 至 6 章。如果连续勾选到末章，可选 `ending`（播放列表末尾）。
 
-**第二优先：start_at_chapter 变化（从首个变化集向后重算）**
+- 修改预计单集时长会重新划分已选剧集播放列表。修改**查看章节**中的勾选状态时，从受影响播放列表的第一个勾选章节开始重算。
+- 修改起点时保留新起点，取消勾选向后移动时跳过的章节，重算当前集终点和后续区间。
+- 修改终点时保留当前集起止点，从新终点或其后第一个勾选章节开始重算后续区间。被覆盖或长度为零的行会被移除。
 
-1. 与上一次配置比较，确定发生变化的 MPLS 及其中最先变化的分集。
-2. 变化行之前的分集以及其他 MPLS 的分集保持不变。
-3. 用户选择的新起点保持不变；从该集开始，在同一 MPLS 上按相同规则重新计算当前集终点以及后续所有起止点，不复用后续旧边界。
-4. 同步取消勾选：将上一集结束点与新起点之间原本勾选的节点置为不勾选；若修改的是该 MPLS 第一集，则将新起点之前的节点置为不勾选。下一段从此后第一个仍被勾选的节点开始。
-5. 删除无效或被完全覆盖的行，并按需补充分集，直到覆盖该 MPLS 被勾选的尾部。
-
-**第三优先：end_at_chapter 变化（按扩大/缩小分支处理）**
-
-1. 当前集的起点和用户选择的终点保持不变；变化集之前以及其他 MPLS 的分集保持不变。
-2. 若 `end_at_chapter` 改小：重新计算同一 MPLS 的所有后续区间，并按需补充分集，直到覆盖被勾选的尾部。
-3. 若 `end_at_chapter` 改大：删除被新终点完全覆盖的后续行；第一条剩余区间从新终点处或其后第一个仍被勾选的节点开始，然后按相同终点规则重算全部后续区间。
-4. 自动生成的后续区间不复用旧边界，零长度行直接丢弃。
-
-每条播放列表独立保留章节范围。编辑某卷的分集边界可能改变后续输出编号，其他播放列表已选的章节范围保持不变。
-
-下拉可选性约束：
-
-- 对于 view chapters 里未勾选的节点，`start_at_chapter` 和 `end_at_chapter` 下拉中对应项必须置灰不可选。
-- 仍需满足基本约束：`end_at_chapter > start_at_chapter`。
-- 最终生成的每条剧集配置必须满足 `1 ≤ start_at_chapter < end_at_chapter ≤ ending`；在 GUI 重建前删除无效、反向、零长度以及以 `ending` 为起点的行。
+手动修改起止点只影响同一播放列表中从该行开始的范围。其他播放列表的范围保持不变，后续输出编号可能变化。
 
 ## 轨道标识模型
 
@@ -228,11 +201,9 @@ GUI 是执行契约。工作流会在启动 Worker 前，把当前可见选择�
 | Matroska track number／UID | 最终容器 |
 | GUI 行和选择顺序 | 用户执行契约 |
 
-MKVToolNix 的 `properties.number` 不是传输 PID。SP 追加／恢复需要真正的 `stream_id` 或 `original_transport_stream_id`。无法映射有效 PID 时，所选任务必须失败，不能猜测。
-
 逻辑轨道身份及编排可见性遵循 [STN 模型](Blu-ray-Disc-Structure.zh-Hans.md#stn-表)。GUI 兼容检查涵盖编码、视频格式／帧率／动态范围、音频格式／采样率及 TextST 字符编码；已捕获的来源 MPLS／STN 槽位须与逐 PlayItem PID 和工具内部 ID 分开。
 
-[轨道提取](../development/media-pipeline-and-tool-selection.zh-Hans.md#3-轨道对齐的-remux-回退)时，tsMuxer 按 STN 槽位解析每个 PlayItem 的 PID。最终封装使用各单轨输入的轨道 ID。
+[轨道提取](../development/media-pipeline-and-tool-selection.zh-Hans.md#3-轨道对齐的-remux-回退)时，`disc_demux.py` 用 `stn=类别:序号` 指定逻辑轨道，tsMuxer 按播放项解析 PID。直接选择物理流时用 `track=PID`。最终封装使用各输入的 MKVToolNix 轨道 ID，不能从 Matroska 轨道号 `properties.number` 推断传输 PID。
 
 ## 主 Remux 管线
 
@@ -260,7 +231,9 @@ MKVToolNix 的 `properties.number` 不是传输 PID。SP 追加／恢复需要�
 
 ## 字幕处理
 
-字幕最大结束时间参与分集时长估算，所选 SRT/ASS/SSA/SUP 按可见顺序映射到正片输出行；同一合并输出不能混用字幕格式。时长异常属于应修复的源数据问题，不能据此静默重排行或截断区间。输出封装遵循[字幕模式](Media-Formats-and-Dolby-Vision.zh-Hans.md#软字幕硬字幕与外挂字幕)。
+原盘 Remux 和压制通过 `match_files()` 将字幕文件夹中的文件匹配到已有正片行。字幕和正片都有可识别的集数时，只匹配在两边各出现一次的集数。任一侧完全没有可用集数时，按顺序匹配。逐行手动选择优先。
+
+**生成合并字幕**使用每个已勾选文件对应的分集和后缀。偏移取自所选区间在播放列表上的起点，字幕时长用于显示和核对。`merge_subtitles()` 按原盘来源、播放列表和后缀分组，组内按偏移升序合并。每组只能使用一种字幕格式。参见[字幕与章节的时间轴](Blu-ray-Disc-Structure.zh-Hans.md#字幕与章节的时间轴)和[字幕封装方式](Media-Formats-and-Dolby-Vision.zh-Hans.md#软字幕硬字幕与外挂字幕)。
 
 ## 错误与验证规则
 
@@ -271,16 +244,16 @@ MKVToolNix 的 `properties.number` 不是传输 PID。SP 追加／恢复需要�
 | 测试文件 | 主要覆盖 |
 | --- | --- |
 | `tests/test_m2ts_parser.py` | TS/M2TS 时钟与 MPLS 跨片段逻辑轨道 |
-| `tests/test_sp_workflow.py` | SP 匹配、物理轨道去重、缺轨与空档追加 |
-| `tests/test_remux_workflow.py` | 主 Remux 契约和回退 |
+| `tests/test_sp_workflow.py` | SP 匹配、评论版关联、物理轨道去重 |
+| `tests/test_remux_workflow.py` | 正片选择、分段提取与重试、Demux 和重新封装 |
 | `tests/test_encode_workflow.py` | Encode 输出冲突、恢复执行、取消与失败产物保留 |
 | `tests/test_video_crop.py` | 裁剪区域合并与安全修改 VPy |
 | `tests/test_audio_dolby_vision_workflow.py` | 音轨空档、FLAC 样本数校验、AAC 和 Opus 时长回退、去重与 Dolby Vision 裁剪 |
-| `tests/test_add_chapters_workflow.py` | 主播放列表顺序和章节到 MKV 的映射 |
+| `tests/test_add_chapters_workflow.py` | MKV 匹配、章节截断、外挂文件与二进制撤销 |
 | `tests/test_ass2sup.py` | ASS → SUP 生成 |
 | `tests/test_configuration_state.py` | 配置快照隔离与扫描任务竞态 |
-| `tests/test_chapter_timeline.py` | 章节尾段裁剪窗口与内容保留 |
-| `tests/test_merge_subtitle_workflow.py` | 字幕合并时间偏移与写入冲突 |
+| `tests/test_chapter_timeline.py` | 分集边界、首尾裁剪、章节时间与命名 |
+| `tests/test_merge_subtitle_workflow.py` | 压缩包内的多版本字幕、合并偏移与写入冲突 |
 | `tests/test_getnative.py` | 曲线筛选与高度排序 |
 
 按[测试规范](../development/code-standards.zh-Hans.md#11-测试与修改报告)选择运行或修改哪些测试。单模块可运行 `python3 -B -m unittest tests.test_sp_workflow`；需要完整回归时运行 `python3 run_tests.py`。

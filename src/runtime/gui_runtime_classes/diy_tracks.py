@@ -9,7 +9,7 @@ import re
 
 from PyQt6.QtCore import Qt, QSignalBlocker
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton,
+    QAbstractItemView, QCheckBox, QHBoxLayout, QHeaderView, QLabel, QPushButton,
     QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -18,6 +18,7 @@ from src.domain.subtitles import list_subtitle_files
 from src.exports.utils import get_time_str
 from src.runtime.disc_author import SourceTrack, audio_limits, subtitle_limits, track_sources
 from src.runtime.diy_audio import AUDIO_EXTENSIONS
+from .custom_box import PathEdit
 from .custom_table_widget import SelectionTableWidget, StyledComboBox
 from .disc_table_widget import RowDragTable
 from .file_dialog import SUBTITLE_FILTER, choose_path
@@ -401,9 +402,9 @@ class TrackEditor(QWidget):
             box = QWidget()
             layout = QHBoxLayout(box)
             layout.setContentsMargins(2, 1, 2, 1)
-            path = QLineEdit(filename)
+            path = PathEdit(directory=False, hint="Drop an audio file here" if self.is_audio else "Drop a subtitle file here")
+            path.setText(filename)
             path.setToolTip(filename)
-            path.setPlaceholderText(self.t("Select audio file" if self.is_audio else "Select subtitle file"))
             path.setClearButtonEnabled(True)
             layout.addWidget(path)
             choose = QToolButton()

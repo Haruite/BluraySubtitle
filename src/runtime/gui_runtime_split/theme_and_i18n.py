@@ -931,6 +931,8 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
                 continue
             if widget is getattr(self, 'subtitle_suffix_combo', None):
                 continue
+            if isinstance(widget, QLineEdit) and widget.placeholderText() in tooltip_catalog:
+                widget.setPlaceholderText(self.t(widget.placeholderText()))
             if isinstance(widget, (QLineEdit, QPlainTextEdit)):
                 continue
             if isinstance(widget, QGroupBox):
@@ -951,6 +953,9 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
                 placeholder = widget.placeholderText()
                 if placeholder in tooltip_catalog:
                     widget.setPlaceholderText(self.t(placeholder))
+                if widget.property('episodeChoice'):
+                    # Assignments share a model rebuilt after the language change.
+                    continue
                 if widget is getattr(self, 'approx_episode_minutes_combo', None):
                     # An editable combo can still point to index zero after typing a number.
                     manual = widget.currentText() if self._get_approx_episode_duration_seconds() else ''
@@ -1059,12 +1064,16 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
     def _localized_headers_for_keys(self, keys: list[str]) -> list[str]:
         header_text = {
             'disc_path': 'Disc path',
+            'episode': 'Episode',
+            'chapter_time': 'Chapter timing',
+            'suffix': 'Subtitle suffix',
             'disc_type': 'Disc type',
             'title': 'Title',
             'cover': 'Cover',
             'm2ts_file_detail': 'm2ts detail',
             'adjust_time': 'Adjust time',
             'warning': 'Prompt',
+            'duration_difference': 'Duration difference',
             'language': 'Language',
             'lang': 'Language',
             'logical_track': 'Logical track',
@@ -1095,6 +1104,7 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
     def _refresh_language_dependent_sizes(self):
         table1 = getattr(self, 'table1', None)
         tables = [getattr(self, name, None) for name in ('table2', 'table3')]
+        tables.extend(panel.table for panel in getattr(self, 'match_panels', {}).values() if panel.section.isVisible())
         if table1 is not None:
             tables.extend(
                 table1.playlists(row) for row in range(table1.rowCount())

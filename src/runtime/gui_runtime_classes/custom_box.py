@@ -1,9 +1,10 @@
 import os
-from typing import Optional
 
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QSettings, QStandardPaths, Qt
 from PyQt6.QtGui import QCursor, QDragEnterEvent, QDragMoveEvent, QDropEvent, QWindow
-from PyQt6.QtWidgets import QApplication, QGroupBox, QWidget
+from PyQt6.QtWidgets import QApplication, QGroupBox, QLineEdit, QWidget
+
+from src.core.i18n import translate_text
 
 
 def _kwin_xwayland_scale() -> float:
@@ -50,7 +51,7 @@ class FolderDragPositions:
             return False
         self._previous = candidate
         target = window.childAt(candidate)
-        if not isinstance(target, CustomBox) and not (target and isinstance(target.parentWidget(), CustomBox)):
+        if not isinstance(target, _PathDrop) and not (target and isinstance(target.parentWidget(), _PathDrop)):
             return False
 
         # The replayed position now matches _previous. Qt handles enter, leave and drop normally.
@@ -73,12 +74,7 @@ def _accept_path_action(event: QDropEvent) -> bool:
     return True
 
 
-class CustomBox(QGroupBox):  # Drag-and-drop folder input helper for boxed rows.
-    def __init__(self, title: str, parent: Optional[QWidget] = None):
-        super().__init__(parent)
-        self.setAcceptDrops(True)
-        self.box_title = title
-
+class _PathDrop:
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         # Requesting the actual URLs here blocks the XWayland drag status reply.
         if not event.mimeData().hasUrls():
@@ -98,25 +94,40 @@ class CustomBox(QGroupBox):  # Drag-and-drop folder input helper for boxed rows.
             event.ignore()
             return
         urls = event.mimeData().urls()
-        if not urls or not urls[0].isLocalFile():
+        if len(urls) != 1 or not urls[0].isLocalFile():
             event.ignore()
             return
-        w: Optional[QWidget] = self
-        while w and not hasattr(w, 'bdmv_folder_path'):
-            w = w.parentWidget()
-        if not w:
-            w = self.window()
-        if not w:
-            return
-
-        if self.box_title == 'Blu-ray' and hasattr(w, 'bdmv_folder_path'):
-            target = w.bdmv_folder_path
-        elif self.box_title == 'Subtitles' and hasattr(w, 'subtitle_folder_path'):
-            target = w.subtitle_folder_path
-        elif self.box_title == 'Remux' and hasattr(w, 'remux_folder_path'):
-            target = w.remux_folder_path
-        else:
+        target = self.edit if isinstance(self, CustomBox) else self
+        path = os.path.normpath(urls[0].toLocalFile())
+        if target.directory is not None and os.path.isdir(path) != target.directory:
             event.ignore()
             return
         if _accept_path_action(event):
-            target.setText(os.path.normpath(urls[0].toLocalFile()))
+            target.accept_path(path)
+
+
+class PathEdit(_PathDrop, QLineEdit):
+    """Replace the whole path on drop, preserving the native spelling of local URLs."""
+
+    def __init__(self, parent=None, *, directory=True, hint='', on_drop=None):
+        super().__init__(parent)
+        self.directory = directory
+        self.on_drop = on_drop
+        self.setAcceptDrops(True)
+        self.setPlaceholderText(translate_text(hint or ('Drop a folder here' if directory else 'Drop a file here')))
+
+    def accept_path(self, path: str) -> None:
+        if self.on_drop is not None:
+            self.on_drop(path)
+        else:
+            self.setText(path)
+
+
+class CustomBox(_PathDrop, QGroupBox):
+    """Allow the entire path row, including the button area, to accept a drop."""
+
+    def __init__(self, parent=None, *, directory=True, hint=''):
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+        self.edit = PathEdit(self, directory=directory, hint=hint)
+        self.edit.setAcceptDrops(False)

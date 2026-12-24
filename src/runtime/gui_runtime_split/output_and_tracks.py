@@ -6,7 +6,7 @@ from collections.abc import Generator
 from typing import Optional
 
 from PyQt6.QtCore import QModelIndex, QSignalBlocker, Qt
-from PyQt6.QtWidgets import QComboBox, QTableWidgetItem, QTableWidget, QToolButton
+from PyQt6.QtWidgets import QComboBox, QTableWidgetItem, QTableWidget
 
 from src.bdmv.auto_selection import covered_tracks
 from src.bdmv.navigation import MenuTitle
@@ -18,7 +18,7 @@ from src.core import REMUX_LABELS, ENCODE_LABELS, ENCODE_REMUX_LABELS, CURRENT_U
 from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_ROLE
 from src.runtime.gui_runtime_classes.disc_table_widget import MenuFilename, menu_output_caption, selected_playlist_paths
 from src.runtime.gui_runtime_classes.sp_table_items import (
-    SP_CHAPTER_WINDOW_ROLE, SP_STANDALONE_TRACKS_ROLE, SpHintItem, SpOutputNameItem, SpSelectionItem,
+    SP_CHAPTER_WINDOW_ROLE, SP_STANDALONE_TRACKS_ROLE, SpHintItem, SpOutputNameItem, SpSelectionItem, output_name as stored_name,
 )
 from src.runtime.services import BluraySubtitle
 from src.exports.utils import parse_time_to_seconds
@@ -75,7 +75,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             item.menu_filename = menu_names[row]
             item.menu_preview = item.menu_filename.preview
             item.setData(Qt.ItemDataRole.UserRole, name)
-            if item.text() == saved:
+            if stored_name(item) == saved:
                 item.setText(name)
 
     def _resolve_output_name_from_mpls(self, mpls_no_ext: str) -> str:
@@ -90,30 +90,30 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         counts = Counter(int(con.get('bdmv_index') or 0) for con in configuration.values())
         rows = []
         ordinals = []
-        for sub_index in sorted(configuration):
-            con = configuration[sub_index]
+        for row_index in sorted(configuration):
+            con = configuration[row_index]
             bdmv_index = int(con.get('bdmv_index') or 0)
             movie = bool(con.get('movie') or bdmv_index in batch.movies)
             playlist = str(con.get('selected_mpls') or '')
             start = int(con.get('start_at_chapter') or con.get('chapter_index') or 1)
             end = int(con.get('end_at_chapter') or 0)
             if detail_column is not None and not movie:
-                detail = self.table2.item(sub_index, detail_column)
+                detail = self.table2.item(row_index, detail_column)
                 start, end = getattr(detail, 'menu_chapters', (start, end))
             caption = menu_output_caption(self.table1, bdmv_index, playlist, 0 if movie else start, end)
             # A commentary shortcut to the movie is a track label, not a title for the entire film.
             if movie and caption and commentary(caption.heading):
                 caption = None
-            rows.append((sub_index, bdmv_index, movie, playlist, caption))
+            rows.append((row_index, bdmv_index, movie, playlist, caption))
             if not movie:
                 ordinals.append(caption.output_ordinal if caption and caption.can_name(self.table1.ocr_threshold) else '')
 
         prefixes = iter(episode_prefixes(ordinals, mixed=batch.mixed))
         sequence = Counter()
         result: dict[int, str] = {}
-        for sub_index, bdmv_index, movie, playlist, caption in rows:
+        for row_index, bdmv_index, movie, playlist, caption in rows:
             sequence[bdmv_index] += 1
-            output_name = batch.titles.get(bdmv_index) or str(configuration[sub_index].get('disc_output_name') or '').strip()
+            output_name = batch.titles.get(bdmv_index) or str(configuration[row_index].get('disc_output_name') or '').strip()
             if not output_name:
                 output_name = self._resolve_output_name_from_mpls(playlist)
             title = safe_menu_text(caption.heading) if caption else ''
@@ -123,8 +123,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             )
             menu_name = MenuFilename(caption, fallback, named)
             if menu_names is not None:
-                menu_names[sub_index] = menu_name
-            result[sub_index] = menu_name.select(self.table1.ocr_threshold)
+                menu_names[row_index] = menu_name
+            result[row_index] = menu_name.select(self.table1.ocr_threshold)
         return result
 
     def _get_episode_output_names_from_table2(self) -> list[str]:
@@ -134,7 +134,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             return []
         column = labels.index('output_name')
         names = [
-            item.text() if (item := self.table2.item(row, column)) is not None else ''
+            stored_name(item) if (item := self.table2.item(row, column)) is not None else ''
             for row in range(self.table2.rowCount())
         ]
         if function_id == 3:
@@ -214,7 +214,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             'filenames': self.table1.filenames,
             'menu_images': bool(note and (note.menu or note.content == 'Interactive menu')),
             'm2ts_type': type_item.text().strip() if type_item and type_item.text() else '',
-            'output_name': out_item.text().strip() if out_item and out_item.text() else '',
+            'output_name': stored_name(out_item).strip() if out_item else '',
             'selected': bool(
                 sel_item and sel_item.flags() & Qt.ItemFlag.ItemIsEnabled and sel_item.checkState() == Qt.CheckState.Checked),
             'bdmv_root': bdmv_root,
@@ -668,7 +668,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             volume = self.table2.item(row, main_labels.index('bdmv_index'))
             output = self.table2.item(row, main_labels.index('output_name'))
             if volume and output and int(volume.text()) in batch.movies:
-                stem = os.path.basename(output.text().strip())
+                stem = os.path.basename(stored_name(output).strip())
                 if stem.lower().endswith('.mkv'):
                     stem = stem[:-4]
                 main_names.setdefault(int(volume.text()), stem)
@@ -733,6 +733,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 video_only = bool(type_item and type_item.data(Qt.ItemDataRole.UserRole))
 
                 def _set_sp_out(rel: str):
+                    # Galleries and menu images retain their literal file or folder name.
+                    out_item.track_output = rel.lower().endswith('.mkv')
                     if not rel:
                         path = ''
                     elif linked_name is None:
@@ -745,6 +747,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                             path = out_item.menu_filename.select(self.table1.ocr_threshold)
                         if edited_name is not None:
                             path = edited_name
+                            if path and out_item._demux() and not path.lower().endswith('.mkv'):
+                                path += '.mkv'
                     else:
                         out_item.setData(_SP_MAIN_OUTPUT_KEY_ROLE, attachment_key)
                         path = linked_name
@@ -896,6 +900,10 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     _set_sp_out('')
                     continue
                 tr = cfg.get(key, {}) if isinstance(cfg, dict) else {}
+                if function_id == 3 and self.demux_radio.isChecked():
+                    # Keep the shared output identity for matching attached SP tracks.
+                    _set_sp_out(f'{base_with_suffix}.mkv')
+                    continue
                 sel_audio = list(tr.get('audio') or [])
                 sel_sub = list(tr.get('subtitle') or [])
                 if (not sel_audio) and (not sel_sub):
@@ -1073,11 +1081,6 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 source = self._get_remux_source_path_from_table2_row(row)
                 if source:
                     visible_keys.add(media_track_key('mkv', source))
-            if hasattr(self, 'table3') and self.table3:
-                for row in range(self.table3.rowCount()):
-                    source = self._get_remux_source_path_from_table3_row(row)
-                    if source:
-                        visible_keys.add(media_track_key('mkvsp', source))
         else:
             for mpls_path in self._get_selected_main_mpls_paths():
                 visible_keys.add(media_track_key('main', mpls_path))

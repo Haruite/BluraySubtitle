@@ -95,6 +95,14 @@ Consider an audio interval scheduled for 100 seconds. If extraction delivers 98 
 - For AAC and Opus, subtract each converted duration from its PCM duration. The largest positive difference must stay within the configured threshold (default 1 second). If two intervals fall short by 0.6 and 0.7 seconds, the result is 0.7 seconds.
 - When encoding from an existing MKV, the application [reads gap records or detects timestamp discontinuities](../development/media-pipeline-and-tool-selection.md#4-track-processing-and-output) and checks conversion against decoded PCM.
 
+## Demux and remuxing
+
+Demux exports selected tracks before muxing. Video is optional. The trailing `.*` in the output name stands for each track's suffix. Files for the same episode share a prefix, for example `EP01.T02.eng DELAY 32ms - Commentary.ac3` and `EP01.chapters.txt`. A matching numbered text file holds metadata that does not fit in the filename.
+
+A single-track MKA can preserve gaps between audio segments. The filename delay positions the entire track. If you already applied the delay to its timeline while editing, set it to 0 when muxing.
+
+The scanner recognizes common filenames from BluraySubtitle, eac3to and DGDemux. It matches tracks, chapters and covers within each folder. Tracks with the same output name are muxed in table order. Output preserves relative paths, copies companion files and skips unchecked tracks.
+
 ## Subtitle models
 
 Subtitles fall into two broad models:
@@ -216,6 +224,17 @@ TextST is the Blu-ray text-subtitle format associated with stream type `0x92`. I
 | Hardsub | Pixels encoded into video | No | No, after encoding |
 
 Converting ASS to PGS keeps subtitles selectable but rasterizes their appearance at a chosen resolution and frame/timing model. Hardsubbing rasterizes directly into the video and then subjects the result to video encoding.
+
+## External and embedded MKV chapters
+
+| Sidecar for `EP01.mkv` | Use |
+| --- | --- |
+| `EP01.pbf` | PotPlayer bookmarks with millisecond precision. Press `H` to view them. mpv and mpv-lazy can read them with `bluray_chapters.lua`. |
+| `EP01.chapters.ffmetadata` | Chapters for mpv with times on the original 90 kHz disc clock. |
+
+The bundled mpv includes the loader. For a separate Windows installation, copy `bluray_chapters.lua` from `_internal/mpv-defaults/scripts` in the package or `tools/mpv` in the source tree to `%APPDATA%/mpv/scripts`. For mpv-lazy, use `portable_config/scripts` beside the player. Restart the player. The script tries the matching PBF first, then `EP01.chapters.ffmetadata` and `EP01.ffmetadata`. An explicit [mpv chapters file](https://mpv.io/manual/stable/#options-chapters-file) takes priority.
+
+For in-place edits, keeping existing chapters makes the new edition the default and retains the original editions separately. Replacement writes only the new chapters. Undo checks file identity, length and the affected byte ranges, then restores just those ranges. The next in-place edit replaces the undo record. Creating sidecars leaves it intact.
 
 ## Linux desktop playback with mpv
 

@@ -1,16 +1,15 @@
 """Target module for track/chapter/attachment editing methods."""
+import mimetypes
 import os
-import re
 import shutil
-import sys
 import tempfile
 import traceback
 from functools import partial
+from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
-import pycountry
-from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QPlainTextEdit, QWidget, QHBoxLayout, QPushButton, \
     QLabel, QTableWidget, QLineEdit, QTableWidgetItem, QToolButton, QHeaderView, QComboBox
@@ -25,6 +24,8 @@ from src.core import get_mkvtoolnix_ui_language, ENCODE_SP_LABELS
 from src.core.tool_paths import tool_path
 from src.exports.utils import run_command, mkv_codec_id_is_dts_family, print_terminal_line
 from src.runtime.audio_conversion import is_lossless_audio_codec
+from src.runtime.matroska_input import Attachment, ContainerEdits
+from src.runtime.gui_runtime_classes.custom_box import PathEdit
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_table_widget import audio_role_detail
 from src.runtime.gui_runtime_classes.track_details import TrackDetails, main_ranges
@@ -244,13 +245,8 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         k = str(key or '')
         try:
             if k.startswith('mkv::'):
-                p = k[len('mkv::'):]
-                if p and os.path.isfile(p):
-                    return self._read_mkvinfo_tracks(p)
-            if k.startswith('mkvsp::'):
-                p = k[len('mkvsp::'):]
-                if p and os.path.isfile(p):
-                    return self._read_mkvinfo_tracks(p)
+                source = self._matroska_inputs.get(k[len('mkv::'):])
+                return self._streams_for_track_selection_dialog(source.streams) if source else []
             if k.startswith('main::'):
                 mpls = k[len('main::'):]
                 if mpls and disc_files.control_exists(mpls):
@@ -308,35 +304,23 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         self._track_lossless_audio_config = cfg_out
 
     def _edit_chapters_for_mkv(self, mkv_path: str):
-        if not tool_path("MKV_EXTRACT_PATH") or not tool_path("MKV_PROP_EDIT_PATH"):
-            AnimatedMessageBox.information(self, ' ', self.t('mkvextract or mkvpropedit not found'))
-            return
-        tmp_dir = tempfile.mkdtemp(prefix='BluraySubtitle_chapters_')
-        chapter_path = os.path.join(tmp_dir, 'chapter.txt')
-        ui_language = get_mkvtoolnix_ui_language()
-        result = run_command(
-            [tool_path("MKV_EXTRACT_PATH"), '--ui-language', ui_language, mkv_path, 'chapters', '--simple', chapter_path],
-            capture_output=True, text=True, encoding='utf-8', errors='ignore',
-        )
-        if result.returncode not in (0, 1) or not os.path.isfile(chapter_path):
-            output = ((result.stdout or '') + '\n' + (result.stderr or '')).strip()
-            self._show_error_dialog(output or self.t('Chapter extraction failed'))
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-            return
-        try:
-            with open(chapter_path, 'r', encoding='utf-8-sig') as chapter_file:
-                content = chapter_file.read()
-        except Exception:
-            self._show_error_dialog(traceback.format_exc())
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-            return
-
+        edits = self._matroska_edits.get(mkv_path, ContainerEdits())
+        content = edits.chapters
+        if content is None and self._matroska_inputs[mkv_path].has_chapters:
+            result = run_command(
+                [tool_path("MKV_EXTRACT_PATH"), mkv_path, 'chapters', '--simple'],
+                capture_output=True, text=True, encoding='utf-8-sig', errors='replace',
+            )
+            if result.returncode not in (0, 1):
+                self._show_error_dialog(result.stderr or self.t('Chapter extraction failed'))
+                return
+            content = result.stdout
         dlg = AnimatedDialog(self)
         dlg.setWindowTitle(self.t('edit chapters'))
         layout = QVBoxLayout()
         dlg.setLayout(layout)
         editor = QPlainTextEdit(dlg)
-        editor.setPlainText(content)
+        editor.setPlainText(content or '')
         layout.addWidget(editor)
         btn_row = QWidget(dlg)
         btn_layout = QHBoxLayout()
@@ -353,29 +337,16 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         layout.addWidget(status_label)
 
         def on_save():
-            try:
-                with open(chapter_path, 'w', encoding='utf-8') as chapter_file:
-                    chapter_file.write(editor.toPlainText())
-                print(f'{self.t("[chapter-debug] ")}{self.t("manual chapter edit apply: ")}{chapter_path} -> {mkv_path}')
-                result = run_command(
-                    [tool_path("MKV_PROP_EDIT_PATH"), '--ui-language', ui_language, mkv_path, '--chapters', chapter_path],
-                    capture_output=True, text=True, encoding='utf-8', errors='ignore',
-                )
-                succeeded = result.returncode in (0, 1)
-            except Exception:
-                succeeded = False
-                self._show_error_dialog(traceback.format_exc())
-            status_label.setText(self.t('Chapters saved!' if succeeded else 'Save failed, please check'))
-            status_label.setStyleSheet('color:#16a34a;' if succeeded else 'color:#dc2626;')
+            current = self._matroska_edits.get(mkv_path, ContainerEdits())
+            self._matroska_edits[mkv_path] = replace(current, chapters=editor.toPlainText())
+            status_label.setText(self.t('Saved for the new output only.'))
             status_label.setVisible(True)
-            QTimer.singleShot(3000, lambda: status_label.setVisible(False))
 
         btn_save.clicked.connect(on_save)
         btn_close.clicked.connect(dlg.accept)
         dlg.resize(820, 560)
         self._apply_window_opacity(dlg)
         dlg.exec()
-        shutil.rmtree(tmp_dir, ignore_errors=True)
 
     def _extract_attachment_to_temp_and_open(self, mkv_path: str, attachment_id: str, filename: str):
         if not tool_path("MKV_EXTRACT_PATH"):
@@ -524,264 +495,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         return rows
 
 
-    def _read_mkvinfo_attachments(self, mkv_path: str) -> list[dict[str, str]]:
-        if not mkv_path or not os.path.exists(mkv_path):
-            return []
-        if not tool_path("MKV_INFO_PATH"):
-            return []
-        try:
-            ui_lang = 'en' if sys.platform == 'win32' else 'en_US'
-            p = run_command(
-                [tool_path("MKV_INFO_PATH"), mkv_path, "--ui-language", ui_lang],
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                errors='ignore',
-            )
-        except Exception:
-            return []
-        stdout = p.stdout or ''
-        out: list[dict[str, str]] = []
-        cur: Optional[dict[str, str]] = None
-        in_attachments = False
-        for raw in stdout.splitlines():
-            line = raw.strip()
-            if line in ('|+ Attachments', '| + Attachments', '|  + Attachments'):
-                in_attachments = True
-                continue
-            if not in_attachments:
-                continue
-            if line in ('| + Attached', '|  + Attached', '|+ Attached'):
-                if cur and cur.get('filename'):
-                    out.append(cur)
-                cur = {'filename': '', 'mime_type': '', 'uid': '', 'file_size': '', 'id': ''}
-                continue
-            if cur is None:
-                continue
-            if line.startswith('|  + File name: ') or line.startswith('| + File name: ') or line.startswith(
-                    '|+ File name: '):
-                cur['filename'] = line.split(':', 1)[1].strip()
-                continue
-            if line.startswith('|  + MIME type: ') or line.startswith('| + MIME type: ') or line.startswith(
-                    '|+ MIME type: '):
-                cur['mime_type'] = line.split(':', 1)[1].strip()
-                continue
-            if line.startswith('|  + File data: size ') or line.startswith('| + File data: size ') or line.startswith(
-                    '|+ File data: size '):
-                nums = re.findall(r'\d+', line)
-                cur['file_size'] = nums[0] if nums else ''
-                continue
-            if line.startswith('|  + File UID: ') or line.startswith('| + File UID: ') or line.startswith(
-                    '|+ File UID: '):
-                nums = re.findall(r'\d+', line)
-                cur['uid'] = nums[0] if nums else ''
-                continue
-            if line.startswith('|+ ') and line not in ('|+ Attached', '|+ Attachments'):
-                if cur and cur.get('filename'):
-                    out.append(cur)
-                cur = None
-                in_attachments = False
-        if cur and cur.get('filename'):
-            out.append(cur)
-        return out
-
-    def _read_mkvinfo_tracks(self, mkv_path: str) -> list[dict[str, object]]:
-        if not mkv_path or not os.path.exists(mkv_path):
-            return []
-        if not tool_path("MKV_INFO_PATH"):
-            return []
-        try:
-            ui_lang = 'en' if sys.platform == 'win32' else 'en_US'
-            p = run_command(
-                [tool_path("MKV_INFO_PATH"), mkv_path, "--ui-language", ui_lang],
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                errors='ignore',
-            )
-        except Exception:
-            return []
-        stdout = p.stdout or ''
-        tracks: list[dict[str, object]] = []
-        cur: Optional[dict[str, object]] = None
-
-        def flush():
-            nonlocal cur
-            if not cur:
-                return
-            track_id = cur.get('track_id')
-            if track_id is None:
-                cur = None
-                return
-            lang = cur.get('language') or cur.get('lang') or ''
-            bcp = cur.get('bcp47') or ''
-            if not lang and bcp:
-                language = pycountry.languages.get(alpha_2=str(bcp).split('-')[0])
-                if language is None:
-                    language = pycountry.languages.get(alpha_3=str(bcp).split('-')[0])
-                if language:
-                    lang = getattr(language, "bibliographic", getattr(language, "alpha_3", None))
-            cur['language'] = str(lang or 'und')
-            cur['lang'] = cur['language']
-            t = str(cur.get('track_type') or '').strip().lower()
-            if t == 'audio':
-                cur['codec_type'] = 'audio'
-            elif t in ('subtitles', 'subtitle'):
-                cur['codec_type'] = 'subtitle'
-            else:
-                cur['codec_type'] = t or 'und'
-            codec_id = str(cur.get('codec_id') or '').strip()
-            codec_key = 'A_DTS' if mkv_codec_id_is_dts_family(codec_id) else next(
-                (prefix for prefix in ('A_AAC', 'A_MPEG/L2', 'A_MPEG/L3') if codec_id.startswith(prefix)), codec_id
-            )
-            cur['codec_id'] = codec_id
-            cur['codec_name'] = (_MKV_CODEC_INFO.get(codec_key) or (codec_id.lower(), '.bin'))[0] or codec_id.lower()
-            cur['index'] = str(track_id)
-            cur['track_number'] = int(track_id)
-            tracks.append(cur)
-            cur = None
-
-        for raw in stdout.splitlines():
-            line = raw.strip()
-            if line in ('|+ Track', '| + Track', '|  + Track'):
-                flush()
-                cur = {}
-                continue
-            if cur is None:
-                continue
-            if line.startswith('|  + Track number: ') or line.startswith('| + Track number: ') or line.startswith(
-                    '|+ Track number: '):
-                nums = re.findall(r'\d+', line)
-                if len(nums) >= 2:
-                    cur['track_number_1based'] = int(nums[0])
-                    cur['track_id'] = int(nums[1])
-                elif len(nums) == 1:
-                    cur['track_number_1based'] = int(nums[0])
-                    cur['track_id'] = int(nums[0]) - 1
-                continue
-            if line.startswith('|  + Track UID: ') or line.startswith('| + Track UID: ') or line.startswith(
-                    '|+ Track UID: '):
-                v = re.findall(r'\d+', line)
-                cur['track_uid'] = v[0] if v else ''
-                continue
-            if line.startswith('|  + Track type: ') or line.startswith('| + Track type: ') or line.startswith(
-                    '|+ Track type: '):
-                cur['track_type'] = line.split(':', 1)[1].strip()
-                continue
-            if line.startswith('|  + Language (IETF BCP 47): ') or line.startswith(
-                    '| + Language (IETF BCP 47): ') or line.startswith('|+ Language (IETF BCP 47): '):
-                cur['bcp47'] = line.split(':', 1)[1].strip()
-                continue
-            if (line.startswith('|  + Language: ') or line.startswith('| + Language: ') or line.startswith(
-                    '|+ Language: ')) and ('Language (IETF BCP 47):' not in line):
-                cur['language'] = line.split(':', 1)[1].strip()
-                continue
-            if line.startswith('|  + Codec ID: ') or line.startswith('| + Codec ID: ') or line.startswith(
-                    '|+ Codec ID: '):
-                cur['codec_id'] = line.split(':', 1)[1].strip()
-                continue
-            if line.startswith('|  + Default duration: ') or line.startswith(
-                    '| + Default duration: ') or line.startswith('|+ Default duration: '):
-                cur['default_duration'] = line.split(':', 1)[1].strip()
-                continue
-            if line.startswith('|   + Sampling frequency: ') or line.startswith(
-                    '|  + Sampling frequency: ') or line.startswith('| + Sampling frequency: '):
-                v = re.findall(r'[\d.]+', line)
-                cur['sampling_frequency'] = v[0] if v else ''
-                continue
-            if line.startswith('|   + Channels: ') or line.startswith('|  + Channels: ') or line.startswith(
-                    '| + Channels: '):
-                v = re.findall(r'\d+', line)
-                cur['channels'] = v[0] if v else ''
-                continue
-            if line.startswith('|   + Bit depth: ') or line.startswith('|  + Bit depth: ') or line.startswith(
-                    '| + Bit depth: '):
-                v = re.findall(r'\d+', line)
-                cur['bit_depth'] = v[0] if v else ''
-                continue
-            if line.startswith('|   + Pixel width: ') or line.startswith('|  + Pixel width: ') or line.startswith(
-                    '| + Pixel width: '):
-                v = re.findall(r'\d+', line)
-                cur['pixel_width'] = v[0] if v else ''
-                continue
-            if line.startswith('|   + Pixel height: ') or line.startswith('|  + Pixel height: ') or line.startswith(
-                    '| + Pixel height: '):
-                v = re.findall(r'\d+', line)
-                cur['pixel_height'] = v[0] if v else ''
-                continue
-
-        flush()
-        probe_streams = BluraySubtitle._read_media_streams(mkv_path)
-        for codec_type in {track['codec_type'] for track in tracks}:
-            matching_tracks = [track for track in tracks if track['codec_type'] == codec_type]
-            matching_streams = [
-                stream for stream in probe_streams
-                if str(stream.get('codec_type') or '').strip().lower() == codec_type
-                and not (stream.get('disposition') or {}).get('attached_pic')
-            ]
-            if len(matching_tracks) != len(matching_streams):
-                continue
-            for track, stream in zip(matching_tracks, matching_streams):
-                # Selection uses ffprobe indexes; extraction keeps the Matroska track ID.
-                track['index'] = str(stream['index'])
-                track['_detail_streams'] = [stream]
-                if codec_type == 'audio':
-                    track['profile'] = stream.get('profile') or ''
-        return tracks
-
-    def _read_mkvmerge_attachment_ids(self, mkv_path: str) -> dict[str, str]:
-        if not mkv_path or not os.path.exists(mkv_path):
-            return {}
-        if not tool_path("MKV_MERGE_PATH"):
-            return {}
-        try:
-            p = run_command(
-                [tool_path("MKV_MERGE_PATH"), "--identify", "--ui-language", "en", mkv_path],
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                errors='ignore',
-            )
-        except Exception:
-            return {}
-        out = {}
-        for line in (p.stdout or '').splitlines():
-            m = re.search(r"Attachment ID\s+(\d+):.*file name '([^']+)'", line)
-            if not m:
-                continue
-            out[m.group(2)] = m.group(1)
-        return out
-
-    def _read_mkvmerge_attachment_rows(self, mkv_path: str) -> list[dict[str, str]]:
-        if not mkv_path or not os.path.exists(mkv_path):
-            return []
-        if not tool_path("MKV_MERGE_PATH"):
-            return []
-        try:
-            p = run_command(
-                [tool_path("MKV_MERGE_PATH"), "--identify", "--ui-language", "en", mkv_path],
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                errors='ignore',
-            )
-        except Exception:
-            return []
-        rows: list[dict[str, str]] = []
-        for line in (p.stdout or '').splitlines():
-            m = re.search(r"Attachment ID\s+(\d+):\s*type\s*'([^']+)',\s*size\s*(\d+)\s*bytes,\s*file name\s*'([^']+)'",
-                          line)
-            if not m:
-                continue
-            rows.append({
-                'filename': m.group(4),
-                'mime_type': m.group(2),
-                'uid': '',
-                'file_size': m.group(3),
-                'id': m.group(1),
-            })
-        return rows
-
     def _show_attachments_dialog(self, mkv_path: str):
 
         dlg = AnimatedDialog(self)
@@ -823,7 +536,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         file_layout.setSpacing(6)
         file_row.setLayout(file_layout)
         file_layout.addWidget(QLabel(self.t('Select attachment file'), file_row))
-        file_edit = QLineEdit(file_row)
+        file_edit = PathEdit(file_row, directory=False)
         file_edit.setMinimumWidth(360)
         file_layout.addWidget(file_edit)
         btn_browse = QPushButton(self.t('Select'), file_row)
@@ -854,194 +567,86 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         btn_layout.addWidget(btn_close)
         layout.addWidget(btn_row)
 
-        state = {'rows': []}
-
-        def set_status(ok: bool, details: str):
-            if ok:
-                status_label.setText(self.t('Attachment updated!'))
-                status_label.setStyleSheet('color:#16a34a;')
-            else:
-                status_label.setText(self.t('Attachment update failed, please check'))
-                status_label.setStyleSheet('color:#dc2626;')
-            status_label.setVisible(True)
-            QTimer.singleShot(3000, lambda: status_label.setVisible(False))
-            if (not ok) and details:
-                self._show_error_dialog(details)
-
-        def selector_for_row(r: dict[str, str]) -> str:
-            aid = str(r.get('id') or '').strip()
-            if aid:
-                return aid
-            uid = str(r.get('uid') or '').strip()
-            if uid:
-                return f'={uid}'
-            fn = str(r.get('filename') or '').strip()
-            if not fn:
-                return ''
-            fn = fn.replace(':', r'\c')
-            return f'name:{fn}'
+        original = self._matroska_inputs[mkv_path].attachments
+        edits = self._matroska_edits.get(mkv_path, ContainerEdits())
+        rows = list(original if edits.attachments is None else edits.attachments)
 
         def refresh():
-            rows_merge = self._read_mkvmerge_attachment_rows(mkv_path)
-            rows_info = self._read_mkvinfo_attachments(mkv_path)
-            uid_by_name = {str(x.get('filename') or ''): str(x.get('uid') or '') for x in rows_info}
-            if rows_merge:
-                rows = rows_merge
-                for rr in rows:
-                    rr['uid'] = uid_by_name.get(str(rr.get('filename') or ''), str(rr.get('uid') or ''))
-            else:
-                rows = rows_info
-                ids = self._read_mkvmerge_attachment_ids(mkv_path)
-                for rr in rows:
-                    fn = str(rr.get('filename') or '')
-                    rr['id'] = ids.get(fn, '')
-            state['rows'] = rows
+            table.setRowCount(0)
             table.setRowCount(len(rows))
-            for i, row in enumerate(rows):
-                for c, key in enumerate(cols):
-                    if key == 'extract':
+            for i, entry in enumerate(rows):
+                for c, field in enumerate(cols):
+                    if field == 'extract':
                         btn = QToolButton(table)
                         btn.setText(self.t('extract'))
-                        aid = str(row.get('id', '') or '')
-                        fn = str(row.get('filename', '') or '')
-                        btn.clicked.connect(partial(self._extract_attachment_to_temp_and_open, mkv_path, aid, fn))
+                        if entry.replacement:
+                            btn.clicked.connect(partial(self.open_file_path, entry.replacement))
+                        else:
+                            btn.clicked.connect(partial(self._extract_attachment_to_temp_and_open, mkv_path,
+                                                        str(entry.id), entry.filename))
                         table.setCellWidget(i, c, btn)
                     else:
-                        table.setItem(i, c, QTableWidgetItem(str(row.get(key, '') or '')))
+                        table.setItem(i, c, QTableWidgetItem(str(getattr(entry, field) or '')))
             table.resizeColumnsToContents()
 
         def on_select_row():
-            r = table.currentRow()
-            if r < 0 or r >= len(state['rows']):
-                return
-            row = state['rows'][r]
-            name_edit.setText(str(row.get('filename') or ''))
-            mime_edit.setText(str(row.get('mime_type') or ''))
-            uid_edit.setText(str(row.get('uid') or ''))
+            i = table.currentRow()
+            if 0 <= i < len(rows):
+                entry = rows[i]
+                name_edit.setText(entry.filename)
+                mime_edit.setText(entry.mime_type)
+                uid_edit.setText(entry.uid)
 
         def browse_file():
-            start = file_edit.text().strip()
-            path = choose_path(dlg, self.t('Select'), start, directory=False)
+            path = choose_path(dlg, self.t('Select attachment file'), file_edit.text(), directory=False)
             if path:
-                file_edit.setText(os.path.normpath(path))
+                file_edit.setText(path)
+                name_edit.setText(os.path.basename(path))
+                mime_edit.setText(mimetypes.guess_type(path)[0] or 'application/octet-stream')
+                uid_edit.clear()
 
-        def run_propedit(args: list[str]) -> tuple[bool, str]:
-            if not tool_path("MKV_PROP_EDIT_PATH"):
-                return False, self.t('mkvpropedit not found')
-            command = [
-                tool_path("MKV_PROP_EDIT_PATH"),
-                '--ui-language',
-                get_mkvtoolnix_ui_language(),
-                mkv_path,
-                *args,
-            ]
+        def stage(action):
+            i = table.currentRow()
+            pending = rows.copy()
+            if action != 'add' and not 0 <= i < len(rows):
+                return
+            if action == 'delete':
+                pending.pop(i)
+            else:
+                entry = Attachment(0, '', '', '', 0) if action == 'add' else rows[i]
+                if action in ('add', 'replace'):
+                    path = self._normalize_path_input(file_edit.text())
+                    if not os.path.isfile(path):
+                        self._show_error_dialog(self.t('Select attachment file'))
+                        return
+                    entry = replace(entry, replacement=path, file_size=os.path.getsize(path))
+                entry = replace(entry, filename=name_edit.text().strip() or entry.filename or os.path.basename(entry.replacement),
+                                mime_type=mime_edit.text().strip() or entry.mime_type,
+                                uid=uid_edit.text().strip() or entry.uid)
+                if action == 'add':
+                    pending.append(entry)
+                else:
+                    pending[i] = entry
+            current = self._matroska_edits.get(mkv_path, ContainerEdits())
+            edited = replace(current, attachments=tuple(pending), original_count=len(original))
             try:
-                p = run_command(
-                    command,
-                    capture_output=True,
-                    text=True,
-                    encoding='utf-8',
-                    errors='ignore',
-                )
-                out = (p.stdout or '') + '\n' + (p.stderr or '')
-            except Exception:
-                return False, traceback.format_exc()
-            return p.returncode in (0, 1), out.strip()
-
-        def apply_replace():
-            r = table.currentRow()
-            if r < 0 or r >= len(state['rows']):
+                edited.validate()
+            except (ValueError, OSError) as error:
+                self._show_error_dialog(str(error))
                 return
-            src_file = self._normalize_path_input(file_edit.text())
-            if not src_file or not os.path.isfile(src_file):
-                AnimatedMessageBox.information(self, " ", self.t('Select attachment file'))
-                return
-            row = state['rows'][r]
-            sel = selector_for_row(row)
-            if not sel:
-                return
-            args = []
-            if name_edit.text().strip():
-                args.extend(['--attachment-name', name_edit.text().strip()])
-            if mime_edit.text().strip():
-                args.extend(['--attachment-mime-type', mime_edit.text().strip()])
-            if uid_edit.text().strip():
-                args.extend(['--attachment-uid', uid_edit.text().strip()])
-            args.extend(['--replace-attachment', f'{sel}:{src_file}'])
-            ok, details = run_propedit(args)
-            set_status(ok, details if not ok else '')
-            if ok:
-                refresh()
-
-        def apply_update():
-            r = table.currentRow()
-            if r < 0 or r >= len(state['rows']):
-                return
-            row = state['rows'][r]
-            sel = selector_for_row(row)
-            if not sel:
-                return
-            args = []
-            if name_edit.text().strip():
-                args.extend(['--attachment-name', name_edit.text().strip()])
-            if mime_edit.text().strip():
-                args.extend(['--attachment-mime-type', mime_edit.text().strip()])
-            if uid_edit.text().strip():
-                args.extend(['--attachment-uid', uid_edit.text().strip()])
-            args.extend(['--update-attachment', sel])
-            ok, details = run_propedit(args)
-            set_status(ok, details if not ok else '')
-            if ok:
-                refresh()
-
-        def apply_delete():
-            r = table.currentRow()
-            if r < 0 or r >= len(state['rows']):
-                return
-            row = state['rows'][r]
-            sel = selector_for_row(row)
-            if not sel:
-                return
-            ok, details = run_propedit(['--delete-attachment', sel])
-            set_status(ok, details if not ok else '')
-            if ok:
-                refresh()
-
-        def apply_add():
-            src_file = self._normalize_path_input(file_edit.text())
-            if not src_file or not os.path.isfile(src_file):
-                AnimatedMessageBox.information(self, " ", self.t('Select attachment file'))
-                return
-            before_rows = list(state.get('rows') or [])
-            before_set = {(str(x.get('id') or ''), str(x.get('filename') or '')) for x in before_rows}
-            args = []
-            if name_edit.text().strip():
-                args.extend(['--attachment-name', name_edit.text().strip()])
-            if mime_edit.text().strip():
-                args.extend(['--attachment-mime-type', mime_edit.text().strip()])
-            if uid_edit.text().strip():
-                args.extend(['--attachment-uid', uid_edit.text().strip()])
-            args.extend(['--add-attachment', src_file])
-            ok, details = run_propedit(args)
-            if ok:
-                refresh()
-                after_rows = list(state.get('rows') or [])
-                after_set = {(str(x.get('id') or ''), str(x.get('filename') or '')) for x in after_rows}
-                expected_name = (name_edit.text().strip() or os.path.basename(src_file)).strip()
-                added = (len(after_set) > len(before_set)) or any(
-                    str(x.get('filename') or '') == expected_name for x in after_rows)
-                if not added:
-                    ok = False
-                    details = (details + '\n\n' if details else '') + 'Attachment add verification failed.'
-            set_status(ok, details if not ok else '')
+            self._matroska_edits[mkv_path] = edited
+            rows[:] = pending
+            refresh()
+            status_label.setText(self.t('Saved for the new output only.'))
+            status_label.show()
 
         btn_browse.clicked.connect(browse_file)
         table.currentCellChanged.connect(lambda _r, _c, _pr, _pc: on_select_row())
         btn_refresh.clicked.connect(refresh)
-        btn_add.clicked.connect(apply_add)
-        btn_replace.clicked.connect(apply_replace)
-        btn_update.clicked.connect(apply_update)
-        btn_delete.clicked.connect(apply_delete)
+        btn_add.clicked.connect(partial(stage, 'add'))
+        btn_replace.clicked.connect(partial(stage, 'replace'))
+        btn_update.clicked.connect(partial(stage, 'update'))
+        btn_delete.clicked.connect(partial(stage, 'delete'))
         btn_close.clicked.connect(dlg.accept)
 
         refresh()
@@ -1069,6 +674,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         dlg.setLayout(layout)
         table = SelectionTableWidget(dlg)
         table.setObjectName('trackTable')
+        optional_video = self.get_selected_function_id() == 3 and self.demux_radio.isChecked()
         dark = self._theme_mode == 'dark'
         disabled_background = QColor('#30343b' if dark else '#e5e7eb')
         disabled_text = QColor('#9aa0b3' if dark else '#6b7280')
@@ -1115,7 +721,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         table.setRowCount(len(streams))
         selected = selected_indexes or set()
         pid_to_lang = pid_lang or {}
-        original_languages: list[str] = []
         providers = self.table1.track_providers() if is_mpls_pid_rows else {}
         name_cells = []
         for r, s in enumerate(streams):
@@ -1134,11 +739,10 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             if not read_only:
                 select_btn = QToolButton(table)
                 select_btn.setCheckable(True)
-                is_selected = append_compatible and (
-                    (codec_type == 'video') or (idx_text in selected)
-                )
+                mandatory = codec_type == 'video' and not optional_video
+                is_selected = append_compatible and (mandatory or idx_text in selected)
                 select_btn.setChecked(is_selected)
-                if codec_type == 'video' or not append_compatible:
+                if mandatory or not append_compatible:
                     select_btn.setEnabled(False)
                 # Standalone M2TS rows have no status column for the disabled selection reason.
                 if not is_mpls_pid_rows and s.get('_mpls_unsupported_reason'):
@@ -1235,7 +839,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     override_lang = str((language_map or {}).get(idx_text, '') or '').strip()
                     if override_lang:
                         v = override_lang
-                    original_languages.append('' if v is None else str(v))
                 elif is_mpls_pid_rows and key == 'logical_track':
                     v = mpls_presentation.get('track', '')
                 elif is_mpls_pid_rows and key == 'pid':
@@ -1327,94 +930,10 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     it = table.item(r, lang_col_for_save)
                     if it:
                         lv = str(it.text() or '').strip()
-                        if lv:
+                        if lv and (not source_mkv or lv != st.get('language', 'und')):
                             language_selected_map[idx] = lv
             self._last_track_language_map = language_selected_map
-            if source_mkv and is_mkvinfo and len(streams) == table.rowCount():
-                lang_col = cols.index('language') if 'language' in cols else -1
-                if lang_col >= 0:
-                    changed: list[tuple[int, str]] = []
-                    for r, s in enumerate(streams):
-                        if s.get('track_id') is None:
-                            continue
-                        item = table.item(r, lang_col)
-                        if not item:
-                            continue
-                        new_lang = str(item.text()).strip()
-                        old_lang = original_languages[r] if r < len(original_languages) else ''
-                        if not new_lang or new_lang == old_lang:
-                            continue
-                        try:
-                            track_num = int(s.get('track_number_1based') or s.get('track_id') + 1)
-                        except Exception:
-                            try:
-                                track_num = int(str(s.get('track_id') or '').strip()) + 1
-                            except Exception:
-                                try:
-                                    track_num = int(str(s.get('index') or '').strip()) + 1
-                                except Exception:
-                                    track_num = r + 1
-                        changed.append((track_num, new_lang))
-                    if changed:
-                        exe = tool_path("MKV_PROP_EDIT_PATH")
-                        if exe:
-                            args = [exe]
-                            try:
-                                ui = get_mkvtoolnix_ui_language()
-                                if ui:
-                                    args += ['--ui-language', ui]
-                            except Exception:
-                                pass
-                            args.append(source_mkv)
-                            for track_num, lang in changed:
-                                args += ['--edit', f'track:{track_num}', '--set', f'language={lang}']
-                            try:
-                                p = run_command(args, capture_output=True, text=True, encoding='utf-8',
-                                                   errors='ignore')
-                                if p.returncode in (0, 1):
-                                    try:
-                                        updated_streams = self._read_mkvinfo_tracks(source_mkv)
-                                        for r, s in enumerate(streams):
-                                            if r < len(updated_streams):
-                                                new_lang_value = str(updated_streams[r].get('language',
-                                                                                            updated_streams[r].get(
-                                                                                                'lang', 'und')))
-                                                lang_item = table.item(r, lang_col)
-                                                if lang_item:
-                                                    lang_item.setText(new_lang_value)
-                                    except Exception:
-                                        pass
-                                    status_label.setText(self.t('Language updated successfully!'))
-                                    status_label.setStyleSheet('color:#16a34a;font-weight:bold;')
-                                    status_label.setVisible(True)
-
-                                    def on_success_timeout():
-                                        status_label.setVisible(False)
-                                        dlg.accept()
-
-                                    QTimer.singleShot(3000, on_success_timeout)
-                                else:
-                                    error_msg = f'mkvpropedit failed: {p.returncode}'
-                                    if p.stdout or p.stderr:
-                                        error_msg += f'\n{(p.stdout or "").strip()}\n{(p.stderr or "").strip()}'
-                                    status_label.setText(error_msg)
-                                    status_label.setStyleSheet('color:#dc2626;font-weight:bold;')
-                                    status_label.setVisible(True)
-                                    QTimer.singleShot(3000, lambda: status_label.setVisible(False))
-                            except Exception as e:
-                                status_label.setText(f'Error: {str(e)}')
-                                status_label.setStyleSheet('color:#dc2626;font-weight:bold;')
-                                status_label.setVisible(True)
-                                QTimer.singleShot(3000, lambda: status_label.setVisible(False))
-                        else:
-                            status_label.setText(self.t('mkvpropedit not found'))
-                            status_label.setStyleSheet('color:#dc2626;font-weight:bold;')
-                            status_label.setVisible(True)
-                            QTimer.singleShot(3000, lambda: status_label.setVisible(False))
-                    else:
-                        dlg.accept()
-            else:
-                dlg.accept()
+            dlg.accept()
 
         btn_ok.clicked.connect(apply_and_accept)
         btn_layout.addStretch(1)
@@ -1445,11 +964,10 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         for r, s in enumerate(streams):
             if s.get('_mpls_append_compatible') is False:
                 continue
-            codec_type = str(s.get('codec_type') or '')
             idx_text = str(s.get('index', ''))
             btn = table.cellWidget(r, cols.index('select'))
             checked = isinstance(btn, QToolButton) and btn.isChecked()
-            if codec_type == 'video' or checked:
+            if checked:
                 selected_after.add(idx_text)
         return selected_after
 
@@ -1514,20 +1032,12 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         mkv_path = os.path.normpath(str(mkv_path or ''))
         if not mkv_path or not os.path.isfile(mkv_path):
             return None
-        streams = BluraySubtitle._read_media_streams(mkv_path)
+        streams = self._matroska_inputs[mkv_path].streams
         if not streams:
             return None
         pid_lang = BluraySubtitle._pid_lang_from_media_streams(streams)
         ui_streams = self._streams_for_track_selection_dialog(streams)
-        available_tracks = self._cache_available_track_ids(
-            media_track_key('mkv', mkv_path), ui_streams,
-        )
-        available = getattr(self, '_available_track_selection_config', None)
-        if isinstance(available, dict):
-            available[media_track_key('mkvsp', mkv_path)] = {
-                'audio': list(available_tracks.get('audio') or []),
-                'subtitle': list(available_tracks.get('subtitle') or []),
-            }
+        self._cache_available_track_ids(media_track_key('mkv', mkv_path), ui_streams)
         return BluraySubtitle._default_track_selection_from_streams(ui_streams, pid_lang)
 
     def _ensure_default_track_config_for_main(self, mpls_path: str):
@@ -1565,13 +1075,13 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     'subtitle': copy_sub_track,
                 }
 
-    def _ensure_default_track_config_for_mkv(self, mkv_path: str, *, sp: bool = False) -> None:
+    def _ensure_default_track_config_for_mkv(self, mkv_path: str) -> None:
         cfg = getattr(self, '_track_selection_config', None)
         if not isinstance(cfg, dict):
             self._track_selection_config = {}
             cfg = self._track_selection_config
         mkv_path = os.path.normpath(str(mkv_path or ''))
-        key = media_track_key('mkvsp' if sp else 'mkv', mkv_path)
+        key = media_track_key('mkv', mkv_path)
         available = getattr(self, '_available_track_selection_config', None)
         if key in cfg and isinstance(available, dict) and key in available:
             return
@@ -1631,9 +1141,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
     ) -> str:
         if isinstance(row_or_source, str):
             return os.path.normpath(row_or_source)
-        if table is self.table2:
-            return self._get_remux_source_path_from_table2_row(row_or_source)
-        return self._get_remux_source_path_from_table3_row(row_or_source)
+        return self._get_remux_source_path_from_table2_row(row_or_source)
 
     def on_edit_attachments_from_mkv_row(
             self,
@@ -1670,20 +1178,12 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
     ):
         try:
             src = self._remux_mkv_source_for_edit(table, row_index)
-            if table is self.table2:
-                key = media_track_key('mkv', src)
-                is_sp = False
-            else:
-                key = media_track_key('mkvsp', src)
-                is_sp = True
+            key = media_track_key('mkv', src)
             if not src or not os.path.exists(src):
                 AnimatedMessageBox.information(self, " ", self.t('MKV file not found'))
                 return
-            self._ensure_default_track_config_for_mkv(src, sp=is_sp)
-            streams = self._read_mkvinfo_tracks(src)
-            if not streams:
-                streams_raw = BluraySubtitle._read_media_streams(src)
-                streams = self._streams_for_track_selection_dialog(streams_raw)
+            self._ensure_default_track_config_for_mkv(src)
+            streams = self._streams_for_track_selection_dialog(self._matroska_inputs[src].streams)
             cfg = getattr(self, '_track_selection_config', {})
             selected = set((cfg.get(key, {}).get('audio') or []) + (cfg.get(key, {}).get('subtitle') or []))
             la_map = dict((getattr(self, '_track_lossless_audio_config', {}).get(key) or {}))
@@ -1745,7 +1245,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             key = media_track_key('main', mpls_path)
             self._cache_available_track_ids(key, streams)
             cfg = getattr(self, '_track_selection_config', {}).get(key, {})
-            selected = set((cfg.get('audio') or []) + (cfg.get('subtitle') or []))
+            selected = {s for kind in ('video', 'audio', 'subtitle') for s in cfg.get(kind, ())}
             la_map = dict((getattr(self, '_track_lossless_audio_config', {}).get(key) or {}))
             selected_after = self._show_tracks_dialog(
                 f"{self.t('edit tracks')}: {os.path.abspath(mpls_path)}",
@@ -1875,7 +1375,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     'subtitle': s,
                 }
             cur = cfg.get(key, {})
-            selected = set((cur.get('audio') or []) + (cur.get('subtitle') or []))
+            selected = {s for kind in ('video', 'audio', 'subtitle') for s in cur.get(kind, ())}
             la_map = dict((getattr(self, '_track_lossless_audio_config', {}).get(key) or {}))
             selected_after = self._show_tracks_dialog(
                 f"{self.t('edit tracks')}: {os.path.abspath(mpls_path if mpls_file else m2ts_path)}",

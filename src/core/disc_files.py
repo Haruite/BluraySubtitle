@@ -25,7 +25,7 @@ def image_path(path) -> Path | None:
     return None
 
 
-def sources(folder, check_cancel=None, *, include_images=True):
+def sources(folder, check_cancel=None, *, include_images=True, allow_playlists=False):
     """Find each disc once, retaining the ISO filename as the disc root."""
     if not folder:
         return
@@ -34,6 +34,12 @@ def sources(folder, check_cancel=None, *, include_images=True):
             yield os.fspath(folder)
         return
     folder = os.path.normpath(folder)
+    if allow_playlists and os.path.basename(folder).upper() == 'PLAYLIST' and os.path.isdir(folder):
+        parent = Path(folder).parent
+        if parent.name.upper() == 'BACKUP' and parent.parent.name.upper() == 'BDMV':
+            parent = parent.parent
+        yield str(parent.parent) if parent.name.upper() == 'BDMV' else folder
+        return
 
     def has_playlists(path):
         return os.path.isdir(os.path.join(path, "PLAYLIST")) or os.path.isdir(os.path.join(path, "BACKUP", "PLAYLIST"))
@@ -52,6 +58,9 @@ def sources(folder, check_cancel=None, *, include_images=True):
         if "BDMV" in dirs and has_playlists(os.path.join(base, "BDMV")):
             yield base
             dirs.remove("BDMV")
+        elif allow_playlists and "PLAYLIST" in dirs and os.path.basename(base).upper() != 'BACKUP':
+            yield os.path.join(base, "PLAYLIST")
+            dirs.remove("PLAYLIST")
         if include_images:
             for name in sorted(files):
                 if check_cancel:

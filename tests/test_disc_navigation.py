@@ -277,6 +277,11 @@ class NavigationTests(unittest.TestCase):
             path = bd / "PLAYLIST/00002.mpls"
             (backup / path.name).write_bytes(raw)
             self.assertEqual(list(disc_files.sources(root)), [str(root)])
+            self.assertEqual(list(disc_files.sources(root / 'BDMV', allow_playlists=True)), [str(root)])
+            loose = root / 'copy' / 'PLAYLIST'
+            loose.mkdir(parents=True)
+            self.assertEqual(list(disc_files.sources(loose, allow_playlists=True)), [str(loose)])
+            self.assertEqual(list(disc_files.sources(loose)), [])
             self.assertEqual(disc_files.playlist_names(path.parent), [path.name])
             self.assertTrue(disc_files.control_exists(path))
             self.assertEqual(Chapter(path).in_out_time, [("00008", 0, 45000)])

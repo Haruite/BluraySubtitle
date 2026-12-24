@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import asdict, replace
 
@@ -13,8 +14,9 @@ from src.core.tool_paths import active_tool_paths
 from src.runtime.audio_conversion import AudioEncodingSettings
 from src.runtime.gui_runtime_classes.encode_devices import GPU_PROBE_THREAD_TYPES
 from src.runtime.gui_runtime_classes.settings_dialog import SettingsDialog
-from src.runtime.program_update import UpdatePackage, start_program_update
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedMessageBox
+from src.runtime.program_update import UpdatePackage, start_program_update
+from src.runtime.remux import remux_output_directory
 from .gui_base import BluraySubtitleGuiBase
 
 
@@ -92,21 +94,54 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
             self._resolved_tool_paths.get("FFPROBE_PATH", ""),
         )
 
-    def _remember_output_folder_for_function(self, function_id: int) -> None:
-        if function_id not in (3, 4):
+    def _sync_output_folder(self, parent: str = '', *, typing: bool = False) -> None:
+        """Suggest the complete path only in the editor. Execution never adds another component."""
+        page = self.get_selected_function_id()
+        if page not in (3, 4):
             return
-        edit = getattr(self, "output_folder_path", None)
-        values = getattr(self, "_output_folder_values", None)
-        if edit is not None and isinstance(values, dict):
-            values[function_id] = edit.text().strip()
+        field = self.bdmv_folder_path
+        if page == 4:
+            task = 'Encode'
+            if self._encode_input_mode == 'remux':
+                field = self.remux_folder_path
+        elif self.mux_files_radio.isChecked():
+            task = 'Mux'
+            field = self.track_file_panel.folder
+        else:
+            task = 'Demux' if self.demux_radio.isChecked() else 'Remux'
+        source = self._normalize_path_input(field.text())
+        if source:
+            source = os.path.abspath(source)
+        key = (task, os.path.normcase(source))
+        self._output_context = key
+        if parent:
+            self._output_parents[page] = os.path.abspath(parent)
+            self._output_folder_values.pop((task, ''), None)
+        elif source and (task, '') in self._output_folder_values:
+            # Bind a destination entered first to the complete source, never to a partial keystroke.
+            if typing:
+                self.output_folder_path.setText(self._output_folder_values[(task, '')])
+                return
+            self._output_folder_values[key] = self._output_folder_values.pop((task, ''))
+        if not parent and key in self._output_folder_values:
+            self.output_folder_path.setText(self._output_folder_values[key])
+            return
+        base = self._normalize_path_input(self._output_parents[page]) or os.path.dirname(source)
+        destination = os.path.abspath(base) if base else ''
+        if source:
+            destination = remux_output_directory(destination, source)
+            if os.path.normcase(destination) == key[1]:
+                # A sibling destination keeps the automatic suggestion outside the input tree.
+                destination += '_' + task
+        if parent and source:
+            self._output_folder_values[key] = destination
+        self.output_folder_path.setText(destination)
 
-    def _restore_output_folder_for_function(self, function_id: int) -> None:
-        if function_id not in (3, 4):
-            return
-        edit = getattr(self, "output_folder_path", None)
-        values = getattr(self, "_output_folder_values", None)
-        if edit is not None and isinstance(values, dict):
-            edit.setText(str(values.get(function_id) or ""))
+    def _edit_output_folder(self, text: str) -> None:
+        if text or self._output_context[1]:
+            self._output_folder_values[self._output_context] = text
+        else:
+            self._output_folder_values.pop(self._output_context, None)
 
     def _window_geometry_text(self, window: QWidget | None = None) -> str:
         target = self if window is None else window
@@ -296,10 +331,9 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
                 (4, previous.paths.encode_output, selected.paths.encode_output),
             ):
                 if new_path != old_path:
-                    self._output_folder_values[function_id] = new_path
-                    self._auto_output_folders[function_id] = ""
+                    self._output_parents[function_id] = new_path
                     if self.get_selected_function_id() == function_id:
-                        self._restore_output_folder_for_function(function_id)
+                        self._sync_output_folder()
             if selected.diy != previous.diy:
                 self.diy_page.author.apply_defaults(previous.diy, selected.diy)
             if (selected.remux.disc_title_source != previous.remux.disc_title_source

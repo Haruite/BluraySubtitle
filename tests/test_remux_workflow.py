@@ -6,6 +6,7 @@ import json
 import os
 import struct
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -14,12 +15,128 @@ from unittest.mock import Mock, patch
 
 from src.bdmv.metadata import read_metadata
 from src.bdmv.navigation import read_navigation
-from src.runtime.disc_demux import DemuxError, DiscDemuxer, Source
+from src.runtime.disc_demux import DemuxError, DiscDemuxer, DiscMedia, Piece, Source, Track
 from src.runtime.remux import RemuxRequest
+from src.runtime import TaskCancelled
+from src.runtime.track_files import (
+    check_demux_bases, collect_track_files, export_tracks, mux_track_files, plan_mux, scan_track_folder,
+)
 from src.runtime.services import BluraySubtitle  # Import the composed service before its split mixins.
 from src.runtime.services_split import remux_and_episode_workflows as remux_service_module
 from src.runtime.services_split import lifecycle_and_configuration as lifecycle_module
 from src.runtime.services_split.remux_and_episode_workflows import RemuxEpisodeWorkflowsMixin
+
+
+class TrackFileTests(unittest.TestCase):
+    def test_recursive_mux_keeps_local_groups_and_copies_only_companions(self):
+        with tempfile.TemporaryDirectory() as folder, patch('src.runtime.track_files.require_tool_path'):
+            root = Path(folder)
+            source, output = root / 'tracks', root / 'output'
+            sub = Path('SPs') / 'Disc 2'
+            (source / sub).mkdir(parents=True)
+            (source / 'Art' / 'Empty').mkdir(parents=True)
+            for parent in (source, source / sub):
+                (parent / 'EP01.T01.eng DELAY 0ms.ac3').write_bytes(b'audio')
+                (parent / 'EP01.T01.txt').write_text(' - ' + parent.name, encoding='utf-8')
+                (parent / 'Chapters.txt').write_bytes(b'chapters')
+            (source / sub / 'EP01.eng.sup').write_bytes(b'unchecked')
+            (source / 'Art' / 'cover.jpg').write_bytes(b'photo')
+            (source / sub / 'notes.txt').write_bytes(b'')
+            scan = scan_track_folder(source)
+            selected = [r for r in scan.tracks if r.kind != 'subtitles']
+            plan = plan_mux(selected, str(output), source=scan)
+            self.assertEqual([(path.relative_to(output.resolve()), tracks[0].name) for path, tracks in plan.outputs],
+                             [(Path('EP01.mkv'), 'tracks'), (sub / 'EP01.mkv', 'Disc 2')])
+            self.assertEqual({path.relative_to(source) for path, _ in plan.copies},
+                             {Path('Art/cover.jpg'), sub / 'notes.txt'})
+            with self.assertRaises(ValueError):
+                plan_mux(selected, str(source / sub), source=scan)
+            (source / sub / 'EP01.mkv').write_bytes(b'conflict')
+            with self.assertRaises(ValueError):
+                plan_mux(selected, str(output), source=scan_track_folder(source))
+            self.assertFalse(output.exists())
+            with patch('src.runtime.track_files.mux_disc'):
+                mux_track_files(plan, Mock(), threading.Event())
+            self.assertTrue((output / 'Art' / 'Empty').is_dir())
+            self.assertEqual((output / 'Art' / 'cover.jpg').read_bytes(), b'photo')
+            self.assertEqual((output / sub / 'notes.txt').read_bytes(), b'')
+            self.assertFalse((output / sub / 'EP01.eng.sup').exists())
+            with self.assertRaises(FileExistsError):
+                plan_mux(selected, str(output), source=scan)
+
+    def test_canceling_companion_copy_removes_only_the_partial_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, output = Path(folder) / 'tracks', Path(folder) / 'output'
+            source.mkdir()
+            output.mkdir()
+            asset = source / 'notes.txt'
+            asset.write_bytes(b'notes')
+            kept = output / 'keep'
+            kept.write_bytes(b'keep')
+            plan = plan_mux([], str(output), source=scan_track_folder(source))
+            cancel = threading.Event()
+            with self.assertRaises(TaskCancelled):
+                mux_track_files(plan, lambda *_: cancel.set(), cancel)
+            self.assertEqual(list(output.iterdir()), [kept])
+            self.assertEqual(asset.read_bytes(), b'notes')
+
+    def test_flat_files_keep_preroll_and_names_after_moving_and_replacing_audio(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            work, source = root / 'work', root / 'out'
+            work.mkdir()
+            source.mkdir()
+            video, audio, subtitle = work / 'raw.hevc', work / 'raw.thd', work / 'raw.sup'
+            video.write_bytes(b'video')
+            audio.write_bytes(b'audio')
+            subtitle.write_bytes(b'subtitle')
+            long_title = 'Long subtitle name ' * 20
+            media = DiscMedia((
+                Track('video', 'hevc', 'und', (Piece(str(video), 0, 90000, -9000),), name='Cut 1.2'),
+                Track('audio', 'truehd', 'eng', (Piece(str(audio), 0, 90000, 2880),), name='Cast / Director'),
+                Track('subtitles', 'pgs', 'jpn', (Piece(str(subtitle), 0, 90000),), name=long_title),
+            ), 90000, chapters=((0, 'Opening'),), fps='24000/1001')
+            output = source / 'Show.01.mkv'
+            export_tracks(media, str(output), work, chapters=True, subtitle_file='', subtitle_language='')
+            self.assertFalse(output.exists())
+            self.assertIn('00:00:00.100', (source / 'Show.01.chapters.txt').read_text(encoding='utf-8-sig'))
+            with self.assertRaises(FileExistsError):
+                check_demux_bases([output], chapters=True)
+            source = source.rename(root / 'moved')
+            exported = next(source.glob('*.thd'))
+            exported.rename(exported.with_suffix('.flac'))
+            v, a, s, chapters = collect_track_files(source.iterdir())
+            self.assertEqual((v.output, v.fps, v.delay, v.name), ('Show.01', '24000/1001', 0, 'Cut 1.2'))
+            self.assertEqual((a.output, a.language, a.delay, a.name), ('Show.01', 'eng', 132, 'Cast / Director'))
+            self.assertEqual((s.name, s.delay, s.metadata.name), (long_title, 100, 'Show.01.T03.txt'))
+            self.assertEqual((chapters.output, chapters.kind), ('Show.01', 'chapters'))
+
+    def test_groups_foreign_tracks_and_rejects_whole_batch_on_conflict(self):
+        with tempfile.TemporaryDirectory() as folder, patch('src.runtime.track_files.require_tool_path'):
+            root = Path(folder)
+            for name in (
+                'EP01 - 10 - Subtitle (PGS), [jpn], 12 captions.sup',
+                'EP01 - 2 - h265, 2160p24.h265', 'EP01 - Chapters.txt',
+                'EP02 PID 4352 2.0ch 48KHz 192Kbps eng DELAY -32ms.ac3', 'EP02 PID 4113.hevc',
+                'EP02.chapters.txt', 'EP02.qp.txt', 'EP02.zh-Hans.forced.ass', 'log123.txt',
+            ):
+                (root / name).write_bytes(b'track')
+            rows = collect_track_files(root.iterdir())
+            (first, a), (last, b) = plan_mux(rows, folder).outputs
+            self.assertEqual((first.name, last.name), ('EP01.mkv', 'EP02.mkv'))
+            self.assertEqual([(r.kind, r.language) for r in a],
+                             [('video', ''), ('subtitles', 'jpn'), ('chapters', '')])
+            self.assertEqual([(r.kind, r.language, r.delay) for r in b], [
+                ('video', '', 0), ('audio', 'eng', -32), ('subtitles', 'zh-Hans', 0), ('chapters', '', 0),
+            ])
+            self.assertTrue(b[2].forced)
+            with self.assertRaises(ValueError):
+                plan_mux(rows + [replace(a[0], output='../escape')], folder)
+            last.write_bytes(b'keep')
+            with self.assertRaises(FileExistsError):
+                plan_mux(rows, folder)
+            self.assertFalse(first.exists())
+            self.assertEqual(last.read_bytes(), b'keep')
 
 
 class RemuxWorkflowTests(unittest.TestCase):
@@ -120,7 +237,7 @@ class RemuxWorkflowTests(unittest.TestCase):
             bdmv_path=str(root / 'Disc'),
             subtitle_files=tuple('' for _ in configuration),
             complete_bluray_folder=False,
-            output_folder=str(root / 'Output'),
+            output_folder=str(root / 'Output' / 'Custom'),
             configuration=configuration,
             selected_mpls=tuple(selected_mpls),
             sp_entries=(),
@@ -178,10 +295,12 @@ class RemuxWorkflowTests(unittest.TestCase):
             with (
                     patch.object(BluraySubtitle, '_mpls_track_streams', return_value=[track_row]),
             ):
-                _destination, jobs = RemuxEpisodeWorkflowsMixin._prepare_remux_main_jobs(
+                destination, jobs = RemuxEpisodeWorkflowsMixin._prepare_remux_main_jobs(
                     self._planning_owner(), request
                 )
 
+            self.assertEqual(Path(destination), root / 'Output' / 'Custom')
+            self.assertEqual([Path(job.final_outputs[0]).parent for job in jobs], [Path(destination)] * 2)
             self.assertEqual([Path(job.mpls_path).name for job in jobs], ['00001.mpls', '00002.mpls'])
             self.assertEqual([job.configuration_keys for job in jobs], [(0,), (1,)])
             self.assertEqual([Path(job.final_outputs[0]).name for job in jobs], ['First.mkv', 'Second.mkv'])
@@ -216,7 +335,7 @@ class RemuxWorkflowTests(unittest.TestCase):
                     self._planning_owner(), duplicate_request
                 )
 
-            existing_path = root / 'Output' / 'Disc' / 'First.mkv'
+            existing_path = root / 'Output' / 'Custom' / 'First.mkv'
             existing_path.parent.mkdir(parents=True)
             existing_path.write_bytes(b'existing')
             existing_request = self._request(root, configuration, selected, ['First.mkv', 'Second.mkv'])
@@ -255,7 +374,7 @@ class RemuxWorkflowTests(unittest.TestCase):
                     self._planning_owner(), request
                 )
 
-            self.assertFalse((root / 'Output' / 'Disc').exists())
+            self.assertFalse((root / 'Output' / 'Custom').exists())
 
 
 class DemuxTests(unittest.TestCase):

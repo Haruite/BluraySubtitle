@@ -524,7 +524,7 @@ def verify_dolby_vision_rpu(
 
 
 def mux_dolby_vision_layers(
-        base_layer: str, enhancement_layer: str, *, convert_to_p81: bool,
+        base_layer: str, enhancement_layer: str, *, convert_to_p81: bool, destination: str = '',
 ) -> None:
     """Convert confirmed MEL to P8.1 or preserve the original P7 BL, EL and RPU."""
     base_path = os.path.abspath(os.path.normpath(base_layer))
@@ -537,9 +537,10 @@ def mux_dolby_vision_layers(
     if not os.path.isfile(enhancement_path):
         raise FileNotFoundError(enhancement_path)
 
-    temporary_output = base_path + '.dovi-temp.hevc'
-    if os.path.isfile(temporary_output):
-        os.remove(temporary_output)
+    # External track files are user inputs. Write the combined stream in the task workspace.
+    temporary_output = destination or base_path + '.dovi-temp.hevc'
+    if os.path.lexists(temporary_output):
+        raise FileExistsError(temporary_output)
     command = [
         dovi_tool,
         *(['-m', '2'] if convert_to_p81 else []),
@@ -562,9 +563,10 @@ def mux_dolby_vision_layers(
                     path=base_path
                 )
             )
-        os.replace(temporary_output, base_path)
+        if not destination:
+            os.replace(temporary_output, base_path)
     finally:
-        if os.path.isfile(temporary_output):
+        if not destination and os.path.isfile(temporary_output):
             os.remove(temporary_output)
 
 

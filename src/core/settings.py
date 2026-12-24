@@ -73,13 +73,13 @@ if sys.platform != "win32":
 BDMV_LABELS = ["path", "size", "play", "disc_type", "info", "title", "cover"]
 MPLS_INFO_LABELS = ["mpls_file", "duration", "playlist_notes", "chapters", "m2ts_timing", "main", "play"]
 MPLS_INFO_TRACKS_LABELS = MPLS_INFO_LABELS + ["tracks"]
-SUBTITLE_LABELS = ["select", "path", "sub_duration", "ep_duration", "bdmv_index", "chapter_index", "offset", "warning"]
-MKV_LABELS = ["path", "duration"]
+EPISODE_LABELS = ["bdmv_index", "ep_duration", "start_at_chapter", "end_at_chapter", "adjust_time", "offset", "episode"]
+SUBTITLE_LABELS = ["select", "filename", "sub_duration", "episode", "suffix", "warning"]
+MKV_LABELS = ["select", "filename", "duration", "episode", "duration_difference", "chapter_time", "warning"]
 REMUX_LABELS = ["sub_path", "language", "ep_duration", "bdmv_index", "start_at_chapter", "end_at_chapter", "adjust_time", "m2ts_file", "m2ts_file_detail", "output_name", "play"]
 ENCODE_LABELS = ["sub_path", "language", "ep_duration", "bdmv_index", "start_at_chapter", "end_at_chapter", "adjust_time", "m2ts_file", "m2ts_file_detail", "output_name", "vpy_path", "edit_vpy", "preview_script", "play", "video_encode_device"]
 ENCODE_SP_LABELS = ["select", "bdmv_index", "mpls_file", "m2ts_file", "m2ts_file_detail", "m2ts_type", "duration", "playlist_notes", "output_name", "tracks", "vpy_path", "edit_vpy", "preview_script", "play", "video_encode_device"]
-ENCODE_REMUX_LABELS = ["sub_path", "language", "ep_duration", "output_name", "vpy_path", "edit_vpy", "preview_script", "play", "edit_tracks", "edit_chapters", "edit_attachments", "video_encode_device"]
-ENCODE_REMUX_SP_LABELS = ["duration", "output_name", "vpy_path", "edit_vpy", "preview_script", "play", "edit_tracks", "edit_chapters", "edit_attachments", "video_encode_device"]
+ENCODE_REMUX_LABELS = ["filename", "sub_path", "language", "ep_duration", "output_name", "vpy_path", "edit_vpy", "preview_script", "play", "edit_tracks", "edit_chapters", "edit_attachments", "video_encode_device"]
 DEFAULT_APPROX_EPISODE_DURATION_SECONDS = 24 * 60
 CURRENT_UI_LANGUAGE = "en"
 

@@ -22,6 +22,8 @@ from src.runtime.frame_check import frame_check_report_path
 from src.runtime.encode_command import CpuEncodeCommand, capture_cpu_encode_command, default_cpu_encode_command
 from src.runtime.encode_source import probe_svt_av1_bit_depths
 from src.runtime.hardware_encode import GPU_BACKENDS, VideoEncodeChoice, gpu_chroma_candidates, hardware_encoder_parameters
+from src.runtime.matroska_input import ContainerEdits, signature
+from src.runtime.output_files import validate_output_directory
 from src.runtime.sp import SpEntry
 from src.runtime.vpy_templates import bind_vpy_source
 
@@ -87,6 +89,8 @@ class EncodeRow:
     encoder_parameters: str | None = None
     materialized_vpy: bool = False
     vpy_script: str | None = None
+    source_signature: tuple[int, int] | None = None
+    container_edits: ContainerEdits = ContainerEdits()
 
 
 @dataclass(frozen=True)
@@ -183,15 +187,8 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
         raise FileNotFoundError(
             translate_text('Encode source folder does not exist: {path}').format(path=source_root)
         )
-    output_parent = os.path.dirname(output_folder)
-    if os.path.exists(output_folder) and not os.path.isdir(output_folder):
-        raise NotADirectoryError(translate_text('Output folder does not exist'))
-    if not os.path.exists(output_folder) and not os.path.isdir(output_parent):
-        raise FileNotFoundError(translate_text('Output folder does not exist'))
-    try:
-        output_is_in_source = os.path.commonpath((source_root, output_folder)) == source_root
-    except ValueError:
-        output_is_in_source = False
+    validate_output_directory(request.output_folder)
+    output_is_in_source = Path(output_folder).resolve().is_relative_to(Path(source_root).resolve())
     if output_is_in_source:
         raise ValueError(
             translate_text('Encode output folder cannot be inside the source folder: {path}').format(
@@ -270,7 +267,8 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
         for number in range(1, 10)
     }
     planned_outputs: set[str] = set()
-    selected_rows = [(row, False) for row in request.main_rows]
+    selected_rows = [(row, request.input_mode == 'remux' and row.source_path.lower().endswith('.mka'))
+                     for row in request.main_rows]
     selected_rows.extend((row, True) for row in request.sp_rows if row.selected)
 
     def is_valid_remux_checkpoint(row: EncodeRow) -> bool:
@@ -328,6 +326,10 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                 else 'Encode source does not exist in row {row}'
             raise FileNotFoundError(translate_text(message).format(row=row_number))
         subtitle_path = os.path.abspath(os.path.normpath(row.subtitle_path)) if row.subtitle_path else ''
+        if request.input_mode == 'remux' and not row_is_checkpoint:
+            if row.source_signature is not None and signature(source_path) != row.source_signature:
+                raise ValueError(translate_text('Source changed. Reload the folder: {path}').format(path=source_path))
+            row.container_edits.validate()
         external_subtitle_is_checkpoint = False
         if (
                 row_is_checkpoint
@@ -385,7 +387,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                 or not output_name
                 or not os.path.splitext(output_name)[0]
                 or (
-                    not is_sp_row
+                    request.input_mode == 'bdmv' and not is_sp_row
                     and os.path.normcase(os.path.dirname(output_path))
                     != os.path.normcase(output_folder)
                 )
@@ -406,6 +408,14 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
             ) == output_folder
         except ValueError:
             output_is_planned = False
+        if request.input_mode == 'remux':
+            resolved = Path(output_path).resolve()
+            output_is_planned = (output_is_planned and resolved.is_relative_to(Path(output_folder).resolve())
+                                 and not resolved.is_relative_to(Path(source_root).resolve()))
+            if row.source_signature is not None:
+                relative = Path(source_path).relative_to(source_root)
+                output_is_planned = (output_is_planned and Path(output_path).relative_to(output_folder).parent == relative.parent
+                                     and Path(output_path).suffix.lower() == relative.suffix.lower())
         if not output_is_planned:
             raise ValueError(
                 translate_text('Encode output is outside the selected output folder: {path}').format(

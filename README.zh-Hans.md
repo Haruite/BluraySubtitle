@@ -35,6 +35,10 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 
 ### Remux 控制
 
+**Demux** 沿用 Remux 的音频转换设置。需要原始无损音轨时，请关闭**将无损音轨转换为 FLAC**。改名时保留[轨道信息和配套文本文件](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#demux-与重新封装)。
+
+**重新封装**会将同一目录下输出文件名相同的轨道合成一个 MKV。已在外部校正延迟的轨道，请将延迟设为 0。输出目录须在输入目录之外。
+
 在原盘 Remux 和压制中，点击每卷的**标题**或**封面**，可修改标题、更换图片或选择**无封面**。在**设置 → 原盘解析**中选择标题和封面的来源、标题语言，调整 OCR 置信度阈值和片头发行商标识裁剪选项。手动修改优先。
 
 右键点击原盘路径或播放列表名称，选择**原盘详情**可核对菜单跳转、标题、视频元数据和缺失的文件。在**设置 → 原盘解析 → 原盘导航**中可设置模拟播放器的语言、国家和区码，重新加载原盘后生效。有对应画面版本时优先匹配菜单语言，轨道筛选单独设置。扫描无需安装 Java。
@@ -66,6 +70,13 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 
 格式选择见[音频格式与转换目标](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#无损音频转换决策)，清理和验证规则见[媒体处理流程](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#音频处理)。
 
+### 合并字幕与添加章节
+
+给 BDRip 添加章节可用[精简原盘](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#精简原盘应保留哪些文件)。只需要章节时间时，拖入 `PLAYLIST` 即可。分集范围不含结束章节。
+
+- 合并字幕时，同一集的不同版本须使用不同后缀。缺集不影响后续集数的[字幕偏移](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#字幕与章节的时间轴)。
+- 默认生成 [PBF 外挂章节](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#外挂章节与-mkv-章节)，供 PotPlayer 和装有配套脚本的 mpv 使用。短版 MKV 会截去越界章节。直接编辑时只能撤销最近一批。
+
 ### 压制控制
 
 - 首次压制时，点击**下载 VS 脚本**安装缺少的 VapourSynth 脚本及兼容补丁。程序更新会保留用户目录中的脚本。`vsmlrt` 还需要单独安装推理插件。
@@ -75,7 +86,8 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 - 内置预设只读；可在**高级**中管理用户预设，也可直接修改压制参数。
 - CPU 压制时，可编辑**压制命令**使用 aomenc、rav1e 等编码器。[命令示例](docs/wiki/Video-Encoding-and-VapourSynth.zh-Hans.md#cpu-压制命令)
 - 每个正片／SP 行可指定 VPy 和逐轨 FLAC/AAC/Opus 转换。字幕支持外挂、内挂和内嵌；Remux 来源还支持编辑章节／附件。
-- 字幕文件夹按正片行顺序匹配，手动选择优先。
+- 来源选 **Remux** 时，所有子目录中的 MKV 和 MKA 都在同一张表中。输入和输出文件名都显示相对路径，改名时保留子目录。MKA 仅处理音频。轨道语言、章节和附件的编辑只应用于新输出。含多条视频轨道的文件须先分开处理。
+- 字幕文件夹优先按集数匹配正片，手动选择优先。Remux 来源下的 SPs 视频可逐行指定字幕。
 - 默认 VPy 提供降噪、去光晕、去振铃、去色带和抗锯齿强度设置。
 - 打开 **AI 压制助手**，可根据抽样画面设计 VPy 和压制参数，检查主播放列表和分集，或推荐压制设置。选择 AI 客户端后，可在助手中开始或继续对话。[AI 压制助手使用说明](docs/wiki/AI-Encode-Assistant.zh-Hans.md)
 - 自动 getnative 可能消耗较多时间和内存，并跳过高度超过 1080 像素的源；更高分辨率可用 [getnative 脚本](src/scripts/getnative_file.py)手动分析。
@@ -120,15 +132,17 @@ python -m pip install PyQt6 numpy soundfile pycountry
 
 ### 外部工具
 
-使用 BDMV 目录合并字幕只需上述界面依赖。
+使用 BDMV 目录合并单独的字幕文件或 ZIP 内的字幕只需上述界面依赖。
 
 | 功能 | 工具 |
 | --- | --- |
-| Remux、压制封装和添加 MKV 章节 | MKVToolNix（`mkvmerge`、`mkvinfo`、`mkvextract`、`mkvpropedit`） |
-| 媒体检测、解码和音频转换 | `ffmpeg`、`ffprobe` |
+| 7z 和 RAR 字幕压缩包 | Windows 使用 7-Zip，Linux 使用 `libarchive-tools` 提供的 `bsdtar`，macOS 和 FreeBSD 使用系统 `tar` |
+| 原盘 Remux、重新封装和压制封装 | MKVToolNix（`mkvmerge`、`mkvinfo`、`mkvextract`、`mkvpropedit`） |
+| 给 MKV 添加章节 | 生成外挂文件无需 MKVToolNix。直接编辑需要 `mkvpropedit`，保留原有章节还需 `mkvextract`。 |
+| 媒体检测、解码、章节画面预览和音频转换 | `ffmpeg`、`ffprobe` |
 | FLAC 或 AAC 音轨转换 | FLAC 使用 `flac` 1.5.0 及以上版本。AAC 可选 `fdkaac`、Windows 上的 qaac 或 FFmpeg 9.1 及以上版本的原生编码器 |
 | 原盘 Remux、压制和 DIY | [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) 的 `tsMuxeR` |
-| 读取 ISO 镜像（合并字幕、原盘 Remux、压制和 DIY） | [libudfread](https://code.videolan.org/videolan/libudfread) |
+| 读取 ISO 镜像（合并字幕、添加章节、原盘 Remux、压制和 DIY） | [libudfread](https://code.videolan.org/videolan/libudfread) |
 | [动态分析 BD-J 菜单](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#动态分析-bd-j-菜单) | Java 17 或 21。Desktop 安装脚本默认安装 Java。 |
 | 动态 HDR 元数据 | Dolby Vision 用 `dovi_tool`，HDR10+ 用 `hdr10plus_tool` |
 | ASS 字幕渲染、原盘 DIY 文本转 PGS | `libass` |
@@ -165,7 +179,7 @@ python src/main.py
 ## 仓库辅助脚本
 
 - [`src/scripts/batch_remux_movie.py`](src/scripts/batch_remux_movie.py)：读取 `config.json` 中的设置，批量 Remux 目标文件夹下所有电影原盘。命令中指定的输出目录会覆盖默认的 Remux 输出目录。
-- [`src/scripts/batch_getnative_file.py`](src/scripts/getnative_file.py)：运行时传入视频路径，可输出单个视频的 getnative 结果与耗时秒数。
+- [`src/scripts/getnative_file.py`](src/scripts/getnative_file.py)：运行时传入视频路径，可输出单个视频的 getnative 结果与耗时秒数。
 
 ---
 
@@ -223,17 +237,16 @@ chmod +x setup_linux_environment.sh
 
 ## 常见问题排查
 
-- 剧集映射不对：
-  - 检查 main MPLS，播放MPLS，选择正确的MPLS；
-  - 检查章节起止。
-  - 检查字幕行顺序，可以点击文件名 header 栏排序。
-  - 检查字幕时长。对于时间超长的字幕，可以右键编辑字幕，编辑字幕时会优先展示结束时间最晚的那些行，如果有问题，修改其结束时间后保存，或者一并选择右键删除即可。
-- 存在特典盘：
-  - 取消特典盘分卷的 main MPLS 选择即可。
-- 预览无法启动：
-  - 检查 `vsedit` 路径；
-  - 检查 VPy 文件与插件可用性。
-- Linux 播放异常时，检查显示连接和选定的 mpv 路径。
+- **分集或匹配错误**
+  - 先核对主播放列表、预计单集时长和章节范围，再核对每个文件匹配的集数。
+- **字幕显示时间过长**
+  - 在字幕匹配表中右键编辑文本字幕，检查结束时间最晚的几行。
+- **特典盘**
+  - 只输出特典时，勾选该卷并取消勾选该卷的全部主播放列表。要跳过整卷，取消勾选该卷。
+- **预览无法启动**
+  - 检查 `vsedit` 路径、VPy 文件和插件是否可用。
+- **Linux 播放异常**
+  - 检查显示连接和选定的 mpv 路径。
 
 ---
 

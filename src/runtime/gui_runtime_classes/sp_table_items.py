@@ -108,9 +108,36 @@ class SpHintItem(QTableWidgetItem):
         return '<qt>' + '<br>'.join(filter(None, details)) + '</qt>'
 
 
-class SpOutputNameItem(QTableWidgetItem):
-    def setData(self, role: int, value: object) -> None:
-        # Qt commits cell edits with EditRole. Generated names use setText/DisplayRole.
-        if role == Qt.ItemDataRole.EditRole:
-            super().setData(Qt.ItemDataRole.UserRole, value)
+class DiscOutputNameItem(QTableWidgetItem):
+    """Keep the shared main/SP identity independent of the Demux suffix preview."""
+
+    track_output = True
+
+    def _demux(self):
+        table = self.tableWidget()
+        return self.track_output and table is not None and table.property('demuxOutputs')
+
+    def data(self, role):
+        value = super().data(role)
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole) and value and self._demux():
+            prefix = value[:-4] if value.lower().endswith('.mkv') else value
+            return prefix + ('.*' if role == Qt.ItemDataRole.DisplayRole else '')
+        return value
+
+    def setData(self, role, value):
+        if role == Qt.ItemDataRole.EditRole and value and self._demux():
+            value = value.removesuffix('.*')
+            if value and not value.lower().endswith('.mkv'):
+                value += '.mkv'
         super().setData(role, value)
+
+
+class SpOutputNameItem(DiscOutputNameItem):
+    def setData(self, role, value):
+        super().setData(role, value)
+        if role == Qt.ItemDataRole.EditRole:
+            super().setData(Qt.ItemDataRole.UserRole, output_name(self))
+
+
+def output_name(item: QTableWidgetItem) -> str:
+    return QTableWidgetItem.data(item, Qt.ItemDataRole.DisplayRole) or ''

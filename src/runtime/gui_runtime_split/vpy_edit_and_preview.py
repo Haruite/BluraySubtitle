@@ -20,12 +20,13 @@ from PyQt6.QtWidgets import (
 from src.core import disc_files
 from src.core.disc_stream import media_input
 from src.core.atomic_text import write_text_atomic
-from src.core.settings import ENCODE_REMUX_LABELS, ENCODE_LABELS, ENCODE_SP_LABELS, ENCODE_REMUX_SP_LABELS
+from src.core.settings import ENCODE_REMUX_LABELS, ENCODE_LABELS, ENCODE_SP_LABELS
 from src.core.tool_paths import bundle_directory, is_bundled_tool, require_tool_path, tool_path
 from src.core.video_format import OutputResolution
 from src.exports.utils import system_tool_environment
 from src.runtime import TaskCancelled
 from src.runtime.encode_source import hdr_to_sdr_source, probe_actual_encode_source
+from src.runtime.gui_runtime_classes.custom_box import PathEdit
 from src.runtime.gui_runtime_classes.custom_table_widget import StyledComboBox
 from src.runtime.gui_runtime_classes.file_dialog import choose_path
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
@@ -386,9 +387,21 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
         layout.setSpacing(6)
         widget.setLayout(layout)
 
-        line_edit = QLineEdit(widget)
+        def import_script(path):
+            table = parent if isinstance(parent, QTableWidget) else self.table2
+            index = table.indexAt(widget.pos())
+            if index.isValid():
+                try:
+                    if Path(path).suffix.lower() not in ('.py', '.vpy'):
+                        raise ValueError(self.t('Select a .py or .vpy file.'))
+                    self._sync_encode_row_vpy(table, index.row(), imported=Path(path).read_text(encoding='utf-8-sig'))
+                except (OSError, RuntimeError, SyntaxError, ValueError) as error:
+                    self._show_error_dialog(str(error))
+
+        line_edit = PathEdit(widget, directory=False, hint='Drop a VPy file here', on_drop=import_script)
         line_edit.textChanged.connect(line_edit.setToolTip)
         line_edit.setReadOnly(True)
+        line_edit.setAcceptDrops(True)
         line_edit.setText(initial_path or '')
 
         button = QPushButton(self.t('Select'), widget)
@@ -402,13 +415,7 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
                 name_filter="Python/VapourSynth (*.py *.vpy)",
             )
             if path:
-                table = parent if isinstance(parent, QTableWidget) else self.table2
-                index = table.indexAt(widget.pos())
-                if index.isValid():
-                    try:
-                        self._sync_encode_row_vpy(table, index.row(), imported=Path(path).read_text(encoding='utf-8-sig'))
-                    except (OSError, RuntimeError, SyntaxError, ValueError) as error:
-                        self._show_error_dialog(str(error))
+                import_script(path)
 
         button.clicked.connect(select_file)
         layout.addWidget(line_edit)
@@ -623,8 +630,7 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
         if 'vpy_path' not in labels:
             return ''
         if 'bdmv_index' not in labels:
-            return (self._get_remux_source_path_from_table3_row(row) if table is self.table3
-                    else self._get_remux_source_path_from_table2_row(row))
+            return self._get_remux_source_path_from_table2_row(row)
         disc = table.item(row, labels.index('bdmv_index'))
         clips = table.item(row, labels.index('m2ts_file'))
         if disc is None or clips is None:
@@ -676,7 +682,7 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
     def get_sp_vpy_path_from_row(self, row_index: int) -> str:
         if self.get_selected_function_id() != 4:
             return ''
-        labels = ENCODE_REMUX_SP_LABELS if getattr(self, '_encode_input_mode', 'bdmv') == 'remux' else ENCODE_SP_LABELS
+        labels = ENCODE_SP_LABELS
         vpy_col = labels.index('vpy_path')
         w = self.table3.cellWidget(row_index, vpy_col)
         if w:

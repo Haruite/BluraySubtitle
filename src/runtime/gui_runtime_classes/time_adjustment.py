@@ -25,23 +25,12 @@ def _clock(tick: int) -> str:
     return format_ogm_chapter_timestamp(tick / PTS_HZ)
 
 
-class CutTimeline(QWidget):
-    changed = pyqtSignal(int)
-
-    def __init__(self, chapter: Chapter, bounds: tuple[int, int], selected: tuple[int, int], parent):
+class PlaylistAxis(QWidget):
+    def __init__(self, bounds, parent):
         super().__init__(parent)
-        self.bounds = bounds
-        self.values = list(selected)
-        lo, hi = bounds
-        self.marks = [(t, i) for i, t in enumerate(chapter.timeline.marks, 1) if lo <= t <= hi]
-        self.clips = [(max(lo, item.start), item.stem) for item in chapter.timeline.items
-                      if item.start < hi and item.end > lo]
-        self.primary = sorted({lo, hi, *(t for t, _ in self.marks), *(t for t, _ in self.clips)})
-        self.nodes = self.primary
-        self.active = 0
-        self.drag_offset = None
-        self.view = bounds
-        self.setMinimumHeight(max(100, self.fontMetrics().height() * 5 + 16))
+        self.bounds = self.view = bounds
+        self.label_hits = []
+        self.setMinimumHeight(66 + 4 * self.fontMetrics().height())
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(translate_text('Playlist timeline'))
@@ -52,6 +41,93 @@ class CutTimeline(QWidget):
     def _tick(self, x):
         ratio = (x - 18) / max(1, self.width() - 36)
         return round(self.view[0] + ratio * (self.view[1] - self.view[0]))
+
+    def wheelEvent(self, event):
+        # Zoom around the pointer to separate dense keyframes on long episodes.
+        lo, hi = self.bounds
+        pivot = min(hi, max(lo, self._tick(event.position().x())))
+        old = self.view[1] - self.view[0]
+        span = min(hi - lo, max(PTS_HZ, round(old * (0.5 if event.angleDelta().y() > 0 else 2))))
+        start = max(lo, min(hi - span, pivot - round((pivot - self.view[0]) * span / old)))
+        self.view = (start, start + span)
+        self.update()
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event):
+        self.view = self.bounds
+        self.update()
+
+    def draw_labels(self, painter, selected=None):
+        self.label_hits.clear()
+        colors = self.palette()
+        accent = colors.highlight().color()
+        mid = self.height() // 2
+        width = self.width()
+        metrics = self.fontMetrics()
+        height = metrics.height() + 2
+        for upper, entries in ((True, self.marks), (False, self.clips)):
+            labels = []
+            direction = -1 if upper else 1
+            ink = colors.text().color() if upper else accent
+            painter.setPen(QPen(ink, 1))
+            for tick, key in entries:
+                if self.view[0] <= tick <= self.view[1]:
+                    x = self._x(tick)
+                    painter.drawLine(x, mid, x, mid + direction * 17)
+                    text = self.titles[key] if upper else f'{key}.m2ts'
+                    labels.append((x, text, metrics.horizontalAdvance(text) + 4, key, tick))
+
+            # Stagger dense chapter names and reserve space at the right edge for the final labels.
+            lanes = 2 if upper and sum(item[2] + 5 for item in labels) > width else 1
+            placed = []
+            for lane in range(lanes):
+                row = labels[lane::lanes]
+                if not row:
+                    continue
+                remaining = sum(item[2] + 5 for item in row)
+                if upper and remaining > width:
+                    limit = max(metrics.horizontalAdvance('…') + 4, width // len(row) - 5)
+                    row = [(x, metrics.elidedText(text, Qt.TextElideMode.ElideRight, limit - 4),
+                            min(length, limit), key, tick) for x, text, length, key, tick in row]
+                    remaining = sum(item[2] + 5 for item in row)
+                fits = remaining <= width
+                previous = 2
+                y = mid - 26 - height - lane * (height + 3) if upper else mid + 26
+                for x, text, length, key, tick in row:
+                    left = min(width - length - 2, max(2, x - length // 2))
+                    if fits:
+                        left = min(width - remaining, max(previous, left))
+                    elif left < previous:
+                        continue
+                    remaining -= length + 5
+                    previous = left + length + 5
+                    anchor = max(left + 4, min(x, left + length - 4))
+                    painter.drawLine(x, mid + direction * 17, anchor, y + height if upper else y)
+                    rect = QRect(left, y, length, height)
+                    self.label_hits.append((rect, upper, key, tick))
+                    placed.append((rect, text, upper and key == selected))
+            for rect, text, active in placed:
+                if active or lanes > 1:
+                    painter.fillRect(rect, colors.highlight() if active else colors.window())
+                painter.setPen(colors.highlightedText().color() if active else ink)
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+
+
+class CutTimeline(PlaylistAxis):
+    changed = pyqtSignal(int)
+
+    def __init__(self, chapter: Chapter, bounds: tuple[int, int], selected: tuple[int, int], parent, names):
+        super().__init__(bounds, parent)
+        self.values = list(selected)
+        lo, hi = bounds
+        self.marks = [(t, i) for i, t in enumerate(chapter.timeline.marks, 1) if lo <= t <= hi]
+        self.titles = {i: names.resolve(i, i) if names else str(i) for _, i in self.marks}
+        self.clips = [(max(lo, item.start), item.stem) for item in chapter.timeline.items
+                      if item.start < hi and item.end > lo]
+        self.primary = sorted({lo, hi, *(t for t, _ in self.marks), *(t for t, _ in self.clips)})
+        self.nodes = self.primary
+        self.active = 0
+        self.drag_offset = None
 
     def set_nodes(self, extra):
         # A chapter can differ by one 90 kHz tick from the matching PES. Keep one handle stop.
@@ -91,7 +167,6 @@ class CutTimeline(QWidget):
         accent = colors.highlight().color()
         mid = self.height() // 2
         width = self.width()
-        label_height = self.fontMetrics().height() + 2
         bar = QRect(18, mid - 13, width - 36, 26)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(colors.midlight())
@@ -103,32 +178,7 @@ class CutTimeline(QWidget):
         painter.setPen(QPen(colors.mid().color(), 1))
         for x in {self._x(t) for t in self.nodes if self.view[0] <= t <= self.view[1]}:
             painter.drawLine(x, mid - 5, x, mid + 5)
-        # Two lanes keep chapter marks distinct from the authored clip boundaries.
-        for upper, entries in ((True, self.marks), (False, self.clips)):
-            labels = []
-            for tick, name in entries:
-                if self.view[0] <= tick <= self.view[1]:
-                    label = translate_text('Ch. {number}').format(number=name) if upper else f'{name}.m2ts'
-                    labels.append((self._x(tick), label, self.fontMetrics().horizontalAdvance(label) + 4))
-            painter.setPen(QPen(colors.text().color() if upper else accent, 1))
-            # Reserve room for adjacent labels near both ends. Dense views keep every tick.
-            remaining = sum(length + 5 for _, _, length in labels)
-            fits = remaining <= width
-            previous = 2
-            direction = -1 if upper else 1
-            for x, label, length in labels:
-                painter.drawLine(x, mid, x, mid + direction * 17)
-                left = min(width - length - 2, max(2, x - length // 2))
-                if fits:
-                    left = min(width - remaining, max(previous, left))
-                elif left < previous:
-                    continue
-                remaining -= length + 5
-                previous = left + length + 5
-                anchor = max(left + 4, min(x, left + length - 4))
-                painter.drawLine(x, mid + direction * 17, anchor, mid + direction * 25)
-                y = mid - 26 - label_height if upper else mid + 26
-                painter.drawText(QRect(left, y, length, label_height), Qt.AlignmentFlag.AlignCenter, label)
+        self.draw_labels(painter)
         if end - start < 16:
             start, end = start - 8, end + 8
         for x in (start, end):
@@ -158,27 +208,14 @@ class CutTimeline(QWidget):
             target = self._tick(x)
             index = bisect_left(self.nodes, target)
             near = min(self.nodes[max(0, index - 1):index + 1], key=lambda t: abs(t - target))
-            labels = [translate_text('Ch. {number}').format(number=i) for t, i in self.marks if t == near]
+            point = event.position().toPoint()
+            near = next((tick for rect, _, _, tick in self.label_hits if rect.contains(point)), near)
+            labels = [self.titles[i] for t, i in self.marks if t == near]
             labels.extend(f'{stem}.m2ts' for t, stem in self.clips if t == near)
             self.setToolTip(' · '.join([_clock(near), *labels]))
 
     def mouseReleaseEvent(self, event):
         self.drag_offset = None
-
-    def wheelEvent(self, event):
-        # Zoom around the pointer to separate dense keyframes on long episodes.
-        lo, hi = self.bounds
-        pivot = min(hi, max(lo, self._tick(event.position().x())))
-        old = self.view[1] - self.view[0]
-        span = min(hi - lo, max(PTS_HZ, round(old * (0.5 if event.angleDelta().y() > 0 else 2))))
-        start = max(lo, min(hi - span, pivot - round((pivot - self.view[0]) * span / old)))
-        self.view = (start, start + span)
-        self.update()
-        event.accept()
-
-    def mouseDoubleClickEvent(self, event):
-        self.view = self.bounds
-        self.update()
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
@@ -197,6 +234,7 @@ class FrameStrip(QWidget):
         self.edge = 0
         self.offset = 0
         self.frames = []
+        self.frame_rects = []
         self.buffer = []
         self.buffer_offset = 0
         self.message = ''
@@ -265,6 +303,7 @@ class FrameStrip(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         palette = self.palette()
         painter.setPen(palette.text().color())
+        self.frame_rects = []
         if self.message:
             painter.drawText(self.rect().adjusted(8, 2, -8, -2),
                              Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.message)
@@ -278,6 +317,7 @@ class FrameStrip(QWidget):
             top = (self.height() - height - caption) // 2
             rect = QRect(left, top, width, height)
             if frame:
+                self.frame_rects.append((i, rect))
                 tick, picture = frame
                 painter.drawImage(rect, picture)
                 painter.setPen(palette.text().color())
@@ -313,7 +353,8 @@ class FrameStrip(QWidget):
 
 
 class TimeAdjustmentDialog(MediaDetailsDialog):
-    def __init__(self, parent, chapter: Chapter, bounds: tuple[int, int], default: tuple[int, int], adjustment, removed=()):
+    def __init__(self, parent, chapter: Chapter, bounds: tuple[int, int], default: tuple[int, int],
+                 adjustment, removed=(), *, preview=True, names=None):
         super().__init__(parent)
         self.chapter = chapter
         self.default = default
@@ -322,12 +363,12 @@ class TimeAdjustmentDialog(MediaDetailsDialog):
         self.search_cancel.set()
         self.points = None
         self.setWindowTitle(f"{translate_text('Adjust time')} · {os.path.basename(chapter.file_path)}")
-        self.resize(1100, 735)
+        self.resize(1100, 735 if preview else 325)
         self.setMinimumWidth(730)
         area = self.screen().availableGeometry()
         self.resize(min(self.width(), area.width() - 30), min(self.height(), area.height() - 65))
         initial = adjustment[:2] if adjustment else default
-        self.timeline = CutTimeline(chapter, bounds, initial, self)
+        self.timeline = CutTimeline(chapter, bounds, initial, self, names)
         self.edits = []
         self.strips = []
         layout = QVBoxLayout(self)
@@ -340,12 +381,14 @@ class TimeAdjustmentDialog(MediaDetailsDialog):
         self.status.setWordWrap(True)
         self.length = QLabel()
         options = QHBoxLayout()
-        options.addWidget(self.idr)
-        options.addWidget(self.keys)
+        for option in (self.idr, self.keys):
+            options.addWidget(option)
+            if not preview:
+                option.hide()
         options.addWidget(self.status, 1)
         options.addWidget(self.length)
         layout.addLayout(options)
-        if removed:
+        if preview and removed:
             cards = QHBoxLayout()
             cards.addWidget(QLabel(translate_text('Automatic trim')))
             for stem, card in removed:
@@ -359,9 +402,9 @@ class TimeAdjustmentDialog(MediaDetailsDialog):
                 cards.addWidget(QLabel(stem + '.m2ts\n' + translate_text(card.label)))
             cards.addStretch()
             layout.addLayout(cards)
-        for i, label in enumerate((translate_text('Start · first included frame'), translate_text('End · last included frame'))):
-            strip = FrameStrip(chapter, bool(i), self)
-            self.strips.append(strip)
+        labels = ((translate_text('Start · first included frame'), translate_text('End · last included frame'))
+                  if preview else (translate_text('Start time'), translate_text('End time')))
+        for i, label in enumerate(labels):
             line = QHBoxLayout()
             edit = QLineEdit()
             edit.setFixedWidth(max(138, self.fontMetrics().horizontalAdvance('00:00:00.000') + 38))
@@ -380,12 +423,16 @@ class TimeAdjustmentDialog(MediaDetailsDialog):
                 if direction < 0:
                     line.addWidget(edit)
             line.addStretch()
-            back = QToolButton()
-            back.setText(translate_text('Return to cut'))
-            back.clicked.connect(partial(strip.browse, 0))
-            line.addWidget(back)
+            if preview:
+                strip = FrameStrip(chapter, bool(i), self)
+                self.strips.append(strip)
+                back = QToolButton()
+                back.setText(translate_text('Return to cut'))
+                back.clicked.connect(partial(strip.browse, 0))
+                line.addWidget(back)
             layout.addLayout(line)
-            layout.addWidget(strip, 1)
+            if preview:
+                layout.addWidget(strip, 1)
             if i == 0:
                 layout.addWidget(self.timeline)
                 hint = QLabel(translate_text('Drag either handle or enter a playlist time. Scroll to zoom. Double-click for the full range.'))
@@ -394,6 +441,7 @@ class TimeAdjustmentDialog(MediaDetailsDialog):
                 layout.addWidget(hint)
         note = QLabel(translate_text(
             'Video is cut without re-encoding. Chapters are treated as IDR frames. Non-IDR cuts can lose nearby frames.'
+            if preview else 'Only chapter marks and M2TS boundaries are available without video.'
         ))
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -416,7 +464,7 @@ class TimeAdjustmentDialog(MediaDetailsDialog):
         self._update_edge(1)
         self.idr.toggled.connect(self._change_mode)
         self.keys.toggled.connect(self._change_mode)
-        if adjustment:
+        if preview and adjustment:
             if adjustment[2] == 'all':
                 self.keys.setChecked(True)
             elif adjustment[2] == 'idr':
@@ -433,7 +481,8 @@ class TimeAdjustmentDialog(MediaDetailsDialog):
     def _update_edge(self, edge):
         current = self.timeline.values[edge]
         self.edits[edge].setText(_clock(current))
-        self.strips[edge].show_edge(current)
+        if self.strips:
+            self.strips[edge].show_edge(current)
         start, end = self.timeline.values
         self.length.setText(translate_text('Duration {time}').format(time=_clock(end - start)))
 

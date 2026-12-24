@@ -424,6 +424,7 @@ def playback_files(destination: Path, plugin_dir: Path, original_menu: str) -> d
         destination / "bluray-modules/atomic_write.lua": (ASSETS / "atomic_write.lua").read_bytes(),
         destination / "scripts/bluray_vs.lua": (ASSETS / "bluray_vs.lua").read_bytes(),
         destination / "scripts/bluray_defaults.lua": (ASSETS / "bluray_defaults.lua").read_bytes(),
+        destination / "scripts/bluray_chapters.lua": (ASSETS / "bluray_chapters.lua").read_bytes(),
     })
     for code in ("en", "zh"):
         files[destination / f"menu.{code}.conf"] = localize_menu(original_menu, code, presets).encode("utf-8")

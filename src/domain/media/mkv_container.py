@@ -1,10 +1,39 @@
-import os
 from struct import unpack
 
 from src.core import get_mkvtoolnix_ui_language
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.exports.utils import run_command
+
+
+def read_vint(f, for_id: bool):
+    first_b = f.read(1)
+    if not first_b:
+        return None, 0
+
+    first = first_b[0]
+    mask = 0x80
+    length = 1
+    while length <= 8 and (first & mask) == 0:
+        mask >>= 1
+        length += 1
+    if length > 8:
+        return None, 0
+
+    rest = f.read(length - 1)
+    if len(rest) != length - 1:
+        return None, 0
+    raw = first_b + rest
+
+    if for_id:
+        return int.from_bytes(raw, "big"), length
+
+    value = first & (mask - 1)
+    for idx in range(1, length):
+        value = (value << 8) | raw[idx]
+
+    unknown_size = value == (1 << (7 * length)) - 1
+    return (None if unknown_size else value), length
 
 
 class MKV:
@@ -20,36 +49,6 @@ class MKV:
         TIMECODE_SCALE_ID = 0x2AD7B1
         DURATION_ID = 0x4489
         DEFAULT_TIMECODE_SCALE = 1000000
-
-        def read_vint(f, for_id: bool):
-            first_b = f.read(1)
-            if not first_b:
-                return None, 0
-
-            first = first_b[0]
-            mask = 0x80
-            length = 1
-            while length <= 8 and (first & mask) == 0:
-                mask >>= 1
-                length += 1
-            if length > 8:
-                return None, 0
-
-            rest = f.read(length - 1)
-            if len(rest) != length - 1:
-                return None, 0
-            raw = first_b + rest
-
-            if for_id:
-                return int.from_bytes(raw, "big"), length
-
-            value = first & (mask - 1)
-            for idx in range(1, length):
-                value = (value << 8) | raw[idx]
-
-            unknown_size = value == (1 << (7 * length)) - 1
-            return (None if unknown_size else value), length
-
 
         def parse_float(buf: bytes):
             if len(buf) == 4:
@@ -140,63 +139,26 @@ class MKV:
 
         raise RuntimeError(f"Cannot parse MKV duration from EBML: {self.path}")
 
-    def add_chapter(
-            self,
-            edit_file: bool,
-            chapter_path: str = 'chapter.txt',
-            output_path: str | None = None,
-    ) -> None:
-        with open(chapter_path, 'r', encoding='utf-8-sig') as chapter_file:
-            chapter_text = chapter_file.read()
-        normalized_text = chapter_text.replace('\r\n', '\n').strip()
-        trivial_chapter = 'CHAPTER01=00:00:00.000\nCHAPTER01NAME=Chapter 01'
-        has_meaningful_chapters = bool(normalized_text) and normalized_text != trivial_chapter
+    def extract_chapters(self) -> str:
+        """Capture all editions, UIDs, nested chapters and displays, or an explicitly empty track."""
+        result = run_command([require_tool_path("MKV_EXTRACT_PATH"), self.path, 'chapters'], capture_output=True)
+        if result.returncode:
+            reason = (result.stderr or result.stdout).decode("utf-8", "replace").strip()
+            raise RuntimeError(translate_text('Could not read chapters from {path}.').format(path=self.path) + ' ' + reason)
+        return result.stdout.decode('utf-8-sig').strip()
 
-        ui_language = get_mkvtoolnix_ui_language()
-        if edit_file:
-            if not has_meaningful_chapters:
-                return
-            executable = require_tool_path("MKV_PROP_EDIT_PATH")
-            command = [
-                executable,
-                '--ui-language', ui_language,
-                self.path,
-                '--chapters', chapter_path,
-            ]
-            failed_message = translate_text('mkvpropedit failed for: {path}').format(path=self.path)
-            failed_output = None
-        else:
-            executable = require_tool_path("MKV_MERGE_PATH")
-            new_path = output_path or os.path.join(
-                os.path.dirname(self.path), 'output', os.path.basename(self.path)
-            )
-            if os.path.exists(new_path):
-                raise FileExistsError(
-                    translate_text('Output file already exists: {path}').format(path=new_path)
-                )
-            output_directory = os.path.dirname(new_path)
-            if output_directory:
-                os.makedirs(output_directory, exist_ok=True)
-            command = [executable, '--ui-language', ui_language]
-            if has_meaningful_chapters:
-                command.extend(['--chapters', chapter_path])
-            command.extend(['-o', new_path])
-            if has_meaningful_chapters:
-                # The generated chapter document replaces chapters already present in the input MKV.
-                command.append('--no-chapters')
-            command.append(self.path)
-            failed_message = translate_text('mkvmerge failed for: {path}').format(path=self.path)
-            failed_output = new_path
-
-        result = run_command(command)
-        if result.returncode in (0, 1):
-            return
-        if failed_output and os.path.exists(failed_output):
-            try:
-                os.remove(failed_output)
-            except OSError:
-                pass
-        raise RuntimeError(failed_message)
+    def edit_chapters(self, chapter_path: str) -> None:
+        """Replace editions in place. An empty argument removes all chapters."""
+        language_options = []
+        if chapter_path:
+            # Avoid synthesizing language tags on legacy editions or losing explicit BCP 47 tags.
+            with open(chapter_path, encoding='utf-8-sig') as document:
+                language_options = (['--normalize-language-ietf', 'off'] if '<ChapLanguageIETF>' in document.read()
+                                    else ['--disable-language-ietf'])
+        command = [require_tool_path("MKV_PROP_EDIT_PATH"), '--ui-language', get_mkvtoolnix_ui_language(),
+                   self.path, *language_options, '--chapters', chapter_path]
+        if run_command(command).returncode not in (0, 1):
+            raise RuntimeError(translate_text('mkvpropedit failed for: {path}').format(path=self.path))
 
 
 __all__ = ["MKV"]

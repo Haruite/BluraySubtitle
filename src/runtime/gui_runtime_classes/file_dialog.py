@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
 from src.core.i18n import translate_text
 from src.runtime.desktop_integration import supports_desktop_entries
 
+from .custom_box import PathEdit
 from .widget_animations import AnimatedMessageBox, DialogFade, set_window_opacity, supports_window_opacity, window_opacity
 
 
@@ -64,7 +65,7 @@ class _FreedesktopFileDialog(DialogFade, QFileDialog):
 
         # Keep Qt's file model, history, and view actions behind the editable location field.
         location = self.findChild(QComboBox, "lookInCombo")
-        self._address = QLineEdit(self)
+        self._address = PathEdit(self, directory=None, hint="Drop a file or folder here")
         self._address.setAccessibleName(translate_text("Folder path"))
         self._address.setClearButtonEnabled(True)
         self.layout().replaceWidget(location, self._address)
@@ -137,6 +138,8 @@ def choose_path(parent: QWidget, title: str, start: str = "", *, directory: bool
     dialog.setWindowTitle(title)
     if directory:
         dialog.setFileMode(QFileDialog.FileMode.Directory)
+        dialog._address.directory = True
+        dialog._address.setPlaceholderText(translate_text("Drop a folder here"))
         dialog.setOption(QFileDialog.Option.ShowDirsOnly)
         for name in ("fileTypeLabel", "fileTypeCombo"):
             dialog.findChild(QWidget, name).hide()

@@ -4,7 +4,6 @@ import datetime
 import os
 import tempfile
 import threading
-import time
 import traceback
 from functools import partial
 from typing import Optional
@@ -20,8 +19,8 @@ from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPlainTextEdit, QTextB
 from src.bdmv import Chapter, chapter_play_item_file_ranges
 from src.bdmv.chapter import PTS_HZ
 from src.core import disc_files
-from src.core import MKV_LABELS, REMUX_LABELS, ENCODE_LABELS, SUBTITLE_LABELS, ENCODE_REMUX_LABELS, \
-    ENCODE_REMUX_SP_LABELS, CURRENT_UI_LANGUAGE, MPLS_INFO_LABELS, \
+from src.core import ENCODE_REMUX_LABELS, \
+    CURRENT_UI_LANGUAGE, MPLS_INFO_LABELS, \
     MPLS_INFO_TRACKS_LABELS
 from src.core.i18n import translate_text
 from src.core.tool_paths import ENCODER_PATH_NAMES, require_tool_path, tool_path
@@ -30,24 +29,25 @@ from src.core.encode_presets import (
     ENCODE_PRESET_NAMES,
     encode_presets_for_encoder,
 )
-from src.domain import MKV, Ass, SRT, Subtitle
+from src.domain import Ass, SRT, Subtitle
 from src.domain.subtitles import list_subtitle_files
 from src.exports.utils import (
     print_terminal_line,
     print_tb_string_terminal,
     get_time_str,
-    parse_time_to_seconds,
     print_exc_terminal,
     third_party_notices_markdown_path,
 )
 from src.runtime.encode_source import probe_svt_av1_bit_depths
 from src.runtime.encode_codex import encode_mcp_supported
 from src.runtime.encode_command import default_cpu_encode_command, format_encoder_command
-from src.runtime.remux import remux_output_directory
+from src.runtime.output_files import validate_output_directory
 from src.runtime.sp import SpEntry, media_track_key
+from src.runtime.chapter_files import ChapterMode, chapter_sidecar, check_chapter_outputs
 from src.runtime.gui_runtime_classes.chapter_dialog import ChapterDialog
 from src.runtime.gui_runtime_classes.encode_assistant import EncodeAssistant
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
+from src.runtime.gui_runtime_classes.disc_file_rows import episode_numbers
 from src.runtime.gui_runtime_classes.episode_subtitle import EpisodeSubtitleEdit
 from src.runtime.gui_runtime_classes.file_dialog import choose_path
 from src.runtime.gui_runtime_classes.output_resolution_controls import OutputResolutionControls
@@ -58,12 +58,14 @@ from src.runtime.gui_runtime_classes.encode_downloads import EncodeDownloads
 from src.runtime.gui_runtime_classes.encode_devices import EncodeDeviceControls
 from src.runtime.hardware_encode import VideoEncodeChoice
 from src.runtime.encode import EncodeRequest, EncodeRow, EncodeSettings, validate_encode_request
-from src.runtime.gui_runtime_classes.file_path_table_widget_item import FilePathTableWidgetItem
-from src.runtime.gui_runtime_classes.chapter_worker import AddChaptersRequest, ChapterWorker
+from src.runtime.gui_runtime_classes.file_path_table_widget_item import RelativeOutputItem
+from src.runtime.gui_runtime_classes.matroska_scan import MatroskaScan
+from src.runtime.matroska_input import ContainerEdits, signature
+from src.core.episode_files import episode_number, match_files
+from src.runtime.gui_runtime_classes.chapter_worker import AddChaptersRequest, ChapterWorker, UndoChaptersRequest
 from src.runtime.gui_runtime_classes.merge_worker import MergeSubtitleRequest, MergeWorker
 from src.runtime.gui_runtime_classes.subtitle_folder_scan_worker import SubtitleFolderScanWorker
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedDialog, AnimatedInputDialog, AnimatedMessageBox, MediaDetailsDialog
-from src.runtime.services import BluraySubtitle
 from .gui_base import BluraySubtitleGuiBase
 
 
@@ -224,17 +226,14 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 pass
 
         function_id = self.get_selected_function_id()
-        input_mode = getattr(self, '_encode_input_mode', 'bdmv')
-        title = 'Reading MKV' if function_id == 2 else 'Reading Subtitles'
+        if function_id not in (3, 4):
+            return
+        input_mode = self._encode_input_mode
 
-        self._subtitle_scan_seq = int(getattr(self, '_subtitle_scan_seq', 0) or 0) + 1
-        seq = self._subtitle_scan_seq
         cancel_event = threading.Event()
         self._subtitle_scan_cancel_event = cancel_event
 
-        selected_mpls = self.get_selected_mpls_no_ext()
-
-        progress_dialog = ScanProgressDialog(self, self.t(title), self.t('Cancel'), show_delay_ms=2000)
+        progress_dialog = ScanProgressDialog(self, self.t('Reading Subtitles'), self.t('Cancel'), show_delay_ms=2000)
         self._apply_window_opacity(progress_dialog)
         bar = progress_dialog.bar
         bar.setRange(0, 1000)
@@ -254,36 +253,12 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         progress_dialog.cancel_requested.connect(request_cancel)
 
         thread = QThread(self)
-        movie_playlists = self._movie_playlists(selected_mpls)
-        plans = self._automatic_episode_plans(selected_mpls)
-        # An optional subtitle folder can contain fewer files than the authored episode list.
-        complete = bool(plans) and all(path in plans and plans[path].windows for _, path in selected_mpls)
-        disc_outputs = function_id == 3 or (function_id == 4 and input_mode == 'bdmv')
-        attach_only = function_id in (3, 4) and bool(
-            movie_playlists or not disc_outputs or ((complete or self._episode_subtitle_edits) and self.table2.rowCount()))
-        worker = SubtitleFolderScanWorker(
-            seq,
-            function_id,
-            folder,
-            self.bdmv_folder_path.text(),
-            self.checkbox1.isChecked(),
-            selected_mpls,
-            cancel_event,
-            movie_playlists=movie_playlists, episode_plans=plans, attach_only=attach_only,
-            disc_folders=tuple(self._table1_bluray_folder_order()),
-        )
+        worker = SubtitleFolderScanWorker(folder, cancel_event)
         self._subtitle_scan_thread = thread
         self._subtitle_scan_worker = worker
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.progress.connect(bar.setValue)
-
-        def update_label(text: str):
-            if cancel_event.is_set() or getattr(self, '_subtitle_scan_thread', None) is not thread:
-                return
-            progress_dialog.setLabelText(self.t(text))
-
-        worker.label.connect(update_label)
 
         def cleanup():
             # A replaced worker may finish after its successor starts. It may
@@ -299,112 +274,36 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 self._subtitle_scan_thread = None
                 self._subtitle_scan_worker = None
                 self._subtitle_scan_cancel_event = None
+            return owns_current_scan
 
-        def on_result(payload: object):
-            if cancel_event.is_set() or not isinstance(payload, dict) or payload.get('seq') != seq:
-                cleanup()
+        def on_result(paths):
+            if not cleanup() or cancel_event.is_set() or self.get_selected_function_id() != function_id:
                 return
-            owns_current_scan = (
-                getattr(self, '_subtitle_scan_thread', None) is thread
-                and getattr(self, '_subtitle_scan_worker', None) is worker
-            )
-            cleanup()
-            if not owns_current_scan:
+            if function_id == 4 and self._encode_input_mode != input_mode:
                 return
-            if self.get_selected_function_id() != function_id or (
-                    function_id == 4
-                    and getattr(self, '_encode_input_mode', 'bdmv') != input_mode):
+            if not self.table2.rowCount():
                 return
-            self._subtitle_durations = payload.get('durations') or {}
-            if function_id in (3, 4):
-                paths = tuple(path for path, _ in payload.get('rows') or ())
-                configuration = payload.get('configuration')
-                if (disc_outputs and configuration and not self._episode_subtitle_edits
-                        and len(paths) >= self.table2.rowCount()):
-                    self._episode_folder_subtitles = paths
-                    self.on_configuration(configuration)
-                    return
-                if not self.table2.rowCount() and disc_outputs:
-                    return
-                if len(paths) > self.table2.rowCount():
-                    self._show_error_dialog(self.t(
-                        'Subtitle file count ({subtitle_count}) exceeds '
-                        'the main output row count ({row_count}).'
-                    ).format(subtitle_count=len(paths), row_count=self.table2.rowCount()))
-                    return
-                # A scan can finish after a user picked a file for an individual row.
-                self._match_episode_subtitles(paths)
-                self._resize_table_columns_for_language(self.table2)
-                self._scroll_table_to_primary_column(self.table2)
+            if len(paths) > self.table2.rowCount():
+                self._match_episode_subtitles(())
+                self._show_error_dialog(self.t(
+                    'Subtitle file count ({subtitle_count}) exceeds '
+                    'the main output row count ({row_count}).'
+                ).format(subtitle_count=len(paths), row_count=self.table2.rowCount()))
                 return
-            if function_id == 1 and self._is_movie_mode():
-                self._refresh_movie_subtitle_table2(payload.get('rows') or [])
-                self._update_main_row_play_button()
-                return
-            if function_id == 2:
-                self.table2.clear()
-                self.table2.setColumnCount(len(MKV_LABELS))
-                self._set_table_headers(self.table2, MKV_LABELS)
-                self._set_table2_default_column_order()
-                rows = payload.get('rows') or []
-                self.table2.setRowCount(len(rows))
-                for i, (path, dur) in enumerate(rows):
-                    self.table2.setItem(i, 0, FilePathTableWidgetItem(path))
-                    self.table2.setItem(i, 1, QTableWidgetItem(dur))
-                self._resize_table_columns_for_language(self.table2)
-                self._scroll_table_to_primary_column(self.table2)
-                return
-
-            rows = payload.get('rows') or []
-            self.table2.clear()
-            self.table2.setColumnCount(len(SUBTITLE_LABELS))
-            self._set_table_headers(self.table2, SUBTITLE_LABELS)
-            self._set_table2_subtitle_column_order()
-            self.table2.setRowCount(len(rows))
-            for i, (path, dur) in enumerate(rows):
-                check_item = QTableWidgetItem()
-                check_item.setFlags(check_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                check_item.setCheckState(Qt.CheckState.Checked)
-                self.table2.setItem(i, 0, check_item)
-                self.table2.setItem(i, 1, FilePathTableWidgetItem(path))
-                self.table2.setItem(i, SUBTITLE_LABELS.index('sub_duration'), QTableWidgetItem(dur))
-
-            self._update_main_row_play_button()
-            for bdmv_index in range(self.table1.rowCount()):
-                info: QTableWidget = self.table1.playlists(bdmv_index)
-                if info:
-                    info.resizeColumnsToContents()
-
-            self.sub_check_state = [2 for _ in range(self.table2.rowCount())]
-            try:
-                self.table2.cellClicked.disconnect(self.on_subtitle_select)
-            except Exception:
-                pass
-            self.table2.cellClicked.connect(self.on_subtitle_select)
+            # A scan can finish after a user picked a file for an individual row.
+            self._match_episode_subtitles(paths)
             self._resize_table_columns_for_language(self.table2)
             self._scroll_table_to_primary_column(self.table2)
 
-            configuration = payload.get('configuration') or {}
-            if configuration:
-                self.on_configuration(configuration)
-
-        def on_canceled():
-            cleanup()
-
         def on_failed(message: str):
-            report_error = (
-                not cancel_event.is_set()
-                and getattr(self, '_subtitle_scan_thread', None) is thread
-                and getattr(self, '_subtitle_scan_worker', None) is worker
-            )
-            cleanup()
-            if report_error:
+            if cleanup() and not cancel_event.is_set():
+                self._match_episode_subtitles(())
                 self._show_error_dialog(message)
 
         worker.result.connect(on_result)
         worker.result.connect(worker.deleteLater)
         worker.result.connect(thread.quit)
-        worker.canceled.connect(on_canceled)
+        worker.canceled.connect(cleanup)
         worker.canceled.connect(worker.deleteLater)
         worker.canceled.connect(thread.quit)
         worker.failed.connect(on_failed)
@@ -413,104 +312,114 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         thread.finished.connect(thread.deleteLater)
         thread.start()
 
+    def _set_remux_folder(self, folder: str):
+        path = self._normalize_path_input(folder)
+        if path == self.remux_folder_path.text():
+            self._on_remux_folder_path_changed()
+        else:
+            self.remux_folder_path.setText(path)
+
+    def _cancel_matroska_scan(self):
+        if self._matroska_scan is not None:
+            self._matroska_scan.requestInterruption()
+            self._matroska_scan = None
+        self._remux_folder_debounce.stop()
+
     def _on_remux_folder_path_changed(self) -> None:
         if self.get_selected_function_id() != 4 or self._encode_input_mode != 'remux':
             return
-        if not self.remux_folder_path.text().strip():
-            self._vpy_scope = None
-        self._remux_folder_revision += 1
+        self._cancel_matroska_scan()
+        self._matroska_error = ''
+        self._vpy_scope = None
         self._subtitle_scan_debounce.stop()
         self._cancel_subtitle_folder_scan()
         self.table2.setRowCount(0)
         self.table3.setRowCount(0)
+        self._refresh_table_descriptions()
         self._remux_folder_debounce.start()
 
     def _populate_encode_from_remux_folder(self):
         if self.get_selected_function_id() != 4 or self._encode_input_mode != 'remux' or self._close_pending:
             return
+        self._cancel_matroska_scan()
         folder = self._normalize_path_input(self.remux_folder_path.text())
-        self._remux_folder_revision += 1
-        revision = self._remux_folder_revision
-
-        def is_current() -> bool:
-            return (
-                revision == self._remux_folder_revision and not self._close_pending
-                and self.get_selected_function_id() == 4 and self._encode_input_mode == 'remux'
-            )
-
         if not folder or not os.path.isdir(folder):
             return
-        sp_folder = os.path.join(folder, 'SPs')
-        busy = self._begin_delayed_busy(self.t('Loading...'))
-        try:
-            for table, labels, root, extensions in (
-                (self.table2, ENCODE_REMUX_LABELS, folder, ('.mkv',)),
-                (self.table3, ENCODE_REMUX_SP_LABELS, sp_folder, ('.mkv', '.mka')),
-            ):
-                is_sp = table is self.table3
-                if not os.path.isdir(root):
-                    continue
-                with os.scandir(root) as entries:
-                    paths = sorted(
-                        (entry.path for entry in entries if entry.name.lower().endswith(extensions) and entry.is_file()),
-                        key=str.lower,
-                    )
-                table.setRowCount(len(paths))
-                columns = {key: index for index, key in enumerate(labels)}
-                duration_column = columns['duration' if is_sp else 'ep_duration']
-                for row, source_path in enumerate(paths):
-                    if not is_sp:
-                        language = self.create_language_combo(parent=table)
-                        table.setCellWidget(row, columns['language'], language)
-                        key = (os.path.normcase(os.path.abspath(source_path)), 0)
-                        editor = EpisodeSubtitleEdit(self, key, row, columns['sub_path'], language, '')
-                        table.setCellWidget(row, columns['sub_path'], editor)
-                    try:
-                        duration = get_time_str(MKV(source_path).get_duration())
-                    except Exception:
-                        duration = ''
-                    table.setItem(row, duration_column, QTableWidgetItem(duration))
-                    output_item = QTableWidgetItem(os.path.basename(source_path))
-                    output_item.setData(Qt.ItemDataRole.UserRole, source_path)
-                    table.setItem(row, columns['output_name'], output_item, editable=True)
+        scan = MatroskaScan(os.path.abspath(folder), self)
+        self._matroska_scan = scan
+        self.table2_description.setText(self.t('Reading MKV'))
+        scan.reading.connect(self._matroska_reading)
+        scan.finished.connect(self._matroska_scanned)
+        scan.finished.connect(scan.deleteLater)
+        scan.start()
 
-                    play = QToolButton(table)
-                    play.setText(self.t('play'))
-                    if is_sp:
-                        play.clicked.connect(partial(self._play_video_file, source_path))
-                    else:
-                        play.clicked.connect(lambda _, path=source_path, field=editor:
-                                             self._play_video_file(path, episode_subtitle=field.item.text()))
-                    table.setCellWidget(row, columns['play'], play)
-                    for key, label, handler in (
-                        ('edit_tracks', 'edit tracks', self.on_edit_tracks_from_mkv_row),
-                        ('edit_chapters', 'edit', self.on_edit_chapters_from_mkv_row),
-                        ('edit_attachments', 'edit', self.on_edit_attachments_from_mkv_row),
-                    ):
-                        button = QToolButton(table)
-                        button.setText(self.t(label))
-                        button.clicked.connect(partial(handler, table, source_path))
-                        table.setCellWidget(row, columns[key], button)
-                    self.ensure_encode_row_widgets(row, table)
-                    try:
-                        self._ensure_default_track_config_for_mkv(source_path, sp=is_sp)
-                    except Exception:
-                        pass
-                    if time.time() - float(busy['start']) >= float(busy['delay']):
-                        self._tick_delayed_busy(busy, modal=True)
-                        if not is_current():
-                            return
-                self._resize_table_columns_for_language(table)
-                self._scroll_table_to_primary_column(table)
-            if self.table2.rowCount():
-                self.on_subtitle_folder_path_change()
-        except OSError:
-            if is_current():
-                self.table2.setRowCount(0)
-                self.table3.setRowCount(0)
-                self._show_error_dialog(traceback.format_exc())
-        finally:
-            self._end_delayed_busy(busy)
+    def _matroska_reading(self, path: str):
+        if self.sender() is self._matroska_scan:
+            self.table2_description.setText(self.t('Reading MKV') + '  ' + path)
+
+    def _matroska_scanned(self):
+        scan = self.sender()
+        if scan is not self._matroska_scan or self._close_pending:
+            return
+        self._matroska_scan = None
+        if self.get_selected_function_id() != 4 or self._encode_input_mode != 'remux':
+            return
+        self._matroska_error = scan.error or ('' if scan.files else self.t('No MKV or MKA files found.'))
+        if self._matroska_error:
+            self.table2_description.setText(self._matroska_error)
+            return
+        self._refresh_table_descriptions()
+        table = self.table2
+        columns = {key: i for i, key in enumerate(ENCODE_REMUX_LABELS)}
+        previous = self._matroska_inputs
+        self._matroska_inputs = {file.path: file for file in scan.files}
+        for path in previous.keys() | self._matroska_inputs.keys():
+            if path in previous and path in self._matroska_inputs and (
+                    previous[path].signature == self._matroska_inputs[path].signature):
+                continue
+            self._matroska_edits.pop(path, None)
+            self._episode_subtitle_edits.pop((os.path.normcase(path), 0), None)
+            key = media_track_key('mkv', path)
+            for cache in (self._track_selection_config, self._available_track_selection_config,
+                          self._track_lossless_audio_config, self._track_language_config):
+                cache.pop(key, None)
+        table.setRowCount(len(scan.files))
+        for row, file in enumerate(scan.files):
+            path = file.path
+            relative = os.path.relpath(path, scan.folder)
+            item = QTableWidgetItem(relative)
+            item.setToolTip(path)
+            table.setItem(row, columns['filename'], item)
+            table.setItem(row, columns['ep_duration'], QTableWidgetItem(get_time_str(file.duration)))
+            output = RelativeOutputItem(os.path.basename(path), relative)
+            output.setData(Qt.ItemDataRole.UserRole, path)
+            table.setItem(row, columns['output_name'], output, editable=True)
+            player = QToolButton(table)
+            player.setText(self.t('play'))
+            if path.lower().endswith('.mkv'):
+                language = self.create_language_combo(parent=table)
+                table.setCellWidget(row, columns['language'], language)
+                editor = EpisodeSubtitleEdit(self, (os.path.normcase(path), 0), row, columns['sub_path'], language, '')
+                table.setCellWidget(row, columns['sub_path'], editor)
+                player.clicked.connect(lambda _, path=path, field=editor:
+                                       self._play_video_file(path, episode_subtitle=field.item.text()))
+                self.ensure_encode_row_widgets(row, table)
+            else:
+                player.clicked.connect(partial(self._play_video_file, path))
+            table.setCellWidget(row, columns['play'], player)
+            for key, label, handler in (
+                ('edit_tracks', 'edit tracks', self.on_edit_tracks_from_mkv_row),
+                ('edit_chapters', 'edit', self.on_edit_chapters_from_mkv_row),
+                ('edit_attachments', 'edit', self.on_edit_attachments_from_mkv_row),
+            ):
+                button = QToolButton(table)
+                button.setText(self.t(label))
+                button.clicked.connect(partial(handler, table, path))
+                table.setCellWidget(row, columns[key], button)
+            self._ensure_default_track_config_for_mkv(path)
+        self._resize_table_columns_for_language(table)
+        self._scroll_table_to_primary_column(table)
+        self.on_subtitle_folder_path_change()
 
     def add_chapters(self):
         if (
@@ -531,36 +440,32 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     )
                 selected_mpls_paths.append(selected_mpls_no_ext)
 
-            mkv_files = self.get_mkv_files_in_table_order()
-            if not mkv_files:
+            matches = list(self.match_panels[2].selected())
+            if not matches:
                 raise ValueError(self.t('MKV file is not selected'))
-            for mkv_path in mkv_files:
-                if not os.path.isfile(mkv_path):
-                    raise FileNotFoundError(
-                        self.t('MKV file does not exist: {path}').format(path=mkv_path)
-                    )
-
-            edit_original = self.checkbox1.isChecked()
-            require_tool_path("MKV_PROP_EDIT_PATH" if edit_original else "MKV_MERGE_PATH")
+            mode = next((key for key, option in self.chapter_modes.items() if option.isChecked()), None)
+            if mode is None:
+                raise ValueError(self.t('Select a chapter output mode.'))
+            formats = self.chapter_format.currentData() if mode == ChapterMode.EXTERNAL else ()
+            if mode == ChapterMode.EXTERNAL and not formats:
+                raise ValueError(self.t('Select a chapter output mode.'))
+            if mode != ChapterMode.EXTERNAL:
+                require_tool_path("MKV_PROP_EDIT_PATH")
+            if mode == ChapterMode.KEEP:
+                require_tool_path("MKV_EXTRACT_PATH")
 
             targets = []
-            planned_outputs = set()
-            for mkv_path in mkv_files:
-                output_path = mkv_path if edit_original else os.path.join(
-                    os.path.dirname(mkv_path), 'output', os.path.basename(mkv_path)
-                )
-                if not edit_original:
-                    normalized_output = os.path.normcase(os.path.abspath(output_path))
-                    if normalized_output in planned_outputs:
-                        raise ValueError(
-                            self.t('Duplicate output path: {path}').format(path=output_path)
-                        )
-                    if os.path.exists(output_path):
-                        raise FileExistsError(
-                            self.t('Output file already exists: {path}').format(path=output_path)
-                        )
-                    planned_outputs.add(normalized_output)
-                targets.append((mkv_path, output_path))
+            names = self.table1.chapter_titles()
+            for row, file, episode, _ in matches:
+                mkv_path, path = file.path, episode.playlist
+                if not os.path.isfile(mkv_path):
+                    raise FileNotFoundError(self.t('MKV file does not exist: {path}').format(path=mkv_path))
+                if path not in selected_mpls_paths:
+                    raise ValueError(self.t('Unmatched file in row {row}. Check the main selection and episode number.').format(row=row + 1))
+                outputs = [str(chapter_sidecar(mkv_path, fmt)) for fmt in formats] if formats else [mkv_path]
+                for output_path in outputs:
+                    targets.append(self.match_panels[2].target(row, episode, output_path, names))
+            check_chapter_outputs(targets, mode)
         except (OSError, ValueError) as error:
             self._show_error_dialog(str(error))
             return False
@@ -568,15 +473,31 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         request = AddChaptersRequest(
             bdmv_path=self.bdmv_folder_path.text().strip(),
             mkv_targets=tuple(targets),
-            selected_mpls=tuple(selected_mpls_paths),
-            chapter_titles=self.table1.chapter_titles(),
-            edit_original=edit_original,
+            mode=mode,
+            undo_path=str(self.chapter_undo_path),
         )
+        return self._start_chapter_task(request)
+
+    def undo_chapters(self):
+        if self._close_pending or getattr(self, '_current_cancel_event', None) is not None:
+            return
+        try:
+            if not self.chapter_undo_path.is_file():
+                raise ValueError(self.t('No chapter changes to undo.'))
+        except (OSError, ValueError) as error:
+            self._show_error_dialog(str(error))
+            return
+        self._start_chapter_task(UndoChaptersRequest(str(self.chapter_undo_path)))
+
+    def _start_chapter_task(self, request):
+        restoring = isinstance(request, UndoChaptersRequest)
+        self.undo_chapters_button.setEnabled(False)
         cancel_event = threading.Event()
         self._current_cancel_event = cancel_event
         self._exe_button_default_text = self.exe_button.text()
         self._exe_button_progress_value = 0
-        self._exe_button_progress_text = 'Editing' if edit_original else 'Muxing'
+        self._exe_button_progress_text = 'Restoring chapters' if restoring else (
+            'Writing chapter files' if request.mode == ChapterMode.EXTERNAL else 'Editing')
         self._update_exe_button_progress(0, self._exe_button_progress_text)
         self._chapter_thread = QThread(self)
         self._chapter_worker = ChapterWorker(request, cancel_event)
@@ -600,13 +521,17 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self._reset_exe_button()
             self._chapter_thread = None
             self._chapter_worker = None
+            self.undo_chapters_button.setEnabled(self.chapter_undo_path.is_file())
 
         def on_finished():
             cleanup()
-            if request.edit_original:
-                self._show_bottom_message('Chapters added to MKV successfully')
+            if restoring:
+                self._show_bottom_message(self.t('Original chapters restored.'))
+            elif request.mode == ChapterMode.EXTERNAL:
+                self._show_bottom_message(self.t('Saved {count} external chapter files next to the MKVs.').format(
+                    count=len(request.mkv_targets)))
             else:
-                self._show_bottom_message('Chapters added successfully, new MKV is in output folder')
+                self._show_bottom_message('Chapters added to MKV successfully')
 
         def on_failed(message: str):
             cleanup()
@@ -734,7 +659,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                         except OSError:
                             pass
                         raise
-                self.on_subtitle_folder_path_change()
+                self.match_panels[1].edited(path)
                 this.altered = False
 
         subtitle_edit_dialog = SubtitleEditDialog()
@@ -753,17 +678,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 or getattr(self, '_current_cancel_event', None) is not None
         ):
             return False
-        output_base = self.output_folder_path.text().strip() if hasattr(self, 'output_folder_path') else ''
-        if not output_base:
-            AnimatedMessageBox.information(self, ' ', self.t('Output folder is not selected'))
-            return
-        output_base = os.path.normpath(output_base)
-        if not os.path.isdir(output_base):
-            AnimatedMessageBox.information(self, ' ', self.t('Output folder does not exist'))
-            return
-
         try:
-
+            output_folder = self._normalize_path_input(self.output_folder_path.text())
+            validate_output_directory(output_folder)
             encoder, bit_depth = self._current_encode_tool_and_depth()
             encoder = str(encoder or '').strip().lower()
             if self.sub_pack_hard_radio.isChecked():
@@ -888,92 +805,39 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 if not source_root:
                     raise FileNotFoundError(self.t('Select the remux folder'))
                 source_root = os.path.normpath(source_root)
-                output_folder = self._resolve_remux_output_folder(output_base)
-                output_column = ENCODE_REMUX_LABELS.index('output_name')
-                language_column = ENCODE_REMUX_LABELS.index('language')
-                subtitle_column = ENCODE_REMUX_LABELS.index('sub_path')
-                for row_index in range(self.table2.rowCount()):
-                    source_path = self._get_remux_source_path_from_table2_row(row_index)
-                    output_item = self.table2.item(row_index, output_column)
-                    output_name = (
-                        output_item.text().strip()
-                        if output_item and output_item.text()
-                        else os.path.basename(source_path)
-                    )
-                    if not output_name.lower().endswith('.mkv'):
-                        output_name += '.mkv'
-                    subtitle_item = self.table2.item(row_index, subtitle_column)
-                    subtitle_path = (
-                        subtitle_item.text().strip()
-                        if subtitle_item and subtitle_item.text()
-                        else ''
-                    )
-                    output_path = os.path.join(output_folder, output_name)
-                    output_is_checkpoint = (
-                        os.path.isfile(output_path)
-                        and os.path.getsize(output_path) > 0
-                    )
-                    language = ''
-                    language_combo = self.table2.cellWidget(row_index, language_column)
-                    if isinstance(language_combo, QComboBox):
-                        language = str(
-                            language_combo.currentData()
-                            or language_combo.currentText()
-                            or ''
-                        ).strip()
+                if self._matroska_scan or self._remux_folder_debounce.isActive():
+                    raise ValueError(self.t('Reading MKV'))
+                if self._matroska_error:
+                    raise ValueError(self._matroska_error)
+                columns = {key: i for i, key in enumerate(ENCODE_REMUX_LABELS)}
+                for i in range(self.table2.rowCount()):
+                    path = self._get_remux_source_path_from_table2_row(i)
+                    file = self._matroska_inputs[path]
+                    if signature(path) != file.signature:
+                        raise ValueError(self.t('Source changed. Reload the folder: {path}').format(path=path))
+                    name = self.table2.item(i, columns['output_name']).filename()
+                    if not name.strip() or os.path.basename(name) != name or '/' in name or chr(92) in name:
+                        raise ValueError(self.t('Invalid encode output name in row {row}: {name}').format(
+                            row=i + 1, name=name))
+                    extension = os.path.splitext(path)[1].lower()
+                    if not name.lower().endswith(extension):
+                        name += extension
+                    relative = os.path.relpath(path, source_root)
+                    output_path = os.path.join(output_folder, os.path.dirname(relative), name)
+                    pending = not (os.path.isfile(output_path) and os.path.getsize(output_path) > 0)
+                    video = extension == '.mkv'
+                    sub = self.table2.item(i, columns['sub_path'])
+                    lang = self.table2.cellWidget(i, columns['language'])
                     main_rows.append(EncodeRow(
-                        source_path=os.path.normpath(source_path),
-                        output_path=output_path,
-                        vpy_path=self.get_vpy_path_from_row(row_index),
-                        materialized_vpy=True,
-                        subtitle_path=os.path.normpath(subtitle_path) if subtitle_path else '',
-                        subtitle_language=language,
-                        output_resolution=self._encode_row_resolution(self.table2, row_index),
-                        **captured_video_options(self.table2, row_index, required=not output_is_checkpoint),
-                        **captured_track_options(
-                            media_track_key('mkv', source_path),
-                            row_index + 1,
-                            required=not output_is_checkpoint,
-                        ),
+                        source_path=path, output_path=output_path, source_signature=file.signature,
+                        container_edits=self._matroska_edits.get(path, ContainerEdits()),
+                        vpy_path=self.get_vpy_path_from_row(i) if video else '', materialized_vpy=video,
+                        subtitle_path=sub.text().strip() if sub else '',
+                        subtitle_language=str(lang.currentData() or lang.currentText() or '') if lang else '',
+                        output_resolution=self._encode_row_resolution(self.table2, i) if video else None,
+                        **captured_video_options(self.table2, i, required=pending and video),
+                        **captured_track_options(media_track_key('mkv', path), i + 1, required=pending),
                     ))
-
-                if hasattr(self, 'table3'):
-                    output_column = ENCODE_REMUX_SP_LABELS.index('output_name')
-                    for row_index in range(self.table3.rowCount()):
-                        source_path = self._get_remux_source_path_from_table3_row(row_index)
-                        output_item = self.table3.item(row_index, output_column)
-                        output_name = (
-                            output_item.text().strip()
-                            if output_item and output_item.text()
-                            else os.path.basename(source_path)
-                        )
-                        output_extension = (
-                            '.mka' if source_path.lower().endswith('.mka') else '.mkv'
-                        )
-                        if not output_name.lower().endswith(output_extension):
-                            output_name += output_extension
-                        output_path = os.path.join(output_folder, 'SPs', output_name)
-                        output_is_checkpoint = (
-                            os.path.isfile(output_path)
-                            and os.path.getsize(output_path) > 0
-                        )
-                        sp_rows.append(EncodeRow(
-                            source_path=os.path.normpath(source_path),
-                            output_path=output_path,
-                            vpy_path=self.get_sp_vpy_path_from_row(row_index),
-                            materialized_vpy=True,
-                            **captured_video_options(
-                                self.table3, row_index,
-                                required=not output_is_checkpoint and output_extension == '.mkv',
-                            ),
-                            output_resolution=self._encode_row_resolution(self.table3, row_index),
-                            **captured_track_options(
-                                media_track_key('mkvsp', source_path),
-                                row_index + 1,
-                                is_sp_row=True,
-                                required=not output_is_checkpoint,
-                            ),
-                        ))
             else:
                 source_root = os.path.normpath(self.bdmv_folder_path.text().strip())
                 self._validate_main_audio()
@@ -985,7 +849,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 ]
                 if len(ordered_configuration) != self.table2.rowCount():
                     raise ValueError(self.t('Task configuration does not match the visible encode rows'))
-                output_folder = remux_output_directory(output_base, source_root)
                 output_names = self._get_episode_output_names_from_table2()
                 subtitle_languages = self._get_episode_subtitle_languages_from_table2()
                 for row_index, (configuration_key, row_configuration) in enumerate(
@@ -1180,13 +1043,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 AnimatedMessageBox.information(self, " ", self.t('Main MPLS is not selected'))
             return False
 
-        subtitle_suffix = self._get_subtitle_suffix()
-        movie_tasks: list[tuple[str, str, str]] = []
-        series_configuration: list[tuple[str, str, int, str]] = []
+        assignments: list[tuple[str, str, str, str]] = []
         subtitle_files: list[str] = []
         try:
-            if '/' in subtitle_suffix or '\\' in subtitle_suffix:
-                raise ValueError(self.t('Subtitle suffix cannot contain path separators'))
             for _folder, selected_mpls_no_ext in selected_mpls:
                 mpls_path = selected_mpls_no_ext + '.mpls'
                 if not disc_files.control_exists(mpls_path):
@@ -1194,87 +1053,23 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                         self.t('Selected main playlist does not exist: {path}').format(path=mpls_path)
                     )
 
-            selected_subtitle_rows: list[tuple[int, str]] = []
-            for row in range(self.table2.rowCount()):
-                selected_item = self.table2.item(row, 0)
-                if not selected_item or selected_item.checkState() != Qt.CheckState.Checked:
-                    continue
-                path_item = self.table2.item(row, 1)
-                subtitle_path = path_item.text().strip() if path_item else ''
-                if not subtitle_path:
-                    raise ValueError(self.t('Subtitle file is not selected'))
-                if not os.path.isfile(subtitle_path):
-                    raise FileNotFoundError(
-                        self.t('Subtitle file does not exist: {path}').format(path=subtitle_path)
-                    )
-                if os.path.splitext(subtitle_path)[1].lower() not in {'.ass', '.ssa', '.srt', '.sup'}:
-                    raise ValueError(
-                        self.t('Unsupported subtitle format: {path}').format(path=subtitle_path)
-                    )
-                subtitle_files.append(subtitle_path)
-                selected_subtitle_rows.append((row, subtitle_path))
-
-            if self._is_movie_mode():
-                bdmv_to_info: dict[int, list[tuple[str, str]]] = {}
-                selected_mpls_by_path: dict[str, tuple[str, str]] = {}
-                for folder, selected_mpls_no_ext in selected_mpls:
-                    bdmv_index = self._bdmv_index_for_table1_folder_norm(folder)
-                    bdmv_to_info.setdefault(bdmv_index, []).append((folder, selected_mpls_no_ext))
-                    selected_mpls_by_path[
-                        os.path.normcase(os.path.normpath(selected_mpls_no_ext))
-                    ] = (folder, selected_mpls_no_ext)
-
-                bdmv_column = SUBTITLE_LABELS.index('bdmv_index')
-                for row, subtitle_path in selected_subtitle_rows:
-                    bdmv_item = self.table2.item(row, bdmv_column)
-                    try:
-                        bdmv_index = int(bdmv_item.text().strip()) if bdmv_item else 0
-                    except (TypeError, ValueError):
-                        bdmv_index = 0
-                    try:
-                        row_mpls = str(bdmv_item.data(Qt.ItemDataRole.UserRole) or '').strip() if bdmv_item else ''
-                    except (AttributeError, TypeError):
-                        row_mpls = ''
-                    disc_info = selected_mpls_by_path.get(os.path.normcase(os.path.normpath(row_mpls)))
-                    candidates = bdmv_to_info.get(bdmv_index, [])
-                    if not disc_info and len(candidates) == 1:
-                        disc_info = candidates[0]
-                    if not disc_info:
-                        raise ValueError(
-                            self.t('Subtitle row {row} does not match a selected Blu-ray disc').format(row=row + 1)
-                        )
-                    folder, selected_mpls_no_ext = disc_info
-                    movie_tasks.append((subtitle_path, folder, selected_mpls_no_ext))
-            else:
-                selected_mpls_by_path = {
-                    os.path.normcase(os.path.normpath(mpls_no_ext)): (folder, mpls_no_ext)
-                    for folder, mpls_no_ext in selected_mpls
-                }
-                bdmv_column = SUBTITLE_LABELS.index('bdmv_index')
-                offset_column = SUBTITLE_LABELS.index('offset')
-                for row, _subtitle_path in selected_subtitle_rows:
-                    bdmv_item = self.table2.item(row, bdmv_column)
-                    try:
-                        bdmv_index = int(bdmv_item.text().strip()) if bdmv_item else 0
-                    except (TypeError, ValueError):
-                        bdmv_index = 0
-                    try:
-                        row_mpls = str(bdmv_item.data(Qt.ItemDataRole.UserRole) or '').strip() if bdmv_item else ''
-                    except (AttributeError, TypeError):
-                        row_mpls = ''
-                    disc_info = selected_mpls_by_path.get(os.path.normcase(os.path.normpath(row_mpls)))
-                    if not disc_info and len(selected_mpls) == 1:
-                        disc_info = selected_mpls[0]
-                        if bdmv_index <= 0:
-                            bdmv_index = 1
-                    if not disc_info or bdmv_index <= 0:
-                        raise ValueError(
-                            self.t('Subtitle row {row} does not match a selected Blu-ray disc').format(row=row + 1)
-                        )
-                    offset_item = self.table2.item(row, offset_column)
-                    offset = offset_item.text().strip() if offset_item and offset_item.text() else '0'
-                    folder, selected_mpls_no_ext = disc_info
-                    series_configuration.append((folder, selected_mpls_no_ext, bdmv_index, offset))
+            selected_by_path = {path: folder for folder, path in selected_mpls}
+            used = set()
+            for row, file, episode, suffix in self.match_panels[1].selected():
+                if any(c in suffix for c in '/\\:*?"<>|') or suffix.endswith(('.', ' ')):
+                    raise ValueError(self.t('Invalid subtitle suffix in row {row}.').format(row=row + 1))
+                if not os.path.isfile(file.path):
+                    raise FileNotFoundError(self.t('Subtitle file does not exist: {path}').format(path=file.label))
+                path = episode.playlist
+                if path not in selected_by_path:
+                    raise ValueError(self.t('Unmatched file in row {row}. Check the main selection and episode number.').format(row=row + 1))
+                offset = get_time_str(episode.window[0] / PTS_HZ)
+                key = (path, offset, suffix.casefold())
+                if key in used:
+                    raise ValueError(self.t('Duplicate subtitle assignment in row {row}.').format(row=row + 1))
+                used.add(key)
+                subtitle_files.append(file.path)
+                assignments.append((selected_by_path[path], path, offset, suffix))
         except (OSError, ValueError) as error:
             if not silent_mode:
                 self._show_error_dialog(str(error))
@@ -1290,9 +1085,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             subtitle_files=tuple(subtitle_files),
             complete_bluray_folder=self.checkbox1.isChecked(),
             selected_mpls=tuple(selected_mpls),
-            subtitle_suffix=subtitle_suffix,
-            movie_tasks=tuple(movie_tasks),
-            series_configuration=tuple(series_configuration),
+            assignments=tuple(assignments),
         )
 
         cancel_event = threading.Event()
@@ -1752,6 +1545,14 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self.exe_button.setEnabled(False)
             self._update_exe_button_progress(text='Canceling...')
             return
+        if self.get_selected_function_id() == 3 and self.mux_files_radio.isChecked():
+            try:
+                request = self.track_file_panel.request(self._normalize_path_input(self.output_folder_path.text()))
+            except (OSError, ValueError) as error:
+                self._show_error_dialog(str(error))
+                return
+            self._start_remux_worker(request)
+            return
         if getattr(self, '_bdmv_load_pending', False):
             return
 
@@ -1785,6 +1586,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                         )
                     )
                     return
+        if function_id in (1, 2) and self.match_panels[function_id].scan:
+            self._show_bottom_message(self.t('Reading MKV' if function_id == 2 else 'Reading Subtitles'))
+            return
         if function_id == 1:
             self.generate_subtitle()
         if function_id == 2:
@@ -1820,6 +1624,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             if chapter_window.exec() != QDialog.DialogCode.Accepted:
                 return
             states = chapter_window.save(note)
+            if self.get_selected_function_id() == 2:
+                self.match_panels[2].rematch()
             if variant_sp:
                 selection = None if tuple(states) == chapter_window.default_selection else tuple(states)
                 if selection != note.variant_selection:
@@ -1835,6 +1641,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self._chapter_checkbox_states[mpls_path] = states
             if diy:
                 self.diy_page.author.apply_chapter_edit()
+                return
+            if self.get_selected_function_id() in (1, 2):
+                self._resync_episode_tables_from_main_mpls_selection(changed_path=mpls_path[:-5])
                 return
             progress = ScanProgressDialog(self, self.t('Applying chapter selection...'), show_delay_ms=None)
             self._apply_window_opacity(progress)
@@ -1922,7 +1731,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         if self.get_selected_function_id() == 5:
             self.diy_page.author.toggle(mpls_path, clicked_checked)
             return
-        subtitle = self.get_selected_function_id() == 1 and self._has_subtitle_in_table2()
+        subtitle = self.get_selected_function_id() == 1 and self.match_panels[1].has_selection()
 
         for bdmv_index in range(self.table1.rowCount()):
             root_item = self.table1.item(bdmv_index, 0)
@@ -1962,7 +1771,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 break
         if self.get_selected_function_id() in (3, 4):
             self._refresh_track_selection_config_for_selected_main()
-            self._resync_episode_tables_from_main_mpls_selection()
+        self._resync_episode_tables_from_main_mpls_selection()
 
     def on_button_play(self, mpls_path: str, btn: QToolButton, *, window: tuple[int, int] | None = None,
                        angle: int | None = None, track_key: str = '', episode_subtitle: str | None = None):
@@ -2049,62 +1858,37 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             arguments.append(f'--sub-file={candidates[0]}')
         self._start_mpv_playback(executable, arguments, mpls_path, bluray_playlist=True)
 
-    def _subtitle_durations_from_table(self) -> dict[str, float]:
-        """Capture measured subtitle end times that move with their table rows."""
-        durations = {}
-        duration_column = SUBTITLE_LABELS.index('sub_duration')
-        for row in range(self.table2.rowCount()):
-            path_item = self.table2.item(row, 1)
-            duration_item = self.table2.item(row, duration_column)
-            if path_item and duration_item:
-                duration = parse_time_to_seconds(duration_item.text(), default=None)
-                if duration is not None:
-                    durations[path_item.text()] = float(duration)
-        return durations
-
-    def _apply_configuration_after_subtitle_change(self, sub_files: list[str]) -> None:
-        service = BluraySubtitle(
-            self.bdmv_folder_path.text(), sub_files, self.checkbox1.isChecked(), None,
-            approx_episode_duration_seconds=self._get_approx_episode_duration_seconds(),
-        )
-        if self.get_selected_function_id() in (3, 4) and not self._is_movie_mode() and self.table2.rowCount():
-            configuration = self._generate_configuration_from_ui_inputs()
-        else:
-            service.bluray_folders = self._table1_bluray_folder_order()
-            selected = self.get_selected_mpls_no_ext()
-            configuration = service.generate_configuration_from_selected_mpls(
-                selected, movie_playlists=self._movie_playlists(selected),
-                episode_plans=self._automatic_episode_plans(selected),
-                subtitle_durations=self._subtitle_durations_from_table()
-                if self.get_selected_function_id() == 1 else None,
-            )
-        self.on_configuration(configuration)
-
-    def on_subtitle_drop(self):
-        if self.get_selected_function_id() == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux':
-            return
-        try:
-            if self.get_selected_function_id() in (3, 4) and self._is_movie_mode():
-                self._full_refresh_remux_encode_tables_for_mode()
-                return
-            if self.get_selected_function_id() in (3, 4):
-                sub_files = [self.table2.item(sub_index, 0).text() for sub_index in range(self.table2.rowCount())
-                             if self.table2.item(sub_index, 0)]
-            else:
-                sub_files = [self.table2.item(sub_index, 1).text() for sub_index in range(self.table2.rowCount())
-                             if self.table2.item(sub_index, 0) and self.table2.item(sub_index, 0).checkState() == Qt.CheckState.Checked]
-            self._apply_configuration_after_subtitle_change(sub_files)
-        except Exception as e:
-            print(f'{translate_text("Subtitle drag-in failed: ")}{str(e)}')
-            print_exc_terminal()
-            # Log error information without showing a popup dialog.
-            print(translate_text('Subtitle drag-in failed, please check the subtitle files and Blu-ray path'))
+    def on_episode_rows_moved(self):
+        function = self.get_selected_function_id()
+        if function == 3 or (function == 4 and self._encode_input_mode != 'remux'):
+            self.on_configuration(self._generate_configuration_from_ui_inputs())
 
     def _match_episode_subtitles(self, paths: tuple[str, ...]) -> None:
         labels = self._table2_labels_for_current_mode()
         sub_col = labels.index('sub_path')
-        if 'bdmv_index' in labels:
-            self._episode_folder_subtitles = paths
+        disc = 'bdmv_index' in labels
+        if paths:
+            if disc:
+                numbers = episode_numbers(self, list(self._last_configuration_34.values()))
+                eligible = list(range(len(numbers)))
+            else:
+                # Only main videos receive automatic subtitle matches. Bonus videos remain editable.
+                names = [self.table2.item(i, labels.index('filename')).text() for i in range(self.table2.rowCount())]
+                eligible = [i for i, name in enumerate(names) if name.lower().endswith('.mkv')
+                            and 'sps' not in name.casefold().split(os.sep)[:-1]]
+                numbers = [episode_number(names[i]) for i in eligible]
+            assigned = [''] * self.table2.rowCount()
+            for path, position in zip(paths, match_files(paths, numbers)):
+                if position is None or eligible[position] >= len(assigned):
+                    self._match_episode_subtitles(())
+                    self._show_error_dialog(self.t('Cannot match subtitle to a unique episode: {path}').format(path=path))
+                    return
+                assigned[eligible[position]] = path
+            if disc:
+                self._episode_folder_subtitles = paths
+            paths = tuple(assigned)
+        elif disc:
+            self._episode_folder_subtitles = ()
         for row in range(self.table2.rowCount()):
             path = paths[row] if row < len(paths) else ''
             editor = self.table2.cellWidget(row, sub_col)
@@ -2121,6 +1905,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 self.subtitle_folder_path.setText(folder)
             finally:
                 self.subtitle_folder_path.blockSignals(False)
+        if self.get_selected_function_id() not in (3, 4):
+            return
         self._pending_subtitle_folder = folder
         self._cancel_subtitle_folder_scan()
         if not folder and self._table2_labels_for_current_mode():
@@ -2269,42 +2055,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
 
         parameters_action.triggered.connect(edit_parameters)
 
-    def on_subtitle_menu(self, menu: QMenu, index: QModelIndex):
-        path_column = SUBTITLE_LABELS.index('path')
-        if self.get_selected_function_id() != 1 or index.column() != path_column:
-            return
-        selected = self.table2.selectedIndexes()
-        paths = [i.data(Qt.ItemDataRole.DisplayRole) for i in (selected if index in selected else [index])
-                 if i.column() == path_column and i.data(Qt.ItemDataRole.DisplayRole)]
-
-        def edit_subtitles():
-            for path in paths:
-                self.edit_subtitle(path)
-
-        if paths:
-            menu.addAction(self.t('Edit Subtitle'), edit_subtitles)
-
-    def on_subtitle_select(self):
-        sub_check_state = [self.table2.item(sub_index, 0).checkState().value for sub_index in
-                           range(self.table2.rowCount())]
-        if sub_check_state != self.sub_check_state:
-            self.sub_check_state = sub_check_state
-            if self.get_selected_function_id() == 1 and self._is_movie_mode():
-                return
-            sub_files = [self.table2.item(sub_index, 1).text() for sub_index in range(self.table2.rowCount())
-                         if self.sub_check_state[sub_index] == 2]
-            self._apply_configuration_after_subtitle_change(sub_files)
-        for sub_index, check_state in enumerate(self.sub_check_state):
-            if check_state != 2:
-                bdmv_col = SUBTITLE_LABELS.index('bdmv_index')
-                chapter_col = SUBTITLE_LABELS.index('chapter_index')
-                offset_col = SUBTITLE_LABELS.index('offset')
-                ep_duration_col = SUBTITLE_LABELS.index('ep_duration')
-                self.table2.setItem(sub_index, bdmv_col, None)
-                self.table2.setItem(sub_index, ep_duration_col, None)
-                self.table2.setCellWidget(sub_index, chapter_col, None)
-                self.table2.setItem(sub_index, offset_col, None)
-
     def open_file_path(self, path: str):
         path = self._normalize_path_input(path)
         if not path:
@@ -2348,18 +2098,27 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         if path:
             self.bdmv_folder_path.setText(os.path.normpath(path))
 
+    def _output_parent_folder(self) -> str:
+        path = self._normalize_path_input(self.output_folder_path.text())
+        if path and self._output_context and self._output_context[1]:
+            return os.path.dirname(os.path.abspath(path))
+        return path
+
     def select_output_folder(self):
-        start = self.output_folder_path.text().strip() if hasattr(self, 'output_folder_path') else ''
-        folder = choose_path(self, self.t("Select Output Folder"), start)
+        folder = choose_path(self, self.t("Select parent folder"), self._output_parent_folder())
         if folder:
-            self.output_folder_path.setText(os.path.normpath(folder))
+            self._sync_output_folder(parent=folder)
+
+    def _open_output_folder(self):
+        path = self._normalize_path_input(self.output_folder_path.text())
+        self.open_folder_path(path if os.path.isdir(path) else self._output_parent_folder())
 
     def select_remux_folder(self):
         if not hasattr(self, 'remux_folder_path'):
             return
         folder = choose_path(self, self.t("Select folder"), self.remux_folder_path.text().strip())
         if folder:
-            self.remux_folder_path.setText(os.path.normpath(folder))
+            self._set_remux_folder(folder)
 
     def select_subtitle_folder(self):
         folder = choose_path(self, self.t("Select folder"), self.subtitle_folder_path.text().strip())

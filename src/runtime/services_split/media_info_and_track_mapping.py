@@ -840,6 +840,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
             *,
             alternate_mpls_paths: tuple[str, ...] = (),
             windows: tuple[tuple[int, int], ...] = (),
+            optional_video: bool = False,
     ) -> list[dict[str, object]]:
         """Normalize captured main-MPLS PID selections in ascending PID order."""
         selected_by_type: dict[str, list[str]] = {
@@ -872,7 +873,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
                 )
                 mpls_rows.append(row)
         mpls_rows.sort(key=lambda row: int(row.get('pid') or 0))
-        if not selected_by_type['video']:
+        if not selected_by_type['video'] and not (optional_video and 'video' in track_configuration):
             selected_by_type['video'] = [
                 str(row['_mpls_selection_key'])
                 for row in mpls_rows

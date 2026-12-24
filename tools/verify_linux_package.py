@@ -122,6 +122,8 @@ def verify(bundle: Path, work: Path) -> None:
     if not (support / "mpv").is_dir():
         raise RuntimeError("Missing bundled mpv configuration directory")
     menu_directory = support / "resource/mpv"
+    if not (menu_directory / "scripts/bluray_chapters.lua").stat().st_size:
+        raise RuntimeError("Empty mpv chapter loader")
     uosc_files = (
         "scripts/uosc/main.lua", "scripts/uosc/bin/ziggy-linux",
         "fonts/uosc_icons.otf", "fonts/uosc_textures.ttf",

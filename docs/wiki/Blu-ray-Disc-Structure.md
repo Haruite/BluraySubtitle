@@ -38,6 +38,12 @@ BDROM/
 
 A title entry starts an HDMV or BD-J object, which selects a playlist; each playlist then references clip information and media. Menu graphics usually reside inside M2TS streams.
 
+## Files to keep in a reduced disc copy
+
+To add chapters to an existing BDRip, you can skip most of the disc download. The `.m2ts` files needed to identify menus and chapter names are usually **5 MB or smaller** each. Exclude large `.m2ts` files and files outside the `BDMV` structure. Keep the original directory layout for each volume.
+
+For chapter times alone, download only the `.mpls` files in `BDMV/PLAYLIST`.
+
 ## Special authored content
 
 A disc is a playback application, not just a collection of movie files. Small or unusual streams can be required for menus and navigation and should not be discarded merely because they have almost no duration.
@@ -457,7 +463,7 @@ score = distinct video duration
         × total size of distinct referenced M2TS files
 ```
 
-Overlapping intervals on the same clip and clock count once toward duration. Repeating a short menu hundreds of times also duplicates its marks and stream tables, so the estimate discounts both terms. The M2TS size factor is omitted for playlist-only sources. Ties favor the first filename.
+Overlapping intervals on the same clip and clock count once toward duration. Repeating a short menu hundreds of times also duplicates its marks and stream tables, so the estimate discounts both terms. When merging subtitles or adding chapters, the program omits the size factor for every candidate on the disc if the input is a standalone `PLAYLIST` folder or any referenced M2TS file is missing. Ties favor the first filename.
 
 For nearly identical cuts, the reader compares the predominant video format, lossless and multichannel audio, and the number of audio and subtitle streams. It favors a regular presentation over a reduced commentary or descriptive version. Both playback duration and distinct source duration must agree within one second, with at least 90% shared material. An explicitly labeled picture branch matching the menu language may share as little as 75% with the identified feature to allow for localized footage. If there is no unique match, the normal selection stands.
 
@@ -493,17 +499,27 @@ With **Approx. episode length** set to **Auto-detect**, a complete set of consec
 
 An episode button can jump to a chapter, start a PlayItem or open a separate page of chapter controls. The reader follows unambiguous button targets and checks them against the playlist. A panel can omit intermediate chapter marks. When the disc also provides separate episode playlists, their titles can carry over to a play-all playlist if the source clips and in/out times match uniquely for every episode.
 
-Without a complete menu, the reader checks for similar PlayItems joined at chapter marks. In a continuous stream it looks for repeating groups of chapters with similar durations and a recurring opening or ending of about 90 seconds. If the boundaries remain uncertain, it estimates the length from the median episode duration on other selected volumes of the same series, falling back to 24 minutes.
+Without a complete menu, the reader checks for similar PlayItems joined at chapter marks. In a continuous stream it looks for repeating groups of chapters with similar durations and a recurring opening or ending of about 90 seconds. If the boundaries remain uncertain, it uses the median duration of episodes detected in the selected playlists of the same series, falling back to 24 minutes.
 
 In filenames, `{ep}` uses the menu episode number, including fractional numbers such as `18.5`. If a number is missing, the program uses the series’ numbering offset when it is consistent, or the output order otherwise. Fractional episodes do not advance the regular count.
 
-Enter a duration in minutes to use timing instead of automatic boundaries. When timing determines the cut, an assigned subtitle supplies the target end time for its row. The program still cuts at chapter marks. You can adjust the chapter range or fine-tune the output time separately.
+Enter a duration in minutes to estimate episode boundaries on all pages. The disc determines the episode ranges before external subtitles or MKVs are matched. The program still cuts at chapter marks. You can adjust the chapter range or fine-tune the output time separately.
 
 ### Automatic episode trimming
 
 **Automatically trim extra content** applies to movie and episode outputs longer than one minute. Each end can move by up to 30 seconds at PlayItem boundaries. The scan checks short clips for silent black frames, copyright or legal notices, and stationary distributor logos. A logo at the start stays unless **Trim recognized opening distributor logos** is enabled in **Settings → Disc parsing**.
 
 Trimming stops at the first unconfirmed clip. If a short clip contains several cards separated by fades to black, each card must be identified. When a chapter starts 0.25 to 2 seconds into the next episode’s clip, the previous episode can end at the clip boundary only if the entire overlap is black and silent. A scene with music, changing credits or an inconclusive sample stays in the selection. Manual cuts in **Adjust time** take priority. The chapter selectors and adjacent episodes keep their boundaries.
+
+### Subtitle and chapter timing
+
+Merge Subtitles and Add Chapters To MKV use the episode ranges from Blu-ray Remux. The disc determines the ranges before file matching. The end chapter is exclusive. Selecting chapter 1 as the start and chapter 7 as the end includes chapters 1–6.
+
+Merge Subtitles matches files by episode number. For each episode and suffix, only the first matching file is checked by default. Each subtitle file takes its offset from the start of its episode on the playlist. If episode 3 starts at minute 48, its offset remains 48 minutes even when the subtitles for episode 2 are missing. Filenames and language folders distinguish versions in ZIP, 7z and RAR archives, for example `chs/EP01.ass` and `EP01.cht.ass`.
+
+Add Chapters To MKV uses duration to help match files. When several MKVs match the same episode, the program checks the file closest to the episode duration by default. If all episodes form a continuous range on one playlist and the MKV duration is within 0.5 seconds of the combined duration, the program prefers the entire range.
+
+Chapter times are relative to the start of the matched range. Marks at or beyond the end of the MKV are omitted. Earlier marks retain their times. Moving a mark leaves episode cuts and subtitle offsets unchanged. With playlists alone, adjustments snap to chapter marks and M2TS boundaries. A matched MKV can supply its own frames for precise alignment.
 
 ### Disc titles and covers
 

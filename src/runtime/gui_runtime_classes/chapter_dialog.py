@@ -1,18 +1,21 @@
 """Inspect source marks and export named chapters without processing media."""
 
 from base64 import b64decode
+from functools import partial
 from pathlib import Path
 
 from PyQt6.QtCore import QThread, Qt, pyqtSignal
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (
-    QFormLayout, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidgetItem, QVBoxLayout,
+    QFormLayout, QHeaderView, QHBoxLayout, QLabel, QPushButton, QTableWidgetItem, QToolButton, QVBoxLayout,
 )
 
 from src.bdmv.chapter import PTS_HZ
 from src.exports.utils import format_ogm_chapter_timestamp
 from src.runtime.chapter_files import chapter_entries, named_marks, plan_chapter_files, write_chapter_files
 from src.runtime.remux import remux_output_directory
+from .chapter_time import ChapterTimeDialog
+from .custom_box import PathEdit
 from .custom_table_widget import SelectionTableWidget, StyledComboBox
 from .file_dialog import choose_path
 from .scan_progress_dialog import ScanProgressDialog
@@ -41,17 +44,28 @@ class ChapterDialog(MediaDetailsDialog):
             saved = gui._chapter_checkbox_states.get(chapter.file_path, ())
         table = self.table_widget = SelectionTableWidget(self)
         table.setObjectName('chapterTable')
-        table.setColumnCount(6)
-        gui._set_table_headers(table, ['select', 'Title', 'Title image', 'Start time', 'End time', 'm2ts_file'])
+        self.gui = gui
+        self.chapter = chapter
+        self.times = dict(note.chapter_times)
+        source = gui._loaded_playlist(chapter.file_path)
+        self.preview = source is not None and source.can_preview
+        adjustable = source is not None and gui.get_selected_function_id() != 5
+        labels = ['select', 'Title', 'Title image', 'Start time', 'End time', 'm2ts_file']
+        if adjustable:
+            labels.append('chapter_time')
+        table.setColumnCount(len(labels))
+        gui._set_table_headers(table, labels)
         gui._set_compact_table(table, row_height=32)
         table.setWordWrap(False)
         layout.addWidget(table)
-        rows = list(chapter.visible_marks())
+        self.marks = rows = list(chapter.visible_marks())
         table.setRowCount(len(rows))
         names = note.chapter_names(gui.table1)
+        self.timing_names = names.for_timing()
         self.initial = {}
         metrics = table.fontMetrics()
-        image_width = max(220, min(380, gui.screen().availableGeometry().width() // 4))
+        screen_width = gui.screen().availableGeometry().width()
+        image_width = max(116, min(380, screen_width // 4, screen_width - 702))
         title_width = metrics.horizontalAdvance('M') * 20
         for row, (number, start, clip) in enumerate(rows):
             select = QTableWidgetItem()
@@ -82,13 +96,16 @@ class ChapterDialog(MediaDetailsDialog):
                     label.setToolTip(tooltip + f'<img src="data:image/png;base64,{caption.preview}">')
                     table.setCellWidget(row, 2, label)
                     table.setRowHeight(row, max(table.rowHeight(row), label.pixmap().height() + 10))
-            end = rows[row + 1][1] if row + 1 < len(rows) else chapter.timeline.duration
-            for column, value in enumerate((format_ogm_chapter_timestamp(start / PTS_HZ),
-                                            format_ogm_chapter_timestamp(end / PTS_HZ), clip), 3):
-                item = QTableWidgetItem(value)
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                table.setItem(row, column, item)
+            if adjustable:
+                adjust = QToolButton(table)
+                adjust.clicked.connect(partial(self._adjust, row))
+                table.setCellWidget(row, 6, adjust)
 
+        self._refresh_times()
+        if adjustable:
+            table.horizontalHeader().moveSection(6, 4)
+            table.setColumnWidth(6, max(table.horizontalHeader().sectionSizeHint(6) + 14,
+                                        metrics.horizontalAdvance(gui.t('Adjust time')) + 36))
         table.setColumnWidth(0, max(64, table.horizontalHeader().sectionSizeHint(0) + 14))
         table.setColumnWidth(2, image_width)
         for column, sample in ((3, '00:00:00.000'), (4, '00:00:00.000'), (5, '00000.m2ts')):
@@ -125,11 +142,49 @@ class ChapterDialog(MediaDetailsDialog):
         table.horizontalHeader().setMinimumSectionSize(54)
         table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
 
+    def _refresh_times(self):
+        table = self.table_widget
+        starts = [self.times.get(number, start) for number, start, _ in self.marks]
+        starts.append(self.chapter.timeline.duration)
+        for row, (number, _, original_clip) in enumerate(self.marks):
+            start = starts[row]
+            clip = original_clip
+            if number in self.times:
+                clip = next(item.stem + '.m2ts' for item in self.chapter.timeline.items if item.start <= start < item.end)
+            for column, value in enumerate((format_ogm_chapter_timestamp(start / PTS_HZ),
+                                            format_ogm_chapter_timestamp(starts[row + 1] / PTS_HZ), clip), 3):
+                item = QTableWidgetItem(value)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                table.setItem(row, column, item)
+            if table.columnCount() > 6:
+                table.cellWidget(row, 6).setText(self.gui.t('Adjusted' if number in self.times else 'Adjust time'))
+
+    def _adjust(self, row):
+        entries = []
+        for i, (number, start, _) in enumerate(self.marks):
+            text = self.table_widget.item(i, 1).text().strip()
+            if not text:
+                text = self.timing_names.recognized.get(number) or str(i + 1)
+            elif text == self.initial[number]:
+                text = self.timing_names.resolve(number, i + 1)
+            entries.append((start, text))
+        changes = {i: self.times[n] for i, (n, _, _) in enumerate(self.marks) if n in self.times}
+        dialog = ChapterTimeDialog(self, self.chapter, self.chapter.timeline.duration, entries, changes, row,
+                                   preview=self.preview)
+        try:
+            self.gui._apply_window_opacity(dialog)
+            if dialog.exec():
+                self.times = {self.marks[i][0]: tick for i, tick in dialog.edits.items()}
+                self._refresh_times()
+        finally:
+            dialog.deleteLater()
+
     def set_selection(self, states):
         for row, selected in enumerate(states):
             self.table_widget.item(row, 0).setCheckState(Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked)
 
     def save(self, note):
+        note.chapter_times = self.times
         states = []
         for row in range(self.table_widget.rowCount()):
             item = self.table_widget.item(row, 1)
@@ -163,7 +218,7 @@ def chapter_outputs(gui, by_output):
                 path = Path(name)
                 if len(sources) > 1:
                     path = Path(f'BD_Vol_{volume:03}') / path
-                marks = [(start, number) for number, start, _ in note.chapter.visible_marks()]
+                marks = [(note.chapter_times.get(number, start), number) for number, start, _ in note.chapter.visible_marks()]
                 yield path, named_marks(marks, note.chapter_names(table), omit_empty=True)
         return
 
@@ -236,7 +291,8 @@ def export_chapters(gui):
     fmt.addItem('XML (Matroska)', 'xml')
     form.addRow(gui.t('File format'), fmt)
     destination = QHBoxLayout()
-    folder = QLineEdit(gui.output_folder_path.text(), dialog)
+    folder = PathEdit(dialog)
+    folder.setText(gui._output_parent_folder())
     folder.setMinimumWidth(320)
     destination.addWidget(folder)
     browse = QPushButton(gui.t('Browse'), dialog)

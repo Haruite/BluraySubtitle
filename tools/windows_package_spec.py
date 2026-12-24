@@ -521,6 +521,10 @@ if not compat_root:
         if name.lower() not in at_root:
             a.datas.append((name, str(required_path(file, "mpv runtime")), "DATA"))
     a.datas.append(("resource/mpv/menu.zh.tsv", str(PROJECT_ROOT / "resource/mpv/menu.zh.tsv"), "DATA"))
+else:
+    # The compatibility package uses an external player. Ship its standalone loader too.
+    a.datas.append(("mpv-defaults/scripts/bluray_chapters.lua",
+                    str(PROJECT_ROOT / "tools/mpv/bluray_chapters.lua"), "DATA"))
 
 # Keep the separate MinGW QtCore and the shared MSVC Qt layout after Analysis.
 a.datas += package_tools(native_tools, WORK_PATH / "native-tools", a.binaries, a.datas, vs_bundle=vs_bundle)

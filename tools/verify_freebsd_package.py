@@ -43,6 +43,8 @@ def verify_runtime(runtime: Path, work: Path):
         run(tool, "--version")
     run("xclip", "-version")
     run("vsedit", "--version")
+    if not (runtime / "mpv/scripts/bluray_chapters.lua").stat().st_size:
+        raise RuntimeError("Empty mpv chapter loader")
     protocols = run("mpv", "--no-config", "--list-protocols")
     assert any(line.strip().removesuffix("://") in ("bd", "bluray") for line in protocols.splitlines()), protocols
     assert "vulkan" in run("ffmpeg", "-hide_banner", "-hwaccels")

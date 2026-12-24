@@ -466,8 +466,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
     def _encode_row_source_key(self, table: QTableWidget, row: int) -> tuple[str, ...] | None:
         labels = table.property('columnKeys') or ()
         if 'bdmv_index' not in labels:
-            source = (self._get_remux_source_path_from_table3_row(row) if table is self.table3
-                      else self._get_remux_source_path_from_table2_row(row))
+            source = self._get_remux_source_path_from_table2_row(row)
             if source:
                 return ('remux', os.path.normcase(os.path.abspath(source)))
         elif table is self.table3:
@@ -487,8 +486,6 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
         labels = self.table3.property('columnKeys') or ()
         if 'video_encode_device' not in labels:
             return False
-        if 'select' not in labels:
-            return self._get_remux_source_path_from_table3_row(row).lower().endswith('.mkv')
         selection = self.table3.item(row, labels.index('select'))
         output = self.table3.item(row, labels.index('output_name'))
         return bool(
@@ -503,7 +500,9 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
         if 'video_encode_device' not in labels or not self.encode_device_controls.gpu_enabled:
             return
         column = labels.index('video_encode_device')
-        if table is self.table3 and not self._is_independent_sp_video_row(row):
+        if (table is self.table3 and not self._is_independent_sp_video_row(row)
+                or table is self.table2 and self._encode_input_mode == 'remux'
+                and self._get_remux_source_path_from_table2_row(row).lower().endswith('.mka')):
             if table.cellWidget(row, column) is not None:
                 table.removeCellWidget(row, column)
             return

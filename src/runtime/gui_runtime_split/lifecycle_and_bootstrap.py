@@ -19,10 +19,10 @@ from typing import Optional
 
 from PyQt6.QtCore import Qt, QTimer, QCoreApplication, QThread
 from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget, QHBoxLayout, QLabel, QGroupBox, \
-    QLineEdit, QTabBar, QRadioButton, QPushButton, QCheckBox, QSizePolicy, QScrollArea, \
+    QTabBar, QRadioButton, QPushButton, QCheckBox, QSizePolicy, QScrollArea, \
     QFrame, QMenu, QStyle, QSystemTrayIcon
 
-from src.core import APP_TITLE, BDMV_LABELS, SUBTITLE_LABELS, ENCODE_SP_LABELS
+from src.core import APP_TITLE, BDMV_LABELS, EPISODE_LABELS, ENCODE_SP_LABELS
 from src.core.app_config import (
     FUNCTION_PAGES, app_config_path, application_support_directory, default_app_config, load_app_config,
 )
@@ -34,10 +34,12 @@ from src.core.video_format import OutputResolution
 import src.core.settings as core_settings
 from src.exports.utils import print_exc_terminal, third_party_notices_markdown_path
 from src.runtime.application_log import ApplicationLog
+from src.runtime.chapter_files import ChapterMode, SidecarFormat
 from src.runtime.gui_runtime_classes.application_log_dialog import ApplicationLogDialog
-from src.runtime.gui_runtime_classes.custom_box import CustomBox
+from src.runtime.gui_runtime_classes.custom_box import CustomBox, PathEdit
 from src.runtime.gui_runtime_classes.custom_table_widget import CustomTableWidget, SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_table_widget import DiscTableWidget
+from src.runtime.gui_runtime_classes.file_matching import FileMatching
 from src.runtime.gui_runtime_classes.diy_page import DiyPage, DiyTabs
 from src.runtime.gui_runtime_classes.documentation_dialog import DocumentationDialog
 from src.runtime.gui_runtime_classes.encode_devices import EncodeDeviceControls, GPU_PROBE_THREAD_TYPES
@@ -45,6 +47,7 @@ from src.runtime.gui_runtime_classes.execution_button import ExecutionButton
 from src.runtime.gui_runtime_classes.opacity_slider import OpacitySlider
 from src.runtime.gui_runtime_classes.wrapping_layout import WrappingLayout
 from src.runtime.gui_runtime_classes.startup_update_notice import StartupUpdateNotice
+from src.runtime.gui_runtime_classes.track_file_panel import TrackFilePanel
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedMessageBox, animate_window_close, cancel_window_close
 from src.runtime.gui_runtime_classes.window_background import WindowBackground
@@ -93,11 +96,12 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             )
         active_tool_paths.set(self._resolved_tool_paths)
         self._input_folder_values: dict[int, tuple[str, str]] = {}
-        self._output_folder_values = {
+        self._output_parents = {
             3: self._app_config.paths.remux_output,
             4: self._app_config.paths.encode_output,
         }
-        self._auto_output_folders = {3: '', 4: ''}
+        self._output_folder_values: dict[tuple[str, str], str] = {}
+        self._output_context = None
         self._encode_device_by_source: dict[tuple[str, ...], str] = {}
         self._encode_resolution_by_source: dict[tuple[str, ...], OutputResolution] = {}
         self._encode_parameters_by_source: dict[tuple[str, ...], str] = {}
@@ -120,6 +124,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.altered = False
         self._chapter_checkbox_states: dict[str, list[bool]] = {}  # Save chapter checkbox states
         self._last_config_inputs: dict[str, object] = {}
+        self._last_configuration_34 = {}
+        self._pending_chapter_edit = None
         self._sp_scan_completed = True
         self._sp_scan_pending_function_id = None
         self._sp_scan_error = ''
@@ -273,6 +279,23 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.function_tabbar.currentChanged.connect(lambda _=None: self.on_select_function())
         self.layout.addWidget(self.function_tabbar)
 
+        self.remux_mode_row = QWidget(self)
+        self.remux_mode_row.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        modes = QHBoxLayout(self.remux_mode_row)
+        modes.setContentsMargins(8, 0, 8, 0)
+        direct = QRadioButton('Remux', self.remux_mode_row)
+        direct.setChecked(True)
+        self.demux_radio = QRadioButton('Demux', self.remux_mode_row)
+        self.mux_files_radio = QRadioButton(self.t('Mux track files'), self.remux_mode_row)
+        for radio in (direct, self.demux_radio, self.mux_files_radio):
+            modes.addWidget(radio)
+            radio.toggled.connect(lambda checked: self._apply_remux_mode(switched=True) if checked else None)
+        self.export_chapters_checkbox = QCheckBox(self.t('Export chapters'), self.remux_mode_row)
+        self.export_chapters_checkbox.setChecked(True)
+        modes.addWidget(self.export_chapters_checkbox)
+        modes.addStretch(1)
+        self.layout.addWidget(self.remux_mode_row)
+
         self.episode_length_row = QWidget(self)
         self.episode_length_row.setProperty("noMargin", True)
         length_layout = QHBoxLayout(self.episode_length_row)
@@ -311,17 +334,16 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.bdmv_path_label = QLabel('Select the BDMV folder', self.bdmv_path_row)
         bdmv_path_outer.addWidget(self.bdmv_path_label, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        bluray_path_box = CustomBox('Blu-ray', self)
+        bluray_path_box = CustomBox(self, directory=None, hint='Drop a folder or ISO here')
         bluray_path_box.setProperty('sourcePathBox', True)
         self.bluray_path_box = bluray_path_box
         h_layout = QHBoxLayout()
         h_layout.setContentsMargins(0, 0, 0, 0)
         h_layout.setSpacing(4)
         bluray_path_box.setLayout(h_layout)
-        self.bdmv_folder_path = QLineEdit()
+        self.bdmv_folder_path = bluray_path_box.edit
         self.bdmv_folder_path.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.bdmv_folder_path.setMinimumWidth(200)
-        self.bdmv_folder_path.setAcceptDrops(False)
         button1 = QPushButton('Select')
         button1.clicked.connect(self.select_bdmv_folder)
         self.iso_button = QPushButton(self.t("Select ISO"))
@@ -335,17 +357,20 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         bdmv_path_outer.addWidget(bluray_path_box, 1)
         self.layout.addWidget(self.bdmv_path_row)
 
-        remux_path_box = CustomBox('Remux', self)
+        remux_path_box = CustomBox(self)
         remux_path_box.setProperty('sourcePathBox', True)
         remux_layout = QHBoxLayout()
         remux_layout.setContentsMargins(0, 0, 0, 0)
         remux_layout.setSpacing(4)
         remux_path_box.setLayout(remux_layout)
-        self.remux_folder_path = QLineEdit()
+        self.remux_folder_path = remux_path_box.edit
         self.remux_folder_path.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.remux_folder_path.setMinimumWidth(200)
-        self.remux_folder_path.setAcceptDrops(False)
-        self._remux_folder_revision = 0
+        self._matroska_scan = None
+        self._matroska_inputs = {}
+        self._matroska_edits = {}
+        self._matroska_error = ''
+        self.remux_folder_path.on_drop = self._set_remux_folder
         self._remux_folder_debounce = QTimer(self)
         self._remux_folder_debounce.setSingleShot(True)
         self._remux_folder_debounce.setInterval(150)
@@ -391,6 +416,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             if not checked:
                 return
             self._encode_input_mode = 'remux' if self.encode_source_remux_radio.isChecked() else 'bdmv'
+            self._sync_output_folder()
             self._remux_folder_debounce.stop()
             self._cancel_subtitle_folder_scan()
             try:
@@ -487,15 +513,14 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         subtitle_path_outer.setContentsMargins(8, 2, 8, 2)
         subtitle_path_outer.setSpacing(4)
 
-        subtitle_path_box = CustomBox('Subtitles', self)
+        subtitle_path_box = CustomBox(self)
         subtitle_path_box.setProperty('subtitlePathBox', True)
         h_layout = QHBoxLayout()
         h_layout.setContentsMargins(3, 3, 3, 3)
         h_layout.setSpacing(4)
         subtitle_path_box.setLayout(h_layout)
-        self.subtitle_folder_path = QLineEdit()
+        self.subtitle_folder_path = subtitle_path_box.edit
         self.subtitle_folder_path.setMinimumWidth(200)
-        self.subtitle_folder_path.setAcceptDrops(False)
         button2 = QPushButton('Select')
         button2.clicked.connect(self.select_subtitle_folder)
         button2_open = QPushButton('Open')
@@ -505,18 +530,17 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         h_layout.addWidget(button2_open)
         subtitle_path_outer.addWidget(subtitle_path_box, 1)
 
+        self.subtitle_path_rows = (subtitle_label_row, subtitle_path_row)
         self._label2_outer_layout.addWidget(subtitle_label_row)
         self._label2_outer_layout.addWidget(subtitle_path_row)
 
-        self.table2 = CustomTableWidget(self, self.on_subtitle_drop)
+        self.table2 = CustomTableWidget(self, self.on_episode_rows_moved)
         self.table2.setObjectName('table2')
         self.table2.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._set_compact_table(self.table2, row_height=22, header_height=22)
-        self.table2.setColumnCount(len(SUBTITLE_LABELS))
-        self._set_table_headers(self.table2, SUBTITLE_LABELS)
-        self._set_table2_subtitle_column_order()
+        self.table2.setColumnCount(len(EPISODE_LABELS))
+        self._set_table_headers(self.table2, EPISODE_LABELS)
         self.table2.horizontalHeader().setSectionsClickable(False)
-        self.table2.cellMenuCreated.connect(self.on_subtitle_menu)
         self.table2.cellMenuCreated.connect(lambda menu, index: self._add_encode_row_actions(self.table2, menu, index))
         self.table2.model().dataChanged.connect(self._on_main_output_name_changed)
         self.subtitle_folder_path.textChanged.connect(self.on_subtitle_folder_path_change)
@@ -525,14 +549,12 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._subtitle_scan_debounce.setInterval(250)
         self._subtitle_scan_debounce.timeout.connect(self._start_subtitle_folder_scan)
         self._pending_subtitle_folder = ''
-        self._subtitle_durations: dict[str, float] = {}
         self._episode_folder_subtitles: tuple[str, ...] = ()
         self._episode_subtitle_edits: dict[tuple[str, int], tuple[str, str]] = {}
         self._chapter_combo_debounce = QTimer(self)
         self._chapter_combo_debounce.setSingleShot(True)
         self._chapter_combo_debounce.setInterval(120)
         self._chapter_combo_debounce.timeout.connect(self._run_chapter_combo_update)
-        self._pending_chapter_combo_index = -1
         self.table3 = SelectionTableWidget(self)
         self.table3.setObjectName('table3')
         self.table3.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -577,6 +599,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         subtitle.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.layout.addWidget(label1_container)
         self.layout.addWidget(label2_container)
+        self.track_file_panel = TrackFilePanel(self)
+        self.layout.addWidget(self.track_file_panel, 1)
 
         self.encode_box = QGroupBox('Encode', self)
         self.encode_box.setObjectName('encodeBox')
@@ -595,9 +619,40 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         merge_options_layout.setSpacing(6)
         merge_options_row.setLayout(merge_options_layout)
         merge_options_layout.addWidget(self.checkbox1)
+        self.chapter_modes = {
+            ChapterMode.EXTERNAL: QRadioButton(self.t('Create external chapter file'), merge_options_row),
+            ChapterMode.KEEP: QRadioButton(self.t('Edit file, keep existing chapters'), merge_options_row),
+            ChapterMode.REPLACE: QRadioButton(self.t('Edit file, replace existing chapters'), merge_options_row),
+        }
+        external = self.chapter_modes[ChapterMode.EXTERNAL]
+        external.setChecked(True)
+        self.chapter_format = StyledComboBox(merge_options_row)
+        self.chapter_format.addItem('PBF (mpv / PotPlayer)', (SidecarFormat.PBF,))
+        self.chapter_format.addItem('FFmetadata (mpv)', (SidecarFormat.FFMETADATA,))
+        self.chapter_format.addItem('PBF + FFmetadata', (SidecarFormat.PBF, SidecarFormat.FFMETADATA))
+        self.chapter_format.setAccessibleName(self.t('External chapter format'))
+        self.chapter_format.setSizeAdjustPolicy(StyledComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.chapter_format.hide()
+        external.toggled.connect(self.chapter_format.setEnabled)
+        external.setToolTip(self.t('Save a .pbf file for mpv and PotPlayer, an FFmetadata file for mpv, or both.'))
+        self.chapter_modes[ChapterMode.KEEP].setToolTip(self.t(
+            'Use the new chapters by default and keep existing editions.'))
+        for option in self.chapter_modes.values():
+            option.hide()
+            merge_options_layout.addWidget(option)
+            if option is external:
+                merge_options_layout.addWidget(self.chapter_format)
+        merge_options_layout.addSpacing(10)
+        self.chapter_undo_path = self._app_config_path.with_name('chapter-undo.json')
+        self.undo_chapters_button = QPushButton(self.t('Undo last chapter edit'))
+        self.undo_chapters_button.setToolTip(self.t('Restore chapters in the last batch edited in place.'))
+        self.undo_chapters_button.setEnabled(self.chapter_undo_path.is_file())
+        self.undo_chapters_button.clicked.connect(self.undo_chapters)
+        self.undo_chapters_button.hide()
+        merge_options_layout.addWidget(self.undo_chapters_button)
         merge_options_layout.addSpacing(12)
 
-        self.subtitle_suffix_label = QLabel("Add suffix", merge_options_row)
+        self.subtitle_suffix_label = QLabel(self.t('Suffix for untagged files'), merge_options_row)
         merge_options_layout.addWidget(self.subtitle_suffix_label)
         self.subtitle_suffix_combo = StyledComboBox(merge_options_row)
         self.subtitle_suffix_combo.setEditable(True)
@@ -607,6 +662,10 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.merge_options_row = merge_options_row
         self.merge_options_row.setVisible(self.get_selected_function_id() == 1)
         self._refresh_subtitle_suffix_options()
+        self.match_panels = {mode: FileMatching(self, mode) for mode in (1, 2)}
+        for panel in self.match_panels.values():
+            subtitle_inner_layout.addWidget(panel.section)
+        self.subtitle_suffix_combo.currentTextChanged.connect(self.match_panels[1].rematch)
         self.layout.addWidget(self.merge_options_row)
         output_path_row = QWidget(self)
         output_path_row.setProperty("noMargin", True)
@@ -615,12 +674,14 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         output_path_layout.setSpacing(4)
         output_path_row.setLayout(output_path_layout)
         output_path_layout.addWidget(QLabel("Output Folder", self))
-        self.output_folder_path = QLineEdit()
-        self.output_folder_path.setMinimumWidth(200)
-        self.output_folder_path.setAcceptDrops(False)
-        self.output_folder_path.setText(
-            self._output_folder_values.get(self.get_selected_function_id(), '')
+        self.output_folder_path = PathEdit(
+            hint='Enter the full output path or drop a parent folder here', on_drop=self._sync_output_folder,
         )
+        self.output_folder_path.setMinimumWidth(200)
+        self.output_folder_path.textEdited.connect(self._edit_output_folder)
+        for source in (self.bdmv_folder_path, self.remux_folder_path, self.track_file_panel.folder):
+            source.textChanged.connect(lambda _text, field=source: self._sync_output_folder(typing=field.isModified()))
+            source.editingFinished.connect(self._sync_output_folder)
         self._vpy_binding_timer = QTimer(self)
         self._vpy_binding_timer.setSingleShot(True)
         self._vpy_binding_timer.setInterval(120)
@@ -639,10 +700,10 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             self._sub_pack_group.buttonToggled.connect(lambda _button, checked: (
                 self._vpy_binding_timer.start() if checked else None
             ))
-        button_output = QPushButton("Select")
+        button_output = QPushButton(self.t('Select parent folder'))
         button_output.clicked.connect(self.select_output_folder)
         button_output_open = QPushButton("Open")
-        button_output_open.clicked.connect(lambda _=None: self.open_folder_path(self.output_folder_path.text()))
+        button_output_open.clicked.connect(self._open_output_folder)
         output_path_layout.addWidget(self.output_folder_path)
         output_path_layout.addWidget(button_output)
         output_path_layout.addWidget(button_output_open)
@@ -831,6 +892,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         if self._documentation_dialog is not None:
             self._documentation_dialog.close()
         self.cleanup_encode_vpys()
+        for panel in self.match_panels.values():
+            panel.release()
         if self._log_dialog is not None:
             self._log_dialog.close()
         event.accept()

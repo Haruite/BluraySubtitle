@@ -6,8 +6,8 @@ from PyQt6.QtWidgets import (
     QTableWidget, QVBoxLayout, QWidget,
 )
 
-from src.core import BDMV_LABELS, SUBTITLE_LABELS, MKV_LABELS, REMUX_LABELS, \
-    ENCODE_REMUX_SP_LABELS, ENCODE_SP_LABELS, CURRENT_UI_LANGUAGE, \
+from src.core import BDMV_LABELS, EPISODE_LABELS, SUBTITLE_LABELS, MKV_LABELS, REMUX_LABELS, \
+    ENCODE_SP_LABELS, CURRENT_UI_LANGUAGE, \
     MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
 from src.core.app_config import TABLE_HEIGHT_RANGE
 from src.runtime.gui_runtime_classes.chapter_dialog import export_chapters
@@ -53,7 +53,7 @@ class _TableHeightHandle(QWidget):
         height = self.preferred_height
         if height is None:
             height = self._initial_height
-            disc_outputs = gui._bdmv_source_state_path and gui.get_selected_function_id() in (3, 4)
+            disc_outputs = gui._bdmv_source_state_path and gui.get_selected_function_id() in (1, 2, 3, 4)
             if gui.table1.rowCount() and (table is gui.table1 or disc_outputs):
                 rows = table.verticalHeader()
                 content = table.horizontalHeader().height() + (rows.length() or rows.defaultSectionSize())
@@ -134,10 +134,12 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
 
     def _set_table_headers(self, table: QTableWidget, keys: list[str]):
         table.setProperty('columnKeys', list(keys))
-        if table is getattr(self, 'table2', None) and keys == SUBTITLE_LABELS:
+        if table is getattr(self, 'table2', None) and keys == EPISODE_LABELS:
             # The shared header keeps hidden sections by logical index across page switches.
             for column in range(table.columnCount()):
                 table.showColumn(column)
+            table.setColumnHidden(keys.index('adjust_time'), not any(
+                table.cellWidget(row, keys.index('adjust_time')) for row in range(table.rowCount())))
         self._apply_encode_device_column_visibility(table)
         disc_table = table is getattr(self, 'table1', None)
         sp_selection_row = getattr(self, '_sp_selection_row', None)
@@ -172,10 +174,8 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         try:
             if hasattr(self, 'table2') and self.table2:
                 function_id = self.get_selected_function_id()
-                if function_id == 1:
-                    self._set_table_headers(self.table2, SUBTITLE_LABELS)
-                elif function_id == 2:
-                    self._set_table_headers(self.table2, MKV_LABELS)
+                if function_id in (1, 2):
+                    self._set_table_headers(self.table2, EPISODE_LABELS)
                 elif function_id == 5:
                     self._set_table_headers(self.table2, REMUX_LABELS)
                 else:
@@ -187,8 +187,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
 
         try:
             if hasattr(self, 'table3') and self.table3:
-                remux_sp = self.get_selected_function_id() == 4 and self._encode_input_mode == 'remux'
-                labels = ENCODE_REMUX_SP_LABELS if remux_sp else ENCODE_SP_LABELS
+                labels = ENCODE_SP_LABELS
                 self._set_table_headers(self.table3, labels)
                 self._resize_table_columns_for_language(self.table3)
                 self._scroll_table_to_primary_column(self.table3)
@@ -270,6 +269,12 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                 width = max(minimum, 48)
             elif key == 'size' and disc_table:
                 width = max(width, 96)
+            elif key == 'filename' and keys in (SUBTITLE_LABELS, MKV_LABELS):
+                width = max(minimum, min(510, max(290, width)))
+            elif key == 'suffix':
+                width = max(140, width + 18)
+            elif key == 'episode':
+                width = max(100, width)
             elif key in ('path', 'sub_path'):
                 width = max(minimum, min(360, max(220, width)))
             elif key == 'vpy_path':
@@ -281,7 +286,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                 ), default=0))
             elif key in ('m2ts_file', 'm2ts_file_detail'):
                 width = max(minimum, min(280, width))
-            elif key == 'adjust_time':
+            elif key in ('adjust_time', 'chapter_time'):
                 width = max(minimum, cell_metrics.horizontalAdvance(self.t('Adjust time')) + 32)
             elif key == 'disc_type' and disc_table:
                 # Allow for the drop-down arrow and the themed field margins at the current font size.
@@ -300,6 +305,8 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                     if isinstance((child := table.cellWidget(row, column)), QTableWidget)
                 ), default=620)
             table.setColumnWidth(column, width)
+        if keys in (SUBTITLE_LABELS, MKV_LABELS):
+            header.setSectionResizeMode(keys.index('filename'), QHeaderView.ResizeMode.Stretch)
         if disc_table:
             table.fit_path_width()
             table.fit_disc_rows()
@@ -329,7 +336,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                 return
             keys = list(table.property('columnKeys') or [])
             # Keep the disc path and selection checkbox in view on narrow windows.
-            if table.rowCount() == 0 or 'output_name' not in keys:
+            if table.rowCount() == 0 or 'output_name' not in keys or 'filename' in keys:
                 bar.setValue(bar.minimum())
                 return
             column = keys.index('output_name')
@@ -390,18 +397,22 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
             'Review regenerated outputs after changing the selection or order.'
         ))
         if function_id == 1:
-            title = self.t('Subtitle alignment')
-            description = self.t('Match subtitles to episodes and adjust the chapter selection if needed. Offsets are calculated from the selected chapters.')
+            title = self.t('Disc episodes')
+            description = self.t('As in Remux, the end chapter is excluded. Subtitles merge in start time order within each playlist.')
         elif function_id == 2:
-            title = self.t('MKV files')
-            description = self.t('These files receive the selected chapters. Review the source paths and durations.')
+            title = self.t('Disc episodes')
+            description = self.t('Review episode numbers and chapter ranges. The end chapter is excluded.')
         elif function_id == 5:
             self.table1_description.setText(self.t("Select the playlists to use in both DIY pages."))
             title = self.t("Disc episodes")
             description = self.t("Chapter boundaries and adjusted times determine where each episode subtitle starts and ends.")
-        elif function_id == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux':
+        elif function_id == 3 and self.demux_radio.isChecked():
             title = self.t('Main outputs')
-            description = self.t('One row per main output. Adjust output names, tracks and the VPy script.')
+            description = self.t('The .* placeholder represents the exported track suffixes. You can deselect video in Edit tracks.')
+        elif function_id == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux':
+            title = self.t('MKV and MKA files')
+            description = self._matroska_error or self.t(
+                'Subfolders are preserved. Track, chapter and attachment edits apply only to new outputs.')
         else:
             title = self.t('Main outputs')
             description = self.t('One row per main output. Adjust chapter ranges, output names and optional subtitles.')
@@ -446,13 +457,6 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
 
     def _set_table2_default_column_order(self):
         self._set_table_column_visual_order(self.table2, list(range(self.table2.columnCount())))
-
-    def _set_table2_subtitle_column_order(self):
-        if self.table2.columnCount() < 2:
-            return
-        order = list(range(self.table2.columnCount()))
-        order[0], order[1] = order[1], order[0]
-        self._set_table_column_visual_order(self.table2, order)
 
     def _refresh_language_column_defaults(self):
         labels = self._table2_labels_for_current_mode()

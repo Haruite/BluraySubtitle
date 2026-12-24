@@ -18,9 +18,10 @@ from src.runtime.sp import SpEntry, media_track_key
 from src.core.disc_stream import media_input
 from src.core.tool_paths import is_bundled_tool, mpv_runtime_directory, require_tool_path, tool_path
 from src.exports.utils import print_terminal_line, run_command, system_tool_environment
+from src.runtime.chapter_files import SidecarFormat, chapter_sidecar
 from src.runtime.desktop_integration import supports_desktop_entries
 from src.runtime.mpv_environment import read_desktop_runtime
-from src.runtime.mpv_menu import mpv_language_options, prepare_mpv_config
+from src.runtime.mpv_menu import chapter_loader, mpv_language_options, prepare_mpv_config
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedInputDialog, AnimatedMessageBox
 from .gui_base import BluraySubtitleGuiBase
 
@@ -52,6 +53,8 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
         root = self._get_disc_root_for_bdmv_index(bdmv_index)
         if not root:
             return ''
+        if self.get_selected_function_id() in (1, 2) and os.path.basename(root).upper() == 'PLAYLIST':
+            return root
         return os.path.normpath(os.path.join(root, 'BDMV', 'PLAYLIST'))
 
     def _get_disc_root_for_bdmv_index(self, bdmv_index: int) -> str:
@@ -217,6 +220,13 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             menu_options, menu_directory = mpv_language_options(self._language_code, Path(config))
             options.extend(menu_options)
 
+        if Path(source_path).suffix.lower() == '.mkv':
+            if chapter_sidecar(source_path).is_file():
+                # PBF is read by Lua. Passing it to --chapters-file would bypass the loader.
+                if loader := chapter_loader(config, runtime):
+                    arguments = [f'--script={loader}', *arguments]
+            elif (sidecar := chapter_sidecar(source_path, SidecarFormat.FFMETADATA)).is_file():
+                arguments = [f'--chapters-file={sidecar.absolute()}', *arguments]
         process = QProcess(self)
         if not bluray_playlist and not bluray_menu and disc_files.image_path(source_path):
             # mpv opens whole playlists with libbluray. A standalone SP

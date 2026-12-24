@@ -10,6 +10,7 @@ __pycache__/
 .Python
 .idea
 /config.json
+/chapter-undo.json
 /mpv/
 /resource/menu-ocr/
 /encode-mcp-connection.json

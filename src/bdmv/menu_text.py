@@ -137,7 +137,7 @@ def _control(text, *, chapter=False):
     text = normalize("NFKC", text)
     return (not any(c.isalpha() for c in text)
             or text.replace(" ", "").casefold().endswith(("playall", "allplay"))
-            or text.casefold() in ("trailer", "playback", "play movie")
+            or text.casefold() in ("playback", "play movie")
             or not chapter and any(text.casefold() == word.casefold() for word in menu_vocabulary().get("chapter_labels", ()))
             or any(text.casefold() == word.casefold() for word in menu_vocabulary().get("controls", ())))
 

@@ -4,13 +4,14 @@ import io
 import os
 from contextlib import ExitStack
 
+from src.core.episode_files import natural_key
+from src.core.i18n import translate_text
 from . import ass_model
 from .ass_model import Ass, event_batches
 from .event_model import Event
 from .pgs import PGS
 from .srt import SRT
 from .timecode import format_srt_timestamp, parse_hhmmss_ms_to_seconds
-from src.core.i18n import translate_text
 
 
 ASS_EXTENSIONS = ('.ass', '.ssa')
@@ -41,11 +42,8 @@ class _SubtitleOutputs:
 
 def list_subtitle_files(folder: str) -> list[str]:
     with os.scandir(folder) as entries:
-        return sorted(
-            os.path.normpath(entry.path)
-            for entry in entries
-            if entry.is_file() and entry.name.lower().endswith(SUBTITLE_EXTENSIONS)
-        )
+        return sorted((os.path.normpath(entry.path) for entry in entries
+                       if entry.is_file() and entry.name.lower().endswith(SUBTITLE_EXTENSIONS)), key=natural_key)
 
 
 class Subtitle:

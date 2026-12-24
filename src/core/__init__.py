@@ -7,9 +7,8 @@ from .settings import CURRENT_UI_LANGUAGE
 from .settings import DEFAULT_APPROX_EPISODE_DURATION_SECONDS
 from .settings import ENCODE_LABELS
 from .settings import ENCODE_REMUX_LABELS
-from .settings import ENCODE_REMUX_SP_LABELS
 from .settings import ENCODE_SP_LABELS
-from .settings import MKV_LABELS
+from .settings import EPISODE_LABELS, MKV_LABELS
 from .settings import MPLS_INFO_LABELS
 from .settings import MPLS_INFO_TRACKS_LABELS
 from .settings import REMUX_LABELS
@@ -20,6 +19,7 @@ from .settings import mkvtoolnix_ui_language_arg
 __all__ = [
     "BDMV_LABELS",
     "SUBTITLE_LABELS",
+    "EPISODE_LABELS",
     "MKV_LABELS",
     "MPLS_INFO_LABELS",
     "MPLS_INFO_TRACKS_LABELS",
@@ -27,7 +27,6 @@ __all__ = [
     "ENCODE_LABELS",
     "ENCODE_SP_LABELS",
     "ENCODE_REMUX_LABELS",
-    "ENCODE_REMUX_SP_LABELS",
     "DEFAULT_APPROX_EPISODE_DURATION_SECONDS",
     "CURRENT_UI_LANGUAGE",
     "APP_TITLE",

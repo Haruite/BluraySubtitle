@@ -178,6 +178,7 @@ def stage(support: Path, uosc_bundle: Path) -> None:
     tools.update({name: mkv / name for name in ("mkvinfo", "mkvmerge", "mkvpropedit", "mkvextract")})
     tools["mpv"] = native_mpv_executable(Path(shutil.which("mpv") or "/usr/local/bin/mpv"))
     tools["vsedit"] = mkv / "vsedit"
+    tools["bsdtar"] = Path("/usr/bin/bsdtar")
     tools["ziggy-linux"] = uosc_bundle / UOSC_DIR / UOSC_BINARY
     installed_plugins = Path(settings["PLUGIN_PATH"])
     plugins = sorted(installed_plugins.glob("*.so"))
@@ -355,7 +356,7 @@ def stage(support: Path, uosc_bundle: Path) -> None:
     )
     if apt_paths := os.environ.get("BLURAY_APT_CACHE_PATHS"):
         used_paths.update((Path(sys.executable), stdlib / "os.py", Path(QtCore.__file__)))
-        for command in ("as", "cc", "git", "ld", "pkg-config", "patchelf", "bsdtar", "strip", "tar", "xz"):
+        for command in ("as", "cc", "git", "ld", "pkg-config", "patchelf", "strip", "tar", "xz"):
             if executable := shutil.which(command):
                 used_paths.add(Path(executable))
         for option in ("-print-file-name=libgcc.a", "-print-prog-name=cc1"):
