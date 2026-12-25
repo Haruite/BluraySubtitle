@@ -19,6 +19,7 @@ from zipfile import ZipFile
 
 from tools.lsmash_ffmpeg_compat import adapt_sources
 from tools.vs_placebo_compat import guard_placebo_context
+from tools.vapoursynth_mvc import mvc_component
 from tools.macos_build_support import Build, copy, copy_licenses, digest, download, fingerprint, output, recipe_digest
 from tools.macos_media import autoconf_flags, build_tsmuxer, github
 from tools.macos_python_runtime import build_menu_opencv, opencv_version, pypi
@@ -273,8 +274,8 @@ def build_source_tools(ctx, tsmuxer):
         tools.update(zip(SOURCE_TOOLS, pool.map(lambda pair: github(*pair), SOURCE_TOOLS.values()), strict=True))
         rife_source = SOURCES["rife"]
         rife = pool.submit(github, rife_source.repository, f"({rife_source.stable_tags})")
-        filters = pool.submit(resolve_releases, (LEGACY_SOURCE_KEYS.get(name, name)
-                                                 for name in PLUGIN_NAMESPACES if name != "rife"))
+        names = [LEGACY_SOURCE_KEYS.get(name, name) for name in PLUGIN_NAMESPACES if name != "rife"]
+        filters = pool.submit(resolve_releases, [*names, "edge264"])
         metadata = pypi("VapourSynth")
         mcp_version = pypi("mcp")["info"]["version"]
         archive, = (asset for asset in metadata["releases"][VAPOURSYNTH_VERSION] if asset["packagetype"] == "sdist")
@@ -392,7 +393,12 @@ def build_filters(ctx, releases):
         "vivtc": ("libvivtc.so", ("src", "vivtc.c")),
     }
     sdk = str(ctx.prefix / PYTHON_SITE)
+    if "mvc" in releases:
+        mvc_component(ctx, releases, mac=False)
     for name, release in releases.items():
+        if name in ("mvc", "edge264"):
+            continue
+
         def install(work, stage):
             plugins = stage / "plugins"
             plugins.mkdir()

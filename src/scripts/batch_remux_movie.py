@@ -54,7 +54,7 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
     from src.runtime.services import BluraySubtitle
     from src.bdmv.audio_roles import playlist_audio_roles
     from src.bdmv.auto_selection import movie_programs, select_tracks
-    from src.bdmv.disc import playlist_metadata
+    from src.bdmv.disc import has_mgvc, playlist_metadata
     from src.bdmv.extra_content import confirmed_trim, filter_blank_end_chapters, inspect_edges
     from src.bdmv.mpls import tracks_for_windows
     from src.bdmv.track_names import playlist_track_names
@@ -65,6 +65,10 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
 
     bs = BluraySubtitle(bdmv_folder, [], False, _progress_cb, movie_mode=True, disc_folders=[bdmv_folder])
     bd = Path(bdmv_folder) / 'BDMV'
+    if has_mgvc(bd.parent):
+        print(translate_text(
+            "Only the AVC base layer is used. The MGVC enhancement data is omitted from the output."
+        ), flush=True)
     chapters, structures, tracks = {}, {}, {}
     for filename in disc_files.playlist_names(bd / 'PLAYLIST'):
         if filename.lower().endswith('.mpls'):

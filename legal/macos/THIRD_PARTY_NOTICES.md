@@ -8,6 +8,12 @@ Find `BluraySubtitle_sources.tar.xz` alongside the binary downloads on the [down
 
 ---
 
+## thumbfast
+
+- The Blu-ray adaptation of [thumbfast](https://github.com/po5/thumbfast) is distributed under MPL-2.0. See `mpv-defaults/scripts/thumbfast.lua` for source and `mpv-defaults/bluray-modules/LICENSE.thumbfast` for the license.
+
+---
+
 ## FFmpeg / FFprobe
 
 - **Files:** `bin/ffmpeg`, `bin/ffprobe`

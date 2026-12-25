@@ -24,6 +24,7 @@ from src.runtime.disc_audio import prepare_audio
 from src.runtime.disc_demux import DiscDemuxer, DiscMedia, Piece, Source, Track
 from src.runtime.dolby_vision import inspect_dolby_vision, mux_dolby_vision_layers
 from src.runtime.encode_source import matroska_static_hdr_arguments
+from src.runtime.mvc import prepare_stereo
 from src.runtime.sp import SpJob
 
 MATROSKA_SUFFIXES = ('.mkv', '.mka', '.mks')
@@ -206,7 +207,7 @@ def selected_sources(job: DiscJob, keep_dv: bool) -> tuple[Source, ...]:
 
 def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
                  primary: DiscMedia | None = None,
-                 encode=False, keep_dv=True, clean=True, lossless=False, immersive=False, demux=False,
+                 encode=False, stereo_layout='2d', keep_dv=True, clean=True, lossless=False, immersive=False, demux=False,
                  progress_name: str = '', extraction_progress: Callable[[int], None] | None = None) -> DiscMedia:
     def report_track_progress(text: str) -> None:
         reader.service._progress(text=reader.service.t('{operation}: {name}').format(
@@ -226,6 +227,8 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
                 extraction_progress((step * 1000 + value) // len(sources))
 
             media, = reader.extract_ranges((source,), work / f'source-{index}', report if extraction_progress else None)
+        if stereo_layout != '2d' and not demux:
+            media = prepare_stereo(source, media, work / f'mvc-{index}', stereo_layout, reader.cancel, reader.service._progress)
         if encode:
             def slot_key(slot):
                 return slot.get('_mpls_source_path') or source.path, slot.get('_mpls_slot_index')
@@ -444,6 +447,8 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
                     inputs += ['--audio-tracks', '0']
                 if track.language:
                     inputs += ['--language', f'0:{track.language}']
+                if track.stereo_mode:
+                    inputs += ['--stereo-mode', f'0:{track.stereo_mode}']
                 if track.forced:
                     inputs += ['--forced-display-flag', '0:1']
                 if track.default:
@@ -462,7 +467,7 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
                     if encoded_video_bt709:
                         inputs.extend(['--color-matrix-coefficients', '0:1', '--color-transfer-characteristics', '0:1',
                                        '--color-primaries', '0:1', '--color-range', '0:1'])
-                elif track.kind == 'video' and (track.fps or media.fps):
+                elif track.kind == 'video' and not track.stereo_mode and (track.fps or media.fps):
                     inputs += ['--default-duration', f'0:{track.fps or media.fps}fps']
                 if delay:
                     inputs += ['--sync', f'0:{delay}']
@@ -477,6 +482,8 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
             raise RuntimeError(translate_text('Final track verification failed: {path}').format(path=output))
         for row, track in zip(actual, tracks):
             props = row['properties']
+            if track.stereo_mode and props.get('stereo_mode') != track.stereo_mode:
+                raise RuntimeError(translate_text('Final track verification failed: {path}').format(path=output))
             if track.name and props.get('track_name') != track.name:
                 raise RuntimeError(translate_text('Final track name verification failed: {path}').format(path=output))
             if track.language and normalize_track_language(track.language) not in {

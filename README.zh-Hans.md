@@ -56,6 +56,8 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 - 原盘 Remux 和压制可双击**字幕路径**逐集选字幕，点击 **×** 清除。Remux 将字幕内封为软字幕轨道。
 - Remux 和压制默认关闭 PGS 字幕的 zlib 压缩以加快混流。要减小文件体积，可在**设置 → 高级 → Matroska 混流**中勾选**使用 zlib 压缩 PGS 字幕**。批量 Remux 也使用此设置。
 - **混流 Dolby Vision**将 MEL 转换为 profile 8.1，FEL 或无法识别的增强层保留 profile 7；关闭时排除增强层。详见 [Dolby Vision 分层处理](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#本项目中的-profile-81)。
+- 检测到 3D 原盘后，Remux 默认勾选**保留原生 3D（MVC）**。从程序启动 mpv 播放原盘或原生 3D MKV 时，可在右键菜单的 **3D 显示模式**中切换 2D、左右、上下或交换左右眼。详见[蓝光 3D 与 MVC](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#蓝光-3d-与-mvc)。
+- 标有 **MGVC** 的原盘仅使用 AVC 基础层。输出不含增强数据，如需保留请保存原盘。
 
 ### 音频控制
 
@@ -87,6 +89,7 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 - 每个正片／SP 行可指定 VPy 和逐轨 FLAC/AAC/Opus 转换。字幕支持外挂、内挂和内嵌；Remux 来源还支持编辑章节／附件。
 - 来源选 **Remux** 时，所有子目录中的 MKV 和 MKA 都在同一张表中。输入和输出文件名都显示相对路径，改名时保留子目录。MKA 仅处理音频。轨道语言、章节和附件的编辑只应用于新输出。
 - 在**编辑轨道**中勾选要压制的视频。所选视频逐轨压制后封装到同一文件，Dolby Vision 增强层不单独压制。取消全部视频可只处理音频、字幕等内容。
+- MVC 片源的**3D 输出**默认为 2D。选择**左右格式**或**上下格式**时，输出分辨率按单眼设置，左眼在左侧或上方。
 - 字幕文件夹优先按集数匹配正片，手动选择优先。Remux 来源下的 SPs 视频可逐行指定字幕。
 - 默认 VPy 提供降噪、去光晕、去振铃、去色带和抗锯齿强度设置。
 - 打开 **AI 压制助手**，可根据抽样画面设计 VPy 和压制参数，检查主播放列表和分集，或推荐压制设置。选择 AI 客户端后，可在助手中开始或继续对话。[AI 压制助手使用说明](docs/wiki/AI-Encode-Assistant.zh-Hans.md)

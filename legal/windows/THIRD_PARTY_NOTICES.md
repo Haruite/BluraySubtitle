@@ -24,6 +24,7 @@ Find `BluraySubtitle_sources.tar.xz` alongside the binary downloads on the [down
 - [mpv v{{MPV_VERSION}}](https://github.com/mpv-player/mpv/tree/v{{MPV_VERSION}}) shares the FFmpeg libraries below. See `legal/mpv/Copyright` and the accompanying GPL and LGPL texts.
 - [libbluray {{LIBBLURAY_VERSION}}](https://code.videolan.org/videolan/libbluray) provides Blu-ray playback. The player’s native dependencies and notices are in `legal/mpv/`.
 - [uosc {{UOSC_VERSION}}](https://github.com/tomasklaen/uosc/tree/{{UOSC_VERSION}}) includes Ziggy. See `legal/uosc/LICENSE.LGPL` and `legal/mpv_lazy_shaders/` for the control and shader licenses.
+- The Blu-ray adaptation of [thumbfast](https://github.com/po5/thumbfast) is distributed under MPL-2.0. See `mpv-defaults/scripts/thumbfast.lua` for source and `mpv-defaults/bluray-modules/LICENSE.thumbfast` for the license.
 
 ---
 

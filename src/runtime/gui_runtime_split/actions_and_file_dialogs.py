@@ -691,6 +691,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             else:
                 subtitle_mode = 'external'
             encode_settings = EncodeSettings(
+                stereo_layout=self.stereo_combo.currentData(),
                 encoder_parameters=self.x265_params_edit.toPlainText().strip(),
                 subtitle_mode=subtitle_mode,
                 encoder=encoder,

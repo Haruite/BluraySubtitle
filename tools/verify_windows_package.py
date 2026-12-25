@@ -168,6 +168,7 @@ def verify(bundle: Path, work: Path) -> None:
         + VERIFY_ASS_EXTENSION + "\n"
         "import vapoursynth as vs\n"
         f"{clip_source}\n"
+        "assert 'dependent' in vs.core.mvc.Source.signature\n"
         "clip = vs.core.rgvs.RemoveGrain(clip, mode=1)\n"
         "assert clip.znedi3.nnedi3(field=0, dh=True).get_frame(0).height == 96\n"
         + ("clip = vs.core.zsmooth.RemoveGrain(clip, mode=1)\n" if compatibility else "")

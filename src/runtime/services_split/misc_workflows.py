@@ -7,9 +7,9 @@ import threading
 from src.bdmv import Chapter
 from src.core import disc_files
 from src.bdmv.auto_selection import bonus_category, compilation_parts, covered_tracks
-from src.bdmv.disc import Playlist, playlist_metadata
+from src.bdmv.disc import Playlist, mvc_files, playlist_metadata
 from src.core.disc_options import DiscSelection, sp_default
-from src.runtime.sp_scan import clip_durations, has_output_tracks, movie_commentary_target, scan_extras
+from src.runtime.sp_scan import clip_durations, has_output_tracks, is_mvc_dependent, movie_commentary_target, scan_extras
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
 from src.core.app_config import RemuxPreferences
@@ -204,7 +204,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
         main_details = [self.m2ts_file_detail_from_mpls_playlist(path) for path in mains]
         main_duration = _movie_main_duration_by_bdmv_from_mpls_paths({1: list(mains)}).get(1)
         entries, rows, evidence = [], [], {}
-        referenced = set()
+        referenced = mvc_files(structures.values())
         with MenuOCR() as ocr:
             if navigation is None:
                 navigation = read_navigation(bd, ocr=ocr, chapters=chapters, playlists=structures)
@@ -254,6 +254,8 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                     if not file.endswith('.m2ts') or file in referenced:
                         continue
                     path = str(bd / 'STREAM' / file)
+                    if is_mvc_dependent(path):
+                        continue
                     seconds, detail = self._standalone_m2ts_timing(path)
                     if self._movie_sp_covered_by_table2(1, detail, main_details):
                         continue

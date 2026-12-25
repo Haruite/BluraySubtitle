@@ -1,5 +1,6 @@
 """Build libbluray's Java SE and AWT archives without shipping the JDK."""
 
+import argparse
 import json
 from pathlib import Path
 import re
@@ -8,7 +9,8 @@ import subprocess
 import sys
 import tarfile
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
+from zlib import error as ZlibError
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -24,21 +26,32 @@ def verify_jars(jars: tuple[Path, Path]) -> None:
                 raise ValueError(f"Invalid libbluray archive: {path}")
 
 
-def build_jars(version: str, directory: Path, cache: Path, jdk: Path) -> tuple[Path, Path]:
+def current_jars(version: str, directory: Path) -> tuple[Path, Path] | None:
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise ValueError(version)
     jars = java_archives(version, directory)
-    if all(jar.is_file() for jar in jars):
+    try:
         verify_jars(jars)
+    except (FileNotFoundError, BadZipFile, KeyError, ValueError, ZlibError):
+        return None
+    return jars
+
+
+def build_jars(version: str, directory: Path, cache: Path, jdk: Path | None = None) -> tuple[Path, Path]:
+    if jars := current_jars(version, directory):
         return jars
+    if jdk is None:
+        jdk = java_home(compiler=True)
     # Match libbluray's Java SE build.xml, including the AWT boot classes.
     level = "7" if 'JAVA_VERSION="17.' in (jdk / "release").read_text(encoding="utf-8") else "8"
     base = f"libbluray-{version}"
     url = f"https://code.videolan.org/videolan/libbluray/-/archive/{version}/{base}.tar.gz"
     archive = download(url, cache)
     javac = jdk / "bin" / ("javac.exe" if sys.platform == "win32" else "javac")
-    with TemporaryDirectory() as tmp:
+    directory.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=directory) as tmp:
         work = Path(tmp)
+        staged = java_archives(version, work)
         with tarfile.open(archive) as source:
             source.extractall(work, filter="data")
         source_root = work / base
@@ -53,8 +66,7 @@ def build_jars(version: str, directory: Path, cache: Path, jdk: Path) -> tuple[P
                             "-proc:none", "-Xlint:-options", "-Xlint:-removal", "-XDignore.symbol.file",
                             "-classpath", "classes", "-d", "classes", "@sources.txt"], cwd=source_root, check=True)
 
-        with ZipFile(work / jars[0].name, "w", ZIP_DEFLATED) as java, ZipFile(
-                work / jars[1].name, "w", ZIP_DEFLATED) as awt:
+        with ZipFile(staged[0], "w", ZIP_DEFLATED) as java, ZipFile(staged[1], "w", ZIP_DEFLATED) as awt:
             for jar in (java, awt):
                 jar.writestr("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\r\n\r\n")
             java.write(source_root / "COPYING", "META-INF/libbluray-COPYING")
@@ -65,19 +77,34 @@ def build_jars(version: str, directory: Path, cache: Path, jdk: Path) -> tuple[P
                     continue
                 jar = awt if name.startswith(("java/awt/", "sun/")) else java
                 jar.write(path, name)
-        directory.mkdir(parents=True, exist_ok=True)
-        for jar in jars:
-            if not jar.exists():
-                shutil.copyfile(work / jar.name, jar)
-    verify_jars(jars)
+        verify_jars(staged)
+        jars = java_archives(version, directory)
+        for source, target in zip(staged, jars):
+            source.replace(target)
     return jars
 
 
-def stage_bdj(runtime: Path, cache: Path) -> tuple[Path, Path]:
+def stage_bdj(runtime: Path, cache: Path, previous: Path | None = None) -> tuple[Path, Path]:
     record = json.loads((runtime / "legal/source-index.json").read_text(encoding="utf-8"))
-    return build_jars(record["versions"]["libbluray"], runtime / "share/java", cache, java_home(compiler=True))
+    version = record["versions"]["libbluray"]
+    directory = runtime / "share/java"
+    # Desktop setup prepares a fresh runtime before switching over from the installed one.
+    if previous and (jars := current_jars(version, previous / "share/java")):
+        directory.mkdir(parents=True, exist_ok=True)
+        for jar in jars:
+            shutil.copy2(jar, directory)
+        return java_archives(version, directory)
+    return build_jars(version, directory, cache)
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("version")
+    parser.add_argument("jdk", type=Path)
+    parser.add_argument("--check", action="store_true", help="Check both installed BD-J archives without building.")
+    args = parser.parse_args()
     home = Path.home() / ".bluraysubtitle/bdj"
-    build_jars(sys.argv[1], home, home / "downloads", Path(sys.argv[2]))
+    if args.check:
+        print("ready" if current_jars(args.version, home) else "build")
+    else:
+        build_jars(args.version, home, home / "downloads", args.jdk)

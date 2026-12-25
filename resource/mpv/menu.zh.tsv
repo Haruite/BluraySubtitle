@@ -116,6 +116,10 @@ Adaptive Sharpen	Adaptive Sharpen 锐化
 &Clear All Shaders	清空全部着色器 (&C)
 Save as Default Settings	保存为默认设置
 Reloading current file...	正在重新加载当前文件…
+3D Display Mode	3D 显示模式
+Side by Side	左右格式
+Top and Bottom	上下格式
+Swap Eyes	交换左右眼
 VapourSynth Presets	VapourSynth 滤镜
 MVTools Interpolation	MVTools 补帧
 RIFE Vulkan Interpolation	RIFE Vulkan 补帧

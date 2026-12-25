@@ -84,6 +84,9 @@ class Track:
     fps: str = ''
     video_clips: tuple[tuple[Clip, int], ...] = ()
     layer_path: str = ''
+    stereo_mode: int = 0
+    mvc_path: str = ''
+    mvc_right: bool = False
 
 
 @dataclass(frozen=True)
@@ -114,6 +117,10 @@ class Clip:
     end: int
     source_in: int
     clip_start: int
+    play_item: int = 0
+    first_pts: int | None = None
+    last_pts: int | None = None
+    pes_count: int = 0
 
     def offset(self) -> int:
         origin = self.clip_start if self.clip_start >= 0 else M2TS(str(self.path)).get_first_pts(m2ts=True)
@@ -311,7 +318,8 @@ class DiscDemuxer:
                 for occ in first['occurrences']:
                     rate = rate or _RATES.get(occ['frameRateIndex'], '')
                     clips.append((Clip(Path(occ['source']), occ['start'] - source.start, occ['end'] - source.start,
-                                       occ['in'], occ['clipStart']), occ['pid']))
+                                       occ['in'], occ['clipStart'], occ.get('playItem', -1), occ.get('firstSourcePts'),
+                                       occ.get('lastSourcePts'), occ.get('pesCount', 0)), occ['pid']))
                 if not video:
                     video, fps = clips, rate
             if len({p.text_style for p in pieces if p.text_style}) > 1:

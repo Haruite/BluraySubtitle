@@ -27,6 +27,14 @@ else:
     "eedi3m.dll": "result = core.eedi3m.EEDI3(clip, field=0, dh=True)",
     "fmtconv.dll": "result = core.fmtc.bitdepth(clip10, bits=8)",
     "bestsource.dll": "result = core.bs.VideoSource('source.mkv', cachemode=0)",
+    "libvsmvc.dll": """
+try:
+    core.mvc.Source('missing.264', dependent='missing.mvc', showprogress=False)
+except vs.Error:
+    result = clip
+else:
+    raise RuntimeError('MVC source accepted a missing view')
+""",
     "libvslsmashsource.dll": "result = core.lsmas.LWLibavSource('source.mkv', cache=0)",
     "miscfilters.dll": "result = core.misc.AverageFrames(clip, weights=[1.0, 2.0, 1.0])",
     "mvtools.dll": """

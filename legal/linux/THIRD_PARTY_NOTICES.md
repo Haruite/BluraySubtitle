@@ -138,6 +138,7 @@ Find `BluraySubtitle_sources.tar.xz` alongside the binary downloads on the [down
 
 - Version {{UOSC_VERSION}} includes `resource/mpv/scripts/uosc/` and `resource/mpv/fonts/`. [Upstream source](https://github.com/tomasklaen/uosc)
 - Distributed under LGPL-2.1. [Bundled license](uosc/LICENSE.LGPL)
+- The Blu-ray adaptation of [thumbfast](https://github.com/po5/thumbfast) is distributed under MPL-2.0. See `resource/mpv/scripts/thumbfast.lua` for source and `resource/mpv/bluray-modules/LICENSE.thumbfast` for the license.
 
 ## mpv-lazy shaders
 

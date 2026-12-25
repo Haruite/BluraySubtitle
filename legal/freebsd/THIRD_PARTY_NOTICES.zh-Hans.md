@@ -158,6 +158,7 @@
 - **版本** {{UOSC_VERSION}}
 - **许可证** [LGPL-2.1](uosc/LICENSE.LGPL)。Ziggy 依赖的许可声明见 `legal/uosc/`。
 - **源码** {{UOSC_SOURCE}}
+- [thumbfast](https://github.com/po5/thumbfast) 的原盘适配版按 MPL-2.0 分发。源码见 `mpv/scripts/thumbfast.lua`，许可见 `mpv/bluray-modules/LICENSE.thumbfast`。
 
 ## mpv-lazy 着色器
 

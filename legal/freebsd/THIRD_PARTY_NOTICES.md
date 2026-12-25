@@ -158,6 +158,7 @@ Find `BluraySubtitle_sources.tar.xz` alongside the binary downloads on the [down
 - **Version** {{UOSC_VERSION}}
 - **License** [LGPL-2.1](uosc/LICENSE.LGPL). Ziggy dependencies have notices under `legal/uosc/`.
 - **Source** {{UOSC_SOURCE}}
+- The Blu-ray adaptation of [thumbfast](https://github.com/po5/thumbfast) is distributed under MPL-2.0. See `mpv/scripts/thumbfast.lua` for source and `mpv/bluray-modules/LICENSE.thumbfast` for the license.
 
 ## mpv-lazy shaders
 

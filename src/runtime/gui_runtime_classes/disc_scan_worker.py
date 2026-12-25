@@ -15,9 +15,9 @@ from PyQt6.QtCore import QThread, pyqtSignal
 
 from src.bdmv import Chapter
 from src.bdmv.auto_selection import movie_programs
-from src.runtime.sp_scan import prepare_tracks
+from src.runtime.sp_scan import is_mvc_dependent, prepare_tracks
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
-from src.bdmv.disc import Playlist, playlist_metadata, popup_free_copies
+from src.bdmv.disc import Playlist, has_mgvc, mvc_files, playlist_metadata, popup_free_copies
 from src.bdmv.extra_content import EdgeCards, filter_blank_end_chapters, inspect_edges
 from src.bdmv.metadata import DiscMetadata, read_metadata
 from src.bdmv.m2ts import M2TSTiming
@@ -83,6 +83,7 @@ class DiscPlaylists:
     metadata: DiscMetadata | None = None
     edge_cards: EdgeCards = field(default_factory=dict)
     bonus_episodes: frozenset[str] = frozenset()
+    mgvc: bool = False
 
 
 @dataclass(frozen=True)
@@ -256,14 +257,15 @@ class DiscScanWorker(QThread):
             )
         # Show the playlist metadata while the worker reads stream timing.
         disc = DiscPlaylists(root, size, MappingProxyType(chapters), frozenset(main), navigation,
-                             MappingProxyType(structures), roles, popup_free, profile, track_names, metadata, edge_cards, extras)
+                             MappingProxyType(structures), roles, popup_free, profile, track_names, metadata, edge_cards,
+                             extras, mgvc=not loose and has_mgvc(Path(root)))
         stage('Reading M2TS timestamps' if self.function_id in (3, 4) else 'Preparing playlist details')
         self.playlists_ready.emit(index - 1, disc)
         playlists = self._read_playlists(chapters, tracks, preview_clips)
         standalone = {}
         if self.function_id in (3, 4):
             stage('Checking standalone M2TS files')
-            standalone = self._read_standalone_streams(stream_dir, playlists)
+            standalone = self._read_standalone_streams(stream_dir, playlists, mvc_files(structures.values()))
         self.discs[os.path.normpath(root)] = DiscInventory(playlists, standalone)
 
     def _read_playlists(self, chapters: dict[str, Chapter], tracks, preview_clips) -> dict[str, PlaylistInventory]:
@@ -289,9 +291,8 @@ class DiscScanWorker(QThread):
         return playlists
 
     def _read_standalone_streams(
-            self, stream_dir: str, playlists: dict[str, PlaylistInventory],
+            self, stream_dir: str, playlists: dict[str, PlaylistInventory], referenced: set[str],
     ) -> dict[str, tuple[float, str, str]]:
-        referenced = set()
         alternate_details = {}
         for playlist in playlists.values():
             self.check_canceled()
@@ -310,6 +311,8 @@ class DiscScanWorker(QThread):
             if not name.endswith('.m2ts') or name in referenced:
                 continue
             path = os.path.join(stream_dir, name)
+            if is_mvc_dependent(path):
+                continue
             duration, detail = BluraySubtitle._standalone_m2ts_timing(path, check_canceled=self.check_canceled)
             try:
                 size = disc_files.getsize(path)

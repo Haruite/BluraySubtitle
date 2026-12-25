@@ -21,7 +21,7 @@ def checkout(destination: Path, ref: str, git="git"):
     return src
 
 
-def prepare_cmake(source: Path, include: Path, *, mac=False):
+def prepare_cmake(source: Path, include: Path, *, windows_arm64=False):
     # Use upstream's layer selection, but let CMake handle ncnn's per-file SIMD options.
     options = re.findall(r"add_cmake_defines\(\{'(\w+)': (true|false)\}\)",
                          (source / "meson.build").read_text(encoding="utf-8"))
@@ -50,16 +50,16 @@ def prepare_cmake(source: Path, include: Path, *, mac=False):
         code = code.replace('std::ifstream ifs{ modelPath + "/flownet.param" };',
                             'std::ifstream ifs{ std::filesystem::u8path(modelPath + "/flownet.param") };')
     plugin.write_text(code, encoding="utf-8")
-    if mac:
-        loader = source / "subprojects/ncnn/src/simplevk.cpp"
-        loader.write_text(loader.read_text(encoding="utf-8").replace(
-            '"libvulkan.dylib"', '"@loader_path/../lib/libvulkan.1.dylib"'), encoding="utf-8")
     config = """cmake_minimum_required(VERSION 3.15)
 project(BlurayRife LANGUAGES C CXX)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(NCNN_OPENMP OFF CACHE BOOL "" FORCE)
 """
     config += "".join(f'set({key} {value} CACHE BOOL "" FORCE)\n' for key, value in options)
+    if windows_arm64:
+        # ncnn's processor check is case-sensitive. Set the target after project() detects the host.
+        # Use NEON intrinsics because Clang cannot emit Windows SEH for ncnn's inline ARM assembly.
+        config += 'set(CMAKE_SYSTEM_PROCESSOR aarch64)\nset(NCNN_GNU_INLINE_ASM OFF CACHE BOOL "" FORCE)\n'
     config += f"""add_subdirectory(subprojects/ncnn)
 add_library(rife MODULE RIFE/plugin.cpp RIFE/rife.cpp RIFE/warp.cpp)
 target_link_libraries(rife PRIVATE ncnn)

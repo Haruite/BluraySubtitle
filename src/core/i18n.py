@@ -1616,6 +1616,26 @@ I18N_ZH_TO_EN = {
     '已调整': 'Adjusted',
     '第 {row} 行时间范围无效或与上一行重叠': 'Invalid or overlapping time range in row {row}',
     '混流 Dolby Vision': 'Mux Dolby Vision',
+    'MGVC': 'MGVC',
+    '仅使用 AVC 基础层，输出不保留 MGVC 增强数据。':
+        'Only the AVC base layer is used. The MGVC enhancement data is omitted from the output.',
+    '保留原生 3D（MVC）': 'Preserve native 3D (MVC)',
+    '3D 输出': '3D output',
+    '左右格式': 'Side by side',
+    '上下格式': 'Top and bottom',
+    '仅对 MVC 片源生效。每只眼均使用所选分辨率，左眼在左侧或上方。':
+        'Applies to MVC sources only. Each eye keeps the selected resolution. The left eye comes first.',
+    '无法将 {path} 中的 MVC 副视角与 AVC 主视角匹配。':
+        'Cannot match the MVC dependent view to the AVC video in {path}.',
+    '3D 视频缺少 AVC 参数集。': 'Missing AVC parameter sets for the 3D video.',
+    '3D 压制需要 VPy 脚本通过变量 a 调用视频源滤镜。':
+        '3D encoding requires a VPy source call using the input variable a.',
+    '3D 压制需要 VapourSynth 插件 mvc-source，请重新运行安装脚本。':
+        'The mvc-source VapourSynth plugin is required for 3D encoding. Run setup again.',
+    'MVC 解码结果与预期的双视角画面不符。':
+        'The MVC decoder did not return the expected stereo picture pairs.',
+    '播放 {path} 的 MVC 视频失败：{error}': 'MVC playback failed for {path}: {error}',
+    '正在配对 MVC 双视角 {percent}%': 'Pairing MVC views: {percent}%',
     '将无损音轨转换为 FLAC': 'Convert lossless audio to FLAC',
     'Dolby Vision 不支持 h264 或输出位深 8bit': 'Dolby Vision is not supported with H.264 or 8-bit output depth',
     'm2ts 类型': 'm2ts type',

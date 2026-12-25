@@ -404,6 +404,8 @@ class DiscTypeWidget(QWidget):
         self.info = info
         self.gui = gui
         self.profile = disc.profile
+        self.mvc_playlists = frozenset(name for name, playlist in disc.structures.items()
+                                       if "3D" in playlist.features)
         self.root = disc.source_path
         self.edge_cards = disc.edge_cards
         self.metadata = disc.metadata
@@ -418,6 +420,10 @@ class DiscTypeWidget(QWidget):
         self.combo.activated.connect(self._choose)
         layout.addWidget(self.combo)
         self.disc = disc
+        if disc.mgvc:
+            self.mgvc_label = QLabel(gui.t("MGVC"), self)
+            self.mgvc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(self.mgvc_label)
         self.info.cellMenuCreated.connect(self.add_details_action)
         self.title_cell = self.cover_cell = None
         if self.metadata and gui.get_selected_function_id() in (3, 4):
@@ -477,6 +483,10 @@ class DiscTypeWidget(QWidget):
 
     def refresh(self):
         self.refresh_metadata()
+        if self.disc.mgvc:
+            self.mgvc_label.setToolTip(self.gui.t(
+                "Only the AVC base layer is used. The MGVC enhancement data is omitted from the output."
+            ))
         combo = self.combo
         combo.setAccessibleName(self.gui.t('Disc type'))
         combo.clear()

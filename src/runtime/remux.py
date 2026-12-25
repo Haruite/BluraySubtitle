@@ -87,6 +87,7 @@ class RemuxRequest:
     disc_covers: dict[str, str] | None = None
     demux: bool = False
     export_chapters: bool = False
+    preserve_mvc: bool = True
 
 
 def validate_remux_tools(request: RemuxRequest) -> None:

@@ -13,6 +13,7 @@ from src.bdmv.chapter import Chapter, PTS_HZ
 from src.bdmv.auto_selection import bonus_category, select_tracks
 from src.core.disc_options import sp_default
 from src.bdmv.extra_content import confirmed_trim
+from src.bdmv.disc import mvc_files, playlist_metadata
 from src.core import disc_files
 from src.core import ENCODE_SP_LABELS, EPISODE_LABELS, ENCODE_LABELS, REMUX_LABELS, MPLS_INFO_LABELS
 from src.exports.utils import (
@@ -21,6 +22,7 @@ from src.exports.utils import (
     print_exc_terminal,
 )
 from src.runtime.services import BluraySubtitle
+from src.runtime.sp_scan import is_mvc_dependent
 from src.runtime.gui_runtime_classes.custom_table_widget import StyledComboBox
 from src.runtime.gui_runtime_classes.disc_table_widget import selected_playlist_paths
 from src.runtime.gui_runtime_classes.time_adjustment import TimeAdjustmentDialog
@@ -1027,7 +1029,12 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         continue
                     mpls_file_path = os.path.join(playlist_dir, mpls_file)
                     try:
-                        ch = playlist.chapter if playlist is not None else Chapter(mpls_file_path)
+                        if playlist is None:
+                            ch, structure, _ = playlist_metadata(mpls_file_path)
+                            if structure:
+                                all_mpls_m2ts.update(mvc_files((structure,)))
+                        else:
+                            ch = playlist.chapter
                         m2ts_files = (list(playlist.stream_files) if playlist is not None else
                                       list(dict.fromkeys(f'{clip}.m2ts' for clip, _, _ in ch.in_out_time)))
                     except Exception:
@@ -1126,6 +1133,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     yield
                     m2ts_path = os.path.join(stream_folder, sf)
                     if timing is None:
+                        if is_mvc_dependent(m2ts_path):
+                            continue
                         try:
                             size = disc_files.getsize(m2ts_path)
                         except OSError:

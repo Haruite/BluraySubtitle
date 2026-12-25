@@ -56,6 +56,8 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 - In Remux and Encode, double-click **Subtitle path** to choose a file per episode. Click **×** to clear it. Remux embeds the subtitle track.
 - By default, Remux and Encode skip zlib compression for PGS subtitles to speed up muxing. To reduce file size, enable **Compress PGS subtitles with zlib** under **Settings → Advanced → Matroska muxing**. Batch Remux uses the same setting.
 - **Mux Dolby Vision** converts MEL to profile 8.1 and retains profile 7 for FEL or unrecognized enhancement layers; disabling it excludes the enhancement layer. See [Dolby Vision layer handling](docs/wiki/Media-Formats-and-Dolby-Vision.md#profile-81-in-this-project).
+- When a 3D disc is detected, Remux enables **Preserve native 3D (MVC)** by default. When playing the disc or a native 3D MKV in mpv from BluraySubtitle, right-click **3D Display Mode** to choose 2D, side by side or top and bottom, or to swap eyes. See [Blu-ray 3D and MVC](docs/wiki/Media-Formats-and-Dolby-Vision.md#blu-ray-3d-and-mvc).
+- For discs marked **MGVC**, only the AVC base layer is used. Keep the original disc or ISO if you need the enhancement data.
 
 ### Audio controls
 
@@ -87,6 +89,7 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 - Each main/SP row can specify a VPy and per-track FLAC/AAC/Opus conversion. Subtitle modes are external, softsub, and hardsub; Remux sources also support chapter/attachment editing.
 - With **Remux** input, one table lists MKV and MKA files from every subfolder. Both filename columns show relative paths. Renaming an output keeps its subfolder. MKA rows use audio processing only. Language, chapter and attachment edits apply only to new outputs.
 - In **Edit tracks**, select the videos to encode. Each selected video is encoded separately and muxed into the same output. Dolby Vision enhancement layers follow their base video. Clear all video tracks to process only audio, subtitles and other selected content.
+- **3D output** defaults to 2D for MVC sources. With **Side by side** or **Top and bottom**, the selected resolution applies to each eye. The left eye appears on the left or on top.
 - Subtitle folders match main videos by episode number when available. Manual choices take priority. You can assign subtitles individually to videos under SPs.
 - The generated VPy provides denoise, dehalo, dering, deband, and anti-aliasing strength controls.
 - Open **AI encode assistant** to design a VPy and encoder parameters from sample frames, check playlists and episodes, or recommend encoder settings. Select an AI client to start or continue a conversation in the assistant. [AI encode assistant guide](docs/wiki/AI-Encode-Assistant.md)

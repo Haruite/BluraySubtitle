@@ -70,6 +70,7 @@ from src.runtime.hardware_encode import (
 from src.runtime.frame_check import run_full_frame_check
 from src.runtime.disc_demux import DiscMedia
 from src.runtime.disc_pipeline import mux_disc
+from src.runtime.mvc import extract_mvc_track, stereo_vpy
 from src.runtime.video_timeline import (
     VideoTimeline,
     VPY_HARDSUB_CALL,
@@ -1491,6 +1492,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             audio_encoding: AudioEncodingSettings = AudioEncodingSettings(),
             disc_media: Optional[DiscMedia] = None,
             enhancement_file: str = '',
+            stereo_layout: str = '2d',
             frame_check_output: tuple[str, int] | None = None,
             getnative_max_height: int | None = None,
             auto_crop_black_borders: bool = False,
@@ -1676,6 +1678,8 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                             ).format(path=output_file)
 
         failure_stage = 'VapourSynth preparation'
+        mvc_work = None
+        stereo_mode = 0
         try:
             if hdr_to_sdr and source_probe is None:
                 source_probe = probe_actual_encode_source(vpy_video_source, cancel_event=cancel_event)
@@ -1888,12 +1892,39 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                 crop_plan if auto_crop_black_borders else None,
             )
             script = Path(vpy_path)
-            script.write_text(
-                vpy_with_output_format(
-                    script.read_text(encoding='utf-8'), bd, chroma_format, output_resolution, hdr_to_sdr=sdr_source,
-                ),
-                encoding='utf-8', newline='\r\n',
+            filtered = vpy_with_output_format(
+                script.read_text(encoding='utf-8'), bd, chroma_format, output_resolution, hdr_to_sdr=sdr_source,
             )
+            if stereo_layout != '2d':
+                view_source = dependent = ''
+                count = 0
+                if disc_media:
+                    video = next(track for track in disc_media.tracks if track.kind == 'video')
+                    if video.mvc_path:
+                        view_source, dependent = source_media, video.mvc_path
+                        rate, right = Fraction(video.fps), video.mvc_right
+                        count = sum(clip.pes_count for clip, _ in video.video_clips)
+                else:
+                    if source_info is None:
+                        source_info = MediaInfoTrackMappingMixin._mkvmerge_identify_json(source_media)
+                    video = next(t for t in source_info['tracks'] if t['type'] == 'video')
+                    props = video['properties']
+                    if props.get('stereo_mode') in (13, 14) and props.get('codec_id') == 'V_MPEG4/ISO/AVC':
+                        mvc_work = tempfile.TemporaryDirectory(prefix='.mvc-', dir=output_folder)
+                        view_source = extract_mvc_track(source_media, video, mvc_work.name, cancel_event)
+                        right = props['stereo_mode'] == 14
+                if view_source:
+                    if source_probe is None:
+                        source_probe = probe_actual_encode_source(source_media, cancel_event=cancel_event)
+                    stream = source_probe.stream
+                    width, height = int(stream['width']), int(stream['height'])
+                    if not disc_media:
+                        duration = props.get('default_duration')
+                        rate = (Fraction(1_000_000_000, duration).limit_denominator(1001) if duration
+                                else Fraction(str(stream['r_frame_rate'])))
+                    filtered = stereo_vpy(filtered, view_source, dependent, right, stereo_layout, rate, width, height, count)
+                    stereo_mode = 1 if stereo_layout == 'sbs' else 3
+            script.write_text(filtered, encoding='utf-8', newline='\r\n')
 
             vspipe_exe = tool_path("VSPIPE_PATH")
             vspipe_env = get_vspipe_environment(vspipe_exe, tool_path("PLUGIN_PATH"))
@@ -2232,6 +2263,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     audio_codec_choices=audio_codec_choices,
                     track_language_overrides=track_language_overrides,
                     encoded_video_file=encoded_path,
+                    stereo_mode=stereo_mode,
                     encoded_video_hdr=expected_final_video_metadata if hardware_device else None,
                     encoded_video_bt709=encoded_video_bt709,
                     video_timestamps_file=output_timestamps_path,
@@ -2441,6 +2473,8 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             ):
                 force_remove_file(hdr10plus_json_path)
         finally:
+            if mvc_work:
+                mvc_work.cleanup()
             _remove_managed_lwlibav_cache(managed_lwi_source)
             if encode_dovi_plan and not preserve_dovi_work_folder:
                 encode_dovi_plan.cleanup()

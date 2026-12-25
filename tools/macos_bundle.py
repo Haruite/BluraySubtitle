@@ -192,7 +192,8 @@ def macos_notices(ctx, root):
 
         plugins = []
         for name, release in sorted(ctx.versions["plugins"].items()):
-            binaries = ("libeedi3.dylib", "libmiscfilters.dylib") if name == "legacy-filters" else (f"lib{name}.dylib",)
+            binaries = {"legacy-filters": ("libeedi3.dylib", "libmiscfilters.dylib"),
+                        "edge264": ("libmvc.dylib",)}.get(name, (f"lib{name}.dylib",))
             files = ", ".join(f"`plugins/{n}`" for n in binaries)
             plugins.append(f"| {name} | {release['ref']} | {files} | {links(release['source_url'], legal / name)} |")
         extra = [(name, ref, links(url, legal / name)) for name, (ref, url) in media.items() if name not in media_fields]
@@ -243,7 +244,7 @@ def build_assets(ctx, mode):
                       recipe=recipe_digest(compile_launcher, ctx.run), scope="compiler")
 
 
-def assemble(ctx, root):
+def assemble(ctx, root, previous=None):
     root.mkdir(parents=True)
     for name in ("python", "qt", "plugins", "legal", "libexec", "share/vulkan"):
         shutil.copytree(
@@ -292,7 +293,7 @@ exec "$base/libexec/vsedit" "$@"
     copy(ctx.prefix / "share/BluraySubtitle.icns", root / "share/BluraySubtitle.icns")
     latest = relocation(ctx, root)
     macos_notices(ctx, root)
-    stage_bdj(root, ctx.downloads)
+    stage_bdj(root, ctx.downloads, previous)
     (root / "legal/sources.json").write_text(json.dumps(ctx.versions, sort_keys=True, indent=2) + "\n")
     manifest = {
         "architecture": ctx.arch,

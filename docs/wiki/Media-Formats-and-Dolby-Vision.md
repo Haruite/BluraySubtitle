@@ -12,12 +12,23 @@ This page summarizes the formats encountered in Blu-ray and BluraySubtitle. “F
 | VC-1 | Lossy early-Blu-ray video; usually remuxed or decoded rather than chosen for new encodes |
 | AVC / H.264 | Common 1080p Blu-ray video, normally 8-bit 4:2:0; normal disc delivery is lossy |
 | MVC | AVC's stereoscopic extension: a base view plus a dependent view, sometimes addressed through extensions/subpaths |
+| MGVC | Panasonic’s bit-depth extension. The application identifies it from the `KDM` control files at the disc root and processes only the standard AVC video. |
 | HEVC / H.265 | Primary UHD-Blu-ray codec, commonly 10-bit 4:2:0 with Rec. 2020/HDR signaling |
 | AV1 | An Encode target through SVT-AV1, rather than a BDMV/UHD-BD source codec in this project |
 | [FFV1](#ffv1) | Lossless video for preservation and intermediate files |
 | [Apple ProRes](#apple-prores) | High-quality video for editing and post-production |
 
 Codec names identify the bitstream; x264, x265, and SVT-AV1 are encoder implementations. See [encoder selection](Video-Encoding-and-VapourSynth.md#choosing-h264-h265-or-av1) for output depth, compatibility, and Dolby Vision constraints.
+
+### Blu-ray 3D and MVC
+
+A Blu-ray 3D title has a standalone AVC base view and an MVC view that depends on it. The playlist's stereoscopic stream table and SubPaths link the views. Dependent clips do not appear separately under SP. Keep the M2TS and CLPI files referenced for both views even if the disc also contains interleaved SSIF files.
+
+- **Native 3D Remux** pairs the views by PlayItem, angle and timestamp. Each frame contains both AVC and MVC pictures in a single MKV video track. `StereoMode` 13 indicates a left base view and 14 a right base view. Clearing the option or encoding in 2D uses only the base view.
+- **mpv playback** starts in 2D. When you select a stereo layout on an MVC title in mpv launched by BluraySubtitle, the application reads a few seconds around the playback position. It uses PlayItems and CLPI entries on disc and keyframes in a native MKV. A local video track delivers both views while mpv keeps the original audio, subtitles and chapters. The `gpu` and `gpu-next` renderers draw text and PGS subtitles at the same position in each eye. Switching to 2D stops stereo decoding. Interactive disc menus stay in 2D.
+- **Side by side or top and bottom** works with MVC discs and single AVC/MVC tracks in MKV files with the flags above. Each eye goes through filtering and resizing separately before stacking, left eye first. At 1920×1080 per eye, the results are 3840×1080 side by side and 1920×2160 top and bottom. Ordinary 2D sources keep a single image.
+
+Stereo encoding uses [mvc-source](https://github.com/jens-duttke/mvc-source) and [edge264-mvc](https://github.com/jens-duttke/edge264-mvc). Run setup again if an older installation lacks the plugin. Custom VPy scripts must pass `a` as the first argument to the video source filter, as in the default script. If the views cannot be paired, check the dependent clips and playlist or choose 2D output.
 
 ### FFV1
 
@@ -247,6 +258,10 @@ The bundled mpv includes `bluray_chapters.lua`. For standalone players, follow t
 For XML, the script prefers the default visible edition and falls back to the first visible edition. It lists nested chapters on a single timeline and uses the first display name for each chapter.
 
 For in-place edits, keeping existing chapters makes the new edition the default and retains the original editions separately. Replacement writes only the new chapters. Undo checks file identity, length and the affected byte ranges, then restores just those ranges. The next in-place edit replaces the undo record. Creating sidecars leaves it intact.
+
+## mpv timeline previews
+
+The bundled uosc and thumbfast provide hover previews for ordinary video, BDMV and ISO sources. Disc previews follow the active playlist and pause during interactive menus. MVC previews show one eye. Configurations with an existing thumbnail provider keep it. See [Blu-ray playback and previews](../development/media-pipeline-and-tool-selection.md#blu-ray-playback-and-previews-in-mpv) for differences in track selection between playback and output.
 
 ## Linux desktop playback with mpv
 

@@ -15,7 +15,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
 from tools.linux_runtime_libs import kernel_requirement
-from tools.mpv import SIDECAR_SCRIPTS
+from tools.mpv import PLAYER_FILES
 from tools.mpv.install import LAZY_MENU, SHADER_PATH, SHADERS
 from tools.mpv.vapoursynth.rife_assets import RIFE_FILES
 from tools.verify_application_assets import verify_application_assets, verify_tsmuxer, verify_udfread
@@ -123,9 +123,9 @@ def verify(bundle: Path, work: Path) -> None:
     if not (support / "mpv").is_dir():
         raise RuntimeError("Missing bundled mpv configuration directory")
     menu_directory = support / "resource/mpv"
-    for script in SIDECAR_SCRIPTS:
-        if not (menu_directory / "scripts" / script).stat().st_size:
-            raise RuntimeError(f"Empty mpv script: {script}")
+    for relative in PLAYER_FILES:
+        if not (menu_directory / relative).stat().st_size:
+            raise RuntimeError(f"Empty mpv file: {relative}")
     uosc_files = (
         "scripts/uosc/main.lua", "scripts/uosc/bin/ziggy-linux",
         "fonts/uosc_icons.otf", "fonts/uosc_textures.ttf",
@@ -298,6 +298,7 @@ assert str(support / "linux/glibc/libc.so.6") in Path("/proc/self/maps").read_te
     vpy.write_text(runtime_assertions + f"""
 vs.core.std.LoadAllPlugins(os.environ["BLURAYSUB_PLUGIN_PATH"])
 assert vs.core.bs.VideoSource and vs.core.descale.Descale and vs.core.bm3d
+assert "dependent" in vs.core.mvc.Source.signature
 assert vs.core.placebo.Deband and vs.core.rife.RIFE
 clip = vs.core.lsmas.LWLibavSource({str(source)!r}, cache=0)
 if os.uname().machine == "aarch64":

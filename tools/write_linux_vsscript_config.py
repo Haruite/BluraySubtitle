@@ -19,6 +19,10 @@ def install_mpv_defaults(support: Path) -> None:
     links = {
         path.relative_to(assets): path for pattern in patterns for path in assets.glob(pattern) if path.is_file()
     }
+    if any((config / "scripts" / name).is_file() for name in (
+            "thumb_engine/main.lua", "thumb_engine.lua", "thumbfast/main.lua",
+            "mpv_thumbnail_script_client_osc.lua", "mpv_thumbnail_script_server.lua")):
+        links.pop(Path("scripts/thumbfast.lua"), None)
     links[Path("menu.conf")] = assets / "menu.en.conf"
     if not (config / "scripts/uosc.lua").is_file():
         links[Path("scripts/uosc")] = assets / "scripts/uosc"

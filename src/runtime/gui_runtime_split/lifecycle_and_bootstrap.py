@@ -293,6 +293,10 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.export_chapters_checkbox = QCheckBox(self.t('Export chapters'), self.remux_mode_row)
         self.export_chapters_checkbox.setChecked(True)
         modes.addWidget(self.export_chapters_checkbox)
+        self.preserve_mvc_checkbox = QCheckBox(self.t('Preserve native 3D (MVC)'), self.remux_mode_row)
+        self.preserve_mvc_checkbox.setChecked(True)
+        self.preserve_mvc_checkbox.hide()
+        modes.addWidget(self.preserve_mvc_checkbox)
         modes.addStretch(1)
         self.layout.addWidget(self.remux_mode_row)
 
@@ -451,6 +455,17 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.mux_dolby_vision_checkbox = QCheckBox(self.t('Mux Dolby Vision'), select_all_tracks_row)
         self.mux_dolby_vision_checkbox.setChecked(True)
         select_all_tracks_layout.addWidget(self.mux_dolby_vision_checkbox)
+        self.stereo_label = QLabel(self.t('3D output'), select_all_tracks_row)
+        self.stereo_combo = StyledComboBox(select_all_tracks_row)
+        self.stereo_combo.addItem('2D', '2d')
+        self.stereo_combo.addItem(self.t('Side by side'), 'sbs')
+        self.stereo_combo.addItem(self.t('Top and bottom'), 'tab')
+        self.stereo_combo.setToolTip(self.t(
+            'Applies to MVC sources only. Each eye keeps the selected resolution. The left eye comes first.'
+        ))
+        self.stereo_label.setBuddy(self.stereo_combo)
+        select_all_tracks_layout.addWidget(self.stereo_label)
+        select_all_tracks_layout.addWidget(self.stereo_combo)
         self.remux_flac_checkbox = QCheckBox(
             self.t('Convert lossless audio to FLAC'), select_all_tracks_row
         )

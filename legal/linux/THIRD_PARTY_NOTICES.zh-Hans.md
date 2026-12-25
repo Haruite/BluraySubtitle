@@ -138,6 +138,7 @@
 
 - {{UOSC_VERSION}} 版包含 `resource/mpv/scripts/uosc/` 和 `resource/mpv/fonts/`。[上游源码](https://github.com/tomasklaen/uosc)
 - 按 LGPL-2.1 分发。[随附许可原文](uosc/LICENSE.LGPL)
+- [thumbfast](https://github.com/po5/thumbfast) 的原盘适配版按 MPL-2.0 分发。源码见 `resource/mpv/scripts/thumbfast.lua`，许可见 `resource/mpv/bluray-modules/LICENSE.thumbfast`。
 
 ## mpv-lazy 着色器
 

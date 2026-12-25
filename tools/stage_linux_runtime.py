@@ -67,6 +67,7 @@ PLUGIN_PROJECTS = {
     "libsangnommod.so": ("SangNomMod", "HomeOfVapourSynthEvolution/VapourSynth-SangNomMod"),
     "libvivtc.so": ("VIVTC", "vapoursynth/vivtc"),
     "libvs_placebo.so": ("vs-placebo", "Lypheo/vs-placebo"),
+    "libvsmvc.so": ("mvc-source", "jens-duttke/mvc-source"),
     "libbestsource.so": ("BestSource", "vapoursynth/bestsource"),
     "libvslsmashsource.so": ("LSMASHSource", "HomeOfAviSynthPlusEvolution/L-SMASH-Works"),
     "libvsnlm_ispc.so": ("vs-nlm-ispc", "AmusementClub/vs-nlm-ispc"),
@@ -253,7 +254,8 @@ def stage(support: Path, uosc_bundle: Path) -> None:
         if kind == "upstream":
             upstream_plugins.add(target)
     shutil.copy2(installed_plugins / "nnedi3_weights.bin", native / "plugins")
-    shutil.copytree(installed_plugins / "licenses/znedi3", support / "legal/vapoursynth/components/znedi3")
+    for name in ("znedi3", "mvc"):
+        shutil.copytree(installed_plugins / "licenses" / name, support / "legal/vapoursynth/components" / name)
     if (installed_plugins / "models").is_dir():
         shutil.copytree(installed_plugins / "models", native / "plugins/models")
     sample = support / "vapoursynth"

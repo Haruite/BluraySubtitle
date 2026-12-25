@@ -455,7 +455,7 @@ A chaptered logo can precede the first episode button. The menu index is usable 
 
 A bonus-disc banner or a menu explicitly identifying a recording-session collection can identify a bonus disc. Concert set lists and music video programs use movie mode to keep the program together.
 
-**Disc details → Main playlist selection** shows the initial choices and the evidence for each candidate. Scores are relative to the highest score on this disc, set to 100. A lower-scoring playlist can win when the menu identifies the feature, a picture language matches the preference or a related cut has a more complete track selection. Changing the checkboxes later preserves this record of the scan.
+**Disc details → Main playlist selection** shows the initial choices and the evidence for each candidate. Scores are relative to the highest score on this disc, set to 100. Distinct scores that round to the same two decimal places display five decimal places. A lower-scoring playlist can win when the menu identifies the feature, a picture language matches the preference or a related cut has a more complete track selection. Changing the checkboxes later preserves this record of the scan.
 
 The top menu itself is excluded when identified. A menu choice must cover at least 75% of the longest distinct video duration on the disc to take priority over the estimate below. If several choices qualify, their scores decide. Missing or ambiguous navigation falls back to the same estimate.
 

@@ -1380,6 +1380,7 @@ def mux_with_audio_conversion(
         encoded_video_hdr: SourceColorMetadata | None = None,
         encoded_video_bt709: bool = False,
         video_timestamps_file: str = '',
+        stereo_mode: int = 0,
         subtitle_file: str = '',
         subtitle_language: str = '',
         compress_pgs: bool = False,
@@ -1683,6 +1684,8 @@ def mux_with_audio_conversion(
                 ))
             except (TypeError, ValueError):
                 video_delay_ms = 0
+            if stereo_mode:
+                input_arguments.extend(['--stereo-mode', f'0:{stereo_mode}'])
             if video_delay_ms and not video_timestamps_file:
                 input_arguments.extend(['--sync', f'0:{video_delay_ms}'])
             if video_timestamps_file:
@@ -1768,6 +1771,8 @@ def mux_with_audio_conversion(
         container_edits.apply_attachments(temporary_output)
         output_tracks = _identify_tracks(temporary_output)
         if (len(output_tracks) != len(track_order)
+                or stereo_mode and not any(t.get('type') == 'video' and t['properties'].get('stereo_mode') == stereo_mode
+                                           for t in output_tracks)
                 or video_replacements is not None and
                 sum(track.get('type') == 'video' for track in output_tracks) != len(video_replacements)):
             raise RuntimeError(

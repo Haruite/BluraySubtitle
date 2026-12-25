@@ -14,6 +14,14 @@ from src.runtime.diy import video_timeline
 from .sp_video import scan_pictures
 
 
+def is_mvc_dependent(path: str) -> bool:
+    """Some unreferenced clips have only the MVC view, even when the playlist is missing."""
+    from src.runtime.services import BluraySubtitle
+
+    streams = BluraySubtitle._m2ts_track_streams(path)
+    return {s.get('codec_name') for s in streams if s.get('codec_type') == 'video'} == {'mvc'}
+
+
 def prepare_tracks(service, stream_dir, tracks, chapters, main_names, roles, names, navigation, cancel_event):
     """Retain authored stream roles and measure the main programs' representative tracks."""
     contents = dict(navigation.menu_labels)

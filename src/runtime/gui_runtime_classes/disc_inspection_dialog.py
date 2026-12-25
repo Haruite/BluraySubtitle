@@ -64,6 +64,8 @@ def _summary(disc, t):
     info = nav.info
     if info.version:
         yield "BDMV", " · ".join((info.version, *info.flags))
+    if disc.mgvc:
+        yield t("MGVC"), t("Only the AVC base layer is used. The MGVC enhancement data is omitted from the output.")
     yield t("Playlists"), str(len(disc.chapters))
     if info.titles:
         hdmv = sum(isinstance(item.target, int) for item in info.titles)
@@ -122,7 +124,12 @@ def _selection(disc, t):
     languages = dict(nav.picture_languages)
     labels = dict(nav.menu_labels)
     order = {name: i for i, name in enumerate(nav.episode_sequence(ranking.primary), 1)}
-    for candidate in ranked:
+    # Preserve the actual ordering when different cuts round to the same two-digit score.
+    scores = [100 * c.score / ranked[0].score for c in ranked]
+    values = {}
+    for number in scores:
+        values.setdefault(f"{number:.2f}", set()).add(number)
+    for candidate, score in zip(ranked, scores):
         name = candidate.name
         reasons = []
         if candidate.path in disc.main_playlists:
@@ -135,7 +142,7 @@ def _selection(disc, t):
             reasons.append(t("Menu target"))
             if candidate.unique_ticks < ranking.menu_minimum:
                 reasons.append(t("Below 75% of the longest distinct duration"))
-        if candidate is ranked[0]:
+        if candidate.score == ranked[0].score:
             reasons.append(t("Highest score"))
         if name == ranking.initial and disc.profile.kind != "bonus":
             menu = name in ranking.menu_targets and candidate.unique_ticks >= ranking.menu_minimum
@@ -164,8 +171,10 @@ def _selection(disc, t):
         if links:
             reasons.append(t("{entries} chapters and {links} link marks").format(
                 entries=len(chapter.timeline.marks), links=links))
-        yield (name, get_time_str(candidate.unique_ticks / 45000),
-               f"{100 * candidate.score / ranked[0].score:.2f}", " · ".join(dict.fromkeys(reasons)))
+        display = f"{score:.2f}"
+        if len(values[display]) > 1:
+            display = f"{score:.5f}"
+        yield name, get_time_str(candidate.unique_ticks / 45000), display, " · ".join(dict.fromkeys(reasons))
 
 
 def _titles(info, t):

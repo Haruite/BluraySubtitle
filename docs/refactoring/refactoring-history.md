@@ -1890,3 +1890,13 @@ In-place edits can replace chapters or keep the original editions. Undo evolved 
 External chapters use PBF by default, with FFmetadata and Matroska XML available separately. The mpv and mpv-lazy script reads PotPlayer bookmarks and XML directly for each playlist entry. Explicit chapter files take priority.
 
 On Windows, both edit modes restored the original SHA-256 of all 25 MKV copies after undo. Additional tests covered growth, truncation, interrupted undo, damaged backups and external changes. Both mpv players matched the names and times of 143 bookmarks. PotPlayer displayed multilingual titles and millisecond timestamps.
+
+## Blu-ray 3D Remux, encoding and mpv playback
+
+MVC dependent views follow their base videos. Native 3D Remux stores each pair in one block. Encode offers 2D, side by side and top and bottom. On Windows, the Alita 3D ISO yielded 175,439 frames and 37 chapters for the full main title. All 92 dependent clips were excluded from SP. Both views' slice hashes matched the disc over the 5,002 frames of the first chapter across a clip boundary. Side-by-side video payloads matched between the disc and native MKV inputs.
+
+mpv uses a seekable local video track for on-demand MVC playback. The original input supplies audio, subtitles and chapters. Windows checks on the same ISO and the full native MKV covered long seeks, PlayItem boundaries and swapping eyes. Sampled stereo frames matched between sources. Screenshots from `gpu-next` verified PGS and external text subtitle placement in both eyes.
+
+## mpv timeline thumbnails
+
+uosc uses the bundled thumbfast adaptation. The preview process opens the active disc playlist and angle and discards stale images on title changes. Windows comparisons covered direct playback, title selection from the menu, seeks across clips, both angles of a UHD title, tone mapping and single-eye MVC previews. Linux checks covered repeated seeks on the same playlist.

@@ -65,7 +65,7 @@ def desktop(ctx, target: Path, config_path: Path, configured: dict[str, str]) ->
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         work = Path(tmp)
         staged = work / "Runtime"
-        assemble(ctx, staged)
+        assemble(ctx, staged, previous=target)
         launcher = staged / "bin/BluraySubtitle"
         launcher.write_text(
             '#!/bin/sh\nset -eu\nruntime=$(cd "$(dirname "$0")/.." && pwd)\n'
@@ -146,7 +146,7 @@ def main():
             python = recorded["python"]
             media = recorded["media"]
             if ("opencv" not in python or "ispc" not in recorded or (ctx.arch == "arm64" and "sse2neon" not in media)
-                    or not PLAYBACK_PLUGIN_NAMESPACES.keys() <= recorded["plugins"].keys()):
+                    or not {*PLAYBACK_PLUGIN_NAMESPACES, "mvc", "edge264"} <= recorded["plugins"].keys()):
                 raise ValueError("The saved sources lack required dependencies. Run setup again to resolve a new build plan.")
             ctx.ispc_version = recorded["ispc"]
             ctx.hdr = recorded.get("hdr") or hdr_providers(ctx, media, offline=True)

@@ -7,6 +7,7 @@ import traceback
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PyQt6 import sip
 from PyQt6.QtCore import QProcess, QProcessEnvironment, Qt, QUrl
@@ -21,7 +22,8 @@ from src.exports.utils import print_terminal_line, run_command, system_tool_envi
 from src.runtime.chapter_files import SidecarFormat, chapter_sidecar
 from src.runtime.desktop_integration import supports_desktop_entries
 from src.runtime.mpv_environment import read_desktop_runtime
-from src.runtime.mpv_menu import mpv_language_options, playback_loader, prepare_mpv_config
+from src.runtime.mvc_playback import playback_stream
+from src.runtime.mpv_menu import has_thumbnail_engine, mpv_language_options, playback_loader, prepare_mpv_config
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedInputDialog, AnimatedMessageBox
 from .gui_base import BluraySubtitleGuiBase
 
@@ -216,8 +218,14 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                 environment.insert("BLURAYSUB_MPV_CONFIG_PATH", config)
             if runtime or self._app_config.tools.get("MPV_CONFIG_PATH"):
                 environment.insert("MPV_HOME", config)
+        titles = ()
+        if not iina and (bluray_menu or bluray_playlist):
+            root = Path(source_path) if bluray_menu else disc
+            titles = next((row.mvc_playlists for i in range(self.table1.rowCount())
+                           if (row := self.table1.disc_type(i)) and Path(row.root) == root), ())
+        mvc = not iina and (bool(titles) or Path(source_path).suffix.lower() == ".mkv")
         if config and (runtime or supports_desktop_entries() or self._app_config.tools.get("MPV_CONFIG_PATH")):
-            menu_options, menu_directory = mpv_language_options(self._language_code, Path(config))
+            menu_options, menu_directory = mpv_language_options(self._language_code, Path(config), mvc=mvc)
             options.extend(menu_options)
 
         # A standalone Windows player such as mpv-lazy can use its own portable scripts.
@@ -242,15 +250,33 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             elif (sidecar := chapter_sidecar(source_path, SidecarFormat.FFMETADATA)).is_file():
                 arguments = [f'--chapters-file={sidecar.absolute()}', *arguments]
         process = QProcess(self)
+        streams = ExitStack()
+        if not iina and (runtime or script_config):
+            # The Linux launcher may only install uosc after starting the first player.
+            environment.insert("BLURAYSUB_MPV_EXECUTABLE", executable)
+            environment.insert("BLURAYSUB_THUMB_DIR", streams.enter_context(TemporaryDirectory(prefix="mpv-thumbs-")))
+            # Also support desktop runtimes installed before the thumbnail script was bundled.
+            if (script_config and (Path(script_config) / "scripts/uosc/main.lua").is_file()
+                    and not has_thumbnail_engine(Path(script_config))):
+                if loader := playback_loader("thumbfast.lua", script_config, runtime):
+                    options.append(f"--script={loader}")
+        if mvc:
+            if loader := playback_loader("bluray_mvc.lua", script_config, runtime):
+                options.append(f"--script={loader}")
+            options.append(f"--script-opts-append=bluray_mvc-language={self._language_code}")
+            angle = next((int(arg.split("=")[1]) for arg in arguments if arg.startswith("--bluray-angle=")), 1)
+            url = streams.enter_context(playback_stream(root if titles else source_path, titles, angle))
+            environment.insert("BLURAYSUB_MVC_URL", url)
+            environment.insert("BLURAYSUB_MVC_TITLES", ",".join(sorted(titles)))
         if not bluray_playlist and not bluray_menu and disc_files.image_path(source_path):
             # mpv opens whole playlists with libbluray. A standalone SP
             # needs its own seekable stream until the player exits.
-            streams = ExitStack()
             url = streams.enter_context(media_input(source_path))
+            environment.insert("BLURAYSUB_THUMB_STREAM", url)
             arguments = [url if arg == source_path else arg for arg in arguments]
-            process.destroyed.connect(lambda *_: streams.close())
-            process.finished.connect(lambda *_: streams.close())
-            process.errorOccurred.connect(lambda *_: streams.close())
+        process.destroyed.connect(lambda *_: streams.close())
+        process.finished.connect(lambda *_: streams.close())
+        process.errorOccurred.connect(lambda *_: streams.close())
         process.setProcessEnvironment(environment)
         if not iina and self._app_config.ui.suppress_mpv_output:
             process.setStandardOutputFile(QProcess.nullDevice())

@@ -171,6 +171,26 @@ Both elementary stream cases were faster than baseline in all six rounds. The pa
 
 BluraySubtitle has no current plans to maintain an MKVToolNix fork. tsMuxer handles logical track selection, timeline correction and audio repair. BluraySubtitle generates chapters and handles [AAC priming](#aac-encoder-priming) before muxing. The performance changes were confined to experimental builds and are outside the release pipeline. Wider adoption would start with reproducible cases and patches for upstream review, plus tests on more devices.
 
+## Blu-ray playback and previews in mpv
+
+### Track sources and playback state
+
+BluraySubtitle passes a selected MPLS to mpv through `bd://mpls`. Interactive navigation uses `bd://menu` with a separate disc device. mpv 0.42.0 registers the tracks declared by libbluray for the title and can add physical streams from the transport. Player track IDs belong to the playback session. Check output selections against each PlayItem's STN category, ordinal and PID. The following observations concern playback with the project's Windows build of mpv.
+
+| Check | Reproduction and effect |
+| --- | --- |
+| Hidden audio and language | On volume 1 of The Apothecary Diaries season 2, `00000.mpls` joins six clips and declares only `0x1100`. All six M2TS files contain `0x1100` and `0x1101`, both tagged `jpn` in CLPI. mpv lists both LPCM tracks and leaves `0x1101` unlabeled. Opening episode 29's commentary playlist `00003.mpls` directly reverses the result. It declares only `0x1101` and mpv leaves `0x1100` unlabeled. Opening `00004.m2ts` directly leaves both unlabeled. |
+| Title changes | In disc menu mode, select `00000` and then `00003`. mpv selects the correct PID `0x1101` but reuses its old empty language label. The player can also retain a previous embedded subtitle even though `00003` declares no PG stream. Recheck the actual tracks after changing titles. |
+| External subtitle selection | With `00000.ass` alongside the main playlist, manually select embedded PGS, switch to the commentary and return. The merged subtitle loader selects the ASS track again. It reloads subtitles by active MPLS, so even the same title may receive a different subtitle ID. |
+| Multiple tracks in one language | Preview passes language preferences using `alang` and `slang`. Three Chinese tracks on Zootopia 2 `00800.mpls` share `zho`. Supplying only this language selects E-AC-3 on `0x1101` and cannot specify DTS on `0x1102`. TrueHD and the AC-3 core sharing its PID can also appear separately. |
+| DTS-HD MA seeking | Starting Alita 3D ISO `00800.mpls` at 1457.5 seconds with the first DTS-HD MA track produced an FFmpeg diagnostic about residual channels without a core. Playback continued. Starting at the beginning or selecting the second AC-3 track at the same position did not reproduce it. This log alone cannot establish disc damage. |
+
+### Timeline thumbnails
+
+uosc displays the image. The bundled adaptation of [thumbfast](https://github.com/po5/thumbfast) starts a preview process on first hover, coalesces pointer movement and seeks precisely when the pointer settles. The preview omits the main player's menu, audio, subtitles and VapourSynth presets. It requires seekable video and suppresses disc previews during interactive menus or when the active title cannot be identified.
+
+Upstream thumbfast reopens `bd://menu` alone, losing the device and current title. Opening a bare MPLS path in a separate player also bypasses the main player's path conversion. The preview rebuilds a `bd://mpls` URL from the opened source and active title, follows the angle and discards the old image on title changes. MVC previews use one eye of the original video because the temporary stereo track belongs to the parent. For video above 1080p, the preview shows a keyframe first, then seeks to the requested time. UHD previews use FFmpeg scaling and tone mapping, avoiding a dependency on `zscale` and an undersized demuxer buffer limit.
+
 ## Audio repair and authored gaps
 
 The application passes the configured FFmpeg path to tsMuxer when available. [Audio repair](https://github.com/Haruite/tsMuxer/blob/master/docs/USAGE.md#repairing-blu-ray-audio-during-extraction) runs automatically inside each continuous part. tsMuxer can repair damaged headers or frame boundaries and recover matching original audio from another clip on the disc. For supported TrueHD, DTS, DTS-HD, AC-3 and E-AC-3 layouts it can use compatible silence verified by FFmpeg. Truncated LPCM can retain complete sample groups and fill the remainder with zeros.
@@ -299,3 +319,4 @@ FLAC uses one encoder stream. The input sample counts determine a block size tha
 | BestSource and LWLibavSource | Elementary and container input for the default VPy |
 | dovi_tool and hdr10plus_tool | Dynamic metadata extraction, processing, injection and verification |
 | MKVToolNix | Final mux, chapters, attachments, track verification and existing MKV operations |
+| mpv, uosc, thumbfast | Disc navigation and playback, player controls and timeline previews |

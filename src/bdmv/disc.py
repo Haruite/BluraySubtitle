@@ -202,9 +202,27 @@ def _directory_files(disc, root, check_cancel):
             yield path, info.st_size
 
 
+def has_mgvc(root: Path) -> bool:
+    """Recognize the disc-level MGVC control files without opening any enhancement data."""
+    folder = root / "KDM"
+    try:
+        with disc_files.session(root) as image:
+            if image:
+                files = {p.name for p, directory in image.entries(image.path / "KDM") if not directory}
+            else:
+                with os.scandir(folder) as entries:
+                    files = {entry.name for entry in entries if entry.is_file()}
+    except OSError:
+        # The optional sibling directory does not affect access to BDMV.
+        return False
+    return {"EDL.bin", "EKB.bin", "EKF.bin"} <= files
+
+
 def _inventory(disc, check_cancel, image):
     files = {}
     roots = [disc.root]
+    if has_mgvc(disc.root.parent):
+        disc.features.add("MGVC")
     certificate = disc.root.parent / "CERTIFICATE"
     if image:
         directories = {path for path, is_dir in image.entries(image.path) if is_dir}
@@ -442,6 +460,20 @@ def playlist_structure(name: str, header: MPLSHeader, chapter: Chapter) -> Playl
         features.add("PiP")
     return Playlist(name, tuple(items), subpaths, sum(map(len, chapter.mark_info.values())),
                     frozenset(features), mask, header.source_digest, hdr, pip, sub_items)
+
+
+def mvc_files(playlists) -> set[str]:
+    """Dependent views are referenced by STN_table_SS and the stereoscopic SubPath extension."""
+    names = set()
+    for playlist in playlists:
+        for paths, (kind, _) in zip(playlist.sub_items, playlist.subpaths):
+            if kind == 8:
+                names.update(f"{name}.m2ts" for item in paths for name, _ in item.clips)
+        for item in playlist.items:
+            for track in item.tracks:
+                if track.slot.startswith("MVC"):
+                    names.update(f"{name}.m2ts" for name in track.sources)
+    return names
 
 
 def popup_free_copies(bdmv, playlists, chapters, check_canceled):

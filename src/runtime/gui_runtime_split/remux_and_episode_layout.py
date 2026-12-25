@@ -355,6 +355,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 for row in reversed(skipped_rows):
                     self.table1.removeRow(row)
                     yield
+            if function_id == 3:
+                self._apply_remux_mode()
             self._bdmv_source_state_path = os.path.normcase(os.path.abspath(current_path))
             self._resize_table_columns_for_language(self.table1)
             self._scroll_table_to_primary_column(self.table1)
@@ -463,6 +465,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
 
     def _clear_bdmv_tables(self, *, keep_secondary_table: bool = False) -> None:
         self._bdmv_inventory = {}
+        self.preserve_mvc_checkbox.hide()
         with QSignalBlocker(self.table1):
             self.table1.setRowCount(0)
         self.table1.sync_selection()
@@ -691,6 +694,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 ),
                 movie_mode=bool(self._is_movie_mode()),
                 mux_dolby_vision=bool(dovi_checkbox.isChecked()),
+                preserve_mvc=not self.preserve_mvc_checkbox.isHidden() and self.preserve_mvc_checkbox.isChecked(),
                 convert_lossless_audio_to_flac=bool(flac_checkbox.isChecked()),
                 convert_immersive_audio_to_flac=(
                     self._app_config.remux.convert_immersive_audio_to_flac

@@ -81,6 +81,23 @@ def preset_menu(presets, labels):
     return group
 
 
+def with_mvc_menu(text, language):
+    """Add the player action once, without replacing edited menu entries."""
+    if "script-message-to bluray_mvc " in text:
+        return text
+    labels = menu_labels() if language == "zh" else {}
+    state = 'p["user-data/bluray-mvc/mode"]'
+    group = [labels.get("3D Display Mode", "3D Display Mode") + '\thidden=not ' + state]
+    for mode, name in (("2d", "2D"), ("sbs", "Side by Side"), ("tab", "Top and Bottom")):
+        group.append(f'\t{labels.get(name, name)}\tscript-message-to bluray_mvc mode {mode}\tchecked={state} == "{mode}"')
+    group.append(f'\t{labels.get("Swap Eyes", "Swap Eyes")}\tscript-message-to bluray_mvc swap'
+                 f'\tchecked=p["user-data/bluray-mvc/swap"]\tdisabled={state} == "2d"')
+    lines = text.splitlines()
+    index = next((i for i, line in enumerate(lines) if line.endswith("\tscript-message-to bluray_defaults save")), len(lines))
+    lines[index:index] = group
+    return "\n".join(lines) + "\n"
+
+
 def _refresh_menu(text, language, presets):
     """Update only an unchanged generated section. Preserve other menu commands."""
     labels = menu_labels() if language == "zh" else {}
@@ -113,6 +130,14 @@ _LEGACY_DEFAULTS = {
 }
 
 
+def has_thumbnail_engine(config: Path) -> bool:
+    scripts = config / "scripts"
+    return any((scripts / name).is_file() for name in (
+        "thumbfast.lua", "thumbfast/main.lua", "thumb_engine.lua", "thumb_engine/main.lua",
+        "mpv_thumbnail_script_client_osc.lua", "mpv_thumbnail_script_server.lua",
+    ))
+
+
 def prepare_mpv_config(runtime: Path, config: Path, plugins: Path | None = None) -> None:
     """Keep editable settings outside the signed app and the replaceable Windows runtime."""
     assets = runtime / "mpv-defaults"
@@ -122,6 +147,8 @@ def prepare_mpv_config(runtime: Path, config: Path, plugins: Path | None = None)
         if not source.is_file():
             continue
         relative = source.relative_to(assets)
+        if relative.as_posix() == "scripts/thumbfast.lua" and has_thumbnail_engine(config):
+            continue
         target = config / relative
         if target.is_symlink() or not target.resolve().is_relative_to(config.resolve()):
             continue
@@ -139,7 +166,8 @@ def prepare_mpv_config(runtime: Path, config: Path, plugins: Path | None = None)
                 old = target.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 continue
-            updated = _refresh_menu(old, target.name.split(".")[1], presets)
+            language = target.name.split(".")[1]
+            updated = with_mvc_menu(_refresh_menu(old, language, presets), language)
             if old != updated:
                 write_text_atomic(target, updated)
         elif relative.as_posix() in _LEGACY_DEFAULTS:
@@ -159,7 +187,7 @@ def prepare_mpv_config(runtime: Path, config: Path, plugins: Path | None = None)
 
 
 def playback_loader(name: str, config: str, runtime: Path | None) -> Path | None:
-    """Supply a shipped sidecar loader only if the player's own configuration lacks it."""
+    """Supply a shipped playback script only if the player's own configuration lacks it."""
     if config and (Path(config) / "scripts" / name).is_file():
         return None
     support = application_support_directory()
@@ -169,7 +197,7 @@ def playback_loader(name: str, config: str, runtime: Path | None) -> Path | None
     return next((directory / name for directory in candidates if (directory / name).is_file()), None)
 
 
-def mpv_language_options(language: str, config: Path) -> tuple[list[str], TemporaryDirectory[str] | None]:
+def mpv_language_options(language: str, config: Path, *, mvc=False) -> tuple[list[str], TemporaryDirectory[str] | None]:
     language = "zh" if language == "zh" else "en"
     filename = f"menu.{language}.conf"
     generated = None
@@ -199,6 +227,18 @@ def mpv_language_options(language: str, config: Path) -> tuple[list[str], Tempor
         f"--script-opts-append=bluray_defaults-language={language}",
         f"--script-opts-append=bluray_vs-language={language}",
     ]
+    if mvc and menu:
+        # Older installations may have only a local menu. Preserve all user edits.
+        try:
+            original = Path(menu).read_text(encoding="utf-8-sig")
+            updated = with_mvc_menu(original, language)
+            if updated != original:
+                generated = generated or TemporaryDirectory(prefix="bluraysubtitle-mpv-")
+                localized = Path(generated.name) / filename
+                localized.write_text(updated, encoding="utf-8")
+                menu = str(localized)
+        except (OSError, UnicodeError):
+            pass
     if menu:
         # The append operation takes one key/value pair, including commas in a path.
         options.append(f"--script-opts-append=select-menu_conf_path={menu}")

@@ -5645,6 +5645,29 @@ function Get-BdjJdk {
     }
 }
 
+function Invoke-DesktopPythonBuild {
+    param(
+        [string]$DisplayName,
+        [string[]]$Arguments,
+        [switch]$VisualStudio
+    )
+
+    $state = Invoke-SetupCommand -FilePath $script:ToolPaths.Python -Arguments ($Arguments + "--check")
+    if ($state -eq "ready") {
+        Write-SetupInfo "Reusing verified {0}." "已校验并复用 {0}。" @($DisplayName)
+        return
+    }
+    $build = {
+        Invoke-SetupBuildCommand -DisplayName $DisplayName -FilePath $script:ToolPaths.Python -Arguments $Arguments
+    }
+    if (-not $VisualStudio) {
+        & $build
+    }
+    elseif (Test-VisualStudioBuildTools) {
+        Invoke-VisualStudioBuild $build
+    }
+}
+
 function Install-BdjJava {
     $javaDirectory = Get-BdjJdk
     if (-not $javaDirectory) {
@@ -5675,7 +5698,7 @@ function Install-BdjJava {
         return
     }
     $version = (Get-Content -LiteralPath $versions -Raw -Encoding UTF8 | ConvertFrom-Json).libbluray
-    Invoke-SetupBuildCommand -DisplayName "libbluray $version BD-J" -FilePath $script:ToolPaths.Python `
+    Invoke-DesktopPythonBuild -DisplayName "libbluray $version BD-J" `
         -Arguments @("-B", "-X", "utf8", (Join-Path $script:SetupDirectory "tools\build_bdj.py"),
                      $version, $javaDirectory)
 }
@@ -5824,13 +5847,9 @@ function Invoke-WindowsSetup {
         Install-VapourSynthUpstreamComponents
         if ($script:SharedFfmpeg) { Install-WindowsMpv }
     }
-    if ($Mode -eq "Desktop" -and (Test-VisualStudioBuildTools)) {
-        Invoke-VisualStudioBuild {
-            Invoke-SetupBuildCommand `
-                -DisplayName (Get-SetupText "ASS subtitle acceleration" "ASS 字幕加速") `
-                -FilePath $script:ToolPaths.Python `
-                -Arguments @("-B", (Join-Path $script:SetupDirectory "tools/build_ass_extension.py"))
-        }
+    if ($Mode -eq "Desktop") {
+        Invoke-DesktopPythonBuild -VisualStudio -DisplayName (Get-SetupText "ASS subtitle acceleration" "ASS 字幕加速") `
+            -Arguments @("-B", "-X", "utf8", (Join-Path $script:SetupDirectory "tools/build_ass_extension.py"), "--incremental")
     }
     if ($Mode -eq "Build") {
         $script:Manifest.system.python_executable = $script:ToolPaths.Python

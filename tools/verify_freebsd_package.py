@@ -11,7 +11,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
-from tools.mpv import SIDECAR_SCRIPTS
+from tools.mpv import PLAYER_FILES
 from tools.verify_application_assets import verify_application_assets, verify_tsmuxer, verify_udfread
 
 
@@ -44,9 +44,9 @@ def verify_runtime(runtime: Path, work: Path):
         run(tool, "--version")
     run("xclip", "-version")
     run("vsedit", "--version")
-    for script in SIDECAR_SCRIPTS:
-        if not (runtime / "mpv" / "scripts" / script).stat().st_size:
-            raise RuntimeError(f"Empty mpv script: {script}")
+    for relative in PLAYER_FILES:
+        if not (runtime / "mpv" / relative).stat().st_size:
+            raise RuntimeError(f"Empty mpv file: {relative}")
     protocols = run("mpv", "--no-config", "--list-protocols")
     assert any(line.strip().removesuffix("://") in ("bd", "bluray") for line in protocols.splitlines()), protocols
     assert "vulkan" in run("ffmpeg", "-hide_banner", "-hwaccels")

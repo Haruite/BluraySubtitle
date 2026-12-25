@@ -51,6 +51,9 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             self._reset_exe_button()
         demux = self.demux_radio.isChecked()
         self.export_chapters_checkbox.setVisible(demux)
+        self.preserve_mvc_checkbox.setVisible(not demux and not mux and any(
+            getattr(self.table1.disc_type(row), 'mvc_playlists', ()) for row in range(self.table1.rowCount())
+        ))
         for widget in (self.episode_length_row, self.select_all_tracks_row,
                        self.label1_container, self.label2_container):
             widget.setVisible(not mux)
@@ -71,6 +74,8 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
     def _apply_encode_input_mode_ui(self):
         if getattr(self, '_language_updating', False):
             return
+        self.stereo_label.setVisible(self.get_selected_function_id() == 4)
+        self.stereo_combo.setVisible(self.get_selected_function_id() == 4)
         allow_iso = self.get_selected_function_id() in (1, 2, 3, 4, 5)
         self.bdmv_folder_path.directory = None if allow_iso else True
         self.bdmv_folder_path.setPlaceholderText(self.t(

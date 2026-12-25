@@ -2842,6 +2842,25 @@ install_vs_eedi3m() (
   fi
 )
 
+install_vs_mvc() (
+  local build_dir="$1" plugins_dir="$2" tag="${vs_plugin_tags[mvc]}" decoder="${vs_plugin_tags[edge264]}"
+  local licenses="$plugins_dir/licenses/mvc" receipt="$plugins_dir/licenses/mvc/decoder"
+  cd "$build_dir" || exit 1
+  if [[ ! -s "$licenses/LICENSE" || ! -s "$licenses/LICENSE_BSD.txt" || ! -s "$receipt" ||
+        "$(< "$receipt")" != "$decoder" ]] || vs_plugin_needs_upgrade "libvsmvc.so" "$tag"; then
+    require_native_build "mvc-source"
+    download_source_archive "mvc-source $tag" "${vs_plugin_sources[mvc]}" mvc-source || exit 1
+    download_source_archive "edge264-mvc $decoder" "${vs_plugin_sources[edge264]}" edge264 || exit 1
+    tmux_run "mvc-source $tag" /usr/bin/python3 -B "$SETUP_ROOT/tools/vapoursynth_mvc.py" \
+      mvc-source edge264 libvsmvc.so || exit 1
+    install -D -m 0644 mvc-source/LICENSE "$licenses/LICENSE" || exit 1
+    install -D -m 0644 edge264/LICENSE_BSD.txt "$licenses/LICENSE_BSD.txt" || exit 1
+    install -m 0755 libvsmvc.so "$plugins_dir/libvsmvc.so" || exit 1
+    vs_plugin_version record libvsmvc.so "$tag" || exit 1
+    printf '%s\n' "$decoder" > "$receipt"
+  fi
+)
+
 install_vs_znedi3() (
   local build_dir="$1" plugins_dir="$2" tag="${vs_plugin_tags[znedi3]}"
   cd "$build_dir" || exit 1
@@ -3286,6 +3305,10 @@ build_vs_plugins() {
     "$plugins_dir/libbestsource.so" -- "$build_dir" "$plugins_dir" "${vs_plugin_tags[bestsource]}" "${vs_plugin_sources[bestsource]}"
   cached_linux_build eedi3m install_vs_eedi3m files "$vapoursynth_cache_abi ${vs_plugin_tags[eedi3m]}" \
     "$plugins_dir/eedi3m.so" -- "$build_dir" "$plugins_dir"
+  cached_linux_build mvc install_vs_mvc files \
+    "$vapoursynth_cache_abi ${vs_plugin_sources[edge264]} $(sha256sum < "$SETUP_ROOT/tools/vapoursynth_mvc.py")" \
+    "$plugins_dir/libvsmvc.so" "$plugins_dir/licenses/mvc/LICENSE" "$plugins_dir/licenses/mvc/LICENSE_BSD.txt" \
+    "$plugins_dir/licenses/mvc/decoder" -- "$build_dir" "$plugins_dir"
   cached_linux_build znedi3 install_vs_znedi3 files "$vapoursynth_cache_abi ${vs_plugin_tags[znedi3]} ${vs_plugin_digests[znedi3]}" \
     "$plugins_dir/znedi3.so" "$plugins_dir/nnedi3_weights.bin" "$plugins_dir/licenses/znedi3/graphengine/COPYING" \
     "$plugins_dir/licenses/znedi3/vsxx/COPYING.LGPLv2.1" "$plugins_dir/licenses/znedi3/gpl2.txt" \
@@ -4038,7 +4061,7 @@ select_vapoursynth_python
 install_bluray_python_deps
 "$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/install_menu_ocr.py" --models-only --destination "$setup_project_dir/resource/menu-ocr"
 if ! "$package_build"; then
-  "$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/build_ass_extension.py" --output "$setup_project_dir"
+  "$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/build_ass_extension.py" --incremental --output "$setup_project_dir"
 fi
 linux_cache_abi="" qt_cache_abi="" vapoursynth_cache_abi=""
 declare -A linux_recipe_revisions=([vsedit]=2 [mkvtoolnix]=2 [tsmuxer]=3 [mpv-ffmpeg]=2 [x265]=2 [flac]=2 [vapoursynth-sdk]=2 [lsmash-works]=2 [eedi3m]=2 [mvtools]=2 [bm3d]=2 [ispc]=2 [vs-nlm-ispc]=3 [sangnom]=3)
@@ -4118,7 +4141,7 @@ cached_linux_build fdkaac install_fdk_aac system \
   "$FDK_AAC_SOURCE_REPOSITORY $FDKAAC_SOURCE_REPOSITORY ${FDK_AAC_VERSION:-} ${FDKAAC_VERSION:-}" "$FDK_AAC_PATH"
 cached_linux_build flac install_flac system "${FLAC_VERSION:-}" "$FLAC_PATH"
 ensure_configured_directory "$PLUGIN_PATH"
-resolve_vs_plugin_releases descale lsmas bestsource eedi3m znedi3 addgrain assrender bilateral dfttest eedi2 \
+resolve_vs_plugin_releases descale lsmas bestsource mvc edge264 eedi3m znedi3 addgrain assrender bilateral dfttest eedi2 \
   fmtconv legacy-filters vivtc removegrain sangnom placebo nlm_ispc zsmooth mvtools ccd bm3d rife \
   || die "$(msg 'Failed to resolve stable VapourSynth plugin releases' '查询 VapourSynth 插件稳定版失败')"
 cached_linux_build descale install_descale files "$vapoursynth_cache_abi ${vs_plugin_sources[descale]}" "$PLUGIN_PATH/libdescale.so"

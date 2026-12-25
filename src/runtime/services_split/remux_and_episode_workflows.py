@@ -619,7 +619,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     return
                 media = prepare_disc(
                     plan, reader, work, request.audio_encoding, primary=primary,
-                    demux=request.demux,
+                    demux=request.demux, stereo_layout='native' if request.preserve_mvc else '2d',
                     clean=request.clean_audio_tracks, lossless=request.convert_lossless_audio_to_flac,
                     immersive=request.convert_immersive_audio_to_flac, progress_name=progress_name,
                     extraction_progress=lambda value: progress(
@@ -1033,6 +1033,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 audio_encoding=request.settings.audio_encoding,
                 disc_media=disc_media,
                 enhancement_file=enhancement,
+                stereo_layout=request.settings.stereo_layout,
                 frame_check_output=final_output,
                 getnative_max_height=request.settings.getnative_max_height if request.settings.use_getnative else None,
                 auto_crop_black_borders=request.settings.auto_crop_black_borders,
@@ -1269,6 +1270,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     else:
                         disc_media = prepare_disc(
                             job, reader, work, request.settings.audio_encoding, encode=True,
+                            stereo_layout=request.settings.stereo_layout,
                             keep_dv=self.mux_dolby_vision, progress_name=progress_name,
                             extraction_progress=lambda value: self._progress(text=extracting) if value == 0 else None,
                         )

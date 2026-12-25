@@ -24,6 +24,7 @@
 - [mpv v{{MPV_VERSION}}](https://github.com/mpv-player/mpv/tree/v{{MPV_VERSION}}) 共用下方列出的 FFmpeg 运行库。许可详见 `legal/mpv/Copyright` 及随附的 GPL 和 LGPL 文本。
 - [libbluray {{LIBBLURAY_VERSION}}](https://code.videolan.org/videolan/libbluray) 提供蓝光播放支持。播放器的原生依赖清单和许可文本见 `legal/mpv/`。
 - [uosc {{UOSC_VERSION}}](https://github.com/tomasklaen/uosc/tree/{{UOSC_VERSION}}) 包含 Ziggy。界面和着色器的许可分别见 `legal/uosc/LICENSE.LGPL` 和 `legal/mpv_lazy_shaders/`。
+- [thumbfast](https://github.com/po5/thumbfast) 的原盘适配版按 MPL-2.0 分发。源码见 `mpv-defaults/scripts/thumbfast.lua`，许可见 `mpv-defaults/bluray-modules/LICENSE.thumbfast`。
 
 ---
 

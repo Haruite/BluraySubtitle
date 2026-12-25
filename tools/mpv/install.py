@@ -22,8 +22,9 @@ from src.core.tool_paths import default_mpv_config_directory
 from src.runtime import mpv_environment
 from src.runtime.mpv_menu import (
     FILTER_MENU, LAZY_PROFILES, PLAYBACK_INCLUDES, default_mpv_config, menu_labels, preset_menu, translate_mpv_menu,
+    has_thumbnail_engine, with_mvc_menu,
 )
-from tools.mpv import SIDECAR_SCRIPTS
+from tools.mpv import PLAYER_FILES
 
 UOSC_DIR = Path("scripts/uosc")
 UOSC_BINARY = "bin/ziggy-linux"
@@ -185,7 +186,7 @@ def localize_menu(original: str, language: str, presets: list[str]) -> str:
         len(lines),
     )
     lines[position:position] = group
-    return "\n".join(lines) + "\n"
+    return with_mvc_menu("\n".join(lines) + "\n", language)
 
 
 def update_main_config(original: str, language: str) -> str:
@@ -384,8 +385,8 @@ def playback_files(destination: Path, plugin_dir: Path, original_menu: str) -> d
         destination / "scripts/bluray_vs.lua": (ASSETS / "bluray_vs.lua").read_bytes(),
         destination / "scripts/bluray_defaults.lua": (ASSETS / "bluray_defaults.lua").read_bytes(),
     })
-    for script in SIDECAR_SCRIPTS:
-        files[destination / "scripts" / script] = (ASSETS / script).read_bytes()
+    for relative, source in PLAYER_FILES.items():
+        files[destination / relative] = (ASSETS / source).read_bytes()
     for code in ("en", "zh"):
         files[destination / f"menu.{code}.conf"] = localize_menu(original_menu, code, presets).encode("utf-8")
     return files
@@ -396,6 +397,9 @@ def desktop_files(destination: Path, language: str, plugin_dir: Path, original_m
     context_path = destination / "script-opts/context_menu.conf"
     plugin_dir = plugin_dir.resolve()
     files = playback_files(destination, plugin_dir, original_menu)
+    if has_thumbnail_engine(destination):
+        # A desktop installation may already use another provider or an edited thumbfast.
+        files.pop(destination / "scripts/thumbfast.lua")
     files.update({
         destination / "bluray-vs/plugins-dir": os.fsencode(plugin_dir),
         destination / "menu.conf": files[destination / f"menu.{language}.conf"],

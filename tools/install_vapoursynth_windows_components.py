@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT))
 from src.core.i18n import translate_text
 from tools import build_vsedit_windows as vsedit_build, vapoursynth_rife
 from tools.mpv.vapoursynth.rife_assets import RIFE_FILES
+from tools.vapoursynth_mvc import mvc_command, windows_unicode_paths
 from tools.vapoursynth_plugin_releases import (
     LEGACY_SOURCE_KEYS, PLAYBACK_PLUGIN_NAMESPACES, R79_PLUGIN_NAMESPACES, SOURCES, ispc_matches, latest_tag, prepare_bestsource, resolve_releases,
 )
@@ -100,6 +101,7 @@ COMPONENTS = (
     upstream_component("eedi3m", "eedi3m.dll", asset=r"win64.*[.](?:7z|zip)$"),
     upstream_component("znedi3", "znedi3.dll", "znedi3", data_files=("nnedi3_weights.bin",)),
     upstream_component("fmtconv", "fmtconv.dll", "autotools"),
+    upstream_component("mvc", "libvsmvc.dll", "mvc"),
     upstream_component("bestsource", "bestsource.dll", asset=r"win64-clang-vs-only\.zip$"),
     upstream_component("lsmas", "libvslsmashsource.dll", "lsmash", fallback_ref="ae51313"),
     upstream_component("sangnom", "vs_sangnommod.dll", "configure"),
@@ -142,6 +144,8 @@ elif sys.argv[2] == 'ccd':
     assert p.CCD(vs.core.std.BlankClip(width=96, height=64, format=vs.RGBS), threshold=4.0).get_frame(0).width == 96
 elif sys.argv[2] == 'bm3d':
     assert p.Basic(vs.core.std.BlankClip(width=96, height=64, format=vs.YUV420P10), sigma=[3.0, 0.0, 0.0]).get_frame(0).width == 96
+elif sys.argv[2] == 'mvc':
+    assert p.Source and 'dependent' in p.Source.signature
 elif sys.argv[2] == 'rife':
     assert p.RIFE and 'factor_num' in p.RIFE.signature
 elif sys.argv[2] == 'nlm_ispc':
@@ -250,6 +254,8 @@ class Installer:
             recipe.append(self.prepare_sdk)
         if component.key in FFTW_PLUGINS:
             inputs.append(FFTW_CACHE_RECIPE)
+        if component.key == "mvc":
+            recipe.extend((mvc_command, windows_unicode_paths))
         if component.key == "rife":
             recipe.extend((vapoursynth_rife.checkout, vapoursynth_rife.prepare_cmake))
         if component.key == "assrender":
@@ -1255,8 +1261,15 @@ class Installer:
             f'$CXX -std=c++20 -O3 -shared -I{include} {inputs} $LDFLAGS -o {component.filename}',
         ], source)
 
+    def build_mvc(self, component, source, commands):
+        decoder = self.dependency_source("edge264", SOURCES["edge264"].repository, self.mvc_decoder_ref)
+        self.source_licenses.append(("edge264", decoder / "LICENSE_BSD.txt"))
+        windows_unicode_paths(source)
+        command = mvc_command(source, decoder, Path(component.filename), self.cc)
+        self.run_msys(commands + [shlex.join(command)], source)
+
     def build_rife(self, component, source, commands):
-        vapoursynth_rife.prepare_cmake(source, self.sdk / "include/vapoursynth")
+        vapoursynth_rife.prepare_cmake(source, self.sdk / "include/vapoursynth", windows_arm64=self.arm64)
         self.run_msys(commands + [
             'cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.10',
             f'cmake --build build --target rife -j {self.args.jobs}',
@@ -1381,6 +1394,8 @@ class Installer:
             build_profile += "-sse2neon-" + self.sse2neon_version if self.arm64 else "-o2"
         if component.key == "bestsource" and self.bestsource_ffmpeg_ref:
             build_profile += "-" + self.bestsource_ffmpeg_ref
+        if component.key == "mvc":
+            build_profile += "-mvc-utf8-edge264-" + self.mvc_decoder_ref
         if component.key == "lsmas":
             build_profile += "-ffmpeg-o2"
             if not self.use_vulkan:
@@ -1720,7 +1735,7 @@ class Installer:
         needs_verification = False
         active = [component for component in self.components if component.key not in skipped]
         sources = [LEGACY_SOURCE_KEYS.get(component.key, component.key) for component in active]
-        sources.append("ispc")
+        sources.extend(("ispc", "edge264"))
         if self.arm64 or self.args.compatibility_plugins:
             sources.append("ffmpeg")
         if self.arm64:
@@ -1728,6 +1743,7 @@ class Installer:
         releases = resolve_releases(sources, self.args.git, classic=not self.r79)
         self.bestsource_ffmpeg_ref = releases["ffmpeg"].ref if "ffmpeg" in releases else ""
         self.ispc_version = releases["ispc"].ref.removeprefix("v")
+        self.mvc_decoder_ref = releases["edge264"].ref
         if self.arm64:
             self.sse2neon_version = releases["sse2neon"].ref.removeprefix("v")
         for component in active:

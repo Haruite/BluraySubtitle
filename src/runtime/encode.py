@@ -56,6 +56,7 @@ class EncodeSettings:
     output_resolution: OutputResolution = OutputResolution()
     hdr_to_sdr: bool = False
     getnative_max_height: int = EncodePreferences.getnative_max_height
+    stereo_layout: str = "2d"
 
     def cpu_encode_choice(self) -> VideoEncodeChoice:
         return VideoEncodeChoice(self.encoder, self.bit_depth, self.encoder_parameters, chroma_format=self.chroma_format)
@@ -139,6 +140,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
             name='getnative_max_height', value=height,
         ))
     valid_settings = (
+        ('stereo_layout', request.settings.stereo_layout, ('2d', 'sbs', 'tab')),
         ('subtitle_mode', request.settings.subtitle_mode, ('external', 'soft', 'hard')),
         ('encoder', request.settings.encoder, ('x264', 'x265', 'svtav1')),
         ('bit_depth', request.settings.bit_depth, ('8', '10', '12')),

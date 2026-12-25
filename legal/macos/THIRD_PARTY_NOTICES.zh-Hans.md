@@ -8,6 +8,12 @@
 
 ---
 
+## thumbfast
+
+- [thumbfast](https://github.com/po5/thumbfast) 的原盘适配版按 MPL-2.0 分发。源码见 `mpv-defaults/scripts/thumbfast.lua`，许可见 `mpv-defaults/bluray-modules/LICENSE.thumbfast`。
+
+---
+
 ## FFmpeg / FFprobe
 
 - **文件：** `bin/ffmpeg`, `bin/ffprobe`

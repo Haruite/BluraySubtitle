@@ -13,7 +13,7 @@ import sys
 import tarfile
 import zipfile
 
-from tools.mpv import SIDECAR_SCRIPTS, install
+from tools.mpv import PLAYER_FILES, install
 
 
 def build_uosc(source: Path, work: Path, stage: Path) -> None:
@@ -76,7 +76,7 @@ def verify_player(runtime: Path, work: Path, environment: dict, vsscript: Path, 
                     or not (config / f"bluray-vs/{preset}.vpy").is_file()):
                 raise RuntimeError(f"Missing or duplicate mpv preset in {language}: {preset}")
     for path in (ziggy, vsscript, config / install.UOSC_DIR / "main.lua",
-                 *(config / "scripts" / name for name in SIDECAR_SCRIPTS),
+                 *(config / name for name in PLAYER_FILES),
                  config / "menu.zh.conf", config / "menu.en.conf", config / "mpv.conf", runtime / "legal/uosc/LICENSE.LGPL"):
         if not path.is_file():
             raise FileNotFoundError(path)

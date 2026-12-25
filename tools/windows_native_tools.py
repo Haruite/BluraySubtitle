@@ -15,7 +15,7 @@ import time
 import urllib.error
 import urllib.request
 
-from tools.mpv import SIDECAR_SCRIPTS
+from tools.mpv import PLAYER_FILES
 from tools.vapoursynth_plugin_releases import R79_PLUGIN_NAMESPACES
 from tools.windows_build_cache import files_under
 from tools.windows_tool_paths import MKV_PROGRAMS
@@ -246,8 +246,8 @@ def mpv_runtime_files(stage: Path, media: Path, vs: Path, libass: Path) -> dict[
             if path.is_file():
                 files[path.relative_to(stage).as_posix()] = path
     # A restored native player may have been staged before the current Lua scripts.
-    for script in SIDECAR_SCRIPTS:
-        files[f"mpv-defaults/scripts/{script}"] = Path(__file__).parent / "mpv" / script
+    for relative, source in PLAYER_FILES.items():
+        files[f"mpv-defaults/{relative}"] = Path(__file__).parent / "mpv" / source
     return files
 
 

@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from tools import vapoursynth_rife
+from tools.vapoursynth_mvc import mvc_component
 from tools.mpv.vapoursynth.rife_assets import RIFE_FILES
 from tools.macos_build_support import ROOT, Build, copy, copy_licenses, digest, recipe_digest
 
@@ -25,7 +26,8 @@ from tools.vapoursynth_plugin_releases import (
 
 
 def plugin_releases():
-    return resolve_releases(LEGACY_SOURCE_KEYS.get(p, p) for p in R79_PLUGIN_NAMESPACES | PLAYBACK_PLUGIN_NAMESPACES)
+    names = R79_PLUGIN_NAMESPACES | PLAYBACK_PLUGIN_NAMESPACES
+    return resolve_releases([*(LEGACY_SOURCE_KEYS.get(p, p) for p in names), "edge264"])
 
 
 def compiler(ctx, source, files, dest, *flags, cpp=True):
@@ -242,9 +244,10 @@ PLUGIN_BUILDERS = {
 
 def build_rife(ctx, work, stage, ref):
     src = vapoursynth_rife.checkout(work, ref)
-    vapoursynth_rife.prepare_cmake(src, ctx.prefix / "include/vapoursynth", mac=True)
+    vapoursynth_rife.prepare_cmake(src, ctx.prefix / "include/vapoursynth")
     build = work / "build"
-    ctx.cmake(src, build, target="rife")
+    # On Apple platforms ncnn's simplevk references vkGetInstanceProcAddr at link time.
+    ctx.cmake(src, build, f"-DVulkan_LIBRARY:FILEPATH={ctx.deps / 'lib/libvulkan.1.dylib'}", target="rife")
     copy(build / "librife.dylib", stage / "plugins/librife.dylib")
     for name in RIFE_FILES[1:]:
         copy(src / name, stage / "plugins" / name)
@@ -254,11 +257,16 @@ def build_rife(ctx, work, stage, ref):
 
 
 def build_plugins(ctx, releases, vapoursynth_sdk):
+    if "mvc" in releases:
+        mvc_component(ctx, releases, mac=True)
     for source, release in releases.items():
+        if source in ("mvc", "edge264"):
+            continue
         if source == "rife":
             recipe = recipe_digest(build_rife, vapoursynth_rife.checkout, vapoursynth_rife.prepare_cmake, Build.cmake)
             ctx.component("vs-rife", [release.ref, release.source_url], partial(build_rife, ctx, ref=release.ref),
-                          recipe=[recipe, vapoursynth_sdk, RIFE_FILES[1:]], build_tools=("cmake", "ninja"))
+                          recipe=[recipe, vapoursynth_sdk, RIFE_FILES[1:]], packages=("libvulkan-loader",),
+                          build_tools=("cmake", "ninja"))
             continue
         for name in (("eedi3", "miscfilters") if source == "legacy-filters" else (source,)):
             build_filter = PLUGIN_BUILDERS.get(name, build_meson)

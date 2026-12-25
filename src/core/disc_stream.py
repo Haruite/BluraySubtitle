@@ -11,7 +11,7 @@ from threading import Event, Thread
 from . import disc_files
 
 
-class _ClipHandler(BaseHTTPRequestHandler):
+class RangeHandler(BaseHTTPRequestHandler):
     timeout = 10
 
     def log_message(self, *_):
@@ -24,12 +24,17 @@ class _ClipHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self._serve(True)
 
+    def _resource(self):
+        if self.path == self.server.route:
+            return self.server.size, "video/mp2t"
+
     def _serve(self, body):
         server = self.server
-        if self.path != server.route:
+        resource = self._resource()
+        if resource is None:
             self.send_error(404)
             return
-        size = server.size
+        size, mime = resource
         start, end = 0, size - 1
         requested = self.headers.get("Range")
         if requested is not None:
@@ -48,7 +53,7 @@ class _ClipHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
         self.send_response(206 if requested else 200)
-        self.send_header("Content-Type", "video/mp2t")
+        self.send_header("Content-Type", mime)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
@@ -62,6 +67,11 @@ class _ClipHandler(BaseHTTPRequestHandler):
                 # Players routinely disconnect and request a different offset.
                 pass
 
+    def _transfer(self, start, remaining):
+        raise NotImplementedError
+
+
+class _ClipHandler(RangeHandler):
     def _transfer(self, start, remaining):
         with disc_files.open_binary(self.server.clip) as stream:
             stream.seek(self.server.offset + start)
