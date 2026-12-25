@@ -346,9 +346,14 @@ else:
 libass = Path(SETTINGS["LIBASS_PATH"])
 managed_plugins = set(upstream_components["dependencies"])
 managed_plugins.update(component["plugin"] for component in upstream_components["components"].values() if "plugin" in component)
-plugin_data = {name for component in upstream_components["components"].values() for name in component.get("data", ())}
-plugins_dir = Path(SETTINGS["PLUGIN_PATH"] or vapoursynth_dir / "vapoursynth64/plugins").resolve()
-for relative in sorted(managed_plugins | plugin_data):
+# Preserve paths relative to each plugin DLL, regardless of the architecture or installation directory.
+plugin_data = {
+    name: Path(name).relative_to(Path(component["plugin"]).parent).parent
+    for component in upstream_components["components"].values() for name in component.get("data", ())
+}
+if not r79:
+    plugins_dir = Path(SETTINGS["PLUGIN_PATH"] or vapoursynth_dir / "vapoursynth64/plugins").resolve()
+for relative in sorted(managed_plugins.union(plugin_data)):
     source = required_path(vapoursynth_dir / relative, "managed VapourSynth component file")
     if r79 and relative in upstream_components["dependencies"]:
         if source.name.casefold() == libass.name.casefold():
@@ -360,8 +365,7 @@ for relative in sorted(managed_plugins | plugin_data):
             continue
         destination = Path(".")
     elif r79:
-        destination = vs_bundle / "plugins" / (source.relative_to(plugins_dir).parent
-                                               if source.is_relative_to(plugins_dir) else Path("."))
+        destination = vs_bundle / "plugins" / plugin_data.get(relative, Path("."))
     else:
         destination = (
             Path("vapoursynth64/plugins") / source.relative_to(plugins_dir).parent

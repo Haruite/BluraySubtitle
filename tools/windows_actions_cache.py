@@ -14,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.actions_cache import (
     ARCHITECTURES, fingerprint, remove_cache_paths, report_cache_sizes, retain_cache_paths, write_snapshot_key,
 )
-from tools.windows_build_cache import read_manifest
+from tools.package_sources import notice_cache
+from tools.windows_build_cache import files_under, publish, read_manifest, restore
 from tools.windows_native_tools import WIN7_QT_SDK_VERSION, WIN7_QT_VERSION, WIN7_SHARED_PLUGINS
 from tools.windows_native_tools import fingerprint as build_fingerprint
 
@@ -124,7 +125,14 @@ def main() -> None:
         # Build helpers read their per-component archives from the same directory on every platform.
         for archive in (tools / "standard").glob("*.zip"):
             archive.replace(tools / archive.name)
+    # Keep notice downloads in the existing artifact cache across standard and compatibility builds.
+    notices = notice_cache()
+    archive = tools / "license-notices.zip"
+    if args.operation == "prepare" and not notices.exists():
+        restore(archive, "license-notices-v1", notices)
     if args.operation == "snapshot":
+        if files := files_under(notices):
+            publish(archive, "license-notices-v1", files)
         pip = temp / "bluraysubtitle-pip"
         if compatibility is None:
             remove_cache_paths((compatibility_work,))

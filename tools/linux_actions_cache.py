@@ -43,7 +43,7 @@ def apt_fingerprint(cache: Path) -> str:
 
 def compact_cache(cache: Path, home: Path, receipts: Path) -> None:
     downloads = cache / "downloads"
-    retained = [downloads / "opencv"]
+    retained = [downloads / "opencv", downloads / "notices"]
     for name in ("cpython", "uosc"):
         directory = downloads / name
         receipt = receipts / name
@@ -83,7 +83,8 @@ def main() -> None:
     cache = Path(os.environ["BLURAY_SETUP_CACHE_DIR"])
     compact_cache(cache, Path.home(), Path(os.environ["BLURAY_LINUX_CACHE_RECEIPTS"]))
     report_cache_sizes(cache, (
-        "builds/components", "apt", "downloads/cpython", "downloads/opencv", "downloads/qt66", "downloads/uosc", "pip", "ccache",
+        "builds/components", "apt", "downloads/cpython", "downloads/notices", "downloads/opencv",
+        "downloads/qt66", "downloads/uosc", "pip", "ccache",
     ))
     checksums = snapshot_checksums(cache)
     if "tools" not in checksums or "apt" not in checksums:

@@ -254,8 +254,13 @@ def stage(support: Path, uosc_bundle: Path) -> None:
         if kind == "upstream":
             upstream_plugins.add(target)
     shutil.copy2(installed_plugins / "nnedi3_weights.bin", native / "plugins")
-    for name in ("znedi3", "mvc"):
-        shutil.copytree(installed_plugins / "licenses" / name, support / "legal/vapoursynth/components" / name)
+    licenses = installed_plugins / "licenses"
+    components = support / "legal/vapoursynth/components"
+    shutil.copytree(licenses / "znedi3", components / "znedi3")
+    # The decoder is linked into the MVC plugin. Setup kept both licenses and a separate build receipt.
+    (components / "mvc").mkdir()
+    for name in ("LICENSE", "LICENSE_BSD.txt"):
+        shutil.copy2(licenses / "mvc" / name, components / "mvc" / name)
     if (installed_plugins / "models").is_dir():
         shutil.copytree(installed_plugins / "models", native / "plugins/models")
     sample = support / "vapoursynth"

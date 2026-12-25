@@ -118,8 +118,9 @@ def verify(bundle: Path, work: Path) -> None:
                   for line in notice.splitlines() if "`linux/plugins/" in line}
         if listed != plugins:
             raise RuntimeError(f"{filename} does not list the bundled VapourSynth plugins")
-    if not (legal / "vapoursynth/COPYING.LESSER").stat().st_size:
-        raise RuntimeError("Empty bundled VapourSynth license")
+    for name in ("COPYING.LESSER", "components/mvc/LICENSE", "components/mvc/LICENSE_BSD.txt"):
+        if not (legal / "vapoursynth" / name).stat().st_size:
+            raise RuntimeError(f"Empty bundled VapourSynth license: {name}")
     if not (support / "mpv").is_dir():
         raise RuntimeError("Missing bundled mpv configuration directory")
     menu_directory = support / "resource/mpv"

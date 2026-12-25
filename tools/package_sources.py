@@ -2,13 +2,16 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+from tempfile import TemporaryDirectory
 import time
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,24 +25,69 @@ def fdk_version(executable: Path) -> str:
     return version
 
 
+def notice_cache() -> Path:
+    return Path(os.environ.get("BLURAY_SETUP_CACHE_DIR", ROOT / "build")) / "downloads/notices"
+
+
+def _download_notice(source: str) -> bytes:
+    github = not source.startswith("https://")
+    url = "https://raw.githubusercontent.com/" + source if github else source
+    limit = 1024 * 1024
+    for attempt in range(5):
+        request = Request(url)
+        if github and attempt == 2:
+            # A saturated raw content backend can fail across successive requests.
+            owner, repo, ref, path = source.split("/", 3)
+            request = Request(f"https://api.github.com/repos/{owner}/{repo}/contents/{path}?ref={ref}",
+                              headers={"Accept": "application/vnd.github.raw+json"})
+        try:
+            with urlopen(request, timeout=30) as response:
+                content = response.read(limit)
+                if len(content) == limit:
+                    raise ValueError(f"License text too large: {request.full_url}")
+                if remaining := getattr(response, "length", None):
+                    raise IncompleteRead(content, remaining)
+            if len(content) < 80 or b"<html" in content.lower() or content.lstrip().startswith(b'{"message":'):
+                raise ValueError(f"Invalid license text from {request.full_url}")
+            if source.endswith("/src/clense.cpp"):
+                header, end, _ = content.partition(b"*/")
+                if not end:
+                    raise ValueError(f"Missing license header in {request.full_url}")
+                content = header + end + b"\n"
+            return content
+        except (OSError, IncompleteRead) as error:
+            delay = 2 ** (attempt + 1)
+            if isinstance(error, HTTPError):
+                error.close()
+                if request.full_url == url and error.code < 500 and error.code not in (408, 429):
+                    raise RuntimeError(f"Cannot download {url}: {error}") from error
+                retry_after = (error.headers or {}).get("Retry-After", "")
+                if retry_after.isdecimal():
+                    delay = max(delay, int(retry_after))
+            if attempt == 4:
+                raise RuntimeError(f"Cannot download {url}: {error}") from error
+            print(f"License download failed for {request.full_url}: {error}. Retrying in {delay}s.", flush=True)
+            time.sleep(delay)
+
+
 def _copy_upstream_text(item: tuple[Path, str]) -> None:
     target, source = item
-    for attempt in range(3):
-        try:
-            url = source if source.startswith("https://") else "https://raw.githubusercontent.com/" + source
-            with urlopen(url, timeout=30) as response:
-                content = response.read(1024 * 1024)
-            if len(content) < 80 or b"<html" in content.lower() or len(content) == 1024 * 1024:
-                raise ValueError(f"Invalid license text from {source}")
-            if source.endswith("/src/clense.cpp"):
-                content = content[:content.index(b"*/") + 2] + b"\n"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(content)
-            return
-        except OSError:
-            if attempt == 2:
-                raise
-            time.sleep(2 ** attempt)
+    # Cache by the complete versioned source. Commit the text and its digest together.
+    cache = notice_cache() / hashlib.sha256(source.encode()).hexdigest()
+    content = b""
+    if cache.is_file():
+        digest, _, cached = cache.read_bytes().partition(b"\n")
+        if digest == hashlib.sha256(cached).hexdigest().encode("ascii"):
+            content = cached
+    if not content:
+        content = _download_notice(source)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=cache.parent) as directory:
+            pending = Path(directory) / "notice"
+            pending.write_bytes(hashlib.sha256(content).hexdigest().encode("ascii") + b"\n" + content)
+            pending.replace(cache)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
 
 
 def windows_libraries(legal: Path, arm64: bool) -> dict[str, str]:
@@ -65,7 +113,7 @@ def _linux_filter_notices(plugins: dict[str, str]) -> dict[str, str]:
              "placebo": "COPYING", "assrender": "README.md"}
     files = {}
     for name, url in plugins.items():
-        if name == "znedi3":  # Staged directly from the sdist.
+        if name in ("znedi3", "mvc", "edge264"):  # Already staged from the exact build inputs.
             continue
         if name == "fmtconv":
             files["fmtconv/COPYING"] = url.replace("/-/archive/", "/-/raw/").rsplit("/", 1)[0] + "/COPYING"
@@ -113,5 +161,5 @@ def package_sources(legal: Path, platform: str, versions: dict, plugins: dict, *
             "VSEdit-MIT.txt": f"YomikoR/VapourSynth-Editor/{inputs['vsedit']}/LICENSE",
             "mpv-Copyright.txt": f"mpv-player/mpv/{inputs['mpv']}/Copyright",
         })
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(2) as pool:
         list(pool.map(_copy_upstream_text, ((legal / file, url) for file, url in notices.items())))

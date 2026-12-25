@@ -57,7 +57,7 @@ def build_uosc(source: Path, work: Path, stage: Path) -> None:
 
 def verify_player(runtime: Path, work: Path, environment: dict, vsscript: Path, plugins: Path) -> None:
     """Play the package verifier's clip through the relocated player and VSScript."""
-    from src.core.mpv_plugins import PRESETS, available_presets
+    from src.core.mpv_plugins import PRESETS, plugin_filename, plugin_path
     from src.runtime.mpv_menu import prepare_mpv_config
 
     windows = sys.platform == "win32"
@@ -65,7 +65,8 @@ def verify_player(runtime: Path, work: Path, environment: dict, vsscript: Path, 
     player = programs / ("mpv.exe" if windows else "mpv")
     ziggy = programs / ("ziggy-windows.exe" if windows else "ziggy-darwin")
     config = work / "mpv config"
-    missing = set(PRESETS).difference(available_presets(plugins))
+    missing = {plugin_filename(name) for _, files in PRESETS.values() for name in files
+               if plugin_path(plugins, name) is None}
     if missing:
         raise RuntimeError(f"Missing bundled mpv filter dependencies: {sorted(missing)}")
     prepare_mpv_config(runtime, config, plugins)

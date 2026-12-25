@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
 from tools.mpv import PLAYER_FILES
+from tools.mpv.vapoursynth.rife_assets import RIFE_FILES
 from tools.verify_application_assets import verify_application_assets, verify_tsmuxer, verify_udfread
 
 
@@ -44,6 +45,9 @@ def verify_runtime(runtime: Path, work: Path):
         run(tool, "--version")
     run("xclip", "-version")
     run("vsedit", "--version")
+    for name in RIFE_FILES:
+        if not (runtime / "plugins" / name).stat().st_size:
+            raise RuntimeError(f"Empty RIFE component: {name}")
     for relative in PLAYER_FILES:
         if not (runtime / "mpv" / relative).stat().st_size:
             raise RuntimeError(f"Empty mpv file: {relative}")
@@ -100,6 +104,7 @@ assert default_rng(1).integers(10) < 10
 core = vs.core
 for name in {tuple(manifest['plugins'].values())!r}:
     getattr(core, name)
+assert "dependent" in core.mvc.Source.signature
 core.num_threads = 2
 sample = core.std.BlankClip(width=96, height=64, length=8, fpsnum=24, format=vs.YUV420P8, color=[72, 128, 128])
 gray = core.resize.Point(core.std.ShufflePlanes(sample, 0, vs.GRAY), format=vs.GRAYS)

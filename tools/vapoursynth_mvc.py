@@ -53,7 +53,11 @@ def mvc_component(ctx, releases, *, mac):
             copy_licenses(inputs[name], stage / "legal" / (name if mac else "vs-" + name))
         dest = stage / "plugins" / ("libmvc.dylib" if mac else "libvsmvc.so")
         dest.parent.mkdir(exist_ok=True)
-        ctx.run(*mvc_command(inputs["mvc"], inputs["edge264"], dest, "clang" if mac else "cc", ctx.flags.split()))
+        flags = ctx.flags.split()
+        if not mac:
+            # FreeBSD lacks ENODATA. Keep the decoder's end-of-stream result distinct from ENOMSG.
+            flags.append("-DENODATA=ENOATTR")
+        ctx.run(*mvc_command(inputs["mvc"], inputs["edge264"], dest, "clang" if mac else "cc", flags))
 
     ctx.component("vs-mvc", [releases[k].source_url for k in ("mvc", "edge264")], install,
                   recipe=recipe_digest(install, mvc_command, copy_licenses))
