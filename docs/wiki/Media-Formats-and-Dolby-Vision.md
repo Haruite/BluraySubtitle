@@ -225,14 +225,26 @@ TextST is the Blu-ray text-subtitle format associated with stream type `0x92`. I
 
 Converting ASS to PGS keeps subtitles selectable but rasterizes their appearance at a chosen resolution and frame/timing model. Hardsubbing rasterizes directly into the video and then subjects the result to video encoding.
 
+## Playing merged Blu-ray subtitles
+
+The bundled mpv switches merged subtitles with the active playlist and removes automatically added subtitles when returning to the disc menu. Use the subtitle menu to switch versions or select an embedded track. Explicit subtitle files and episode preview offsets take precedence.
+
+- **BDMV** first looks for matching subtitles in `BDMV/PLAYLIST`, such as `00001.chs.ass` and `00001.cht.srt`. If none match, the player checks for copies beside the disc folder.
+- **Blu-ray ISO** uses files beside the image. For example, `Disc_00001.chs.ass` matches `00001.mpls` on `Disc.iso`. A file without a playlist number, such as `Disc.chs.ass`, follows the sole main playlist selected in the app. Standalone playback matches the longest title. Include the playlist number for discs with multiple cuts.
+
+For standalone mpv on Windows, copy `bluray_subtitles.lua` from `_internal/mpv-defaults/scripts` in the package or `tools/mpv` in the source tree to `%APPDATA%/mpv/scripts`. For mpv-lazy, use `portable_config/scripts` beside the player. Restart the player. Versions of mpv-lazy without interactive menu support can play titles directly.
+
 ## External and embedded MKV chapters
 
 | Sidecar for `EP01.mkv` | Use |
 | --- | --- |
 | `EP01.pbf` | PotPlayer bookmarks with millisecond precision. Press `H` to view them. mpv and mpv-lazy can read them with `bluray_chapters.lua`. |
 | `EP01.chapters.ffmetadata` | Chapters for mpv with times on the original 90 kHz disc clock. |
+| `EP01.chapters.xml` | Matroska chapters for MKVToolNix and for mpv or mpv-lazy with the supplied script. |
 
-The bundled mpv includes the loader. For a separate Windows installation, copy `bluray_chapters.lua` from `_internal/mpv-defaults/scripts` in the package or `tools/mpv` in the source tree to `%APPDATA%/mpv/scripts`. For mpv-lazy, use `portable_config/scripts` beside the player. Restart the player. The script tries the matching PBF first, then `EP01.chapters.ffmetadata` and `EP01.ffmetadata`. An explicit [mpv chapters file](https://mpv.io/manual/stable/#options-chapters-file) takes priority.
+The bundled mpv includes `bluray_chapters.lua`. For standalone players, follow the [same installation steps](#playing-merged-blu-ray-subtitles) with this script. For `EP01.mkv`, the script checks `EP01.pbf`, `EP01.chapters.xml`, `EP01.xml`, `EP01.chapters.ffmetadata` and `EP01.ffmetadata` in that order. An explicit [mpv chapters file](https://mpv.io/manual/stable/#options-chapters-file) takes priority.
+
+For XML, the script prefers the default visible edition and falls back to the first visible edition. It lists nested chapters on a single timeline and uses the first display name for each chapter.
 
 For in-place edits, keeping existing chapters makes the new edition the default and retains the original editions separately. Replacement writes only the new chapters. Undo checks file identity, length and the affected byte ranges, then restores just those ranges. The next in-place edit replaces the undo record. Creating sidecars leaves it intact.
 
@@ -262,6 +274,8 @@ mpv --sub-file="/path/to/episode.ass" "/path/to/episode.mkv"
 ```
 
 ### VapourSynth filters
+
+The standard Windows package and the bundled macOS player also offer these presets. The menu lists presets with all required plugins and models installed. Updates preserve custom edits to the filter menu.
 
 - In **VapourSynth Presets**, select MVTools or RIFE for frame interpolation, CCD for chroma denoising, or BM3D for CPU luma denoising. Select the active filter again to turn it off. Selecting a different filter replaces the active one.
 - **Interpolation Multiplier** applies to both MVTools and RIFE and defaults to 2×. Enter a decimal or a fraction such as `2.5` or `5/2` to use a custom multiplier. Values must be greater than 1× and at most 10×, with a reduced denominator no greater than 100. The choice is saved immediately and reused the next time mpv starts.

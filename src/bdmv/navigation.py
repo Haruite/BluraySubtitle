@@ -15,7 +15,7 @@ from src.core.media_language import normalize_track_language
 from .chapter import PTS_HZ
 from .hdmv import PSR
 from .inspection import CONTROL_ERRORS, DiscInfo, MenuAction, index_objects, inspect_disc, navigation_checks
-from .project_resources import label_role, menu_background
+from .project_resources import bdj_features, label_role, menu_background
 from .m2ts import M2TS
 from .mpls import MPLS
 from .menu_ocr import Line, caption_preview, numbered_preview, vertical_chapter
@@ -985,11 +985,20 @@ def _chapter_buttons(page, marks, chapters, ocr):
 
 def _chapter_captions(chapters, buttons, headings):
     """Keep mark labels separate from program names and episode selection evidence."""
+    # An episode selector also jumps to a chapter. OCR can split its number into
+    # several boxes, so compare the complete label without spacing at that jump.
+    def compact(text):
+        return "".join(normalize("NFKC", text).split()).casefold()
+
+    ordinals = {(t.playlist, t.start): compact(t.episode_label) for t in headings if t.start and t.episode_label}
     candidates = {}
     shortcuts = {}
     for title, adjacent in buttons:
+        key = title.playlist, title.start
+        if key in ordinals and compact(title.heading) == ordinals[key]:
+            continue
         mapping = candidates if adjacent else shortcuts
-        mapping.setdefault((title.playlist, title.start), set()).add(title)
+        mapping.setdefault(key, set()).add(title)
     for key, values in shortcuts.items():
         candidates.setdefault(key, values)
     segments = {}
@@ -998,7 +1007,9 @@ def _chapter_captions(chapters, buttons, headings):
             continue
         timeline = chapters[title.playlist].timeline
         if title.start:
-            # An episode heading names only its opening chapter.
+            # Only an actual episode title can supply the missing opening caption.
+            if title.episode_label and not title.text:
+                continue
             key = title.playlist, title.start
             if not any(value.heading for value in candidates.get(key, ())):
                 candidates[key] = {title}
@@ -1099,38 +1110,15 @@ def _bdj_feature(bdmv, titles, check_canceled, objects):
     features = set()
     languages = {}
     descriptions = set()
-    for name in disc_files.listdir(folder):
-        if check_canceled:
-            check_canceled()
-        if len(name) != 5 or not name.isascii() or not name.isdigit():
-            continue
-        path = folder / name / "bluray_project.bin"
-        if not disc_files.isfile(path) or disc_files.getsize(path) > 4 * 1024 * 1024:
-            continue
-        data = disc_files.read_bytes(path)
-        # Require the complete length-prefixed name. The narrative presentation
-        # uses its own audio selection and is not a localized picture branch.
-        for prefix in (b"\x00\x0fFPL_MainFeature", b"\x00\x13FPL_MainFeature_",
-                       b"\x00\x19FPL_MainFeature_Narrative"):
-            offset = 0
-            while (pos := data.find(prefix, offset)) >= 0:
-                offset = pos + len(prefix)
-                tag = data[offset:offset + 3] if prefix.endswith(b"_") else b""
-                start = offset + len(tag)
-                if start + 10 > len(data):
-                    break
-                reserved, number, length, mode = struct.unpack_from(">HIH2s", data, start)
-                if reserved or length != 2 or mode not in (b"2D", b"3D"):
-                    continue
-                playlist = f"{number:05d}"
-                if prefix.endswith(b"_Narrative"):
-                    descriptions.add(playlist)
-                elif not tag:
-                    features.add(playlist)
-                elif tag.isalpha() and tag.islower():
-                    language = normalize_track_language(tag.decode("ascii"))
-                    if language not in ("und", "mul", "mis", "zxx") and pycountry.languages.get(alpha_3=language):
-                        languages.setdefault(playlist, set()).add(language)
+    for playlist, tag, _ in bdj_features(folder, check_canceled):
+        if tag == "Narrative":
+            descriptions.add(playlist)
+        elif not tag:
+            features.add(playlist)
+        else:
+            language = normalize_track_language(tag)
+            if language not in ("und", "mul", "mis", "zxx") and pycountry.languages.get(alpha_3=language):
+                languages.setdefault(playlist, set()).add(language)
     feature = next(iter(features)) if len(features) == 1 else ""
     pictures = tuple((name, next(iter(tags))) for name, tags in languages.items() if len(tags) == 1)
     descriptions.difference_update(features, languages)

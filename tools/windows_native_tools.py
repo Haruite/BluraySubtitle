@@ -15,6 +15,7 @@ import time
 import urllib.error
 import urllib.request
 
+from tools.mpv import SIDECAR_SCRIPTS
 from tools.vapoursynth_plugin_releases import R79_PLUGIN_NAMESPACES
 from tools.windows_build_cache import files_under
 from tools.windows_tool_paths import MKV_PROGRAMS
@@ -244,8 +245,9 @@ def mpv_runtime_files(stage: Path, media: Path, vs: Path, libass: Path) -> dict[
         for path in (stage / directory).rglob("*"):
             if path.is_file():
                 files[path.relative_to(stage).as_posix()] = path
-    # Cached native builds can predate the chapter loader.
-    files["mpv-defaults/scripts/bluray_chapters.lua"] = Path(__file__).parent / "mpv/bluray_chapters.lua"
+    # A restored native player may have been staged before the current Lua scripts.
+    for script in SIDECAR_SCRIPTS:
+        files[f"mpv-defaults/scripts/{script}"] = Path(__file__).parent / "mpv" / script
     return files
 
 

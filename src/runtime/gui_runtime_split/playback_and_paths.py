@@ -21,7 +21,7 @@ from src.exports.utils import print_terminal_line, run_command, system_tool_envi
 from src.runtime.chapter_files import SidecarFormat, chapter_sidecar
 from src.runtime.desktop_integration import supports_desktop_entries
 from src.runtime.mpv_environment import read_desktop_runtime
-from src.runtime.mpv_menu import chapter_loader, mpv_language_options, prepare_mpv_config
+from src.runtime.mpv_menu import mpv_language_options, playback_loader, prepare_mpv_config
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedInputDialog, AnimatedMessageBox
 from .gui_base import BluraySubtitleGuiBase
 
@@ -196,7 +196,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
         if runtime and sys.platform in ("win32", "darwin"):
             if config and not self._app_config.tools.get("MPV_CONFIG_PATH"):
                 try:
-                    prepare_mpv_config(runtime, Path(config))
+                    prepare_mpv_config(runtime, Path(config), Path(plugin_path) if plugin_path else None)
                 except OSError as exc:
                     self._show_error_dialog(self.t("Could not start playback for {path}. {error}").format(
                         path=source_path, error=exc))
@@ -220,10 +220,24 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             menu_options, menu_directory = mpv_language_options(self._language_code, Path(config))
             options.extend(menu_options)
 
+        # A standalone Windows player such as mpv-lazy can use its own portable scripts.
+        script_config = config
+        if not runtime and not self._app_config.tools.get("MPV_CONFIG_PATH"):
+            portable = Path(executable).parent / "portable_config"
+            script_config = environment.value("MPV_HOME") or (str(portable) if portable.is_dir() else config)
+        if (bluray_menu or bluray_playlist) and not iina:
+            if loader := playback_loader("bluray_subtitles.lua", script_config, runtime):
+                options.append(f"--script={loader}")
+            # A single merged ISO output has no playlist number in its filename.
+            root = Path(source_path) if bluray_menu else disc
+            selected = [Path(p).name for folder, p in self.get_selected_mpls_no_ext() if Path(folder) == root]
+            if len(selected) == 1:
+                options.append(f"--script-opts-append=bluray_subtitles-main={selected[0]}")
         if Path(source_path).suffix.lower() == '.mkv':
-            if chapter_sidecar(source_path).is_file():
-                # PBF is read by Lua. Passing it to --chapters-file would bypass the loader.
-                if loader := chapter_loader(config, runtime):
+            # mpv needs Lua to read PBF and Matroska XML, including XML from the chapter export dialog.
+            if (chapter_sidecar(source_path).is_file() or chapter_sidecar(source_path, SidecarFormat.XML).is_file()
+                    or Path(source_path).with_suffix('.xml').is_file()):
+                if loader := playback_loader("bluray_chapters.lua", script_config, runtime):
                     arguments = [f'--script={loader}', *arguments]
             elif (sidecar := chapter_sidecar(source_path, SidecarFormat.FFMETADATA)).is_file():
                 arguments = [f'--chapters-file={sidecar.absolute()}', *arguments]

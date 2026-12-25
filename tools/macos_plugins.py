@@ -8,12 +8,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tools import vapoursynth_rife
+from tools.mpv.vapoursynth.rife_assets import RIFE_FILES
 from tools.macos_build_support import ROOT, Build, copy, copy_licenses, digest, recipe_digest
 
 from tools.lsmash_ffmpeg_compat import adapt_sources
 from tools.vs_placebo_compat import guard_placebo_context
 from tools.vapoursynth_plugin_releases import (
     LEGACY_SOURCE_KEYS,
+    PLAYBACK_PLUGIN_NAMESPACES,
     R79_PLUGIN_NAMESPACES,
     ispc_matches,
     prepare_bestsource,
@@ -22,7 +25,7 @@ from tools.vapoursynth_plugin_releases import (
 
 
 def plugin_releases():
-    return resolve_releases(LEGACY_SOURCE_KEYS.get(p, p) for p in R79_PLUGIN_NAMESPACES)
+    return resolve_releases(LEGACY_SOURCE_KEYS.get(p, p) for p in R79_PLUGIN_NAMESPACES | PLAYBACK_PLUGIN_NAMESPACES)
 
 
 def compiler(ctx, source, files, dest, *flags, cpp=True):
@@ -237,8 +240,26 @@ PLUGIN_BUILDERS = {
 }
 
 
+def build_rife(ctx, work, stage, ref):
+    src = vapoursynth_rife.checkout(work, ref)
+    vapoursynth_rife.prepare_cmake(src, ctx.prefix / "include/vapoursynth", mac=True)
+    build = work / "build"
+    ctx.cmake(src, build, target="rife")
+    copy(build / "librife.dylib", stage / "plugins/librife.dylib")
+    for name in RIFE_FILES[1:]:
+        copy(src / name, stage / "plugins" / name)
+    ncnn = src / "subprojects/ncnn"
+    for root, name in ((src, "rife"), (ncnn, "rife/ncnn"), (ncnn / "glslang", "rife/glslang")):
+        copy_licenses(root, stage / "legal" / name)
+
+
 def build_plugins(ctx, releases, vapoursynth_sdk):
     for source, release in releases.items():
+        if source == "rife":
+            recipe = recipe_digest(build_rife, vapoursynth_rife.checkout, vapoursynth_rife.prepare_cmake, Build.cmake)
+            ctx.component("vs-rife", [release.ref, release.source_url], partial(build_rife, ctx, ref=release.ref),
+                          recipe=[recipe, vapoursynth_sdk, RIFE_FILES[1:]], build_tools=("cmake", "ninja"))
+            continue
         for name in (("eedi3", "miscfilters") if source == "legacy-filters" else (source,)):
             build_filter = PLUGIN_BUILDERS.get(name, build_meson)
             cmake = build_filter == build_cmake_plugin
@@ -264,7 +285,7 @@ def build_plugins(ctx, releases, vapoursynth_sdk):
             packages = {"assrender": ("libass",), "nlm_ispc": ("ispc",), "dfttest": ("fftw",),
                         "placebo": ("shaderc", "libplacebo", "libvulkan-headers"),
                         "bestsource": ("xxhash", "libboost-devel"), "lsmas": ("xxhash",),
-                        "mvtools": ("fftw",), "eedi3m": ("fftw",),
+                        "mvtools": ("fftw",), "eedi3m": ("fftw",), "bm3d": ("fftw",),
                         "fmtconv": ("autoconf", "automake", "libtool")}.get(name, ())
             if meson or cmake:
                 packages += ("pkg-config",)

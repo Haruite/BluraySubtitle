@@ -82,6 +82,8 @@ class Track:
     forced: bool = False
     default: bool = False
     fps: str = ''
+    video_clips: tuple[tuple[Clip, int], ...] = ()
+    layer_path: str = ''
 
 
 @dataclass(frozen=True)
@@ -304,11 +306,14 @@ class DiscDemuxer:
                     'Recovered {track} from {clip} PID 0x{pid:04X} despite its absence from the PMT.'
                 ).format(track=track['selector'], clip=Path(clip).name, pid=pid))
             enhancement = slot.get('_mpls_bucket') == 'DVStreamEntries'
-            if slot['type'] == 'video' and not enhancement and not video:
+            clips, rate = [], ''
+            if slot['type'] == 'video' and not enhancement:
                 for occ in first['occurrences']:
-                    fps = fps or _RATES.get(occ['frameRateIndex'], '')
-                    video.append((Clip(Path(occ['source']), occ['start'] - source.start, occ['end'] - source.start,
+                    rate = rate or _RATES.get(occ['frameRateIndex'], '')
+                    clips.append((Clip(Path(occ['source']), occ['start'] - source.start, occ['end'] - source.start,
                                        occ['in'], occ['clipStart']), occ['pid']))
+                if not video:
+                    video, fps = clips, rate
             if len({p.text_style for p in pieces if p.text_style}) > 1:
                 warnings.append(translate_text(
                     'TextST styles differ in {source} ({track}). The merged subtitle track uses the first style.'
@@ -342,6 +347,7 @@ class DiscDemuxer:
                                 target=slot.get('target', ''), profile=' '.join(dict.fromkeys(p.get('profile', '') for p in parts)),
                                 channels=first.get('channels', 0), bits=first.get('bitsPerSample', 0),
                                 enhancement=enhancement, order=slot.get('order', i),
+                                fps=rate, video_clips=tuple(clips),
                                 early_end_ticks=parts[-1].get('earlyEndTicks', 0), name=slot.get('track_name', '')))
         return DiscMedia(tuple(tracks), row['end'] - row['start'], fps=fps, warnings=tuple(warnings),
                          video_clips=tuple(video))

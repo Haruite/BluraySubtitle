@@ -1,8 +1,13 @@
 """Conservative content hints for short, otherwise anonymous Blu-ray extras."""
 
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from io import BytesIO
+from pathlib import Path
 import re
+import struct
 import subprocess
 from unicodedata import normalize
 
@@ -12,7 +17,9 @@ from src.core import disc_files
 from src.core.disc_stream import media_input
 from src.core.tool_paths import tool_path
 from src.exports.utils import run_command
+from .access_points import clip_video
 from .chapter import PTS_HZ, clip_file_range
+from .m2ts import M2TS
 from .menu_ocr import _preview_png, caption_preview
 from .menu_text import menu_vocabulary
 
@@ -113,6 +120,14 @@ def _card_label(frame, ocr):
     return label if label not in ("Rating notice", "Playback notice") else ""
 
 
+def _silent_streams(log, count=None):
+    # AC-3 dither can peak near -70 dB in an otherwise silent stream.
+    peaks = re.findall(rb"max_volume: (-?[\d.]+) dB", log)
+    means = re.findall(rb"mean_volume: (-?[\d.]+) dB", log)
+    return ((bool(peaks) if count is None else len(peaks) == count) and len(peaks) == len(means)
+            and all(float(v) <= -68 for v in peaks) and all(float(v) <= -82 for v in means))
+
+
 def _edge_card(path, seconds, ocr, cancel, *, prefix=False):
     """Only remove silent black padding or a sequence of verified, stationary notices."""
     if not prefix and disc_files.getsize(path) > 128 * 1024 * 1024:
@@ -131,11 +146,7 @@ def _edge_card(path, seconds, ocr, cancel, *, prefix=False):
             "format=yuv420p,blackframe=amount=0:threshold=24,fps=3,scale=192:108:flags=area,format=gray",
             "-threads", "1", "-f", "rawvideo", "-", "-map", "0:a?", "-af", "volumedetect", "-f", "null", "-",
         ], capture_output=True, check=True, timeout=15, cancel_event=cancel)
-    volumes = re.findall(rb"max_volume: (-?[\d.]+) dB", result.stderr)
-    # AC-3 dither can peak near -70 dB in an otherwise silent stream.
-    means = re.findall(rb"mean_volume: (-?[\d.]+) dB", result.stderr)
-    if (not volumes or len(means) != len(volumes) or any(float(value) > -68 for value in volumes)
-            or any(float(value) > -82 for value in means)):
+    if not _silent_streams(result.stderr):
         return None
     black = re.findall(rb"\bpblack:(\d+)", result.stderr)
     if not black or not result.stdout or len(result.stdout) > 32 * 3 * 192 * 108:
@@ -191,10 +202,184 @@ def _edge_card(path, seconds, ocr, cancel, *, prefix=False):
     return ExtraContent(label, True, _preview_png(frame))
 
 
-def inspect_edges(bdmv, playlists, chapters, ocr, cancel, check_cancel, *, main_names, menu):
+@lru_cache(maxsize=512)
+def _end_checks(clip, signature, clocks, decoder):
+    """Reuse interval results across disc tabs until the media, CLPI or FFmpeg changes."""
+    return {}
+
+
+def _blank_interval(path, stem, stc, start, end, audio_pids, cancel):
+    """Verify every picture and all active audio streams on this exact M2TS clock."""
+    video = clip_video(path, stem, stc)
+    earliest = start - 2 * PTS_HZ
+    points = [pts for pts, spn in video.info.access_points(video.pid)
+              if earliest < pts <= end - 512 and spn >= video.first_packet
+              and (video.after_packet is None or spn < video.after_packet)]
+
+    def seek_range(limit):
+        # CLPI access point timestamps are rounded down to multiples of 512 ticks.
+        target = max((pts for pts in points if pts <= limit - 512), default=earliest)
+        seek = max(0, (target - video.origin) / PTS_HZ - .1)
+        length = (end - video.origin) / PTS_HZ - seek + .25
+        return ["-ss", f"{seek:.6f}", "-t", f"{length:.6f}"]
+
+    if end + PTS_HZ // 4 <= video.origin:
+        return False
+    after = video.after_packet * M2TS.frame_size if video.after_packet is not None else None
+    # MPLS timestamps have half the resolution of video PTS. Allow one 45 kHz tick.
+    lo, hi = start - 2, end - 2
+    window = f"settb=1/{PTS_HZ},trim=start_pts={lo}:end_pts={hi},format=yuv420p"
+    vf = (window + ",blackframe=amount=100:threshold=25,metadata=mode=select:key=lavfi.blackframe.pblack,"
+          "signalstats,metadata=print")
+    af = f"atrim=start={start / PTS_HZ:.9f}:end={end / PTS_HZ:.9f},volumedetect"
+    # A missing authored PID must not be masked by another track's embedded core.
+    selection = ["-map", f"0:i:{video.pid}"]
+    for pid in audio_pids:
+        selection.extend(("-map", f"0:i:{pid}"))
+    if not audio_pids:
+        selection.extend(("-map", "0:a?"))
+    ffmpeg = [tool_path("FFMPEG_PATH"), "-nostdin", "-hide_banner", "-nostats", "-copyts"]
+    with media_input(video.path, offset=video.first_packet * M2TS.frame_size, end=after) as url:
+        # Many video-only notices end on a visible card. One non-black picture inside
+        # the chapter rules it out. A dark or missing sample never proves a blank end.
+        if not audio_pids and start > video.origin + 2:
+            skip = "nokey" if any(pts >= start for pts in points) else "noref"
+            try:
+                sample = run_command([
+                    *ffmpeg, "-threads", "1", "-filter_threads", "1", "-skip_frame", skip,
+                    "-f", "mpegts", "-analyzeduration", "100000", "-probesize", "512k", *seek_range(end),
+                    "-i", url, "-map", f"0:i:{video.pid}", "-vf", window + ",blackframe=amount=0:threshold=25",
+                    "-frames:v", "1", "-fps_mode", "passthrough", "-f", "null", "-",
+                ], capture_output=True, check=True, timeout=15, cancel_event=cancel)
+            except subprocess.CalledProcessError:
+                pass  # The reduced probe may not find the video PID. Retry with full probing below.
+            else:
+                if any(int(p) < 100 for p in re.findall(rb"\bpblack:(\d+)", sample.stderr)):
+                    return False
+        # A seek can start in the middle of a GOP or a DTS-HD packet. Compare the
+        # original packets with the decoded data after preroll, including audio gaps.
+        result = run_command([
+            *ffmpeg, "-threads", "2", "-filter_threads", "2", *seek_range(start), "-i", url,
+            *selection, "-c", "copy", "-f", "framecrc", "pipe:1",
+            *selection, "-vf", vf, "-af", af, "-fps_mode", "passthrough", "-f", "null", "-",
+        ], capture_output=True, check=True, timeout=15, cancel_event=cancel)
+    log = result.stderr
+    frames = [int(t) for t in re.findall(rb"\bframe:\s*\d+\s+pts:\s*(-?\d+)", log)]
+    step = PTS_HZ / video.fps
+    if (not frames or abs(frames[0] - start) > 2 or abs(frames[-1] + step - end) > 2
+            or any(abs(b - a - step) > 2 for a, b in zip(frames, frames[1:]))):
+        return False
+    # Check peak as well as average luma so small bright titles survive.
+    for channel, low, high in ((b"YMAX", 0, 24), (b"YAVG", 0, 18), (b"UMIN", 120, 136),
+                               (b"UMAX", 120, 136), (b"VMIN", 120, 136), (b"VMAX", 120, 136)):
+        values = re.findall(rb"lavfi\.signalstats\." + channel + rb"=([\d.]+)", log)
+        if len(values) != len(frames) or not all(low <= float(v) <= high for v in values):
+            return False
+
+    packets = result.stdout
+    clocks = re.findall(rb"#tb \d+: (\S+)", packets)
+    if len(clocks) < len(audio_pids) + 1 or set(clocks) != {b"1/90000"}:
+        return False
+    pictures = []
+    active = set()
+    for line in packets.splitlines():
+        if not line or line.startswith(b"#"):
+            continue
+        stream, _, pts, duration, _ = line.split(b",", 4)
+        pts = int(pts)
+        if int(stream) == 0:
+            if lo <= pts < hi:
+                pictures.append(pts)
+        elif pts < end and pts + max(1, int(duration)) > start:
+            active.add(stream)
+    return sorted(pictures) == frames and _silent_streams(log, len(active))
+
+
+def _end_intervals(chapter, playlist):
+    """Require continuous coverage by known PlayItems and verify every authored angle."""
+    timeline = chapter.timeline
+    if (chapter.blank_end or len(timeline.marks) < 2 or timeline.marks[-1] <= max(0, timeline.marks[-2])
+            or not 0 < timeline.duration - timeline.marks[-1] <= 2 * PTS_HZ):
+        return ()
+    start = timeline.marks[-1]
+    intervals = []
+    for index in reversed(range(len(timeline.items))):
+        item = timeline.items[index]
+        if item.end <= start:
+            break
+        play = playlist.items[index]
+        if item.start >= item.end or play.still or sum(t.slot.startswith("V") for t in play.tracks) > 1:
+            return ()
+        if any(t.slot.startswith(("SA", "SV")) or (t.slot.startswith("A") and t.subpath is not None)
+               for t in play.tracks):
+            return ()
+        audio_pids = tuple(t.pid for t in play.tracks if t.slot.startswith("A"))
+        left = item.source_in + max(0, start - item.start)
+        right = item.source_in + item.end - item.start
+        intervals.extend((stem, stc, left, right, audio_pids) for stem, stc in chapter.sources[index])
+    return intervals
+
+
+def filter_blank_end_chapters(chapters, playlists, cancel, check_cancel, progress=None):
+    """Filter one verified end mark per playlist. Never trim media or change a PlayItem."""
+    ffmpeg = tool_path("FFMPEG_PATH")
+    if not ffmpeg:
+        return
+    try:
+        decoder = ffmpeg, disc_files.signature(ffmpeg)
+    except OSError:
+        return
+    candidates = {}
+    sources = {}
+    for name, chapter in chapters.items():
+        check_cancel()
+        if name in playlists and (intervals := _end_intervals(chapter, playlists[name])):
+            candidates[name] = intervals
+            for key in intervals:
+                sources.setdefault(key, chapter.file_path)
+    if not sources:
+        return
+
+    def probe(path, key):
+        check_cancel()
+        try:
+            bdmv = Path(path).parent.parent
+            clip = bdmv / "STREAM" / (key[0] + ".m2ts")
+            info = Path("CLIPINF") / (key[0] + ".clpi")
+            clocks = tuple(disc_files.signature(f) if disc_files.isfile(f) else None
+                           for f in (bdmv / info, bdmv / "BACKUP" / info))
+            results = _end_checks(clip, disc_files.signature(clip), clocks, decoder)
+            if key not in results:
+                results[key] = _blank_interval(path, *key, cancel)
+            return results[key]
+        except (OSError, ValueError, TypeError, KeyError, IndexError, struct.error, AssertionError,
+                subprocess.SubprocessError):
+            return False
+
+    # Count shared intervals once and report them in finish order, even if the first clip is slow.
+    if progress:
+        progress(0, len(sources))
+    blank = set()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        probes = {pool.submit(copy_context().run, probe, path, key): key for key, path in sources.items()}
+        for done, future in enumerate(as_completed(probes), 1):
+            check_cancel()
+            if future.result():
+                blank.add(probes[future])
+            if progress:
+                progress(done, len(probes))
+    for name, intervals in candidates.items():
+        if blank.issuperset(intervals):
+            chapter = chapters[name]
+            timeline = chapter.timeline
+            chapter.omit_blank_end((timeline.marks[-1], timeline.duration))
+            playlists[name] = replace(playlists[name], chapters=len(timeline.marks))
+
+
+def inspect_edges(bdmv, playlists, chapters, ocr, cancel, check_cancel, *, main_names, menu, progress=None):
     """Inspect each candidate clip or leading gap once, outside the GUI thread."""
     cards = {}
-    seen = set()
+    candidates = {}
     if not tool_path("FFMPEG_PATH"):
         return cards
     # Also cover alternate cuts of the same program without decoding a disc's short SP catalogue.
@@ -220,29 +405,34 @@ def inspect_edges(bdmv, playlists, chapters, ocr, cancel, check_cancel, *, main_
                 if (not index or seconds <= 60 or interval.stc
                         or interval.start - timeline.items[index - 1].start <= 60 * PTS_HZ):
                     continue
-                gap = next((m - interval.start for m in timeline.marks if m >= interval.start), 0)
+                gap = next((m - interval.start for m in timeline.trim_marks if m >= interval.start), 0)
                 if not PTS_HZ // 4 <= gap <= 2 * PTS_HZ:
                     continue
                 key = (item.clip, interval.stc, interval.source_in, gap)
                 seconds = gap / PTS_HZ
-            if key in seen:
+            if key in candidates:
                 continue
             # Internal seamless branches are not candidates unless a chapter can start or end there.
             if (not prefix and interval.end > 30 * PTS_HZ and interval.start < timeline.duration - 30 * PTS_HZ
                     and not any(0 <= interval.end - mark <= 30 * PTS_HZ
-                                or 0 <= mark - interval.start <= 30 * PTS_HZ for mark in timeline.marks)):
+                                or 0 <= mark - interval.start <= 30 * PTS_HZ for mark in timeline.trim_marks)):
                 continue
-            seen.add(key)
-            check_cancel()
-            path = bdmv / "STREAM" / (item.clip + ".m2ts")
-            try:
-                if prefix and clip_file_range(str(bdmv), item.clip, interval.stc)[0] != item.start:
-                    continue
+            candidates[key] = item, interval, seconds, prefix
+
+    if progress and candidates:
+        progress(0, len(candidates))
+    for done, (key, (item, interval, seconds, prefix)) in enumerate(candidates.items(), 1):
+        check_cancel()
+        path = bdmv / "STREAM" / (item.clip + ".m2ts")
+        try:
+            if not prefix or clip_file_range(str(bdmv), item.clip, interval.stc)[0] == item.start:
                 card = _edge_card(str(path), seconds, ocr, cancel, prefix=prefix)
-            except (OSError, ValueError, subprocess.SubprocessError, ImportError):
-                continue
-            if card:
-                cards[key] = card
+                if card:
+                    cards[key] = card
+        except (OSError, ValueError, subprocess.SubprocessError, ImportError):
+            pass  # Unverified clips must remain in the output.
+        if progress:
+            progress(done, len(candidates))
     return cards
 
 
@@ -260,7 +450,7 @@ def confirmed_trim(timeline, bounds, cards, trim_logos=False):
                 continue
             cut = item.end if head else item.start
             if item.end - item.start > 30 * PTS_HZ:
-                if not head and start < item.start and edge - item.start <= 30 * PTS_HZ and end in timeline.marks:
+                if not head and start < item.start and edge - item.start <= 30 * PTS_HZ and end in timeline.trim_marks:
                     prefix = cards.get((item.stem, item.stc, item.source_in, end - item.start))
                     if prefix:
                         side.append((item.stem, prefix))
@@ -269,7 +459,7 @@ def confirmed_trim(timeline, bounds, cards, trim_logos=False):
             card = cards.get(item.stem)
             if (not card or abs(cut - edge) > 30 * PTS_HZ
                     or (head and not trim_logos and card.label.startswith("Distributor logo"))
-                    or any(item.start < mark < item.end - 11 * PTS_HZ // 10 for mark in timeline.marks)):
+                    or any(item.start < mark < item.end - 11 * PTS_HZ // 10 for mark in timeline.trim_marks)):
                 break
             side.append((item.stem, card))
             if head:

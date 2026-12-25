@@ -1,4 +1,4 @@
--- Prefer PotPlayer bookmarks, then FFmetadata, for the current playlist entry.
+-- Load PotPlayer bookmarks, Matroska XML or FFmetadata for the current playlist entry.
 local mp = require('mp')
 local utils = require('mp.utils')
 local pending
@@ -87,6 +87,124 @@ local function read_bookmarks(file)
     return entries
 end
 
+local entities = {amp = '&', lt = '<', gt = '>', apos = "'", quot = '"'}
+local function xml_text(text)
+    return (text:gsub('&([#%w]+);', function(key)
+        if entities[key] then return entities[key] end
+        local decimal = key:match('^#(%d+)$')
+        local hex = key:match('^#x(%x+)$')
+        local n = decimal and tonumber(decimal) or hex and tonumber(hex, 16)
+        if n and n > 0 and n <= 0x10ffff and (n < 0xd800 or n > 0xdfff) then return utf8_char(n) end
+    end))
+end
+
+local function chapter_time(value)
+    local h, m, s, fraction = value:match('^(%d+):(%d%d):(%d%d)(.*)$')
+    if not h or tonumber(m) >= 60 or tonumber(s) >= 60 then return end
+    if fraction ~= '' and not fraction:match('^%.%d+$') then return end
+    local seconds = tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(s .. fraction)
+    if seconds < math.huge then return seconds end
+end
+
+-- Read Matroska chapter fields only. Never fetch a DTD or expand user-defined entities.
+local function read_xml(file)
+    -- A plain .xml sidecar can also be a large, unrelated comment or metadata file.
+    local header = file:read(4096)
+    if not header then return end
+    header = header:gsub('^\239\187\191', '')
+    local root_name = header:gsub('^%s*<%?xml.-%?>', ''):match('^%s*<([%w_:.-]+)')
+    if root_name and root_name ~= 'Chapters' then return end
+    local xml = header .. file:read('*a')
+    local stack, root, pos = {}, nil, 1
+    while pos <= #xml do
+        local first = xml:find('<', pos, true) or #xml + 1
+        local node = stack[#stack]
+        local text = xml:sub(pos, first - 1)
+        if text:find('%S') then
+            if not node then return end
+            node.text = node.text .. xml_text(text)
+        end
+        if first > #xml then break end
+        local prefix = xml:sub(first, first + 8)
+        if prefix:sub(1, 4) == '<!--' or prefix == '<![CDATA[' then
+            local cdata = prefix == '<![CDATA['
+            local last = xml:find(cdata and ']]>' or '-->', first + (cdata and 9 or 4), true)
+            if not last then return end
+            if cdata then
+                if not node then return end
+                node.text = node.text .. xml:sub(first + 9, last - 1)
+            end
+            pos = last + 3
+        else
+            local last = xml:find('>', first + 1, true)
+            if not last then return end
+            local tag = xml:sub(first + 1, last - 1)
+            pos = last + 1
+            if tag:sub(1, 1) == '/' then
+                if not node or tag:match('^/([%w_:.-]+)%s*$') ~= node.name then return end
+                stack[#stack] = nil
+                local parent = stack[#stack]
+                local value = node.text:match('^%s*(.-)%s*$')
+                if node.name == 'ChapterTimeStart' then
+                    parent.time = chapter_time(value)
+                elseif node.name == 'ChapterString' and value ~= '' then
+                    parent.title = node.text
+                elseif node.name == 'ChapterDisplay' then
+                    parent.title = parent.title or node.title
+                elseif node.name == 'EditionFlagDefault' then
+                    parent.default = value == '1'
+                elseif node.name == 'EditionFlagHidden' or node.name == 'ChapterFlagHidden' then
+                    parent.hidden = value == '1'
+                elseif node.name == 'ChapterFlagEnabled' then
+                    parent.disabled = value == '0'
+                end
+            elseif not tag:match('^%?') and not tag:match('^!DOCTYPE%s+Chapters%s') then
+                local name = tag:match('^([%w_:.-]+)')
+                if not name then return end
+                local item = {name = name, text = ''}
+                if not node then
+                    if root or name ~= 'Chapters' then return end
+                    root = item
+                elseif name == 'EditionEntry' or name == 'ChapterAtom' then
+                    node[#node + 1] = item
+                end
+                if tag:sub(-1) ~= '/' then stack[#stack + 1] = item end
+            end
+        end
+    end
+    if not root or #stack > 0 then return end
+
+    -- mpv exposes one flat list. Prefer the default visible edition and the
+    -- first display name, retaining the parent title at coincident starts.
+    local selected
+    for _, edition in ipairs(root) do
+        if edition.name == 'EditionEntry' and not edition.hidden and #edition > 0 then
+            selected = selected or edition
+            if edition.default then
+                selected = edition
+                break
+            end
+        end
+    end
+    if not selected then return end
+    local entries, seen = {}, {}
+    local function collect(parent)
+        for _, atom in ipairs(parent) do
+            if atom.name == 'ChapterAtom' and not atom.disabled then
+                if atom.time and not atom.hidden and not seen[atom.time] then
+                    entries[#entries + 1] = {time = atom.time, title = atom.title or ''}
+                    seen[atom.time] = true
+                end
+                collect(atom)
+            end
+        end
+    end
+    collect(selected)
+    if #entries == 0 then return end
+    table.sort(entries, function(a, b) return a.time < b.time end)
+    return entries
+end
+
 mp.add_hook('on_load', 50, function()
     pending = nil
     if not mp.get_property_bool('options/autoload-files', true)
@@ -97,11 +215,17 @@ mp.add_hook('on_load', 50, function()
     local stem = path:match('^(.*)%.[^./\\]+$')
     if not stem then return end
 
-    local pbf = open_sidecar(stem .. '.pbf')
-    if pbf then
-        pending = read_bookmarks(pbf)
-        pbf:close()
-        if pending then return end
+    for _, suffix in ipairs({'.pbf', '.chapters.xml', '.xml'}) do
+        local file = open_sidecar(stem .. suffix)
+        if file then
+            local reader = suffix == '.pbf' and read_bookmarks or read_xml
+            local ok, entries = pcall(reader, file)
+            file:close()
+            if ok and entries then
+                pending = entries
+                return
+            end
+        end
     end
     for _, suffix in ipairs({'.chapters.ffmetadata', '.ffmetadata'}) do
         local candidate = stem .. suffix

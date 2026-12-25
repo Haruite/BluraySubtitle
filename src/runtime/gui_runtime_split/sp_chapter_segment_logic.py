@@ -47,26 +47,25 @@ def _alternate_angles(chapter, volume, timings):
         full = 0, other.timeline.duration
         windows = [full] if changes == [full] else [full, *changes]
         for part, (start, end) in enumerate(windows):
-            clips = dict.fromkeys(item.stem + '.m2ts' for item in other.timeline.items
-                                  if item.start < end and item.end > start)
             detail = BluraySubtitle.m2ts_file_detail_for_mpls_timeline_window(
                 other.file_path, start / PTS_HZ, end / PTS_HZ, chapter=other, stream_timings=timings)
             yield {
                 'bdmv_index': volume, 'mpls_file': os.path.basename(other.file_path),
-                'm2ts_files': list(clips), 'm2ts_file_detail': detail, 'duration': (end - start) / PTS_HZ,
+                'm2ts_files': other.timeline.m2ts_files(start, end), 'm2ts_file_detail': detail,
+                'duration': (end - start) / PTS_HZ,
                 'angle': number, 'angle_part': part, 'angle_window': (start, end),
                 'default_selected': False, 'default_reason': reason, 'exclusion': reason,
             }
 
 
 class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
-    def _add_sp_entries_for_unchecked_segments(self, mpls_path: str, segments: list[tuple[int, int]], bdmv_index: int,
-                                               chapter_to_m2ts: dict = None):
+    def _add_sp_entries_for_unchecked_segments(self, mpls_path: str, bdmv_index: int):
+        states = self._chapter_checkbox_states.get(mpls_path, ())
+        if all(states):
+            return
         playlist = self._loaded_playlist(mpls_path)
         chapter = playlist.chapter if playlist else Chapter(mpls_path)
         timeline = chapter.timeline
-        if chapter_to_m2ts is None:
-            chapter_to_m2ts = {}
 
         def _find_insert_row(target_bdmv: int, target_mpls: str, start_pts: int) -> int:
             if not hasattr(self, 'table3') or not self.table3:
@@ -119,17 +118,21 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 return last + 1
             return total
 
-        # Keep the same visible marks as the chapter editor, on the source playlist clock.
-        chapter_bounds = [p for p in timeline.marks if timeline.duration - p >= PTS_HZ // 1000]
+        # Checkbox rows follow visible marks. Join adjacent exclusions before looking up clips.
+        chapter_bounds = [tick for _, tick, _ in chapter.visible_marks()]
+        segments = []
+        for row, checked in enumerate(states[:len(chapter_bounds)]):
+            if checked:
+                continue
+            if segments and segments[-1][1] == row - 1:
+                segments[-1] = (segments[-1][0], row)
+            else:
+                segments.append((row, row))
         chapter_bounds.append(timeline.duration)
 
         try:
             self._updating_sp_table = True
             for start_row, end_row in segments:
-                if start_row < 0 or end_row < 0:
-                    continue
-                if start_row >= len(chapter_bounds) - 1 or end_row >= len(chapter_bounds) - 1:
-                    continue
                 start_chapter = start_row + 1  # 1-based
                 end_chapter = end_row + 2  # end is the next chapter
 
@@ -137,14 +140,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 start_pts, end_pts = chapter_bounds[start_row], chapter_bounds[end_row + 1]
                 duration = (end_pts - start_pts) / PTS_HZ
 
-                # Collect m2ts files
-                m2ts_files = []
-                for i in range(start_row, end_row + 1):
-                    m2ts = chapter_to_m2ts.get(i + 1)  # i+1 because chapter indices are 1-based
-                    if m2ts:
-                        m2ts_files.append(m2ts)
-
-                m2ts_files = list(dict.fromkeys(m2ts_files))  # Remove duplicates while preserving order
+                m2ts_files = timeline.m2ts_files(start_pts, end_pts)
 
                 total_rows = len(chapter_bounds) - 1
                 start_tag = f'chapter_{start_chapter}'
@@ -300,9 +296,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             )
         names = dict.fromkeys(name for name, _, _ in parse_m2ts_file_detail_segments(detail))
         if not names:
-            names = dict.fromkeys(
-                f'{item.stem}.m2ts' for item in timeline.items if item.start < end and item.end > start
-            )
+            names = timeline.m2ts_files(start, end)
         detail_item = QTableWidgetItem(detail)
         detail_item.angle = getattr(chapter, "angle", 1)
         detail_item.setData(Qt.ItemDataRole.UserRole, (start, end))
@@ -632,13 +626,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
 
         return min((file_end, chapter_end), key=penalty)
 
-    def _filtered_chapter_visible_layout(self, mpls_path: str) -> tuple[list[int], dict[int, str]]:
-        """Keep selection indices in the same order as the visible chapter rows."""
-        playlist = self._loaded_playlist(mpls_path)
-        chapter = playlist.chapter if playlist else Chapter(mpls_path)
-        marks = list(chapter.visible_marks())
-        return [n for n, _, _ in marks], {row: clip for row, (_, _, clip) in enumerate(marks, 1)}
-
     @staticmethod
     def _is_auto_chapter_segment_sp_item(out_item: Optional[QTableWidgetItem]) -> bool:
         """Identify SP rows regenerated from the main playlist's chapter selection."""
@@ -764,9 +751,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         if not disc_files.control_exists(path):
             return
         self._remove_table3_auto_chapter_sp_rows(bdmv_index, os.path.basename(path))
-        segments, c2m = self._unchecked_segments_from_checkbox_states(path)
-        if segments:
-            self._add_sp_entries_for_unchecked_segments(path, segments, bdmv_index, c2m)
+        self._add_sp_entries_for_unchecked_segments(path, bdmv_index)
 
     def _sync_chapter_checkbox_sp_rows_all_volumes(self, configuration: dict[int, dict[str, int | str]]):
         if self.get_selected_function_id() not in (3, 4) or not configuration:
@@ -810,35 +795,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     for i in range(e.count()):
                         if e.itemData(i) > limit:
                             e.model().item(i).setEnabled(False)
-
-    def _unchecked_segments_from_checkbox_states(self, mpls_path: str) -> tuple[list[tuple[int, int]], dict[int, str]]:
-        """Group unchecked chapter rows into consecutive segments."""
-        path = mpls_path if str(mpls_path).lower().endswith('.mpls') else f'{mpls_path}.mpls'
-        filtered_map, chapter_to_m2ts = self._filtered_chapter_visible_layout(path)
-        if not filtered_map:
-            return [], chapter_to_m2ts
-        chapter = Chapter(path)
-        rows = sum(map(len, chapter.mark_info.values()))
-        states = list(self._chapter_checkbox_states.get(path, []))
-        if len(states) < rows:
-            states += [True] * (rows - len(states))
-        unchecked_rows: list[int] = []
-        for r, c in enumerate(filtered_map):
-            if 1 <= c <= len(states) and (not states[c - 1]):
-                unchecked_rows.append(r)
-        segments: list[tuple[int, int]] = []
-        if unchecked_rows:
-            start = unchecked_rows[0]
-            prev = unchecked_rows[0]
-            for row_i in unchecked_rows[1:]:
-                if row_i == prev + 1:
-                    prev = row_i
-                else:
-                    segments.append((start, prev))
-                    start = row_i
-                    prev = row_i
-            segments.append((start, prev))
-        return segments, chapter_to_m2ts
 
     def on_chapter_combo(self, row: int, reason: str):
         if self.get_selected_function_id() not in (3, 4, 5) or not 0 <= row < self.table2.rowCount():
@@ -895,7 +851,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 selected = self._manual_main_tracks[main_key]
                 track_config[main_key] = {
                     kind: [value for value in selected.get(kind, ()) if value in available]
-                    for kind, available in available_tracks.items()
+                    for kind, available in available_tracks.items() if kind != 'enhancement'
                 }
                 continue
             if select_all_tracks:
@@ -1095,11 +1051,9 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                                 detail = BluraySubtitle.m2ts_file_detail_for_mpls_timeline_window(
                                     mpls_file_path, start / PTS_HZ, end / PTS_HZ, chapter=ch,
                                     stream_timings=playlist.stream_timings if playlist else None)
-                                clips = dict.fromkeys(item.stem + '.m2ts' for item in ch.timeline.items
-                                                      if item.start < end and item.end > start)
                                 entries.append({
                                     'bdmv_index': bdmv_index, 'mpls_file': mpls_file,
-                                    'm2ts_files': list(clips), 'm2ts_file_detail': detail,
+                                    'm2ts_files': ch.timeline.m2ts_files(start, end), 'm2ts_file_detail': detail,
                                     'duration': (end - start) / PTS_HZ, 'default_selected': True,
                                     'variant': replace(variant, window=(start, end)),
                                     'custom_range': selection is not None,

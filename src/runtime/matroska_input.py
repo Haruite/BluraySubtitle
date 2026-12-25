@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -97,15 +98,41 @@ def signature(path):
     return stat.st_size, stat.st_mtime_ns
 
 
+def _link_enhancement_layers(streams):
+    """Link an explicitly identified HEVC EL to its preceding, unpaired base video."""
+    base = None
+    for stream in streams:
+        if stream['codec_type'] != 'video':
+            continue
+        if stream.get('codec_name') != 'hevc':
+            base = None
+            continue
+        config = next((side for side in stream.get('side_data_list', ()) if 'el_present_flag' in side), {})
+        # mkvmerge can mark both flags on a standalone Profile 7 EL. A separate EL
+        # carries the RPU and typically has half the untagged base video's dimensions.
+        named = re.fullmatch(r'(?:(?:Dolby[ ._-]*Vision|DoVi|DV)[ ._-]*)?(?:EL|Enhancement[ ._-]*Layer)',
+                             str(stream.get('track_name') or '').strip(), re.I)
+        separate = bool(config.get('el_present_flag') and config.get('bl_present_flag') == 0)
+        if base is not None:
+            separate = separate or bool(named or (
+                config.get('dv_profile') == 7 and config.get('el_present_flag') and config.get('rpu_present_flag')
+                and not any('dv_profile' in item for item in base.get('side_data_list', ()))
+                and all(stream.get(key) and base.get(key) == 2 * stream[key] for key in ('width', 'height'))
+            ))
+        if separate:
+            stream['enhancement_for'] = base['index'] if base is not None else None
+            base = None
+        else:
+            base = stream
+
+
 def inspect_input(path, cancel_event=None):
     stamp = signature(path)
     info = identify(path, cancel_event)
     tracks = info.get('tracks', [])
-    videos = sum(t['type'] == 'video' for t in tracks)
-    if videos > 1:
-        raise ValueError(translate_text('Multiple video tracks. Select a single video before encoding: {path}').format(path=path))
-    if ((path.suffix.lower() == '.mkv') != bool(videos)
-            or not videos and not any(t['type'] == 'audio' for t in tracks)):
+    videos = any(t['type'] == 'video' for t in tracks)
+    if ((path.suffix.lower() == '.mka' and (videos or not any(t['type'] == 'audio' for t in tracks)))
+            or not any(t['type'] in ('video', 'audio', 'subtitles') for t in tracks)):
         raise ValueError(translate_text('Invalid MKV or MKA track layout: {path}').format(path=path))
     duration = info.get('container', {}).get('properties', {}).get('duration', 0) / 1e9
     if duration <= 0:
@@ -129,6 +156,7 @@ def inspect_input(path, cancel_event=None):
                             track_type=track['type'], codec_id=props.get('codec_id'), language=props.get('language', 'und'),
                             bcp47=props.get('language_ietf', ''), track_name=props.get('track_name', ''),
                             track_uid=props.get('uid'), _detail_streams=[details]))
+    _link_enhancement_layers(streams)
     attachments = tuple(Attachment(t['id'], t['file_name'], t['content_type'], str(t['properties'].get('uid', '')),
                                    t['size'], t.get('description', '')) for t in info.get('attachments', []))
     return MatroskaInput(str(path), stamp, duration, tuple(streams), attachments, bool(info.get('chapters')))

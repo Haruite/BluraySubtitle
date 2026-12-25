@@ -79,6 +79,7 @@ class ChapterNames:
     edits: dict[int, str] = field(default_factory=dict)
     untitled_template: str = ""
     times: dict[int, int] = field(default_factory=dict)
+    blank_end: tuple[int, int] | None = None
 
     def for_timing(self):
         """Keep edited and recognized titles independent of the output naming templates."""

@@ -106,6 +106,14 @@ def _shared_inputs(sources, timeline_for) -> tuple[Source, ...]:
     return tuple(combined)
 
 
+def output_timeline(chapter, angle, chapter_titles):
+    """Use the scan's chapter numbering for both range validation and chapter output."""
+    names = chapter_titles.get(os.path.normcase(os.path.normpath(chapter.file_path))) if chapter_titles else None
+    if names and names.blank_end is not None:
+        chapter.omit_blank_end(names.blank_end)
+    return (chapter.for_angle(angle) if angle != 1 else chapter).timeline
+
+
 def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles=None, track_names=None,
                  chapters_only=False) -> dict[str, DiscJob]:
     """Resolve attached tracks before decoding or writing any media."""
@@ -118,8 +126,7 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
 
     @cache
     def timeline_for(path, angle=1):
-        chapter = Chapter(path)
-        return (chapter.for_angle(angle) if angle != 1 else chapter).timeline
+        return output_timeline(Chapter(path), angle, chapter_titles)
 
     def chapters_for(path, start, end, *, omit_empty=False):
         names = (chapter_titles or {}).get(os.path.normcase(os.path.normpath(path)))
@@ -148,7 +155,7 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
             elif job.maximum_clips:
                 end = timeline.items[job.maximum_clips - 1].end
         sources = _sources(job.source_path, job.slots, start, end, choices(row), dict(job.track_language_overrides),
-                           include_video=ext == '.mkv' and not job.episode_main_mpls_path,
+                           include_video=not job.episode_main_mpls_path and (row.encodes_video if row else ext == '.mkv'),
                            first_order=first_order, track_names=track_names, angle=job.entry.angle)
         return sources, start, end
 
@@ -156,7 +163,8 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
         for key, name, (start, end) in zip(job.configuration_keys, job.final_outputs, job.windows, strict=True):
             row = main_by_key.get(key)
             sources = _sources(job.mpls_path, job.slots, start, end, choices(row),
-                               dict(job.track_language_overrides), include_video=True, track_names=track_names,
+                               dict(job.track_language_overrides), include_video=row is None or row.encodes_video,
+                               track_names=track_names,
                                angle=job.angle)
             # One logical track can have zero, one, or several physical PID relations.
             next_order = len(job.slots)
@@ -218,7 +226,23 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
                 extraction_progress((step * 1000 + value) // len(sources))
 
             media, = reader.extract_ranges((source,), work / f'source-{index}', report if extraction_progress else None)
-        tracks.extend(media.tracks)
+        if encode:
+            def slot_key(slot):
+                return slot.get('_mpls_source_path') or source.path, slot.get('_mpls_slot_index')
+
+            pairs = tuple(zip(source.slots, media.tracks, strict=True))
+            layers = {slot_key(slot): track.pieces[0].path for slot, track in pairs if track.enhancement}
+            physical = {slot['dv_base_pid']: track.pieces[0].path for slot, track in pairs if 'dv_base_pid' in slot}
+            for slot, track in pairs:
+                if 'dv_base_pid' in slot:
+                    continue
+                if keep_dv and slot.get('pid') in physical:
+                    track = replace(track, layer_path=physical[slot['pid']])
+                if slot.get('_mpls_bucket') == 'PrimaryVideoStreamEntries':
+                    track = replace(track, layer_path=layers.get(slot_key(slot), ''))
+                tracks.append(track)
+        else:
+            tracks.extend(media.tracks)
         warnings.extend(media.warnings)
         duration = duration or media.duration
         fps = fps or media.fps
@@ -234,6 +258,8 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
         tracks = [replace(t, enhancement=False) for t in tracks]
     tracks = [t for t in tracks if not t.enhancement]
     tracks.sort(key=lambda t: (('video', 'audio', 'subtitles').index(t.kind), t.order))
+    if encode:
+        enhancement = next((t.layer_path for t in tracks if t.kind == 'video'), '')
     cover = job.cover
     if cover and disc_files.image_path(cover):
         local_cover = work / ('cover' + Path(cover).suffix)
@@ -348,7 +374,7 @@ def subtitle_pieces(track: Track, work: Path, index: int, cancel_event) -> tuple
     return track.pieces
 
 
-def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_file='',
+def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_file='', encoded_videos: tuple[str, ...] = (),
              video_timestamps_file='', encoded_video_hdr=None, encoded_video_bt709=False,
              subtitle_file='', subtitle_language='', chapter_file='', compress_pgs=False, save_gaps=False, cancel_event=None,
              mux_progress: Callable[[int], None] | None = None):
@@ -384,7 +410,10 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
         inputs, order, joins = [], [], []
         audio_runs = {}
         file_id = 0
-        replaced_video = False
+        replacement_count = len(encoded_videos) if encoded_videos else int(bool(encoded_video_file))
+        if replacement_count and replacement_count != sum(track.kind == 'video' for track in tracks):
+            raise ValueError(translate_text('Final track verification failed: {path}').format(path=output))
+        staged_videos = iter(encoded_videos)
         for index, track in enumerate(tracks):
             parts = subtitle_pieces(track, work, index, cancel_event)
             if track.kind == 'audio':
@@ -392,10 +421,10 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
                                                  for p in parts)
                 offset = media.shift / PTS_HZ
                 audio_runs[index] = tuple((start + offset, length) for start, length in runs)
-            encoded = encoded_video_file and track.kind == 'video' and not replaced_video
-            if encoded:
-                parts = (replace(parts[0], path=encoded_video_file),)
-                replaced_video = True
+            staged = bool(encoded_videos) and track.kind == 'video'
+            encoded = bool(encoded_video_file) and track.kind == 'video'
+            if staged or encoded:
+                parts = (replace(parts[0], path=next(staged_videos) if staged else encoded_video_file),)
             order.append(f'{file_id}:0')
             for part_index, piece in enumerate(parts):
                 if part_index:
@@ -423,7 +452,9 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
                     inputs += ['--track-name', f'0:{track.name}']
                 if track.codec == 'pgs':
                     inputs.extend(pgs_compression_args(compress_pgs))
-                if encoded:
+                if staged:
+                    delay = 0
+                elif encoded:
                     if video_timestamps_file:
                         inputs += ['--timestamps', f'0:{video_timestamps_file}']
                         delay = 0

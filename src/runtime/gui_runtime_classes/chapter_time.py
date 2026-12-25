@@ -1,4 +1,4 @@
-"""Frame-based chapter marker edits on the playlist or a single destination MKV."""
+"""Frame-based chapter marker edits for a matched MKV."""
 from bisect import bisect_left, bisect_right
 from functools import partial
 from math import isfinite
@@ -71,9 +71,9 @@ class ChapterTimeline(PlaylistAxis):
     moved = pyqtSignal(object)
     stepped = pyqtSignal(int)
 
-    def __init__(self, duration, clips, titles, parent):
+    def __init__(self, duration, titles, parent):
         super().__init__((0, duration), parent)
-        self.clips = clips
+        self.clips = ()
         self.titles = titles
         self.marks = []
         self.starts = []
@@ -123,9 +123,9 @@ class ChapterTimeline(PlaylistAxis):
                 painter.drawLine(x, mid - 5, x, mid + 5)
 
     def _hit(self, point):
-        for rect, upper, number, tick in self.label_hits:
+        for rect, _, number, tick in self.label_hits:
             if rect.adjusted(-2, -3, 2, 3).contains(point):
-                return (number - 1, tick) if upper else (None, tick)
+                return number - 1, tick
         target = self._tick(point.x())
         index = bisect_left(self.starts, target)
         near = min(range(max(0, index - 1), min(len(self.starts), index + 1)),
@@ -140,9 +140,6 @@ class ChapterTimeline(PlaylistAxis):
             return
         point = event.position().toPoint()
         index, tick = self._hit(point)
-        if index is None:
-            self.moved.emit(tick)
-            return
         self.selected.emit(index)
         distance = point.x() - self._x(tick)
         if abs(distance) <= 7 and abs(point.y() - self.height() // 2) <= 17:
@@ -154,9 +151,9 @@ class ChapterTimeline(PlaylistAxis):
             return
         point = event.position().toPoint()
         index, tick = self._hit(point)
-        title = self.titles[index + 1] if index is not None else ''
+        title = self.titles[index + 1]
         self.setToolTip(' · '.join(filter(None, (_clock(tick), title))))
-        handle = index is not None and abs(point.x() - self._x(tick)) <= 7
+        handle = abs(point.x() - self._x(tick)) <= 7
         self.setCursor(Qt.CursorShape.SizeHorCursor if handle else Qt.CursorShape.PointingHandCursor)
 
     def mouseReleaseEvent(self, event):
@@ -172,16 +169,14 @@ class ChapterTimeline(PlaylistAxis):
 class ChapterTimeDialog(MediaDetailsDialog):
     """Stage edits until Apply. Browsing moves only the selected chapter, never the episode cut."""
 
-    def __init__(self, parent, source, duration, entries, edits, current=0, *, preview=True):
+    def __init__(self, parent, source, duration, entries, edits):
         super().__init__(parent)
         self.setWindowTitle(translate_text('Adjust chapter timing'))
         self.duration = duration
         self.entries = entries
         self.edits = dict(edits)
-        self.index = current
-        self.loading_original = False
         area = self.screen().availableGeometry()
-        self.resize(min(1100, area.width() - 32), min(590 if preview else 328, area.height() - 70))
+        self.resize(min(1100, area.width() - 32), min(590, area.height() - 70))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(10)
@@ -190,23 +185,17 @@ class ChapterTimeDialog(MediaDetailsDialog):
         for i, title in titles.items():
             self.chapters.addItem(title)
             self.chapters.setItemData(i - 1, _clock(self._value(i - 1)), Qt.ItemDataRole.ToolTipRole)
-        self.chapters.setCurrentIndex(current)
         self.chapters.currentIndexChanged.connect(self._choose)
         layout.addWidget(self.chapters)
-        clips = [] if isinstance(source, str) else [(item.start, item.stem) for item in source.timeline.items]
-        self.nodes = sorted({t for t, _ in entries} | {t for t, _ in clips})
         hint = QLabel(translate_text(
             'Click a chapter on the timeline to select it. Drag the marker, click a frame or use the arrows to adjust its start.'
-            if preview else 'Click a chapter to select it. Only chapter marks and M2TS boundaries are available.'
         ))
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        self.strip = None
-        if preview:
-            self.strip = ChapterFrameStrip(source, duration, self)
-            self.strip.centered.connect(self._centered)
-            layout.addWidget(self.strip, 1)
-        self.timeline = ChapterTimeline(duration, clips, titles, self)
+        self.strip = ChapterFrameStrip(source, duration, self)
+        self.strip.centered.connect(self._centered)
+        layout.addWidget(self.strip, 1)
+        self.timeline = ChapterTimeline(duration, titles, self)
         self.timeline.selected.connect(self.chapters.setCurrentIndex)
         self.timeline.moved.connect(self._seek_tick)
         self.timeline.stepped.connect(self._step)
@@ -223,10 +212,7 @@ class ChapterTimeDialog(MediaDetailsDialog):
         for direction, symbol in ((-1, '‹'), (1, '›')):
             button = QToolButton()
             button.setText(symbol)
-            if preview:
-                button.setToolTip(translate_text('Previous frame' if direction < 0 else 'Next frame'))
-            else:
-                button.setToolTip(translate_text('Previous snap point' if direction < 0 else 'Next snap point'))
+            button.setToolTip(translate_text('Previous frame' if direction < 0 else 'Next frame'))
             button.setAccessibleName(button.toolTip())
             button.clicked.connect(partial(self._step, direction))
             line.addWidget(button)
@@ -252,7 +238,7 @@ class ChapterTimeDialog(MediaDetailsDialog):
         for button in (reset, cancel, self.apply):
             button.setAutoDefault(False)
         layout.addLayout(actions)
-        self._choose(current)
+        self._choose(0)
 
     def _value(self, index):
         return self.edits.get(index, self.entries[index][0])
@@ -261,14 +247,12 @@ class ChapterTimeDialog(MediaDetailsDialog):
         self.index = index
         self.low = self._value(index - 1) + 1 if index else 0
         self.high = self._value(index + 1) - 1 if index + 1 < len(self.entries) else self.duration - 1
-        self.allowed = [t for t in self.nodes if self.low <= t <= self.high]
         self.original.setText(translate_text('Original {time}').format(time=_clock(self.entries[index][0])))
         self.status.clear()
         self._display(self._value(index))
         # Opening a chapter should not quantize its original mark to the nearest frame.
-        if self.strip is not None:
-            self.loading_original = True
-            self.strip.show_edge(self._value(index))
+        self.loading_original = True
+        self.strip.show_edge(self._value(index))
 
     def _display(self, tick):
         self.edit.setText(_clock(tick))
@@ -297,22 +281,12 @@ class ChapterTimeDialog(MediaDetailsDialog):
         self._display(tick)
 
     def _step(self, direction):
-        if self.strip is not None:
-            self.loading_original = False
-            self.strip.browse(self.strip.offset + direction)
-            return
-        tick = self._value(self.index)
-        index = bisect_right(self.allowed, tick) if direction > 0 else bisect_left(self.allowed, tick) - 1
-        if 0 <= index < len(self.allowed):
-            self._centered(self.allowed[index])
+        self.loading_original = False
+        self.strip.browse(self.strip.offset + direction)
 
     def _seek_tick(self, tick):
-        tick = min(self.high, max(self.low, tick))
-        if self.strip is not None:
-            self.loading_original = False
-            self.strip.show_edge(tick)
-        elif self.allowed:
-            self._centered(min(self.allowed, key=lambda candidate: abs(candidate - tick)))
+        self.loading_original = False
+        self.strip.show_edge(min(self.high, max(self.low, tick)))
 
     def _commit(self):
         if self.edit.isModified():
@@ -330,6 +304,5 @@ class ChapterTimeDialog(MediaDetailsDialog):
         self._choose(self.index)
 
     def done(self, result):
-        if self.strip is not None:
-            self.strip.stop()
+        self.strip.stop()
         super().done(result)

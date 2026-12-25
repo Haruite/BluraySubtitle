@@ -449,6 +449,8 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
                 row['language'] = language
             row['codec_type'] = str(row.get('codec_type') or '')
             row['index'] = index
+            if 'dv_base_pid' in row:
+                row['enhancement_for'] = next(str(n) for n, t in enumerate(tracks) if t['pid'] == row['dv_base_pid'])
             reason = unsupported_disc_stream(str(row.get('codec_name') or ''))
             if reason:
                 row.update(_mpls_append_compatible=False, _mpls_unsupported_reason=reason)

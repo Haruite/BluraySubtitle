@@ -224,16 +224,13 @@ class BluraySubtitleGuiBase(QWidget):
     def _add_encode_row_actions(self, table: QTableWidget, menu: QMenu, index: QModelIndex) -> None:
         raise NotImplementedError
 
-    def _add_sp_entries_for_unchecked_segments(self, mpls_path: str, segments: list[tuple[int, int]], bdmv_index: int, chapter_to_m2ts: dict=None):
+    def _add_sp_entries_for_unchecked_segments(self, mpls_path: str, bdmv_index: int):
         raise NotImplementedError
 
     def _adjust_combo_width_to_contents(self, combo: QComboBox, padding: int=44, min_width: int=80, max_width: int=520):
         raise NotImplementedError
 
     def _align_output_rows_to_selected_discs(self) -> None:
-        raise NotImplementedError
-
-    def _all_track_ids_from_streams(self, streams: list[dict[str, object]]) -> tuple[list[str], list[str]]:
         raise NotImplementedError
 
     def _apply_configuration(self, configuration: dict[int, dict[str, int | str]], update_sp_table: bool=True) -> Generator[None, None, None]:
@@ -455,9 +452,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _extract_track_to_temp_and_open(self, mkv_path: str, track_id: int, codec_id: str):
         raise NotImplementedError
 
-    def _filtered_chapter_visible_layout(self, mpls_path: str) -> tuple[list[int], dict[int, str]]:
-        raise NotImplementedError
-
     def _finalize_movie_mode_table2_layout(self, labels: list[str]) -> None:
         raise NotImplementedError
 
@@ -568,7 +562,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _on_bdmv_scan_finished(self) -> None:
         raise NotImplementedError
 
-    def _on_bdmv_scan_progress(self, text: str, values: object) -> None:
+    def _on_bdmv_scan_progress(self, text: str, disc: int, discs: int, completed: int, total: int) -> None:
         raise NotImplementedError
 
     def _on_bdmv_sources_found(self, sources: tuple[str, ...]) -> None:
@@ -947,9 +941,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _translate_widget_texts(self):
-        raise NotImplementedError
-
-    def _unchecked_segments_from_checkbox_states(self, mpls_path: str) -> tuple[list[tuple[int, int]], dict[int, str]]:
         raise NotImplementedError
 
     def _update_builtin_vpy_strength(self, name: str, value: float) -> None:

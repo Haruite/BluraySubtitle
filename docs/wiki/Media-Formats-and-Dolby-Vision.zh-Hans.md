@@ -225,14 +225,26 @@ TextST 是 stream type `0x92` 对应的蓝光文本字幕格式。尽管 SRT、A
 
 ASS 转 PGS 会保留字幕可选择性，但会按指定分辨率和帧率／时间模型栅格化外观。硬字幕则直接栅格化进视频，再参与视频编码。
 
+## 原盘合并字幕播放
+
+内置 mpv 会随播放列表切换合并字幕，返回原盘菜单时卸载自动添加的字幕。多个版本可在字幕菜单中切换，原盘字幕仍可选。手动指定的字幕和分集预览的偏移优先。
+
+- **BDMV** 优先读取 `BDMV/PLAYLIST` 中与播放列表同名的字幕，例如 `00001.chs.ass` 和 `00001.cht.srt`。没有匹配文件时再查找原盘文件夹旁的副本。
+- **蓝光 ISO** 在镜像旁查找字幕。例如 `Disc.iso` 的 `00001.mpls` 对应 `Disc_00001.chs.ass`。没有播放列表编号的 `Disc.chs.ass` 跟随程序中唯一勾选的正片。独立播放时按最长标题匹配，多版本原盘建议在文件名中带上播放列表编号。
+
+独立安装的 Windows 版 mpv 可将 `bluray_subtitles.lua` 从打包版的 `_internal/mpv-defaults/scripts` 或源码的 `tools/mpv` 复制到 `%APPDATA%/mpv/scripts`。mpv-lazy 使用播放器目录下的 `portable_config/scripts`。重启播放器后生效。没有交互菜单支持的 mpv-lazy 版本可直接播放标题。
+
 ## 外挂章节与 MKV 章节
 
 | 同名外挂 | 用途 |
 | --- | --- |
 | `EP01.pbf` | PotPlayer 书签，时间精度为毫秒。按 `H` 查看。装有 `bluray_chapters.lua` 的 mpv 和 mpv-lazy 也能读取。 |
 | `EP01.chapters.ffmetadata` | 供 mpv 使用，保留原盘 90 kHz 时间轴上的章节点。 |
+| `EP01.chapters.xml` | Matroska 章节，可用 MKVToolNix 封装，也可由装有配套脚本的 mpv 和 mpv-lazy 直接加载。 |
 
-内置 mpv 已包含加载脚本。独立安装的 Windows 版 mpv 可将 `bluray_chapters.lua` 从打包版的 `_internal/mpv-defaults/scripts` 或源码的 `tools/mpv` 复制到 `%APPDATA%/mpv/scripts`。mpv-lazy 使用播放器目录下的 `portable_config/scripts`。重启播放器后，脚本优先读取同名 PBF，再尝试 `EP01.chapters.ffmetadata` 和 `EP01.ffmetadata`。手动指定的 [mpv 章节文件](https://mpv.io/manual/stable/#options-chapters-file)优先。
+内置 mpv 已包含 `bluray_chapters.lua`。独立播放器可按[相同方法](#原盘合并字幕播放)安装该脚本。播放 `EP01.mkv` 时，脚本依次查找 `EP01.pbf`、`EP01.chapters.xml`、`EP01.xml`、`EP01.chapters.ffmetadata`、`EP01.ffmetadata`。手动指定的 [mpv 章节文件](https://mpv.io/manual/stable/#options-chapters-file)优先。
+
+读取 XML 时，脚本优先选用默认的可见章节版本，否则取首个可见版本。嵌套章节在同一条时间轴上显示，每章取首个可用标题。
 
 直接编辑 MKV 时，保留原有章节会把新章节设为默认版本，原有章节另存为独立版本。替换模式只写入新章节。撤销前核对文件标识、长度和改动区间，恢复时只写回这些区间。下一次直接编辑会覆盖撤销记录，生成外挂文件不影响该记录。
 
@@ -262,6 +274,8 @@ mpv --sub-file="/path/to/episode.ass" "/path/to/episode.mkv"
 ```
 
 ### VapourSynth 滤镜
+
+Windows 标准版和 macOS 内置的 mpv 也提供以下预设。菜单只列出插件和模型齐全的预设。更新时会保留自行修改过的滤镜菜单。
 
 - 在 **VapourSynth 滤镜**中，选择 MVTools 或 RIFE 补帧、CCD 抑制彩噪，或用 BM3D 进行 CPU 亮度降噪。再次选择已开启的滤镜即可关闭，选择另一项可直接切换。
 - **补帧倍率**由 MVTools 和 RIFE 共用，默认 2×。自定义时可输入 `2.5` 或 `5/2` 等小数或分数。倍率须大于 1× 且不超过 10×，约分后分母最多为 100。选定的倍率立即保存，下次启动 mpv 时自动读取。

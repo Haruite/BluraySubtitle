@@ -248,6 +248,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             path, function_id, self._app_config.startup.episode_mode, previous_order, self,
             player=self._app_config.player, episode_seconds=self._get_approx_episode_duration_seconds(),
             bonus_episodes_as_sp=self._app_config.remux.bonus_episodes_as_sp,
+            filter_blank_end_chapters=self._app_config.remux.filter_blank_end_chapters,
         )
         self._disc_scan_worker = worker
         self._bdmv_load_cancel_event = worker.cancel_event
@@ -265,10 +266,18 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._bdmv_load_dialog.setLabelText(self.t('Canceling...'))
         self._bdmv_load_dialog.bar.setRange(0, 0)
 
-    def _on_bdmv_scan_progress(self, text: str, values: object) -> None:
+    def _on_bdmv_scan_progress(self, text: str, disc: int, discs: int, completed: int, total: int) -> None:
         worker = self._disc_scan_worker
         if worker is not None and worker is self.sender() and not worker.cancel_event.is_set():
-            self._bdmv_load_dialog.setLabelText(self.t(text).format(**values))
+            dialog = self._bdmv_load_dialog
+            label = self.t(text)
+            if discs > 1:
+                prefix = self.t('Disc {current}/{total}').format(current=disc, total=discs)
+                label = f'{prefix} · {label}'
+            dialog.setLabelText(f'{label} · {completed}/{total}' if total else label)
+            dialog.bar.setRange(0, total)
+            if total:
+                dialog.bar.setValue(completed)
 
     def _on_bdmv_sources_found(self, sources: tuple[str, ...]) -> None:
         worker = self._disc_scan_worker
@@ -330,6 +339,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             self._finish_bdmv_load(error)
             return
 
+        self._bdmv_load_dialog.bar.setRange(0, 0)
         self._bdmv_load_dialog.setLabelText(self.t('Updating table rows...'))
         inventory = worker.discs
         has_discs = bool(inventory)

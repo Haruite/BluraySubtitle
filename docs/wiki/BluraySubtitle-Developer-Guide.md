@@ -73,7 +73,7 @@ mark_info: dict[int, list[int]]
 
 `get_total_time()` sums `(out_time - in_time) / 45000`.
 
-HDMV commands address `raw_marks` by zero-based index. `mark_chapters` maps those targets to entry indices for captions. `mark_info` contains only entry marks.
+HDMV commands address `raw_marks` by zero-based index. `link_marks` stores the original indices of link points, including [mislabelled links](Blu-ray-Disc-Structure.md#playlist-marks-and-chapters) confirmed by BACKUP and the BD-J file `bluray_project.bin`. `mark_info` contains only chapter entries used for episode grouping and output. `mark_chapters` maps menu targets to the filtered chapter indices for captions.
 
 `Chapter.for_angle()` keeps the same playlist path and time boundaries while resolving each clip and STC. The selected angle travels through main and SP requests into `Source.selection()` so extraction batches stay separate. The timing view, access point search and frame strip use the selected STC’s presentation and packet bounds. `Chapter.timeline` maps PlayItems and chapter marks to 90 kHz playlist ticks. Episode grouping uses the authored marks. The GUI captures the [trimmed or manually selected interval](Blu-ray-Disc-Structure.md#automatic-episode-trimming) as `[cut_start_pts, cut_end_pts)` and computes the duration and M2TS details from it.
 
@@ -89,7 +89,7 @@ Duration prefers PCR and falls back to PTS. Single-frame input may have equal fi
 
 ### Matroska
 
-`src/domain/media/mkv_container.py` reads the duration directly from `Segment/Info`. `chapter_files.py` writes [external chapters](Media-Formats-and-Dolby-Vision.md#external-and-embedded-mkv-chapters) as PBF or FFmetadata files.
+`src/domain/media/mkv_container.py` reads the duration directly from `Segment/Info`. `chapter_files.py` writes [external chapters](Media-Formats-and-Dolby-Vision.md#external-and-embedded-mkv-chapters) as PBF, FFmetadata or Matroska XML files.
 
 For direct edits, `mkv_chapter_patch.py` runs `mkvpropedit` on a temporary sparse file containing only metadata and compares the bytes before and after the edit. `chapter_undo.py` verifies and writes only the changed ranges and saves their original bytes for undo. Keeping existing chapters also requires reading them with `mkvextract` first.
 

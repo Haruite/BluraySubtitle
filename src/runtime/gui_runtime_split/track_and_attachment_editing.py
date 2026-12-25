@@ -674,7 +674,8 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         dlg.setLayout(layout)
         table = SelectionTableWidget(dlg)
         table.setObjectName('trackTable')
-        optional_video = self.get_selected_function_id() == 3 and self.demux_radio.isChecked()
+        encoding = self.get_selected_function_id() == 4
+        optional_video = encoding or (self.get_selected_function_id() == 3 and self.demux_radio.isChecked())
         dark = self._theme_mode == 'dark'
         disabled_background = QColor('#30343b' if dark else '#e5e7eb')
         disabled_text = QColor('#9aa0b3' if dark else '#6b7280')
@@ -881,6 +882,24 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 header.setSectionResizeMode(lang_desc_col, QHeaderView.ResizeMode.Fixed)
             except Exception:
                 pass
+        if encoding and not read_only:
+            # Only the base layer is an independently encodable video.
+            buttons = {str(stream['index']): table.cellWidget(i, cols.index('select'))
+                       for i, stream in enumerate(streams)}
+            primary = {(s.get('_mpls_source_path'), s.get('_mpls_slot_index')): str(s['index'])
+                       for s in streams if s.get('_mpls_bucket') == 'PrimaryVideoStreamEntries'}
+            for stream in streams:
+                base = stream.get('enhancement_for')
+                if stream.get('_mpls_bucket') == 'DVStreamEntries':
+                    base = primary.get((stream.get('_mpls_source_path'), stream.get('_mpls_slot_index')))
+                if ('enhancement_for' in stream or stream.get('_mpls_bucket') == 'DVStreamEntries') and (
+                        stream.get('_mpls_append_compatible') is not False):
+                    button = buttons[str(stream['index'])]
+                    button.setChecked(base in buttons and buttons[base].isChecked())
+                    if base in buttons:
+                        buttons[base].toggled.connect(button.setChecked)
+                    button.setEnabled(False)
+                    button.setToolTip(self.t('The enhancement layer follows its base layer and is not encoded separately.'))
         layout.addWidget(table, 1)
         if streams:
             layout.addWidget(TrackDetails(self, dlg, table, streams, cols, providers, source_mkv))
@@ -1090,7 +1109,8 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         if not pair:
             return
         if not had_config:
-            cfg[key] = {'audio': list(pair[0]), 'subtitle': list(pair[1])}
+            cfg[key] = {'video': list(self._available_track_selection_config[key]['video']),
+                        'audio': list(pair[0]), 'subtitle': list(pair[1])}
 
     def _ensure_default_track_config_for_sp_mpls(
             self, bdmv_index: int, mpls_file: str, sp_key: str) -> None:
@@ -1185,7 +1205,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             self._ensure_default_track_config_for_mkv(src)
             streams = self._streams_for_track_selection_dialog(self._matroska_inputs[src].streams)
             cfg = getattr(self, '_track_selection_config', {})
-            selected = set((cfg.get(key, {}).get('audio') or []) + (cfg.get(key, {}).get('subtitle') or []))
+            selected = {value for kind in ('video', 'audio', 'subtitle') for value in cfg[key].get(kind, ())}
             la_map = dict((getattr(self, '_track_lossless_audio_config', {}).get(key) or {}))
             selected_after = self._show_tracks_dialog(
                 f"{self.t('edit tracks')}: {os.path.abspath(src)}",
@@ -1197,18 +1217,10 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             )
             if selected_after is None:
                 return
-            audio: list[str] = []
-            subtitle: list[str] = []
-            for st in streams:
-                idx = str(st.get('index', ''))
-                if idx not in selected_after:
-                    continue
-                ctype = str(st.get('codec_type') or '')
-                if ctype == 'audio':
-                    audio.append(idx)
-                elif ctype in ('subtitle', 'subtitles'):
-                    subtitle.append(idx)
-            cfg[key] = {'audio': audio, 'subtitle': subtitle}
+            cfg[key] = {
+                kind: [st['index'] for st in streams if st['codec_type'] == kind and st['index'] in selected_after]
+                for kind in ('video', 'audio', 'subtitle')
+            }
             la_cfg = getattr(self, '_track_lossless_audio_config', {}) or {}
             if not isinstance(la_cfg, dict):
                 la_cfg = {}

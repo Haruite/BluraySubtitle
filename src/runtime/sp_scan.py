@@ -6,7 +6,7 @@ import traceback
 from src.core import disc_files
 from src.core.disc_options import AUDIO_LAYOUTS
 from src.bdmv import M2TS
-from src.bdmv.auto_selection import annotate_tracks, audio_parameters, select_tracks
+from src.bdmv.auto_selection import annotate_tracks, audio_parameters, available_track_ids, select_tracks
 from src.bdmv.extra_content import ExtraContent
 from src.exports.utils import print_tb_string_terminal
 from src.runtime import TaskCancelled
@@ -96,29 +96,6 @@ def _track_rows(rows, options, threshold, cancel_event):
         streams_cache[key] = v or []
         return streams_cache[key]
 
-    def _available_tracks(streams: list[dict[str, object]]) -> dict[str, list[str]]:
-        streams = [s for s in streams if s.get('_mpls_append_compatible') is not False]
-        return {
-            'video': [
-                str(stream.get('index', '')).strip()
-                for stream in streams
-                if str(stream.get('codec_type') or '') == 'video'
-                and str(stream.get('index', '')).strip()
-            ],
-            'audio': [
-                str(stream.get('index', '')).strip()
-                for stream in streams
-                if str(stream.get('codec_type') or '') == 'audio'
-                and str(stream.get('index', '')).strip()
-            ],
-            'subtitle': [
-                str(stream.get('index', '')).strip()
-                for stream in streams
-                if str(stream.get('codec_type') or '') in ('subtitle', 'subtitles')
-                and str(stream.get('index', '')).strip()
-            ],
-        }
-
     for r in rows:
         check_canceled()
         m2ts_paths: list[str] = list(r.get('m2ts_paths') or [])
@@ -187,7 +164,7 @@ def _track_rows(rows, options, threshold, cancel_event):
                     streams = [dict(s) for s in streams]
                     audio_parameters(streams, profile_cache[sample_path],
                                      os.path.splitext(os.path.basename(sample_path))[0])
-                available_tracks = _available_tracks(streams)
+                available_tracks = available_track_ids(streams)
                 a, s = select_tracks(streams, options, threshold)
                 tracks_payload = {'video': list(available_tracks['video']), 'audio': a, 'subtitle': s}
                 if not mpls_path and not disabled and classified_type in ('audio_only', 'subtitle_only'):

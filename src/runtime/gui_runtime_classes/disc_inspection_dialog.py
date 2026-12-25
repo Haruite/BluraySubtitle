@@ -160,7 +160,7 @@ def _selection(disc, t):
             if quality[4]:
                 reasons.append(t("Multichannel"))
         chapter = disc.chapters[candidate.path]
-        links = sum(kind == 2 for kind, _, _ in chapter.raw_marks)
+        links = len(chapter.link_marks)
         if links:
             reasons.append(t("{entries} chapters and {links} link marks").format(
                 entries=len(chapter.timeline.marks), links=links))

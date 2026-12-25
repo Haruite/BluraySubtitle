@@ -32,7 +32,8 @@ def split_x64_artifacts(tools: Path) -> None:
                 continue  # Leave unreadable archives to the existing cache verification.
         else:
             standard_only = (
-                name in {"mkvtoolnix", "mkvtoolnix-qtcore", "vsedit", "dovi-tool", "hdr10plus-tool", "tsmuxer", "opencv", "mpv", "ffmpeg"}
+                name in {"mkvtoolnix", "mkvtoolnix-qtcore", "vsedit", "dovi-tool", "hdr10plus-tool", "tsmuxer", "opencv",
+                         "mpv", "uosc", "mpv-shaders", "ffmpeg"}
                 or name.startswith(("vs-classic-", "vapoursynth"))
                 or (name.startswith("vs-r79-") and name.removeprefix("vs-r79-") not in WIN7_SHARED_PLUGINS)
             )

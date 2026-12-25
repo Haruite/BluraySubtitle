@@ -1169,6 +1169,22 @@ class M2TS:
         with disc_files.open_binary(self.filename) as stream:
             layout = self._choose_transport_layout_cached(stream, m2ts)
             tracks = self.read_pmt(stream, layout, max_scan_bytes)
+            # A standalone UHD clip has no STN table. Confirm the secondary HEVC PID
+            # carries Dolby Vision RPU NAL units before pairing it with the base.
+            hevc = {t['pid']: t for t in tracks if t['codec_name'] == 'hevc'}
+            if 0x1011 in hevc and 0x1015 in hevc:
+                tail = b''
+                for packet in self._iter_transport_packets(stream, layout=layout, max_bytes=max_scan_bytes):
+                    payload, pid, start = self._ts_payload(packet)
+                    if pid != 0x1015 or not payload:
+                        continue
+                    if start:
+                        payload = payload[9 + payload[8]:] if len(payload) >= 9 else b''
+                    data = tail + payload
+                    if b'\x00\x00\x01\x7c\x01' in data:
+                        hevc[0x1015]['dv_base_pid'] = 0x1011
+                        break
+                    tail = data[-4:]
         self._tracks_info_cache[cache_key] = [dict(item) for item in tracks]
         return tracks
 

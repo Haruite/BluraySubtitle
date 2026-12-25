@@ -2,14 +2,15 @@
 
 [English](README.md) | 简体中文
 
-项目文档：[Wiki／媒体概念与开发者指南](docs/wiki/Home.zh-Hans.md)
-
-开发文档：[强制代码修改规范](docs/development/code-standards.zh-Hans.md) | [媒体处理方案与工具选型](docs/development/media-pipeline-and-tool-selection.zh-Hans.md) | [重构历史](docs/refactoring/refactoring-history.zh-Hans.md)
-
-- [最新构建下载目录](https://sbx.mysmy.top/tools/BluraySubtitle/)
-- 版本 4.7 以后，对应版本的安装包会附在 Release 中。[GitHub Releases](https://github.com/Haruite/BluraySubtitle/releases)
-
-[选择下载文件](docs/wiki/Packages-and-System-Requirements.zh-Hans.md#选择下载文件)
+- **项目文档**
+  - [Wiki／媒体概念与开发者指南](docs/wiki/Home.zh-Hans.md)
+  - [强制代码修改规范](docs/development/code-standards.zh-Hans.md)
+  - [媒体处理方案与工具选型](docs/development/media-pipeline-and-tool-selection.zh-Hans.md)
+  - [重构历史](docs/refactoring/refactoring-history.zh-Hans.md)
+- **下载**
+  - [选择下载文件](docs/wiki/Packages-and-System-Requirements.zh-Hans.md#选择下载文件)
+  - [最新构建下载目录](https://sbx.mysmy.top/tools/BluraySubtitle/)
+  - [GitHub Releases](https://github.com/Haruite/BluraySubtitle/releases) 提供 4.7 之后各版本的安装包。
 
 BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功能。
 
@@ -28,27 +29,26 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 - 界面支持英文和简体中文。浅色模式跟随桌面强调色，深色和彩色模式使用各自的配色。支持窗口透明度的桌面还可以调节不透明度。
 - 在**设置 → 界面**中设置默认表格高度和每卷播放列表显示行数。拖动表格底部调节条可调整高度，双击可恢复默认高度。
 - 点工具栏的**文档**可浏览 README、Wiki 和开发文档。随程序附带的文档链接会在同一个窗口内跳转。
-- **设置**管理常规选项、字体、路径、启动默认值和外部工具。在**工具**页可检查更新或创建启动快捷方式。
+- 在**设置 → 常规**中指定原盘 Remux、压制和原盘 DIY 输出的默认上级文件夹。
+- 在**工具**页可检查更新或创建启动快捷方式。
 - 所有可以互动的控件、可以编辑的单元格外围有一圈加强线，可编辑单元格悬浮有气泡提示，不可编辑单元格双击提示只可复制。
 - 主窗口默认脱离终端运行，日志可在独立窗口查看。
-- 主窗口和日志窗口都可以设置背景图片和背景图片透明度、模糊度。
+- 在**设置 → 界面**中为主窗口和日志窗口分别设置背景图片、不透明度和模糊强度。
 
 ### Remux 控制
 
-**Demux** 沿用 Remux 的音频转换设置。需要原始无损音轨时，请关闭**将无损音轨转换为 FLAC**。改名时保留[轨道信息和配套文本文件](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#demux-与重新封装)。
-
-**重新封装**会将同一目录下输出文件名相同的轨道合成一个 MKV。已在外部校正延迟的轨道，请将延迟设为 0。输出目录须在输入目录之外。
-
-在原盘 Remux 和压制中，点击每卷的**标题**或**封面**，可修改标题、更换图片或选择**无封面**。在**设置 → 原盘解析**中选择标题和封面的来源、标题语言，调整 OCR 置信度阈值和片头发行商标识裁剪选项。手动修改优先。
-
-右键点击原盘路径或播放列表名称，选择**原盘详情**可核对菜单跳转、标题、视频元数据和缺失的文件。在**设置 → 原盘解析 → 原盘导航**中可设置模拟播放器的语言、国家和区码，重新加载原盘后生效。有对应画面版本时优先匹配菜单语言，轨道筛选单独设置。扫描无需安装 Java。
-
-双击原盘路径或点击同一行的**播放**按钮，可用 mpv 打开原盘菜单。在**原盘详情 → 主播放列表选择**中对照菜单目标和候选评分。多角度原盘可在播放列表的**角度**列切换版本，在 SP 表中勾选其他角度的整版或单独的差异片段。MPLS 播放器选用 mpv 时，点击输出行的**播放**可核对实际输出范围。
-
-在**原盘详情 → 导出画中画和 SubPath**中可单独保存画中画、副音轨、字幕或完整的辅助片段。**分析 BD-J 菜单**会在独立进程中运行可信原盘的应用，显示菜单图层和跳转记录。
-
-在**编辑轨道**中点击轨道行可查看参数和菜单识别依据。跨片段的轨道可以切换播放项对比参数。Remux 和压制会把已选轨道的名称写入输出 MKV。
-
+- **Demux** 沿用 Remux 的音频转换设置。需要原始无损音轨时，请关闭**将无损音轨转换为 FLAC**。改名时保留[轨道信息和配套文本文件](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#demux-与重新封装)。
+- **重新封装**会将同一目录下输出文件名相同的轨道合成一个 MKV。已在外部校正延迟的轨道，请将延迟设为 0。输出目录须在输入目录之外。
+- 在原盘 Remux 和压制中，点击每卷的**标题**或**封面**，可修改标题、更换图片或选择**无封面**。在**设置 → 原盘解析**中选择标题和封面的来源、标题语言，调整 OCR 置信度阈值和片头发行商标识裁剪选项。手动修改优先。
+- 右键点击原盘路径或播放列表名称，选择**原盘详情**可核对菜单跳转、标题、视频元数据和缺失的文件。
+- 在**设置 → 原盘解析 → 原盘导航**中可设置模拟播放器的语言、国家和区码，重新加载原盘后生效。有对应画面版本时优先匹配菜单语言，轨道筛选单独设置。扫描无需安装 Java。
+- 双击原盘路径或点击同一行的**播放**按钮，可用 mpv 打开原盘菜单。
+- 在**原盘详情 → 主播放列表选择**中对照菜单目标和候选评分。
+- 多角度原盘可在播放列表的**角度**列切换版本，在 SP 表中勾选其他角度的整版或单独的差异片段。
+- MPLS 播放器选用 mpv 时，点击输出行的**播放**可核对实际输出范围。
+- 在**原盘详情 → 导出画中画和 SubPath**中可单独保存画中画、副音轨、字幕或完整的辅助片段。
+- **分析 BD-J 菜单**会在独立进程中运行可信原盘的应用，显示菜单图层和跳转记录。
+- 在**编辑轨道**中点击轨道行可查看参数和菜单识别依据。跨片段的轨道可以切换播放项对比参数。Remux 和压制会把已选轨道的名称写入输出 MKV。
 - **允许非视频轨道部分缺失**默认关闭。开启后，逐段重试仍无法提取的音频或字幕片段留为空档。视频缺段或整条已选轨道缺失仍会失败。详见[缺轨处理](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#3-轨道对齐的-remux-回退)。
 - **设置 → 常规 → 保存原盘错误日志**默认关闭。开启后，原盘 Remux 和压制会在输出目录生成 `disc-errors-*.log`，检查原本直接复制的音轨需要额外时间。音轨提前结束时保留实际长度，末尾不补静音。详见[原盘错误日志](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#原盘错误日志)。
 - 原盘提取会自动尝试[修复受损音频](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#音频修复与编排空档)。完成报告按轨道列出修复、找回原音、补静音和未补齐的数量。原盘编排的空档保持原样。
@@ -67,14 +67,13 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 - Windows 缺少 qaac 时，可在**压制**页面点击**下载 qaac**。原生 AAC 要求 FFmpeg 9.1 或更高版本且启用 AAC 编码器。
 - **设置 → 高级 → 音频编码**中的 **Remux 时保存 .audio-gaps.json** 默认关闭。如果 Remux 成品要用于后续压制，建议开启，并将 `.audio-gaps.json` 保留在成品旁，供压制时复用音轨间隙检测结果。
 - 提取和解码时发现的音频损失会单独报告。转换为 FLAC 时，每段的样本数必须与输入 PCM 完全一致。设置中的时长损失回退阈值只适用于 AAC 和 Opus，默认 1 秒。转换或校验失败时保留整条原音轨。
-
-格式选择见[音频格式与转换目标](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#无损音频转换决策)，清理和验证规则见[媒体处理流程](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#音频处理)。
+- 格式选择见[音频格式与转换目标](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#无损音频转换决策)，清理和验证规则见[媒体处理流程](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#音频处理)。
 
 ### 合并字幕与添加章节
 
-给 BDRip 添加章节可用[精简原盘](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#精简原盘应保留哪些文件)。只需要章节时间时，拖入 `PLAYLIST` 即可。分集范围不含结束章节。
-
 - 合并字幕时，同一集的不同版本须使用不同后缀。缺集不影响后续集数的[字幕偏移](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#字幕与章节的时间轴)。
+- 内置 mpv 播放 BDMV 或蓝光 ISO 时会[自动加载合并字幕](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#原盘合并字幕播放)，优先显示简体中文。
+- 给 BDRip 添加章节可用[精简原盘](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#精简原盘应保留哪些文件)。只需要章节时间时，拖入 `PLAYLIST` 即可。分集范围不含结束章节。
 - 默认生成 [PBF 外挂章节](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#外挂章节与-mkv-章节)，供 PotPlayer 和装有配套脚本的 mpv 使用。短版 MKV 会截去越界章节。直接编辑时只能撤销最近一批。
 
 ### 压制控制
@@ -86,27 +85,24 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 - 内置预设只读；可在**高级**中管理用户预设，也可直接修改压制参数。
 - CPU 压制时，可编辑**压制命令**使用 aomenc、rav1e 等编码器。[命令示例](docs/wiki/Video-Encoding-and-VapourSynth.zh-Hans.md#cpu-压制命令)
 - 每个正片／SP 行可指定 VPy 和逐轨 FLAC/AAC/Opus 转换。字幕支持外挂、内挂和内嵌；Remux 来源还支持编辑章节／附件。
-- 来源选 **Remux** 时，所有子目录中的 MKV 和 MKA 都在同一张表中。输入和输出文件名都显示相对路径，改名时保留子目录。MKA 仅处理音频。轨道语言、章节和附件的编辑只应用于新输出。含多条视频轨道的文件须先分开处理。
+- 来源选 **Remux** 时，所有子目录中的 MKV 和 MKA 都在同一张表中。输入和输出文件名都显示相对路径，改名时保留子目录。MKA 仅处理音频。轨道语言、章节和附件的编辑只应用于新输出。
+- 在**编辑轨道**中勾选要压制的视频。所选视频逐轨压制后封装到同一文件，Dolby Vision 增强层不单独压制。取消全部视频可只处理音频、字幕等内容。
 - 字幕文件夹优先按集数匹配正片，手动选择优先。Remux 来源下的 SPs 视频可逐行指定字幕。
 - 默认 VPy 提供降噪、去光晕、去振铃、去色带和抗锯齿强度设置。
 - 打开 **AI 压制助手**，可根据抽样画面设计 VPy 和压制参数，检查主播放列表和分集，或推荐压制设置。选择 AI 客户端后，可在助手中开始或继续对话。[AI 压制助手使用说明](docs/wiki/AI-Encode-Assistant.zh-Hans.md)
-- 自动 getnative 可能消耗较多时间和内存，并跳过高度超过 1080 像素的源；更高分辨率可用 [getnative 脚本](src/scripts/getnative_file.py)手动分析。
+- 自动 getnative 可能消耗较多时间和内存，默认跳过高度超过 1080 像素的源视频。可在**设置 → 高级 → 默认压制设置**中调整 [getnative 源高度上限](docs/wiki/Video-Encoding-and-VapourSynth.zh-Hans.md#自动-getnative)。
 - 自动裁剪需检查画面；对比图和坏帧报告分别保存在输出目录的 `Compare` 和 `FrameCheck` 中。完整坏帧检测耗时可能为视频时长的数倍。
 - GPU 压制保留 HDR10+ 或 Dolby Vision 时选用 10 位 HEVC。CPU 压制可用 x265 10 位保留 Dolby Vision，或用 x265 10／12 位保留 HDR10+。程序按所选格式继续压制，并在完成报告中列出省略的 HDR 元数据和舍弃的 FEL 残差。
-
-参数、滤镜、预览和元数据限制见[视频压制与 VapourSynth](docs/wiki/Video-Encoding-and-VapourSynth.zh-Hans.md)。
+- 参数、滤镜、预览和元数据限制见[视频压制与 VapourSynth](docs/wiki/Video-Encoding-and-VapourSynth.zh-Hans.md)。
 
 ### SP 管理
 
-在**设置 → 原盘解析 → 特典（SP）**中选择原盘 Remux 和压制时自动勾选的类别。已识别的内容按类别选择，仅未分类片段使用最低时长，默认 30 秒。
-
-正片和独立的 OVA、番外篇同盘时，默认将明确标注的番外内容列入 SP。在**设置 → 原盘解析**中关闭此选项，可让这些播放列表参与正片编号。
-
-**特典内容识别**默认开启。关闭后加载更快，需要自行核对提示画面、黑场和静帧标题。菜单标题、轨道筛选和静帧导出仍可使用。
-
-在**音频轨道**和**字幕轨道**中添加需要保留的语言，按用途、格式筛选轨道，音轨还可按声道布局筛选。可选择每种语言只留一条轨道。手动编辑轨道的结果优先。
-
-完成主播放列表及分集选择后再检查 SP 表，调整勾选内容。仅 Remux SP 时，取消所有主播放列表，只在 SP 表中保留所需行。编辑轨道会更新输出名称和格式。启用特典中的**评论版**和音频轨道中的**评论音轨**后，电影模式也会自动附加匹配的评论音轨。详见 [SP 选择、命名与附加规则](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#本项目中的正片与-sp)。
+- 在**设置 → 原盘解析 → 特典（SP）**中选择原盘 Remux 和压制时自动勾选的类别。已识别的内容按类别选择，仅未分类片段使用最低时长，默认 30 秒。
+- 正片和独立的 OVA、番外篇同盘时，默认将明确标注的番外内容列入 SP。在**设置 → 原盘解析**中关闭此选项，可让这些播放列表参与正片编号。
+- **特典内容识别**默认开启。关闭后加载更快，需要自行核对提示画面、黑场和静帧标题。菜单标题、轨道筛选和静帧导出仍可使用。
+- 在**音频轨道**和**字幕轨道**中添加需要保留的语言，按用途、格式筛选轨道，音轨还可按声道布局筛选。可选择每种语言只留一条轨道。手动编辑轨道的结果优先。
+- 完成主播放列表及分集选择后再检查 SP 表，调整勾选内容。仅 Remux SP 时，取消所有主播放列表，只在 SP 表中保留所需行。编辑轨道会更新输出名称和格式。
+- 启用特典中的**评论版**和音频轨道中的**评论音轨**后，电影模式也会自动附加匹配的评论音轨。详见 [SP 选择、命名与附加规则](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#本项目中的正片与-sp)。
 
 ## 依赖要求
 
@@ -162,9 +158,8 @@ python -m pip install PyQt6 numpy soundfile pycountry
 python src/main.py
 ```
 
-桌面版启动后在独立进程中运行，可以关闭启动它的终端。在终端里给启动命令加上 `--foreground`，即可同时在终端中查看输出。
-
-桌面支持系统托盘时，关闭主窗口默认会将它收起到托盘，任务会继续运行。单击托盘图标或从同一目录再次启动程序可恢复主窗口。要退出程序，点击主窗口或托盘图标右键菜单中的 **退出**。可在 **设置 → 常规 → 关闭主窗口时最小化到托盘** 关闭此行为。
+- 桌面版启动后在独立进程中运行，可以关闭启动它的终端。在终端里给启动命令加上 `--foreground`，即可同时在终端中查看输出。
+- 桌面支持系统托盘时，关闭主窗口默认会将它收起到托盘，任务会继续运行。单击托盘图标或从同一目录再次启动程序可恢复主窗口。要退出程序，点击主窗口或托盘图标右键菜单中的 **退出**。可在 **设置 → 常规 → 关闭主窗口时最小化到托盘** 关闭此行为。
 
 ---
 
@@ -185,9 +180,8 @@ python src/main.py
 
 ## 跨平台支持
 
-可在具备[所需 Python 依赖](#python-依赖)和相应外部工具的系统上从源码运行。[程序包选型、安装脚本要求和 Docker 用法](docs/wiki/Packages-and-System-Requirements.zh-Hans.md)及[原生 Wayland 启动方式](docs/wiki/Packages-and-System-Requirements.zh-Hans.md#wayland-启动方式)见 Wiki。
-
-也可以下载程序包，程序包的适用范围通常比环境配置脚本更广。
+- 可在具备[所需 Python 依赖](#python-依赖)和相应外部工具的系统上从源码运行。[程序包选型、安装脚本要求和 Docker 用法](docs/wiki/Packages-and-System-Requirements.zh-Hans.md)及[原生 Wayland 启动方式](docs/wiki/Packages-and-System-Requirements.zh-Hans.md#wayland-启动方式)见 Wiki。
+- 也可以下载程序包，程序包的适用范围通常比环境配置脚本更广。
 
 ### setup_windows_environment.ps1（Windows 环境配置脚本）
 
@@ -202,17 +196,24 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
 
 完成环境配置后，如果要打包运行环境，在仓库根目录按架构选择一条打包命令运行。
 
-```powershell
-pyinstaller BluraySubtitle_windows_x64.spec
-```
+- **x64**
 
-```powershell
-pyinstaller BluraySubtitle_windows_arm64.spec
-```
+  ```powershell
+  pyinstaller BluraySubtitle_windows_x64.spec
+  ```
+
+- **ARM64**
+
+  ```powershell
+  pyinstaller BluraySubtitle_windows_arm64.spec
+  ```
 
 ### setup_macos_environment.sh（macOS 环境配置脚本）
 
-安装 Apple 命令行工具后，在仓库根目录运行 `./setup_macos_environment.sh` 配置源码运行环境。运行 `./setup_macos_environment.sh --mode Build` 可为当前架构打包。
+安装 Apple 命令行工具后，在仓库根目录运行相应命令。
+
+- 运行 `./setup_macos_environment.sh` 配置源码运行环境。
+- 运行 `./setup_macos_environment.sh --mode Build` 为当前架构打包。
 
 ### setup_linux_environment.sh（Linux 运行环境脚本）
 
@@ -225,9 +226,8 @@ chmod +x setup_linux_environment.sh
 ./setup_linux_environment.sh
 ```
 
-播放预设和字幕字体见 [Linux 桌面 mpv](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#linux-桌面-mpv-播放)。
-
-通过 SSH 运行 `setup_linux_environment.sh` 时，脚本会使用 **tmux** 显示构建日志。
+- 播放预设和字幕字体见 [Linux 桌面 mpv](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#linux-桌面-mpv-播放)。
+- 通过 SSH 运行 `setup_linux_environment.sh` 时，脚本会使用 **tmux** 显示构建日志。
 
 ### setup_freebsd_environment.sh（FreeBSD 运行环境脚本）
 

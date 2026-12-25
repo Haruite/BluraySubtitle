@@ -16,11 +16,11 @@ from pathlib import Path
 from typing import Optional
 
 from src.bdmv.auto_selection import select_tracks
+from src.bdmv.chapter import Chapter
 from src.bdmv.metadata import read_metadata
 from src.bdmv.mpls import tracks_for_windows
 from src.core.app_config import RemuxPreferences
 from src.core.disc_options import DiscSelection
-from src.bdmv.chapter import Chapter
 from src.core import disc_files
 from src.core.i18n import translate_text
 from src.core.media_language import normalize_track_language
@@ -43,9 +43,10 @@ from src.runtime.sp import SpEntry, SpJob, media_track_key
 from src.runtime.disc_demux import DiscDemuxer, DiscMedia
 from src.runtime.track_files import check_demux_bases, export_tracks
 from src.runtime.disc_pipeline import (
-    MATROSKA_SUFFIXES, DiscJob, mux_disc, plan_outputs, prepare_disc, selected_sources,
+    MATROSKA_SUFFIXES, DiscJob, mux_disc, output_timeline, plan_outputs, prepare_disc, selected_sources,
 )
 from src.runtime.encode import EncodeRequest, EncodeRow
+from src.runtime.encode_tracks import disc_video, isolate_video, track_script, video_row
 from src.runtime.encode_results import (
     EncodeBatchResult,
     EncodeRowResult,
@@ -125,7 +126,7 @@ def _remove_disc_work(work: Path) -> None:
 
 class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
 
-    def _prepare_remux_main_jobs(self, request: RemuxRequest) -> tuple[str, list[RemuxMainJob]]:
+    def _prepare_remux_main_jobs(self, request: RemuxRequest, *, optional_video: bool = False) -> tuple[str, list[RemuxMainJob]]:
         """Resolve every selected main playlist and all output paths before the first write."""
         track_selection = request.track_selection_config or {}
         alternate_mpls_by_main = {
@@ -243,8 +244,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             angle = int(configurations[0].get('angle', 1))
             if any(int(conf.get('angle', 1)) != angle for conf in configurations):
                 raise ValueError(translate_text('Cannot batch different playlist angles or tracks.'))
-            chapter = Chapter(mpls_path)
-            timeline = (chapter.for_angle(angle) if angle != 1 else chapter).timeline
+            timeline = output_timeline(Chapter(mpls_path), angle, request.chapter_titles)
             windows = main_windows(timeline, configurations, request.movie_mode)
             root = Path(mpls_path).parents[2]
             if request.disc_covers is None:
@@ -281,7 +281,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 mpls_path,
                 main_track_configuration,
                 alternate_mpls_paths=alternate_mpls_paths, windows=windows,
-                optional_video=request.demux,
+                optional_video=request.demux or optional_video,
             )
             languages = (request.track_language_config or {}).get(selection_key, {})
             jobs.append(RemuxMainJob(
@@ -326,7 +326,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             main_jobs: list[RemuxMainJob],
             track_selection_config: dict[str, dict[str, list[str]]] | None,
             track_language_config: dict[str, dict[str, str]],
-            *, demux: bool = False,
+            *, demux: bool = False, optional_video: bool = False,
     ) -> list[SpJob]:
         """Resolve selected SP rows and all exact outputs before the first write."""
         destination_root = os.path.abspath(os.path.normpath(destination_folder))
@@ -456,12 +456,12 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             selected_pid_slots: list[dict[str, object]] = []
             if entry.mpls_file and not is_image_output:
                 selected_pid_slots = _svc_cls()._selected_pid_slots_for_mpls(
-                    source_path, selected_tracks, optional_video=demux
+                    source_path, selected_tracks, optional_video=demux or optional_video
                 )
             elif not is_image_output:
                 for kind in ('video', 'audio', 'subtitle'):
                     wanted = {str(value) for value in selected_tracks.get(kind) or []}
-                    all_video = kind == 'video' and not wanted and not (demux and kind in selected_tracks)
+                    all_video = kind == 'video' and not wanted and not ((demux or optional_video) and kind in selected_tracks)
                     for stream in streams:
                         if stream['codec_type'] != kind or stream.get('_mpls_append_compatible') is False:
                             continue
@@ -714,8 +714,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
         self.encode_warnings = []
         self.sub_files = [row.subtitle_path for row in main_rows]
         self.episode_subtitle_languages = [row.subtitle_language for row in main_rows]
-        self.use_getnative = request.settings.use_getnative
-        if request.settings.auto_crop_black_borders:
+        if request.settings.auto_crop_black_borders and any(row.encodes_video for row in independent_rows):
             warning = translate_text(
                 'Automatic black-border detection can be wrong; verify the encoded picture.'
             )
@@ -726,6 +725,8 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 source_path: str,
                 row_number: int,
                 progress_name: str,
+                image_output: str,
+                video_number: int,
         ) -> None:
             self._progress(text=self.t(
                 'Generating comparison images: {name}'
@@ -783,7 +784,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     ).format(path=row.output_path)
                 )
             frame_number = shared_frames // 2
-            output_stem = os.path.splitext(os.path.basename(row.output_path))[0]
+            output_stem = os.path.splitext(os.path.basename(image_output))[0]
             short_stem = re.sub(
                 r'[<>:"/\\|?*\x00-\x1f]+',
                 '_',
@@ -792,8 +793,10 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             short_stem = re.sub(r'\s+', '_', short_stem).strip(' ._')[:40]
             if not short_stem:
                 short_stem = 'output'
+            if video_number:
+                short_stem += f'-V{video_number}'
             comparison_folder = os.path.join(
-                os.path.dirname(row.output_path),
+                os.path.dirname(image_output),
                 'Compare',
             )
             image_base = (
@@ -881,6 +884,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 source_path: str,
                 row_number: int,
                 progress_name: str,
+                diagnostic: tuple[str, int] | None = None,
         ) -> None:
             if not request.settings.output_comparison_images:
                 return
@@ -890,6 +894,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     source_path,
                     row_number,
                     progress_name,
+                    *(diagnostic or (row.output_path, 0)),
                 )
             except TaskCancelled:
                 raise
@@ -983,11 +988,14 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 source_path: str,
                 progress_name: str,
                 disc_media: Optional[DiscMedia] = None,
+                *, position: int = 0, count: int = 1, enhancement: str = '',
+                final_output: tuple[str, int] | None = None,
         ) -> None:
             def frame_progress(current: int, total: int) -> None:
-                progress(row_index, current / total, self.t('Encoding video: {name} ({current}/{total} frames)').format(
+                message = self.t('Encoding video: {name} ({current}/{total} frames)').format(
                     name=progress_name, current=current, total=total,
-                ))
+                )
+                progress(row_index, (position + current / total) / count, message)
 
             choice = row.video_encode or cpu_choice
             parameters = choice.parameters if row.encoder_parameters is None else row.encoder_parameters
@@ -1024,6 +1032,9 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 compress_pgs=request.compress_pgs,
                 audio_encoding=request.settings.audio_encoding,
                 disc_media=disc_media,
+                enhancement_file=enhancement,
+                frame_check_output=final_output,
+                getnative_max_height=request.settings.getnative_max_height if request.settings.use_getnative else None,
                 auto_crop_black_borders=request.settings.auto_crop_black_borders,
                 vpy_denoise_strength=request.settings.vpy_denoise_strength,
                 vpy_dehalo_strength=request.settings.vpy_dehalo_strength,
@@ -1187,7 +1198,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
         for row_index, row in enumerate(independent_rows):
             is_sp = row_index >= len(main_rows)
             sequence = row_index + 1 - (len(main_rows) if is_sp else 0)
-            video = row.output_path.lower().endswith('.mkv')
+            video = row.encodes_video
             choice = row.video_encode or cpu_choice
             lane = None
             if video and not os.path.exists(row.output_path):
@@ -1234,7 +1245,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                         path=row.output_path,
                     ))
                 self._progress(text=self.t('Skipping existing output: {path}').format(path=row.output_path))
-                if video:
+                if video and len(row.source_video_ids) <= 1:
                     write_comparison_images_or_warn(row_service, row, source_path, row_index + 1, progress_name)
                 return completed_row(row_service, row, row_type)
             if row.source_signature is not None and signature(source_path) != row.source_signature:
@@ -1242,6 +1253,9 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             os.makedirs(os.path.dirname(row.output_path), exist_ok=True)
             work = None
             disc_media = None
+            replacements = {}
+            soft_subtitle = row.subtitle_path if request.settings.subtitle_mode == 'soft' else ''
+
             try:
                 if disc_jobs is not None:
                     job = disc_jobs[row.output_path]
@@ -1259,56 +1273,76 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                             extraction_progress=lambda value: self._progress(text=extracting) if value == 0 else None,
                         )
                         row_service.encode_warnings.extend(disc_media.warnings)
-                        if video:
-                            source_path = disc_media.video
-                            if not source_path:
-                                raise ValueError(translate_text('No video track found: {path}').format(path=row.output_path))
-                        else:
-                            self._progress(text=_mux_label(self.t, row.output_path, progress_name))
-                            mux_disc(disc_media, row.output_path, work, compress_pgs=request.compress_pgs,
-                                     cancel_event=cancel_event)
+                        if video and not disc_media.video:
+                            raise ValueError(translate_text('No video track found: {path}').format(path=row.output_path))
                 if video:
-                    # VPy preparation rewrites source paths and output format. Keep each row's
-                    # script in the original directory for relative imports.
+                    videos = [t for t in disc_media.tracks if t.kind == 'video'] if disc_media else []
+                    separate = (len(videos) > 1 if disc_media else
+                                len(row.source_video_ids) > 1 or len(row.video_tracks or ()) > 1)
+                    if separate and not work:
+                        work = Path(tempfile.mkdtemp(prefix='.video-', dir=os.path.dirname(row.output_path)))
+                    ids = tuple(map(str, range(len(videos)))) if videos else row.video_tracks or ('0',)
+                    keep_layers = request.mux_dolby_vision and not request.settings.hdr_to_sdr
+                    layers = dict(row.enhancement_layers) if keep_layers else {}
                     with source_locks.get(source_key(source_path), nullcontext()):
-                        if cancel_event is not None and cancel_event.is_set():
-                            raise TaskCancelled()
-                        descriptor, script = tempfile.mkstemp(
-                            prefix='.encode-', suffix='.vpy', dir=os.path.dirname(os.path.abspath(row.vpy_path)),
+                        for position, track_id in enumerate(ids):
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise TaskCancelled()
+                            target, media, name, enhancement = row, disc_media, progress_name, ''
+                            source = media.video if media else source_path
+                            diagnostic = None
+                            if separate:
+                                folder = work / f'video-{position + 1}'
+                                folder.mkdir()
+                                target = video_row(row, folder, position + 1, request.settings.subtitle_mode == 'hard')
+                                diagnostic = (row.output_path, position + 1)
+                                name = self.t('Video {track} / {count} · {name}').format(
+                                    track=position + 1, count=len(ids), name=progress_name)
+                                self._progress(text=name)
+                                if media:
+                                    media = disc_video(media, videos[position], folder)
+                                    source = media.video
+                                else:
+                                    source, enhancement = isolate_video(
+                                        source_path, track_id, layers.get(track_id), folder, cancel_event,
+                                    )
+                            with track_script(target) as scripted:
+                                execute_video_row(
+                                    row_service, row_index, scripted, source, name, media, position=position,
+                                    count=len(ids), enhancement=enhancement, final_output=diagnostic,
+                                )
+                            write_comparison_images_or_warn(row_service, target, source, row_index + 1, name, diagnostic)
+                            if separate:
+                                replacements[int(track_id)] = target.output_path
+                                if not media:
+                                    force_remove_file(source)
+                                    if enhancement:
+                                        force_remove_file(enhancement)
+                if disc_media and (not video or replacements):
+                    self._progress(text=_mux_label(self.t, row.output_path, progress_name))
+                    mux_disc(disc_media, row.output_path, work, compress_pgs=request.compress_pgs,
+                             encoded_videos=tuple(replacements.values()), subtitle_file=soft_subtitle,
+                             subtitle_language=row.subtitle_language, cancel_event=cancel_event)
+                elif disc_jobs is None and (not video or replacements):
+                    if source_path.lower().endswith(('.mka', '.mkv')) and os.path.isfile(source_path):
+                        mux_with_audio_conversion(
+                            source_path, row.output_path, video_replacements=replacements,
+                            container_edits=row.container_edits,
+                            selected_audio_tracks=row.audio_tracks,
+                            selected_subtitle_tracks=row.subtitle_tracks,
+                            audio_codec_choices=row.audio_codec_choices,
+                            track_language_overrides=row.track_language_overrides,
+                            subtitle_file=soft_subtitle, subtitle_language=row.subtitle_language,
+                            compress_pgs=request.compress_pgs,
+                            audio_encoding=request.settings.audio_encoding,
+                            preserve_failure_artifacts=True,
+                            warning_callback=row_service.encode_warnings.append,
+                            progress_callback=lambda operation: self._progress(text=self.t('{operation}: {name}').format(
+                                operation=operation, name=progress_name,
+                            )),
                         )
-                        os.close(descriptor)
-                        try:
-                            if row.vpy_script is None:
-                                shutil.copyfile(row.vpy_path, script)
-                            else:
-                                with open(script, 'w', encoding='utf-8', newline='\r\n') as stream:
-                                    stream.write(row.vpy_script)
-                            execute_video_row(
-                                row_service, row_index, replace(row, vpy_path=script), source_path,
-                                progress_name, disc_media,
-                            )
-                        finally:
-                            force_remove_file(script)
-                elif disc_jobs is None and source_path.lower().endswith('.mka') and os.path.isfile(source_path):
-                    mux_with_audio_conversion(
-                        source_path,
-                        row.output_path,
-                        container_edits=row.container_edits,
-                        selected_audio_tracks=row.audio_tracks,
-                        selected_subtitle_tracks=row.subtitle_tracks,
-                        audio_codec_choices=row.audio_codec_choices,
-                        track_language_overrides=row.track_language_overrides,
-                        compress_pgs=request.compress_pgs,
-                        audio_encoding=request.settings.audio_encoding,
-                        preserve_failure_artifacts=True,
-                        progress_callback=lambda operation: self._progress(text=self.t('{operation}: {name}').format(
-                            operation=operation, name=progress_name,
-                        )),
-                    )
-                elif disc_jobs is None:
-                    copy_path_atomically(source_path, row.output_path, preserve_failure_artifacts=True)
-                if video:
-                    write_comparison_images_or_warn(row_service, row, source_path, row_index + 1, progress_name)
+                    else:
+                        copy_path_atomically(source_path, row.output_path, preserve_failure_artifacts=True)
             except (TaskCancelled, FileExistsError):
                 if work:
                     _remove_disc_work(work)
@@ -1453,12 +1487,14 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             track_selection_config=request.track_selection_config,
             track_language_config=request.track_language_config,
             main_alternate_mpls=request.main_alternate_mpls,
+            chapter_titles=request.chapter_titles,
             disc_covers=request.disc_covers,
         )
 
-        folder, main_jobs = self._prepare_remux_main_jobs(disc_request)
+        folder, main_jobs = self._prepare_remux_main_jobs(disc_request, optional_video=True)
         sp_jobs = self._prepare_sp_jobs(
             sp_entries, folder, main_jobs, request.track_selection_config, request.track_language_config or {},
+            optional_video=True,
         )
         plans = plan_outputs(main_jobs, sp_jobs, main_rows=request.main_rows, sp_rows=request.sp_rows,
                              chapter_titles=request.chapter_titles, track_names=request.track_names)

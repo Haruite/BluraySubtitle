@@ -55,7 +55,7 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
     from src.bdmv.audio_roles import playlist_audio_roles
     from src.bdmv.auto_selection import movie_programs, select_tracks
     from src.bdmv.disc import playlist_metadata
-    from src.bdmv.extra_content import confirmed_trim, inspect_edges
+    from src.bdmv.extra_content import confirmed_trim, filter_blank_end_chapters, inspect_edges
     from src.bdmv.mpls import tracks_for_windows
     from src.bdmv.track_names import playlist_track_names
     from src.runtime.sp_scan import prepare_tracks
@@ -74,6 +74,8 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
             chapters[Path(filename).stem] = chapter
             if structure is not None:
                 structures[structure.name] = structure
+    if app_config.remux.filter_blank_end_chapters:
+        filter_blank_end_chapters(chapters, structures, None, lambda: None)
     with MenuOCR() as ocr:
         navigation = read_navigation(bd, ocr=ocr, chapters=chapters, playlists=structures, preferences=app_config.player)
         mains = bs.get_default_main_mpls(bdmv_folder, checked=False, movie_mode=True, navigation=navigation,
@@ -121,7 +123,7 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
     chapter_titles = {
         os.path.normcase(os.path.normpath(chapter.file_path)):
             ChapterNames(app_config.filenames.chapter_title, recognized.get(name, {}),
-                         untitled_template=app_config.filenames.chapter_title_untitled)
+                         untitled_template=app_config.filenames.chapter_title_untitled, blank_end=chapter.blank_end)
         for name, chapter in chapters.items()
     }
 

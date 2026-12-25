@@ -11,6 +11,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
+from tools.mpv import SIDECAR_SCRIPTS
 from tools.verify_application_assets import verify_application_assets, verify_tsmuxer, verify_udfread
 
 
@@ -43,8 +44,9 @@ def verify_runtime(runtime: Path, work: Path):
         run(tool, "--version")
     run("xclip", "-version")
     run("vsedit", "--version")
-    if not (runtime / "mpv/scripts/bluray_chapters.lua").stat().st_size:
-        raise RuntimeError("Empty mpv chapter loader")
+    for script in SIDECAR_SCRIPTS:
+        if not (runtime / "mpv" / "scripts" / script).stat().st_size:
+            raise RuntimeError(f"Empty mpv script: {script}")
     protocols = run("mpv", "--no-config", "--list-protocols")
     assert any(line.strip().removesuffix("://") in ("bd", "bluray") for line in protocols.splitlines()), protocols
     assert "vulkan" in run("ffmpeg", "-hide_banner", "-hwaccels")

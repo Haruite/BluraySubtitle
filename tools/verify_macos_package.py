@@ -17,7 +17,7 @@ from tools.macos_macho import inspect_macho
 from tools.mpv.portable import verify_player
 from tools.verify_application_assets import verify_application_assets, verify_tsmuxer, verify_udfread
 
-from tools.vapoursynth_plugin_releases import R79_PLUGIN_NAMESPACES
+from tools.vapoursynth_plugin_releases import PLAYBACK_PLUGIN_NAMESPACES, R79_PLUGIN_NAMESPACES
 
 
 def verify_runtime(runtime):
@@ -121,12 +121,12 @@ def verify_runtime(runtime):
             "ffv1",
             "source.mkv",
         )
-        verify_player(runtime, work, env, runtime / manifest["vsscript"])
+        verify_player(runtime, work, env, runtime / manifest["vsscript"], runtime / "plugins")
         (work / "subtitle.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\n字幕\n")
         script = work / "test.vpy"
         script.write_text(
             "import vapoursynth as vs\ncore = vs.core\n"
-            f"assert {set(R79_PLUGIN_NAMESPACES.values())!r} <= {{p.namespace for p in core.plugins()}}\n"
+            f"assert {set((R79_PLUGIN_NAMESPACES | PLAYBACK_PLUGIN_NAMESPACES).values())!r} <= {{p.namespace for p in core.plugins()}}\n"
             f"c = core.lsmas.LWLibavSource({str(work / 'source.mkv')!r}, cache=0)\n"
             "c = core.bilateral.Bilateral(c).rgvs.RemoveGrain(mode=[1]).zsmooth.RemoveGrain(mode=[1])\n"
             "c = core.nlm_ispc.NLMeans(c, d=0, a=2, s=2, h=0.6, channels='Y', wmode=3)\n"

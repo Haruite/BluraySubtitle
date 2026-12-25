@@ -627,14 +627,16 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         external = self.chapter_modes[ChapterMode.EXTERNAL]
         external.setChecked(True)
         self.chapter_format = StyledComboBox(merge_options_row)
-        self.chapter_format.addItem('PBF (mpv / PotPlayer)', (SidecarFormat.PBF,))
-        self.chapter_format.addItem('FFmetadata (mpv)', (SidecarFormat.FFMETADATA,))
-        self.chapter_format.addItem('PBF + FFmetadata', (SidecarFormat.PBF, SidecarFormat.FFMETADATA))
+        self.chapter_format.addItem('PBF (mpv / PotPlayer)', SidecarFormat.PBF)
+        self.chapter_format.addItem('FFmetadata (mpv)', SidecarFormat.FFMETADATA)
+        self.chapter_format.addItem('Matroska XML (mpv)', SidecarFormat.XML)
         self.chapter_format.setAccessibleName(self.t('External chapter format'))
         self.chapter_format.setSizeAdjustPolicy(StyledComboBox.SizeAdjustPolicy.AdjustToContents)
         self.chapter_format.hide()
         external.toggled.connect(self.chapter_format.setEnabled)
-        external.setToolTip(self.t('Save a .pbf file for mpv and PotPlayer, an FFmetadata file for mpv, or both.'))
+        external.setToolTip(self.t(
+            'PotPlayer reads PBF bookmarks. With the supplied script, mpv and mpv-lazy load PBF, FFmetadata or Matroska XML.'
+        ))
         self.chapter_modes[ChapterMode.KEEP].setToolTip(self.t(
             'Use the new chapters by default and keep existing editions.'))
         for option in self.chapter_modes.values():

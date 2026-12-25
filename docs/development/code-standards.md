@@ -95,7 +95,7 @@ Keep only product semantics and exceptions that are easy to misinterpret. Descri
 - [Missing track recovery](media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback) applies only to audio or subtitles partly recoverable after retries. Missing tracks, missing video segments and format conflicts remain errors.
 - Never pad authored gaps or early audio endings. If any converted interval fails validation, keep the entire original track. Automatically remove only silent tracks or exact decoded duplicates and report each removal.
 - Treat unknown Dolby Vision enhancement layers as FEL. Remux to P8.1 only if the residual survives. Otherwise keep P7. Encode must report discarded FEL residuals or incompatible HDR metadata.
-- Preserve MKV presentation timestamps, video start offset and VPy frame correspondence. Above 1080 pixels of source height, skip automatic getnative and report it.
+- Preserve MKV presentation timestamps, video start offset and VPy frame correspondence. Skip automatic getnative and report it when the source height exceeds the configured limit.
 - Resuming Encode from Remux may skip nonempty main and SP files, expected directories, external subtitles and companion files. Empty videos, wrong path types and duplicate outputs within a batch remain errors.
 
 ## 11. Testing and Change Reporting

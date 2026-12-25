@@ -8,7 +8,7 @@ from typing import Optional
 from PyQt6.QtCore import QModelIndex, QSignalBlocker, Qt
 from PyQt6.QtWidgets import QComboBox, QTableWidgetItem, QTableWidget
 
-from src.bdmv.auto_selection import covered_tracks
+from src.bdmv.auto_selection import available_track_ids, covered_tracks
 from src.bdmv.navigation import MenuTitle
 from src.core import disc_files
 from src.bdmv.track_names import commentary
@@ -1028,42 +1028,14 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                         continue
                 _set_sp_out(f'{base_with_suffix}.mkv')
 
-    def _all_track_ids_from_streams(self, streams: list[dict[str, object]]) -> tuple[list[str], list[str]]:
-        audio: list[str] = []
-        subtitle: list[str] = []
-        for s in streams or []:
-            if s.get('_mpls_append_compatible') is False:
-                continue
-            idx = str(s.get('index', '')).strip()
-            if idx == '':
-                continue
-            ctype = str(s.get('codec_type') or '')
-            if ctype == 'audio':
-                audio.append(idx)
-            elif ctype in ('subtitle', 'subtitles'):
-                subtitle.append(idx)
-        return audio, subtitle
-
     def _cache_available_track_ids(
             self, key: str, streams: list[dict[str, object]],
     ) -> dict[str, list[str]]:
-        audio, subtitle = self._all_track_ids_from_streams(streams)
-        video = [
-            str(stream.get('index', '')).strip()
-            for stream in streams or []
-            if str(stream.get('codec_type') or '').strip().lower() == 'video'
-            and stream.get('_mpls_append_compatible') is not False
-            and str(stream.get('index', '')).strip()
-        ]
         available = getattr(self, '_available_track_selection_config', None)
         if not isinstance(available, dict):
             available = {}
             self._available_track_selection_config = available
-        snapshot = {
-            'video': video,
-            'audio': list(audio),
-            'subtitle': list(subtitle),
-        }
+        snapshot = available_track_ids(streams)
         available[str(key)] = snapshot
         return snapshot
 

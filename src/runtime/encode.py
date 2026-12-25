@@ -8,6 +8,7 @@ from pathlib import Path
 
 from src.bdmv.track_names import OutputTrackName
 from src.core import disc_files
+from src.core.app_config import GETNATIVE_HEIGHT_RANGE, EncodePreferences
 from src.core.filenames import ChapterNames
 from src.core.i18n import translate_text
 from src.core.tool_paths import ENCODER_PATH_NAMES, require_tool_path, tool_path
@@ -54,6 +55,7 @@ class EncodeSettings:
     chroma_format: str = 'yuv420'
     output_resolution: OutputResolution = OutputResolution()
     hdr_to_sdr: bool = False
+    getnative_max_height: int = EncodePreferences.getnative_max_height
 
     def cpu_encode_choice(self) -> VideoEncodeChoice:
         return VideoEncodeChoice(self.encoder, self.bit_depth, self.encoder_parameters, chroma_format=self.chroma_format)
@@ -91,6 +93,14 @@ class EncodeRow:
     vpy_script: str | None = None
     source_signature: tuple[int, int] | None = None
     container_edits: ContainerEdits = ContainerEdits()
+    # An explicit empty selection is an audio/subtitle job. None is an uncaptured source.
+    video_tracks: tuple[str, ...] | None = None
+    source_video_ids: tuple[str, ...] = ()
+    enhancement_layers: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def encodes_video(self) -> bool:
+        return self.output_path.lower().endswith('.mkv') and not self.uses_main_output and self.video_tracks != ()
 
 
 @dataclass(frozen=True)
@@ -123,6 +133,11 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
         raise ValueError(
             translate_text('Unsupported encode input mode: {mode}').format(mode=request.input_mode)
         )
+    height = request.settings.getnative_max_height
+    if type(height) is not int or not GETNATIVE_HEIGHT_RANGE[0] <= height <= GETNATIVE_HEIGHT_RANGE[1]:
+        raise ValueError(translate_text('Invalid encode setting: {name}={value}').format(
+            name='getnative_max_height', value=height,
+        ))
     valid_settings = (
         ('subtitle_mode', request.settings.subtitle_mode, ('external', 'soft', 'hard')),
         ('encoder', request.settings.encoder, ('x264', 'x265', 'svtav1')),
@@ -282,7 +297,21 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
     for row_number, (row, is_sp_row) in enumerate(selected_rows, 1):
         row_is_checkpoint = is_valid_remux_checkpoint(row)
         choice = row.video_encode
-        if not row_is_checkpoint and choice is not None:
+        if not row_is_checkpoint and not row.uses_main_output and row.video_tracks is not None:
+            if request.input_mode == 'remux' and (row.source_signature is not None or row.source_video_ids):
+                video_ids = set(row.video_tracks)
+                layer_ids = {layer for _, layer in row.enhancement_layers}
+                if (video_ids - set(row.source_video_ids) or video_ids.intersection(layer_ids)
+                        or len(video_ids) != len(row.video_tracks)):
+                    raise ValueError(translate_text('Source changed. Reload the folder: {path}').format(path=row.source_path))
+            if not row.video_tracks and row.output_path.lower().endswith(('.mkv', '.mka', '.mks')):
+                if row.subtitle_path and request.settings.subtitle_mode == 'hard':
+                    raise ValueError(translate_text('Burning in subtitles requires a selected video track: {path}').format(
+                        path=row.output_path))
+                soft_subtitle = row.subtitle_path and request.settings.subtitle_mode == 'soft'
+                if not (row.audio_tracks or row.subtitle_tracks or soft_subtitle):
+                    raise ValueError(translate_text('No tracks are selected for output: {path}').format(path=row.output_path))
+        if not row_is_checkpoint and row.encodes_video and choice is not None:
             device = choice.device
             if device is None:
                 supported = (
@@ -296,9 +325,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                 )
             if not supported:
                 raise ValueError(translate_text('Unsupported video encoding mode in row {row}').format(row=row_number))
-        if not row_is_checkpoint and (not is_sp_row or (
-                row.output_path.lower().endswith('.mkv') and not row.uses_main_output
-        )):
+        if not row_is_checkpoint and row.encodes_video:
             effective_choice = choice or request.settings.cpu_encode_choice()
             parameters = effective_choice.parameters if row.encoder_parameters is None else row.encoder_parameters
             try:
@@ -367,10 +394,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                     path=subtitle_path
                 )
             )
-        if (not row_is_checkpoint) and (not is_sp_row or (
-                str(row.output_path).lower().endswith('.mkv')
-                and not row.uses_main_output
-        )):
+        if not row_is_checkpoint and row.encodes_video:
             vpy_path = os.path.abspath(os.path.normpath(row.vpy_path)) if row.vpy_path else ''
             if not os.path.isfile(vpy_path):
                 raise FileNotFoundError(
@@ -436,20 +460,16 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                 raise FileExistsError(
                     translate_text('Existing resumable output is invalid: {path}').format(path=output_path)
                 )
-        elif request.settings.check_corrupted_frames and (
-                not is_sp_row
-                or (
-                    output_name.lower().endswith('.mkv')
-                    and not row.uses_main_output
-                )
-        ):
-            report_path = frame_check_report_path(output_path)
-            if os.path.exists(report_path):
-                raise FileExistsError(
-                    translate_text('Frame check report already exists: {path}').format(
-                        path=report_path
-                    )
-                )
+        elif request.settings.check_corrupted_frames and row.encodes_video:
+            count = len(row.video_tracks or ())
+            separate = count > 1 or len(row.source_video_ids) > 1
+            for number in range(1, count + 1) if separate else (0,):
+                report_path = frame_check_report_path(output_path, number)
+                report_key = os.path.normcase(report_path)
+                if os.path.exists(report_path) or report_key in planned_outputs:
+                    raise FileExistsError(translate_text('Frame check report already exists: {path}').format(
+                        path=report_path))
+                planned_outputs.add(report_key)
 
     if not check_tools:
         return request
@@ -461,10 +481,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
     pending_video_rows = [
         (row, is_sp_row)
         for row, is_sp_row in pending_rows
-        if not is_sp_row or (
-            str(row.output_path).lower().endswith('.mkv')
-            and not row.uses_main_output
-        )
+        if row.encodes_video
     ]
     pending_matroska_rows = [
         (row, is_sp_row)
@@ -538,7 +555,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
         require_tool_path('TS_MUXER_PATH')
         require_tool_path('FFPROBE_PATH')
     if (
-            request.settings.output_comparison_images
+            (request.settings.output_comparison_images and any(row.encodes_video for row, _ in selected_rows))
             or (
                 pending_video_rows
                 and (

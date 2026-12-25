@@ -11,6 +11,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.build_ass_extension import VERIFY_ASS_EXTENSION
+from tools.mpv import SIDECAR_SCRIPTS
 from tools.mpv.portable import verify_player
 from tools.verify_application_assets import verify_application_assets, verify_tsmuxer, verify_udfread
 from tools.windows_native_tools import (
@@ -103,8 +104,12 @@ def verify(bundle: Path, work: Path) -> None:
         return result.stdout + result.stderr
 
     run(bundle / f"{package_name}.exe", "--verify-disc-runtime")
-    if compatibility and (internal / "mpv.exe").exists():
-        raise RuntimeError("The Win7 package must not contain mpv")
+    if compatibility:
+        if (internal / "mpv.exe").exists():
+            raise RuntimeError("The Win7 package must not contain mpv")
+        for script in SIDECAR_SCRIPTS:
+            if not (internal / "mpv-defaults/scripts" / script).stat().st_size:
+                raise RuntimeError(f"Empty mpv script: {script}")
     if not compatibility:
         programs = [internal / name for name in ("mpv.exe", "ffmpeg.exe", "ffprobe.exe")]
         runtime_dependencies(programs, [internal])
@@ -150,7 +155,7 @@ def verify(bundle: Path, work: Path) -> None:
         run(internal / "ffmpeg.exe", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=24",
             "-frames:v", "2", "-c:v", "ffv1", "-pix_fmt", "yuv420p10le", work / "source.mkv")
         if not compatibility:
-            verify_player(internal, work, environment, vspipe.with_name("vsscript.dll"))
+            verify_player(internal, work, environment, vspipe.with_name("vsscript.dll"), vspipe.parent / "plugins")
         clip_source = "assert vs.core.bs.VideoSource\nclip = vs.core.lsmas.LWLibavSource('source.mkv', cache=0)"
     else:
         clip_source = (
@@ -169,7 +174,9 @@ def verify(bundle: Path, work: Path) -> None:
         + ("assert vs.core.dfttest.DFTTest\n"
            "clip = vs.core.nlm_ispc.NLMeans(clip, d=0, a=2, s=2, h=0.6, channels='Y', wmode=3)\n"
            "clip = vs.core.assrender.TextSub(clip, '字幕.srt')\n" if expected_core == "Core R79" else "")
-        + ("assert vs.core.placebo.Deband\n" if expected_core == "Core R79" and not compatibility else "")
+        + ("assert vs.core.placebo.Deband and vs.core.rife.RIFE and vs.core.mv.FlowFPS\n"
+           "assert vs.core.ccd.CCD and vs.core.bm3d.Basic and vs.core.misc.SCDetect\n"
+           if expected_core == "Core R79" and not compatibility else "")
         + "clip.set_output()\n",
         encoding="utf-8",
     )

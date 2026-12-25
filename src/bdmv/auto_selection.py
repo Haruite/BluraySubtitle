@@ -158,6 +158,23 @@ def audio_parameters(rows, streams, clip):
                     row[key] = source[key]
 
 
+def available_track_ids(streams) -> dict[str, list[str]]:
+    """Keep EL IDs for extraction while identifying which videos require an encoder."""
+    result = {'video': [], 'audio': [], 'subtitle': []}
+    for stream in streams or ():
+        if stream.get('_mpls_append_compatible') is False:
+            continue
+        key = str(stream.get('index', '')).strip()
+        kind = str(stream.get('codec_type') or '')
+        if kind == 'subtitles':
+            kind = 'subtitle'
+        if key and kind in ('video', 'audio', 'subtitle'):
+            result[kind].append(key)
+            if stream.get('_mpls_bucket') == 'DVStreamEntries' or 'dv_base_pid' in stream:
+                result.setdefault('enhancement', []).append(key)
+    return result
+
+
 def select_tracks(rows, options: DiscSelection, threshold):
     """Filter before comparing specs. Return the original provider/slot IDs in source order."""
     allowed = {'audio': set(options.audio_languages), 'subtitle': set(options.subtitle_languages)}

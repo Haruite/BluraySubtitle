@@ -81,6 +81,12 @@ rav1e --speed 10 --quantizer 80 -o {output.ivf} -
 
 ## BluraySubtitle 压制管线
 
+同一行勾选的视频共用该行的脚本和压制参数，各自保留时间戳和起始偏移。内嵌字幕会渲染到每条所选视频上。多视频 MKV 会临时提取当前待压制的视频，输出目录需留出相应空间。音频、内挂字幕、章节和附件只封装一次。
+
+杜比视界增强层（EL）跟随基础层（BL），不单独编码。分轨 MKV 宜让增强层紧跟基础层并命名为 `DV EL`。未识别的增强层会显示为独立视频，开始前请核对选轨。
+
+未选择视频时，任务跳过 VPy、视频编码、对比图和坏帧检测。此时可内挂或外挂字幕，不能内嵌字幕。
+
 原盘输入按每个输出的时间范围提取轨道。
 
 ```text
@@ -198,7 +204,9 @@ VapourSynth 本身不编码视频。本项目由 `vspipe` 计算所选输出，�
 
 BluraySubtitle 的 getnative 移植自 [Infiziert90/getnative](https://github.com/Infiziert90/getnative)，估算母版放大前的纵向制作分辨率和缩放核。检测结果写入 VPy 的 `native_h` 和 `native_kernel`，供滤镜处理前逆缩放使用；它无法恢复来源中不存在的细节。
 
-自动 getnative 仅处理源高度不超过 1080p 的素材。更高分辨率可用 `src/scripts/getnative_file.py` 手动分析，再将返回的 `height` 和 `kernel` 写入 VPy 的 `native_h` 和 `native_kernel`。
+**设置 → 高级 → 默认压制设置**中的 **getnative 源高度上限**默认为 1080 像素。程序按每条视频轨道裁边、缩放前的高度判断，超过上限才跳过。例如设为 2160 时，2160p 源仍会分析。设为 0 则不限高度。
+
+[独立 getnative 脚本](../../src/scripts/getnative_file.py)不受此设置影响。可将检测结果 `height` 和 `kernel` 分别填入 VPy 的 `native_h` 和 `native_kernel`。
 
 #### 抽帧与调度
 

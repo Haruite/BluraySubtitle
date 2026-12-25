@@ -42,6 +42,7 @@ from PyQt6.QtWidgets import (
 from src.core.filenames import FilenamePreferences, filename_example
 from src.core.app_config import (
     FUNCTION_PAGES,
+    GETNATIVE_HEIGHT_RANGE,
     MAX_BACKGROUND_BLUR,
     MAX_LOG_LINE_LIMIT,
     MIN_OCR_CONFIDENCE,
@@ -146,7 +147,6 @@ class SettingsDialog(AnimatedDialog):
             ("General", self._build_general_tab),
             ("Interface", self._build_interface_tab),
             ("Disc parsing", self._build_disc_parsing_tab),
-            ("Paths", self._build_paths_tab),
             ("Filenames", self._build_filenames_tab),
             ("Blu-ray DIY", self._build_diy_tab),
             ("Advanced", self._build_advanced_tab),
@@ -254,6 +254,13 @@ class SettingsDialog(AnimatedDialog):
         self.episode_mode_combo.addItem(self.t("Series mode"), "series")
         self.episode_mode_combo.addItem(self.t("Movie mode"), "movie")
         form.addRow(self.t("Default disc type"), self.episode_mode_combo)
+
+        remux_row, self.remux_output_edit = self._path_row(tab)
+        encode_row, self.encode_output_edit = self._path_row(tab)
+        diy_row, self.diy_output = self._path_row(tab)
+        form.addRow(self.t("Remux default parent folder"), remux_row)
+        form.addRow(self.t("Encode default parent folder"), encode_row)
+        form.addRow(self.t("DIY output parent folder"), diy_row)
         self.save_disc_error_log_checkbox = QCheckBox(self.t("Save a Blu-ray error log"), tab)
         self.save_disc_error_log_checkbox.setToolTip(self.t(
             "Save disc-errors-*.log in the output folder during Blu-ray Remux and Encode. "
@@ -296,25 +303,6 @@ class SettingsDialog(AnimatedDialog):
             help_text = self.t("Window opacity requires macOS, Windows, Wayland or a composited X11 session.")
             self.opacity_spin.setToolTip(help_text)
             opacity_label.setToolTip(help_text)
-
-        self.main_background_opacity_spin = StyledSpinBox(tab)
-        self.main_background_opacity_spin.setRange(0, 100)
-        self.main_background_opacity_spin.setSuffix("%")
-        form.addRow(self.t("Main background image opacity"), self.main_background_opacity_spin)
-        self.main_background_blur_spin = StyledSpinBox(tab)
-        self.main_background_blur_spin.setRange(0, MAX_BACKGROUND_BLUR)
-        form.addRow(self.t("Main background image blur strength"), self.main_background_blur_spin)
-
-        self.log_background_opacity_spin = StyledSpinBox(tab)
-        self.log_background_opacity_spin.setRange(0, 100)
-        self.log_background_opacity_spin.setSuffix("%")
-        form.addRow(self.t("Log background image opacity"), self.log_background_opacity_spin)
-        self.log_background_blur_spin = StyledSpinBox(tab)
-        self.log_background_blur_spin.setRange(0, MAX_BACKGROUND_BLUR)
-        form.addRow(self.t("Log background image blur strength"), self.log_background_blur_spin)
-        blur_hint = QLabel(self.t("Blur strength ranges from 0 to 40. Set it to 0 to keep the background image sharp."), tab)
-        blur_hint.setWordWrap(True)
-        form.addRow(blur_hint)
 
         self.close_to_tray_checkbox = QCheckBox(
             self.t("Minimize to the system tray when closing the main window"), tab,
@@ -396,6 +384,12 @@ class SettingsDialog(AnimatedDialog):
         form = QFormLayout(recognition)
         self.trim_logos = QCheckBox(self.t("Trim recognized opening distributor logos"), tab)
         form.addRow(self.trim_logos)
+        self.filter_blank_end_chapters = QCheckBox(self.t("Automatically filter blank final chapters"), tab)
+        self.filter_blank_end_chapters.setToolTip(self.t(
+            "Reload the disc to apply. Remove only the last chapter mark if the chapter is at most 2 seconds long, "
+            "black or nearly black, and silent. Audio and video stay intact."
+        ))
+        form.addRow(self.filter_blank_end_chapters)
         self.bonus_episodes = QCheckBox(self.t("List separate OVAs and bonus episodes under SP"), tab)
         self.bonus_episodes.setToolTip(self.t(
             "Only applies to explicitly labelled extras alongside regular episodes. Manual playlist choices take priority."
@@ -471,6 +465,7 @@ class SettingsDialog(AnimatedDialog):
             ("editor", "Text editor font", "Default editor font"),
         ):
             combo = StyledComboBox(tab, compact_popup=True)
+            combo.view().setUniformItemSizes(True)
             combo.setProperty("fontDefaultLabel", default_label)
             combo.addItem(self.t(default_label), "")
             for family in self.font_families:
@@ -478,6 +473,38 @@ class SettingsDialog(AnimatedDialog):
             self.font_family_combos[role] = combo
             form.addRow(self.t(label), combo)
         layout.addWidget(fonts)
+
+        backgrounds = QGroupBox(self.t("Background images"), tab)
+        grid = QGridLayout(backgrounds)
+        grid.setColumnStretch(1, 1)
+        grid.addWidget(QLabel(self.t("Opacity")), 0, 2)
+        grid.addWidget(QLabel(self.t("Blur strength")), 0, 3)
+
+        def background_row(row, title, opacity_name, blur_name):
+            path, edit = self._path_row(backgrounds, image=True)
+            label = QLabel(title)
+            label.setBuddy(edit)
+            opacity = StyledSpinBox(backgrounds)
+            opacity.setAccessibleName(opacity_name)
+            opacity.setRange(0, 100)
+            opacity.setSuffix("%")
+            blur = StyledSpinBox(backgrounds)
+            blur.setAccessibleName(blur_name)
+            blur.setRange(0, MAX_BACKGROUND_BLUR)
+            blur.setToolTip(self.t("Blur strength ranges from 0 to 40. Set it to 0 to keep the background image sharp."))
+            for column, widget in enumerate((label, path, opacity, blur)):
+                grid.addWidget(widget, row, column)
+            return edit, opacity, blur
+
+        self.main_background_edit, self.main_background_opacity_spin, self.main_background_blur_spin = background_row(
+            1, self.t("Main window background image"), self.t("Main background image opacity"),
+            self.t("Main background image blur strength"),
+        )
+        self.log_background_edit, self.log_background_opacity_spin, self.log_background_blur_spin = background_row(
+            2, self.t("Log window background image"), self.t("Log background image opacity"),
+            self.t("Log background image blur strength"),
+        )
+        layout.addWidget(backgrounds)
 
         heights = QGroupBox(self.t("Default table heights"), tab)
         form = QFormLayout(heights)
@@ -705,20 +732,6 @@ class SettingsDialog(AnimatedDialog):
         layout.addWidget(select_button)
         return row, edit
 
-    def _build_paths_tab(self) -> QWidget:
-        tab = QWidget(self)
-        form = QFormLayout(tab)
-        remux_row, self.remux_output_edit = self._path_row(tab)
-        encode_row, self.encode_output_edit = self._path_row(tab)
-        form.addRow(self.t("Remux default parent folder"), remux_row)
-        form.addRow(self.t("Encode default parent folder"), encode_row)
-
-        main_background_row, self.main_background_edit = self._path_row(tab, image=True)
-        form.addRow(self.t("Main window background image"), main_background_row)
-        log_background_row, self.log_background_edit = self._path_row(tab, image=True)
-        form.addRow(self.t("Log window background image"), log_background_row)
-        return tab
-
     def _build_filenames_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
@@ -808,11 +821,10 @@ class SettingsDialog(AnimatedDialog):
     def _build_diy_tab(self) -> QWidget:
         tab = QWidget(self)
         form = QFormLayout(tab)
-        row, self.diy_output = self._path_row(tab)
-        form.addRow(self.t("DIY output parent folder"), row)
         self.diy_text = QCheckBox(self.t("Prefer TextST for SRT subtitles"))
         form.addRow(self.diy_text)
         self.diy_font = StyledComboBox(tab, compact_popup=True)
+        self.diy_font.view().setUniformItemSizes(True)
         self.diy_font.addItem(self.t("System default font"), "")
         for family in self.font_families:
             self.diy_font.addItem(family, family)
@@ -838,6 +850,19 @@ class SettingsDialog(AnimatedDialog):
     def _build_advanced_tab(self) -> QWidget:
         tab = QWidget(self)
         layout = QVBoxLayout(tab)
+
+        subtitle_group = QGroupBox(self.t("Merge Subtitles"), tab)
+        subtitle_form = QFormLayout(subtitle_group)
+        self.unchecked_subtitle_suffixes = QLineEdit(subtitle_group)
+        self.unchecked_subtitle_suffixes.setClearButtonEnabled(True)
+        self.unchecked_subtitle_suffixes.setPlaceholderText(self.t("e.g. .cht, .tc, .chs&jpn"))
+        subtitle_form.addRow(self.t("Subtitle suffixes to leave unchecked"), self.unchecked_subtitle_suffixes)
+        suffix_hint = QLabel(self.t(
+            "Separate language or version suffixes with commas or spaces. Matching is case-insensitive."
+        ), subtitle_group)
+        suffix_hint.setWordWrap(True)
+        subtitle_form.addRow(suffix_hint)
+        layout.addWidget(subtitle_group)
 
         audio_group = QGroupBox(self.t("Audio encoding"), tab)
         audio_form = QFormLayout(audio_group)
@@ -1021,6 +1046,15 @@ class SettingsDialog(AnimatedDialog):
             encode_group,
         )
         encode_form.addRow(self.default_getnative_checkbox)
+        self.getnative_max_height_spin = StyledSpinBox(encode_group)
+        self.getnative_max_height_spin.setRange(*GETNATIVE_HEIGHT_RANGE)
+        self.getnative_max_height_spin.setSpecialValueText(self.t("No limit"))
+        self.getnative_max_height_spin.setSuffix(" px")
+        self.getnative_max_height_spin.setToolTip(self.t(
+            "Skip automatic getnative when the source height before cropping or scaling exceeds this value. "
+            "Set it to 0 for no limit."
+        ))
+        encode_form.addRow(self.t("Maximum source height for getnative"), self.getnative_max_height_spin)
         self.default_auto_crop_checkbox = QCheckBox(
             self.t("Automatically crop detected black borders by default"),
             encode_group,
@@ -1491,6 +1525,7 @@ class SettingsDialog(AnimatedDialog):
         self.diy_compatible.setChecked(config.diy.compatible)
         self.diy_ass_fonts.setText(config.diy.font_directory)
         self.diy_step.setValue(config.diy.animation_step)
+        self.unchecked_subtitle_suffixes.setText(config.ui.unchecked_subtitle_suffixes)
         self.remux_output_edit.setText(config.paths.remux_output)
         self.encode_output_edit.setText(config.paths.encode_output)
         self.main_background_edit.setText(config.ui.main_background_path)
@@ -1529,6 +1564,7 @@ class SettingsDialog(AnimatedDialog):
         self._set_combo_data(self.title_language_combo, config.remux.disc_title_language)
         self._set_combo_data(self.cover_source_combo, config.remux.disc_cover_source)
         self.trim_logos.setChecked(config.remux.trim_opening_logos)
+        self.filter_blank_end_chapters.setChecked(config.remux.filter_blank_end_chapters)
         self.bonus_episodes.setChecked(config.remux.bonus_episodes_as_sp)
         self.ocr_confidence_spin.setValue(config.remux.ocr_confidence_threshold)
         self.default_encoder_combo.blockSignals(True)
@@ -1564,6 +1600,7 @@ class SettingsDialog(AnimatedDialog):
             config.encode.subtitle_mode,
         )
         self.default_getnative_checkbox.setChecked(config.encode.use_getnative)
+        self.getnative_max_height_spin.setValue(config.encode.getnative_max_height)
         self.default_auto_crop_checkbox.setChecked(
             config.encode.auto_crop_black_borders
         )
@@ -1610,6 +1647,7 @@ class SettingsDialog(AnimatedDialog):
                 suppress_mpv_output=self.suppress_mpv_output_checkbox.isChecked(),
                 mpls_player=self.mpls_player_combo.currentData(),
                 video_player=self.video_player_combo.currentData(),
+                unchecked_subtitle_suffixes=self.unchecked_subtitle_suffixes.text().strip(),
                 log_line_limit=self.log_line_limit_spin.value(),
                 log_theme=str(self.log_theme_combo.currentData()),
                 close_to_tray=self.close_to_tray_checkbox.isChecked(),
@@ -1677,6 +1715,7 @@ class SettingsDialog(AnimatedDialog):
                 disc_title_source=self.title_source_combo.currentData(),
                 disc_cover_source=self.cover_source_combo.currentData(),
                 trim_opening_logos=self.trim_logos.isChecked(),
+                filter_blank_end_chapters=self.filter_blank_end_chapters.isChecked(),
                 bonus_episodes_as_sp=self.bonus_episodes.isChecked(),
                 ocr_confidence_threshold=self.ocr_confidence_spin.value(),
             ),
@@ -1713,6 +1752,7 @@ class SettingsDialog(AnimatedDialog):
                     self.default_subtitle_mode_combo.currentData()
                 ),
                 use_getnative=self.default_getnative_checkbox.isChecked(),
+                getnative_max_height=self.getnative_max_height_spin.value(),
                 auto_crop_black_borders=(
                     self.default_auto_crop_checkbox.isChecked()
                 ),

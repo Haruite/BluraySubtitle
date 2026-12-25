@@ -43,7 +43,7 @@ from src.runtime.encode_codex import encode_mcp_supported
 from src.runtime.encode_command import default_cpu_encode_command, format_encoder_command
 from src.runtime.output_files import validate_output_directory
 from src.runtime.sp import SpEntry, media_track_key
-from src.runtime.chapter_files import ChapterMode, chapter_sidecar, check_chapter_outputs
+from src.runtime.chapter_files import ChapterMode, SidecarFormat, chapter_sidecar, check_chapter_outputs
 from src.runtime.gui_runtime_classes.chapter_dialog import ChapterDialog
 from src.runtime.gui_runtime_classes.encode_assistant import EncodeAssistant
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
@@ -446,10 +446,12 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             mode = next((key for key, option in self.chapter_modes.items() if option.isChecked()), None)
             if mode is None:
                 raise ValueError(self.t('Select a chapter output mode.'))
-            formats = self.chapter_format.currentData() if mode == ChapterMode.EXTERNAL else ()
-            if mode == ChapterMode.EXTERNAL and not formats:
-                raise ValueError(self.t('Select a chapter output mode.'))
-            if mode != ChapterMode.EXTERNAL:
+            fmt = None
+            if mode == ChapterMode.EXTERNAL:
+                fmt = self.chapter_format.currentData()
+                if not isinstance(fmt, SidecarFormat):
+                    raise ValueError(self.t('Select a chapter output mode.'))
+            else:
                 require_tool_path("MKV_PROP_EDIT_PATH")
             if mode == ChapterMode.KEEP:
                 require_tool_path("MKV_EXTRACT_PATH")
@@ -462,9 +464,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     raise FileNotFoundError(self.t('MKV file does not exist: {path}').format(path=mkv_path))
                 if path not in selected_mpls_paths:
                     raise ValueError(self.t('Unmatched file in row {row}. Check the main selection and episode number.').format(row=row + 1))
-                outputs = [str(chapter_sidecar(mkv_path, fmt)) for fmt in formats] if formats else [mkv_path]
-                for output_path in outputs:
-                    targets.append(self.match_panels[2].target(row, episode, output_path, names))
+                output_path = str(chapter_sidecar(mkv_path, fmt)) if fmt else mkv_path
+                targets.append(self.match_panels[2].target(row, episode, output_path, names))
             check_chapter_outputs(targets, mode)
         except (OSError, ValueError) as error:
             self._show_error_dialog(str(error))
@@ -701,6 +702,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     getattr(self, 'use_getnative_checkbox', None)
                     and self.use_getnative_checkbox.isChecked()
                 ),
+                getnative_max_height=self._app_config.encode.getnative_max_height,
                 default_lossless_audio_codec=self._current_encode_lossless_audio_codec(),
                 auto_crop_black_borders=bool(
                     getattr(self, 'auto_crop_black_borders_checkbox', None)
@@ -730,13 +732,16 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 audio_encoding=self._captured_audio_encoding_settings(),
                 cpu_command=self.encode_command_edit.toPlainText(),
             )
-            device_choices = self._current_encode_device_choices(encode_settings.cpu_encode_choice())
+            device_choices = None
 
             def captured_video_options(
                     table: QTableWidget, row: int, *, required: bool = True,
             ) -> dict:
+                nonlocal device_choices
                 if not required:
                     return {}
+                if device_choices is None:
+                    device_choices = self._current_encode_device_choices(encode_settings.cpu_encode_choice())
                 choice = self._encode_row_video_choice(table, row, device_choices)
                 if choice is None:
                     raise ValueError(self.t('Select a video encoding device in row {row}').format(row=row + 1))
@@ -781,7 +786,11 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 audio_tracks = tuple(str(track_id) for track_id in selection.get('audio') or ())
                 subtitle_tracks = tuple(str(track_id) for track_id in selection.get('subtitle') or ())
                 configured_codecs = audio_codec_snapshot.get(track_key) or {}
+                # The disc demuxer still needs EL slots, but they do not produce separate output videos.
+                layers = self._available_track_selection_config.get(track_key, {}).get('enhancement', ())
                 return {
+                    'video_tracks': (tuple(str(t) for t in selection['video'] if str(t) not in layers)
+                                     if 'video' in selection else None),
                     'audio_tracks': audio_tracks,
                     'subtitle_tracks': subtitle_tracks,
                     'audio_codec_choices': tuple(
@@ -825,7 +834,13 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     relative = os.path.relpath(path, source_root)
                     output_path = os.path.join(output_folder, os.path.dirname(relative), name)
                     pending = not (os.path.isfile(output_path) and os.path.getsize(output_path) > 0)
-                    video = extension == '.mkv'
+                    options = captured_track_options(media_track_key('mkv', path), i + 1, required=pending)
+                    ids = tuple(s['index'] for s in file.streams if s['codec_type'] == 'video')
+                    layers = tuple((s['enhancement_for'], s['index']) for s in file.streams if 'enhancement_for' in s)
+                    selected = options['video_tracks'] if options['video_tracks'] is not None else ids
+                    layer_ids = {layer for _, layer in layers}
+                    options['video_tracks'] = tuple(track for track in selected if track not in layer_ids)
+                    video = bool(options['video_tracks'])
                     sub = self.table2.item(i, columns['sub_path'])
                     lang = self.table2.cellWidget(i, columns['language'])
                     main_rows.append(EncodeRow(
@@ -836,7 +851,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                         subtitle_language=str(lang.currentData() or lang.currentText() or '') if lang else '',
                         output_resolution=self._encode_row_resolution(self.table2, i) if video else None,
                         **captured_video_options(self.table2, i, required=pending and video),
-                        **captured_track_options(media_track_key('mkv', path), i + 1, required=pending),
+                        source_video_ids=ids,
+                        enhancement_layers=tuple((base, layer) for base, layer in layers if base in selected),
+                        **options,
                     ))
             else:
                 source_root = os.path.normpath(self.bdmv_folder_path.text().strip())
@@ -875,18 +892,20 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                             else os.path.join('BDMV', 'PLAYLIST', os.path.basename(configured_mpls)),
                         )
                     main_track_key = media_track_key('main', os.path.splitext(configured_mpls)[0] + '.mpls')
+                    options = captured_track_options(main_track_key, row_index + 1)
+                    video = options['video_tracks'] != ()
                     main_rows.append(EncodeRow(
                         source_path='',
                         output_path=os.path.join(output_folder, output_name),
-                        vpy_path=self.get_vpy_path_from_row(row_index),
-                        materialized_vpy=True,
+                        vpy_path=self.get_vpy_path_from_row(row_index) if video else '',
+                        materialized_vpy=video,
                         subtitle_path=os.path.normpath(subtitle_path) if subtitle_path else '',
                         subtitle_language=subtitle_languages[row_index],
                         configuration_key=configuration_key,
                         configuration=row_configuration,
-                        output_resolution=self._encode_row_resolution(self.table2, row_index),
-                        **captured_video_options(self.table2, row_index),
-                        **captured_track_options(main_track_key, row_index + 1),
+                        output_resolution=self._encode_row_resolution(self.table2, row_index) if video else None,
+                        **captured_video_options(self.table2, row_index, required=video),
+                        **options,
                     ))
 
                 if hasattr(self, 'table3'):
@@ -907,27 +926,23 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                         uses_main_output = bool(
                             sp_output_path and os.path.normcase(os.path.abspath(sp_output_path)) in main_output_paths
                         )
+                        options = captured_track_options(
+                            sp_entry.track_key, row_index + 1, is_sp_row=True,
+                            required=bool(sp_entry.selected and output_name),
+                        )
+                        video = (sp_entry.selected and not uses_main_output and sp_output_path.lower().endswith('.mkv')
+                                 and options['video_tracks'] != ())
                         sp_rows.append(EncodeRow(
                             source_path='',
                             output_path=sp_output_path,
-                            vpy_path=self.get_sp_vpy_path_from_row(row_index),
-                            materialized_vpy=True,
+                            vpy_path=self.get_sp_vpy_path_from_row(row_index) if video else '',
+                            materialized_vpy=video,
                             sp_entry=sp_entry,
                             selected=bool(sp_entry.selected and output_name),
                             uses_main_output=uses_main_output,
-                            output_resolution=self._encode_row_resolution(self.table3, row_index),
-                            **captured_video_options(
-                                self.table3, row_index,
-                                required=bool(
-                                    sp_entry.selected and not uses_main_output and sp_output_path.lower().endswith('.mkv')
-                                ),
-                            ),
-                            **captured_track_options(
-                                sp_entry.track_key,
-                                row_index + 1,
-                                is_sp_row=True,
-                                required=bool(sp_entry.selected and output_name),
-                            ),
+                            output_resolution=self._encode_row_resolution(self.table3, row_index) if video else None,
+                            **captured_video_options(self.table3, row_index, required=video),
+                            **options,
                         ))
 
             dolby_vision_checkbox = getattr(self, 'mux_dolby_vision_checkbox', None)
@@ -1801,7 +1816,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         is_preview = btn.property('action') == 'preview' or btn.text() in ('preview', self.t('preview'))
         use_system = self._app_config.ui.mpls_player == "system" and not image
         if episode_subtitle is None:
-            candidates = subtitle_files() if is_preview or not use_system else []
+            # mpv loads all merged editions. Keep explicit preview and IINA file selection.
+            iina = os.path.basename(tool_path('MPV_PATH')) in ('iina-cli', 'iina')
+            candidates = subtitle_files() if is_preview or (iina and not use_system) else []
         else:
             candidates = [episode_subtitle] if episode_subtitle else []
         if is_preview and not candidates and self.altered:
@@ -1849,7 +1866,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 display,
             )
             candidates = [candidates[display.index(item)]] if ok and item else []
-        if episode_subtitle is not None:
+        if episode_subtitle is not None or is_preview:
             arguments.append('--sub-auto=no')
             if episode_subtitle and window and window[0]:
                 # Episode files start at zero while mpv seeks within the full MPLS.

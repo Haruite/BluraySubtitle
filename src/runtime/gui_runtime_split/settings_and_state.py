@@ -233,6 +233,8 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
             self._apply_window_opacity()
         if previous is None or ui.language != previous.language:
             self._apply_language(ui.language)
+        if previous is not None and ui.unchecked_subtitle_suffixes != previous.unchecked_subtitle_suffixes:
+            self.match_panels[1].rematch()
         self.set_background_image(ui.main_background_path, ui.main_background_opacity, ui.main_background_blur)
         if self._log_dialog is not None:
             self._log_dialog.set_background_image(ui.log_background_path, ui.log_background_opacity, ui.log_background_blur)

@@ -21,7 +21,10 @@ def load_plugin(filename, namespace):
         if configured is None and config.is_file():
             configured = fsdecode(config.read_bytes())
         plugin_dir = Path(configured) if configured else Path.home() / "plugins"
-        core.std.LoadPlugin(str(plugin_dir / assets["plugin_filename"](filename)))
+        path = assets["plugin_path"](plugin_dir, filename)
+        if path is None:
+            raise vs.Error(f"Missing {namespace} plugin in {plugin_dir}")
+        core.std.LoadPlugin(str(path))
     return getattr(core, namespace)
 
 

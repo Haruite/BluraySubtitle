@@ -155,10 +155,10 @@ class BluraySubtitleServiceBase:
     def _preload_subtitles_single(self, file_paths: list[str], cancel_event: Optional[threading.Event]=None):
         raise NotImplementedError
 
-    def _prepare_remux_main_jobs(self, request: RemuxRequest) -> tuple[str, list[RemuxMainJob]]:
+    def _prepare_remux_main_jobs(self, request: RemuxRequest, *, optional_video: bool=False) -> tuple[str, list[RemuxMainJob]]:
         raise NotImplementedError
 
-    def _prepare_sp_jobs(self, entries: tuple[SpEntry, ...], destination_folder: str, main_jobs: list[RemuxMainJob], track_selection_config: dict[str, dict[str, list[str]]] | None, track_language_config: dict[str, dict[str, str]], *, demux: bool=False) -> list[SpJob]:
+    def _prepare_sp_jobs(self, entries: tuple[SpEntry, ...], destination_folder: str, main_jobs: list[RemuxMainJob], track_selection_config: dict[str, dict[str, list[str]]] | None, track_language_config: dict[str, dict[str, str]], *, demux: bool=False, optional_video: bool=False) -> list[SpJob]:
         raise NotImplementedError
 
     @staticmethod
@@ -210,7 +210,7 @@ class BluraySubtitleServiceBase:
     def completion(self):
         raise NotImplementedError
 
-    def encode_task(self, output_file: str, vpy_path: str, encoder_parameters: str, subtitle_mode: str, *, source_file: str, encoder: str, bit_depth: str, selected_audio_tracks: tuple[str, ...], selected_subtitle_tracks: tuple[str, ...], audio_codec_choices: tuple[str, ...], track_language_overrides: tuple[tuple[str, str], ...], subtitle_path: str='', subtitle_language: str='', compress_pgs: bool=False, audio_encoding: AudioEncodingSettings=AudioEncodingSettings(), disc_media: Optional[DiscMedia]=None, auto_crop_black_borders: bool=False, vpy_denoise_strength: float=0.6, vpy_dehalo_strength: float=0.0, vpy_dering_strength: float=0.0, vpy_deband_strength: float=0.5, vpy_antialiasing_strength: float=0.5, materialized_vpy: bool=False, check_corrupted_frames: bool=False, frame_check_luma_psnr_threshold_db: float=30.0, frame_check_chroma_psnr_threshold_db: float=30.0, progress_name: str='', frame_progress: Callable[[int, int], None] | None=None, cancel_event: Optional[threading.Event]=None, hardware_device: GpuEncodeDevice | None=None, cpu_command: CpuEncodeCommand | None=None, chroma_format: str='yuv420', output_resolution: OutputResolution=OutputResolution(), hdr_to_sdr: bool=False, input_mode: str='remux', container_edits: ContainerEdits=ContainerEdits()) -> None:
+    def encode_task(self, output_file: str, vpy_path: str, encoder_parameters: str, subtitle_mode: str, *, source_file: str, encoder: str, bit_depth: str, selected_audio_tracks: tuple[str, ...], selected_subtitle_tracks: tuple[str, ...], audio_codec_choices: tuple[str, ...], track_language_overrides: tuple[tuple[str, str], ...], subtitle_path: str='', subtitle_language: str='', compress_pgs: bool=False, audio_encoding: AudioEncodingSettings=AudioEncodingSettings(), disc_media: Optional[DiscMedia]=None, enhancement_file: str='', frame_check_output: tuple[str, int] | None=None, getnative_max_height: int | None=None, auto_crop_black_borders: bool=False, vpy_denoise_strength: float=0.6, vpy_dehalo_strength: float=0.0, vpy_dering_strength: float=0.0, vpy_deband_strength: float=0.5, vpy_antialiasing_strength: float=0.5, materialized_vpy: bool=False, check_corrupted_frames: bool=False, frame_check_luma_psnr_threshold_db: float=30.0, frame_check_chroma_psnr_threshold_db: float=30.0, progress_name: str='', frame_progress: Callable[[int, int], None] | None=None, cancel_event: Optional[threading.Event]=None, hardware_device: GpuEncodeDevice | None=None, cpu_command: CpuEncodeCommand | None=None, chroma_format: str='yuv420', output_resolution: OutputResolution=OutputResolution(), hdr_to_sdr: bool=False, input_mode: str='remux', container_edits: ContainerEdits=ContainerEdits()) -> None:
         raise NotImplementedError
 
     def episodes_encode(self, request: EncodeRequest, cancel_event: Optional[threading.Event]=None) -> EncodeBatchResult:

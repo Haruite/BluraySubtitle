@@ -3161,45 +3161,92 @@ function Install-WindowsMpv {
     $work = Join-Path $script:TempRoot "mpv-player"
     $stage = Join-Path $work "stage"
     [IO.Directory]::CreateDirectory($work) | Out-Null
-    $status = ""
+    $uoscStage = Join-Path $work "controls"
     $cacheRoot = if ($Mode -eq "Desktop") { $script:NativeToolCacheRoot } else { $script:BuildCacheRoot }
+    $mpvStatus = $uoscStatus = "miss"
     if ($cacheRoot) {
-        $archive = Join-Path $cacheRoot "mpv.zip"
-        $inputs = @($script:Architecture, $mpv.Tag, $uosc.Tag, (Get-InstalledFfmpegVersion), $VapourSynthRuntime)
-        $inputs += (Get-FileHash -LiteralPath $builder).Hash
-        foreach ($folder in @("tools\mpv", "resource\mpv", "third_party\mpv_lazy_shaders")) {
-            $inputs += Get-ChildItem -LiteralPath (Join-Path $script:SetupDirectory $folder) -Recurse -File |
-                Where-Object { $_.Extension -ne ".pyc" } | Sort-Object FullName |
-                ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash }
+        $recipes = Invoke-SetupCommand -FilePath $script:ToolPaths.Python -Arguments @(
+            "-B", "-X", "utf8", $builder, "recipes"
+        ) | ConvertFrom-Json
+        $mpvArchive = Join-Path $cacheRoot "mpv.zip"
+        $uoscArchive = Join-Path $cacheRoot "uosc.zip"
+        $ffmpegVersion = Get-InstalledFfmpegVersion
+        $mpvKey = Get-BuildFingerprint @(
+            $script:Architecture, $mpv.Tag, $ffmpegVersion, $VapourSynthRuntime, $recipes.mpv
+        )
+        $uoscKey = Get-BuildFingerprint @($script:Architecture, $uosc.Tag, $recipes.uosc)
+        $mpvStatus = Invoke-BuildArtifactCache "restore" $mpvArchive $mpvKey $stage
+        $uoscStatus = Invoke-BuildArtifactCache "restore" $uoscArchive $uoscKey $uoscStage
+        if ($mpvStatus -ne "hit" -and (Test-Path -LiteralPath $mpvArchive -PathType Leaf)) {
+            $migration = @(
+                "-B", "-X", "utf8", $builder, "migrate", "--cache", $cacheRoot, "--work", $work,
+                "--sdk", $script:FfmpegSdk, "--vs", $script:ToolPaths.VapourSynthRoot, "--libass", $script:ToolPaths.Libass,
+                "--mpv-version", $mpv.Version, "--ffmpeg-version=$ffmpegVersion", "--uosc-version", $uosc.Version,
+                "--mpv-key", $mpvKey
+            )
+            if ($uoscStatus -ne "hit") { $migration += @("--uosc-key", $uoscKey) }
+            $migrated = (Invoke-SetupCommand -FilePath $script:ToolPaths.Python -Arguments $migration | ConvertFrom-Json).migrated
+            if ($migrated -contains "mpv") {
+                $mpvStatus = Invoke-BuildArtifactCache "restore" $mpvArchive $mpvKey $stage
+            }
+            if ($migrated -contains "uosc") {
+                $uoscStatus = Invoke-BuildArtifactCache "restore" $uoscArchive $uoscKey $uoscStage
+            }
+            if ($migrated.Count) {
+                $items = $migrated -join ", "
+                Write-SetupInfo "Migrated the combined mpv cache ($items)." "已迁移旧版 mpv 合并缓存（$items）。"
+            }
         }
-        $key = Get-BuildFingerprint $inputs
-        $status = Invoke-BuildArtifactCache "restore" $archive $key $stage
+        if ($mpvStatus -eq "hit") {
+            Write-SetupInfo "Restored mpv $($mpv.Version) from the build cache." "已从构建缓存恢复 mpv $($mpv.Version)。"
+        }
+        if ($uoscStatus -eq "hit") {
+            Write-SetupInfo "Restored uosc $($uosc.Version) from the build cache." "已从构建缓存恢复 uosc $($uosc.Version)。"
+        }
     }
-    if ($status -ne "hit") {
+    if ($mpvStatus -ne "hit") {
         Initialize-SetupBuildToolchain "msys2"
         $packages = @("meson", "ninja", "libbluray", "libass", "libplacebo", "luajit", "lcms2",
                       "vulkan-headers", "vulkan-loader", "shaderc", "spirv-cross", "zlib")
         Invoke-Msys2Pacman -Arguments (@("--noconfirm", "--needed", "-S") + @(
             $packages | ForEach-Object { "$script:MingwPackagePrefix$_" }
         )) | Out-Null
-        foreach ($release in @($mpv, $uosc)) {
-            $zip = Join-Path $work $release.Name
-            Invoke-SetupDownload -Uri $release.Uri -Destination $zip | Out-Null
-            Expand-SetupZip -Archive $zip -Destination $work
-        }
-        Invoke-SetupBuildCommand -DisplayName "mpv and uosc" -FilePath $script:ToolPaths.Python -Arguments @(
+        $zip = Join-Path $work $mpv.Name
+        Invoke-SetupDownload -Uri $mpv.Uri -Destination $zip | Out-Null
+        Expand-SetupZip -Archive $zip -Destination $work
+        Invoke-SetupBuildCommand -DisplayName "mpv" -FilePath $script:ToolPaths.Python -Arguments @(
             "-B", "-X", "utf8", $builder, "build", "--source", (Join-Path $work "mpv-$($mpv.Version)"),
-            "--uosc", (Join-Path $work "uosc-$($uosc.Version)"), "--sdk", $script:FfmpegSdk,
-            "--vs", $script:ToolPaths.VapourSynthRoot, "--msys", (Join-Path $script:ToolPaths.Msys2Root $script:MsysPrefix),
+            "--sdk", $script:FfmpegSdk, "--vs", $script:ToolPaths.VapourSynthRoot,
+            "--msys", (Join-Path $script:ToolPaths.Msys2Root $script:MsysPrefix),
             "--work", $work, "--stage", $stage, "--jobs", [string]$script:BuildJobs
         )
-        if ($cacheRoot) { Invoke-BuildArtifactCache "save" $archive $key $stage | Out-Null }
+        if ($cacheRoot) { Invoke-BuildArtifactCache "save" $mpvArchive $mpvKey $stage | Out-Null }
     }
+    if ($uoscStatus -ne "hit") {
+        $zip = Join-Path $work $uosc.Name
+        Invoke-SetupDownload -Uri $uosc.Uri -Destination $zip | Out-Null
+        Expand-SetupZip -Archive $zip -Destination $work
+        Invoke-SetupBuildCommand -DisplayName "uosc" -FilePath $script:ToolPaths.Python -Arguments @(
+            "-B", "-X", "utf8", $builder, "build-uosc", "--source", (Join-Path $work "uosc-$($uosc.Version)"),
+            "--work", $work, "--stage", $uoscStage
+        )
+        if ($cacheRoot) { Invoke-BuildArtifactCache "save" $uoscArchive $uoscKey $uoscStage | Out-Null }
+    }
+
+    # Always generate the controls for the current checkout and installed VapourSynth plugins.
+    $assemble = @(
+        "-B", "-X", "utf8", $builder, "assemble", "--stage", $stage, "--uosc", $uoscStage,
+        "--plugins", $script:ToolPaths.VapourSynthPlugins
+    )
+    if ($cacheRoot) { $assemble += @("--cache", $cacheRoot) }
+    Write-SetupInfo "Staging mpv scripts, menus and shaders." "正在组装 mpv 脚本、菜单和着色器。"
+    Invoke-SetupCommand -FilePath $script:ToolPaths.Python -Arguments $assemble | Out-Null
     if ($Mode -eq "Desktop") {
         Invoke-SetupCommand -FilePath $script:ToolPaths.Python -Arguments @(
             "-B", "-X", "utf8", $builder, "install", "--stage", $stage, "--sdk", $script:FfmpegSdk,
             "--vs", $script:ToolPaths.VapourSynthRoot, "--libass", $script:ToolPaths.Libass,
-            "--ffmpeg", $script:ToolPaths.Ffmpeg, "--player", $script:ToolPaths.Mpv
+            "--ffmpeg", $script:ToolPaths.Ffmpeg, "--player", $script:ToolPaths.Mpv,
+            "--plugins", $script:ToolPaths.VapourSynthPlugins
         ) | Out-Null
         Update-ManifestComponent "mpv" $mpv.Version "installed" -Architecture $script:Architecture
         Write-SetupInfo "Verified mpv $($mpv.Version) and uosc $($uosc.Version)." "已验证 mpv $($mpv.Version) 和 uosc $($uosc.Version)。"

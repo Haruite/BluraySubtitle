@@ -263,6 +263,10 @@ The `PlayListMark` section contains entries with:
 
 BluraySubtitle counts entry marks (`0x01`) as chapters. Link marks (`0x02`) retain their original positions in the navigation table. If an entry, a link and another entry appear in that order, a menu jump to the third mark reaches chapter 2. A link between chapters adds no chapter to the output.
 
+Some reauthored discs label a link point just before a chapter as another entry mark, creating a chapter only a few frames long. BluraySubtitle checks the corresponding BACKUP playlist against the BD-J menu's mark table. When they agree and the pair matches the current play item, it filters the link point and keeps the chapter start from the primary playlist. Missing or conflicting evidence leaves even very short chapters intact.
+
+**Settings → Disc parsing → Automatically filter blank final chapters** is on by default. Reload the disc after changing it. On playlists with multiple chapters, the program removes the last mark only if the final chapter lasts at most two seconds, stays black or nearly black throughout and has no audible content. The preceding chapter extends to the original playback end. No audio or video is cut. Missing M2TS files or inconclusive checks leave the mark in place.
+
 The mark timestamp uses the referenced play item’s clock. The following calculation places it on the continuous playlist timeline.
 
 ```text
@@ -515,11 +519,13 @@ Trimming stops at the first unconfirmed clip. If a short clip contains several c
 
 Merge Subtitles and Add Chapters To MKV use the episode ranges from Blu-ray Remux. The disc determines the ranges before file matching. The end chapter is exclusive. Selecting chapter 1 as the start and chapter 7 as the end includes chapters 1–6.
 
-Merge Subtitles matches files by episode number. For each episode and suffix, only the first matching file is checked by default. Each subtitle file takes its offset from the start of its episode on the playlist. If episode 3 starts at minute 48, its offset remains 48 minutes even when the subtitles for episode 2 are missing. Filenames and language folders distinguish versions in ZIP, 7z and RAR archives, for example `chs/EP01.ass` and `EP01.cht.ass`.
+Merge Subtitles matches files by episode number. Each subtitle file takes its offset from the start of its episode on the playlist. If episode 3 starts at minute 48, its offset remains 48 minutes even when the subtitles for episode 2 are missing. Filenames and language folders distinguish versions in ZIP, 7z and RAR archives, for example `chs/EP01.ass` and `EP01.cht.ass`.
+
+By default, only the first subtitle file for each episode and suffix is checked. Enter `.cht, .tc` under **Settings → Advanced → Merge Subtitles → Subtitle suffixes to leave unchecked** to keep matching rows available for manual selection. The filter matches the end of the **Subtitle suffix** column regardless of case. For example, `.cht` matches `.Team.CHT` and leaves `.cht&jpn` unaffected.
 
 Add Chapters To MKV uses duration to help match files. When several MKVs match the same episode, the program checks the file closest to the episode duration by default. If all episodes form a continuous range on one playlist and the MKV duration is within 0.5 seconds of the combined duration, the program prefers the entire range.
 
-Chapter times are relative to the start of the matched range. Marks at or beyond the end of the MKV are omitted. Earlier marks retain their times. Moving a mark leaves episode cuts and subtitle offsets unchanged. With playlists alone, adjustments snap to chapter marks and M2TS boundaries. A matched MKV can supply its own frames for precise alignment.
+Chapter times are relative to the start of the matched range. Marks at or beyond the end of the MKV are omitted. Earlier marks retain their times. In the MKV matching table, you can adjust the chapter marks for each file frame by frame without affecting episode cuts or subtitle offsets. When only playlists are available, episode cuts snap to chapter marks and M2TS boundaries.
 
 ### Disc titles and covers
 

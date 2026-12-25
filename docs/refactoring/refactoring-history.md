@@ -1853,6 +1853,10 @@ Verification used folder and ISO PiP extracts, DTS Express, TextST, an independe
 
 Standard Windows builds stage one shared FFmpeg SDK for the player, encoder and probe. The Win7 build retains its static tools. The macOS build links mpv to the existing media libraries and relocates the native player and uosc helper with the signed runtime. Both platforms reuse the Linux menu translations, shader profiles and available VapourSynth filters. Editable settings live beside the application configuration. Build records include the player and controls for corresponding source publication.
 
+Standard Windows and macOS builds compile CCD, BM3D and RIFE and include the RIFE model. Menu generation and playback share plugin lookup rules. Updates refresh only unmodified preset menus and helpers.
+
+Windows caches mpv, uosc and downloaded shaders separately. Setup migrates compatible components from the old combined archive and regenerates controls from the current scripts, menus, configuration and installed VapourSynth plugins. Windows x64 checks confirmed that migration and subsequent resource or verification changes preserved the mpv and Ziggy binaries.
+
 Windows x64 and ARM64 package checks covered shared DLL resolution and VapourSynth playback in an isolated environment. The ARM64 check exposed a missing player dependency when a runtime DLL was available only to another tool. Windows x64 testing also covered cache restoration, settings persistence, HDMV startup, an episode range in a multi-episode playlist, seeking inside an ISO and different frames at the same timestamp on two UHD angles.
 
 The Intel macOS workflow verified the signed archive after relocation, shared FFmpeg load paths and playback through VSScript. Apple Silicon verification could not start because GitHub had no available hosted runner.
@@ -1863,6 +1867,8 @@ Demux reuses Blu-ray Remux track processing and supports audio-only or subtitle-
 
 Remux and Encode share editable output paths. Encoding from Remux scans MKV and MKA files recursively in a worker and stores selections by Matroska track ID. Source changes invalidate old selections. Chapter and attachment edits apply only to the output.
 
+Blu-ray and Remux jobs encode selected videos individually, pair enhancement layers with their bases and skip video processing when none is selected. Windows checks covered selection, offsets and outputs without video on two-video MKV and M2TS inputs. Both MKV video timelines matched their sources frame for frame. A dual-layer disc and separate-layer MKV also verified base-layer encoding and RPU injection.
+
 A Windows comparison of direct Remux and a Demux round trip covered three episodes and ten bonus videos. Track metadata, chapters, covers, relative paths and all audio and video packet timestamps, durations and payload hashes matched. Further checks covered segmented AC-3 delays and gaps, identical names in separate folders, companion files and input integrity after x265 encoding and MKA processing.
 
 ## Disc episodes, file matching and chapter timing
@@ -1871,12 +1877,16 @@ Blu-ray Remux, Encode, Merge Subtitles and Add Chapters share the logic for crea
 
 Episode cuts and chapter marks share a timeline labeled with edited or recognized chapter names. Without disc video, adjustments snap to chapter marks and clip boundaries. With video, the editor uses decoded presentation timestamps. Marker edits leave cuts and subtitle offsets unchanged. Shorter MKVs omit only out-of-range marks.
 
+Chapter parsing and disc navigation share the BD-J feature mark table. Cross-checking it against BACKUP filters mislabelled link points while preserving raw menu indices. Each of the five feature playlists on the Zootopia 2 test disc has 13 chapter entries. The default blank final chapter filter leaves 12 chapters on each playlist without changing the audio or video range.
+
 With automatic trimming off, all four pages produced identical ranges for the 24 episodes across eight Back Arrow volumes. Other checks covered standalone PLAYLIST folders, eight reduced volumes, multi-version subtitle archives, missing episodes, four AI-Raws releases and frame stepping across clips. Ubuntu testing verified 7z subtitle extraction with bsdtar.
+
+mpv and mpv-lazy share a Lua loader that matches merged subtitles by active MPLS number. Subtitle selection stays local to playback, and title changes remove only tracks added by the script. Windows checks covered BDMV, both ISO naming schemes, switching to embedded subtitles and episode offsets.
 
 ## MKV chapter editing, undo and external playback
 
 In-place edits can replace chapters or keep the original editions. Undo evolved from XML restoration to exact byte restoration. The editor stages mkvpropedit changes in a sparse file and saves overwritten ranges and the original length. Editing and undo verify only affected ranges and checkpoint each restored file. Whole-file hashing is confined to tests.
 
-External output supports PBF and FFmetadata, with PBF as the default. A Lua script loads PotPlayer bookmarks in mpv and mpv-lazy for each playlist entry. Explicit chapter files take priority.
+External chapters use PBF by default, with FFmetadata and Matroska XML available separately. The mpv and mpv-lazy script reads PotPlayer bookmarks and XML directly for each playlist entry. Explicit chapter files take priority.
 
 On Windows, both edit modes restored the original SHA-256 of all 25 MKV copies after undo. Additional tests covered growth, truncation, interrupted undo, damaged backups and external changes. Both mpv players matched the names and times of 143 bookmarks. PotPlayer displayed multilingual titles and millisecond timestamps.

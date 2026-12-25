@@ -1376,6 +1376,7 @@ def mux_with_audio_conversion(
         audio_codec_choices: tuple[str, ...],
         track_language_overrides: tuple[tuple[str, str], ...] = (),
         encoded_video_file: str = '',
+        video_replacements: dict[int, str] | None = None,
         encoded_video_hdr: SourceColorMetadata | None = None,
         encoded_video_bt709: bool = False,
         video_timestamps_file: str = '',
@@ -1405,6 +1406,13 @@ def mux_with_audio_conversion(
     report_progress('Inspecting media tracks')
     tracks = _identify_tracks(source_path)
     track_by_id = {int(track['id']): track for track in tracks if 'id' in track}
+    source_video = [int(track['id']) for track in tracks if track.get('type') == 'video']
+    if encoded_video_file:
+        if video_replacements is not None or len(source_video) != 1:
+            raise ValueError(translate_text('Invalid MKV or MKA track layout: {path}').format(path=source_path))
+        video_replacements = {source_video[0]: encoded_video_file}
+    if video_replacements is not None and set(video_replacements).difference(source_video):
+        raise ValueError(translate_text('Source changed. Reload the folder: {path}').format(path=source_path))
     source_audio = [int(track['id']) for track in tracks if track.get('type') == 'audio']
     source_subtitles = [int(track['id']) for track in tracks if track.get('type') == 'subtitles']
     selected_audio = tuple(int(track_id) for track_id in selected_audio_tracks)
@@ -1588,7 +1596,7 @@ def mux_with_audio_conversion(
                 edited = Path(work_folder) / 'chapters.txt'
                 edited.write_text(container_edits.chapters, encoding='utf-8-sig')
                 input_arguments += ['--chapters', str(edited)]
-        if encoded_video_file:
+        if video_replacements is not None:
             input_arguments.append('-D')
         source_audio_to_keep = [
             track_id for track_id in kept_audio if track_id not in replacement_by_track
@@ -1644,42 +1652,39 @@ def mux_with_audio_conversion(
             replacement_input[track_id] = next_input_index
             next_input_index += 1
 
-        encoded_video_input = -1
-        first_video_track = next(
-            (track for track in tracks if track.get('type') == 'video'),
-            None,
-        )
-        if encoded_video_file:
-            encoded_path = os.path.abspath(os.path.normpath(encoded_video_file))
+        video_inputs = {}
+        for video_id, video_file in (video_replacements or {}).items():
+            encoded_path = os.path.abspath(os.path.normpath(video_file))
             if not os.path.isfile(encoded_path):
                 raise FileNotFoundError(encoded_path)
-            encoded_video_input = next_input_index
+            video_inputs[video_id] = next_input_index
             next_input_index += 1
-            if first_video_track:
-                video_id = int(first_video_track['id'])
-                video_properties = first_video_track.get('properties') \
-                    if isinstance(first_video_track.get('properties'), dict) else {}
-                video_language = language_by_track.get(video_id) or str(
-                    video_properties.get('language_ietf') or video_properties.get('language') or 'und')
-                input_arguments.extend(['--language', f'0:{video_language}'])
-                video_name = str(video_properties.get('track_name') or '')
-                if video_name:
-                    input_arguments.extend(['--track-name', f'0:{video_name}'])
-                input_arguments.extend([
-                    '--default-track-flag',
-                    f'0:{"yes" if video_properties.get("default_track") else "no"}',
-                    '--forced-display-flag',
-                    f'0:{"yes" if video_properties.get("forced_track") else "no"}',
-                ])
-                try:
-                    video_delay_ms = int(round(
-                        int(video_properties.get('minimum_timestamp') or 0)
-                        / 1_000_000
-                    ))
-                except (TypeError, ValueError):
-                    video_delay_ms = 0
-                if video_delay_ms and not video_timestamps_file:
-                    input_arguments.extend(['--sync', f'0:{video_delay_ms}'])
+            video_properties = track_by_id[video_id].get('properties') or {}
+            video_language = language_by_track.get(video_id) or str(
+                video_properties.get('language_ietf') or video_properties.get('language') or 'und')
+            input_arguments.extend(['--language', f'0:{video_language}'])
+            video_name = str(video_properties.get('track_name') or '')
+            if video_name:
+                input_arguments.extend(['--track-name', f'0:{video_name}'])
+            input_arguments.extend([
+                '--default-track-flag',
+                f'0:{"yes" if video_properties.get("default_track") else "no"}',
+                '--forced-display-flag',
+                f'0:{"yes" if video_properties.get("forced_track") else "no"}',
+            ])
+            if not encoded_video_file:
+                # Each staged MKV already has the correct HDR flags and absolute timestamps.
+                input_arguments.extend(['-A', '-S', '-M', '--no-chapters', '--no-global-tags', encoded_path])
+                continue
+            try:
+                video_delay_ms = int(round(
+                    int(video_properties.get('minimum_timestamp') or 0)
+                    / 1_000_000
+                ))
+            except (TypeError, ValueError):
+                video_delay_ms = 0
+            if video_delay_ms and not video_timestamps_file:
+                input_arguments.extend(['--sync', f'0:{video_delay_ms}'])
             if video_timestamps_file:
                 # These are absolute source timestamps, including the video delay.
                 input_arguments.extend(['--timestamps', f'0:{video_timestamps_file}'])
@@ -1704,20 +1709,17 @@ def mux_with_audio_conversion(
 
         track_order: list[str] = []
         expected_languages: list[str | None] = []
-        encoded_video_added = False
         for track in tracks:
             track_id = int(track['id'])
             track_type = str(track.get('type') or '')
             if track_type == 'video':
-                if encoded_video_file:
-                    if encoded_video_added:
+                if video_replacements is not None:
+                    if track_id not in video_inputs:
                         continue
-                    track_order.append(f'{encoded_video_input}:0')
-                    expected_languages.append(language_by_track.get(track_id))
-                    encoded_video_added = True
+                    track_order.append(f'{video_inputs[track_id]}:0')
                 else:
                     track_order.append(f'0:{track_id}')
-                    expected_languages.append(language_by_track.get(track_id))
+                expected_languages.append(language_by_track.get(track_id))
             elif track_type == 'audio':
                 if track_id not in kept_audio:
                     continue
@@ -1765,7 +1767,9 @@ def mux_with_audio_conversion(
 
         container_edits.apply_attachments(temporary_output)
         output_tracks = _identify_tracks(temporary_output)
-        if len(output_tracks) != len(track_order):
+        if (len(output_tracks) != len(track_order)
+                or video_replacements is not None and
+                sum(track.get('type') == 'video' for track in output_tracks) != len(video_replacements)):
             raise RuntimeError(
                 translate_text('Final track verification failed: {path}').format(path=output_path)
             )

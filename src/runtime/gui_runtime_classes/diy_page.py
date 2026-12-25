@@ -21,7 +21,7 @@ from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
 from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Disc, Playlist, disc_roots, popup_free_copies, read_disc
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
-from src.bdmv.extra_content import EdgeCards, inspect_edges
+from src.bdmv.extra_content import EdgeCards, filter_blank_end_chapters, inspect_edges
 from src.bdmv.selection import DiscProfile, PlaylistCandidate, plan_disc
 from src.runtime.services import BluraySubtitle
 from src.core.i18n import translate_text
@@ -58,12 +58,13 @@ class DiyWorker(QThread):
     verified = pyqtSignal(object)
 
     def __init__(self, request: Path | DiyRequest | AuthorRequest | DiscBatch, parent, *,
-                 mode="auto", episode_seconds=None, player=PlayerPreferences()):
+                 mode="auto", episode_seconds=None, player=PlayerPreferences(), filter_blank_end_chapters=True):
         super().__init__(parent)
         self.request = request
         self.mode = mode
         self.episode_seconds = episode_seconds
         self.player = player
+        self.filter_blank_end_chapters = filter_blank_end_chapters
         self.context = copy_context()
         self.cancel_event = threading.Event()
         self.error = ""
@@ -95,19 +96,35 @@ class DiyWorker(QThread):
                 for index, root in enumerate(roots):
                     self.check_cancel()
 
+                    # Inventory, optional blank ends, navigation, main selection, audio, edges and copies.
+                    steps = 6 + int(self.filter_blank_end_chapters)
+                    step = index * steps
+
                     def progress(n, total, label):
-                        self.update_progress(index * total + n, len(roots) * total, f"{index + 1}/{len(roots)} · {label}")
+                        self.update_progress(step * total + n, len(roots) * steps * total,
+                                             f"{index + 1}/{len(roots)} · {label}")
+
+                    def stage(label):
+                        nonlocal step
+                        step += 1
+                        text = translate_text(label)
+                        progress(0, 1, text)
+                        return lambda n, total: progress(n, total, f"{text} · {n}/{total}")
 
                     try:
                         with disc_files.session(root):
                             disc = read_disc(root, self.check_cancel, progress)
+                            if self.filter_blank_end_chapters:
+                                filter_blank_end_chapters(
+                                    disc.chapters, disc.playlists, self.cancel_event, self.check_cancel,
+                                    progress=stage("Checking blank final chapters"),
+                                )
+                            stage("Reading disc menus and navigation")
                             ordered = sorted(disc.playlists.values(), key=Playlist.sort_key)
-                            chapters = {}
-                            for p in ordered:
-                                self.check_cancel()
-                                chapters[p.name] = Chapter(str(disc.root / "PLAYLIST" / (p.name + ".mpls")))
+                            chapters = {p.name: disc.chapters[p.name] for p in ordered}
                             navigation = read_navigation(disc.root, self.check_cancel, ocr=ocr,
                                                          playlists=disc.playlists, chapters=chapters, preferences=self.player)
+                            stage("Identifying main playlists and episodes")
                             candidates = []
                             for p in ordered:
                                 path = chapters[p.name].file_path
@@ -120,12 +137,15 @@ class DiyWorker(QThread):
                                 lambda path: BluraySubtitle.resolve_disc_output_title(key, path),
                                 key, chapters, navigation, candidates, self.mode, self.episode_seconds, self.check_cancel,
                             )
+                            stage("Identifying audio tracks")
                             roles = playlist_audio_roles(disc.root, navigation, disc.playlists,
                                                          {Path(p).stem for p in mains}, chapters, self.check_cancel)
                             edge_cards = inspect_edges(
                                 disc.root, ordered, chapters, ocr, self.cancel_event, self.check_cancel,
                                 main_names={Path(p).stem for p in mains}, menu=navigation.menu,
+                                progress=stage("Checking opening and closing clips"),
                             )
+                            stage("Comparing playlist versions")
                             popup_free = popup_free_copies(disc.root, disc.playlists, chapters, self.check_cancel)
                     except DISC_READ_ERRORS as exc:
                         if root == self.request:
@@ -140,6 +160,7 @@ class DiyWorker(QThread):
                         selected = tuple(n for n in chapters if n in disc.linked_subtitles)
                     chapters = {name: chapters[name] for name in selected} | chapters
                     self.volumes[key] = Volume(disc, chapters, selected, navigation, roles, popup_free, profile, edge_cards)
+                    progress(1, 1, "BDMV")
                     print(translate_text("Disc loaded · {root} · PMT read for {read}/{count} referenced clips").format(
                         root=disc.root, read=len(disc.transport), count=len(disc.references)), flush=True)
         elif isinstance(self.request, DiscBatch):
@@ -453,6 +474,7 @@ class DiyPage(QWidget):
     def _run(self, request):
         self.worker = DiyWorker(request, self, mode=self.gui._app_config.startup.episode_mode,
                                 player=self.gui._app_config.player,
+                                filter_blank_end_chapters=self.gui._app_config.remux.filter_blank_end_chapters,
                                 episode_seconds=self.gui._get_approx_episode_duration_seconds())
         writing = isinstance(request, WRITING)
         if writing:

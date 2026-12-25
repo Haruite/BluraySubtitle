@@ -17,10 +17,13 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 ASSETS = Path(__file__).resolve().parent
 sys.path.insert(0, str(ASSETS.parents[1]))
+from src.core.mpv_plugins import available_presets
 from src.core.tool_paths import default_mpv_config_directory
 from src.runtime import mpv_environment
-from src.runtime.mpv_menu import menu_labels, translate_mpv_menu
-from tools.mpv.vapoursynth.rife_assets import RIFE_FILES, plugin_filename
+from src.runtime.mpv_menu import (
+    FILTER_MENU, LAZY_PROFILES, PLAYBACK_INCLUDES, default_mpv_config, menu_labels, preset_menu, translate_mpv_menu,
+)
+from tools.mpv import SIDECAR_SCRIPTS
 
 UOSC_DIR = Path("scripts/uosc")
 UOSC_BINARY = "bin/ziggy-linux"
@@ -33,9 +36,7 @@ SHADER_URL = (
     "1ad89a52e8dab222b5628ab835bb0803995ead3a/portable_config/shaders"
 )
 LAZY_MENU = "mpv-lazy (&Z)"
-LAZY_PROFILES = "mpv-lazy/profiles.conf"
 SHADER_PATH = "mpv-lazy/shaders"
-PLAYBACK_INCLUDES = (f"include=~~home/{LAZY_PROFILES}", "include=~~home/bluray-defaults.conf")
 SAVED_SETTINGS_TEMPLATE = b"# Settings saved from the mpv context menu\n"
 SHADERS = (
     ("FSRCNNX/FSRCNNX_x2_16_0_4_1.glsl", "FSRCNNX Upscaling"),
@@ -54,22 +55,6 @@ BEGIN = "# BEGIN BluraySubtitle desktop settings"
 END = "# END BluraySubtitle desktop settings"
 SAVE_LABEL = "Save as Default Settings"
 SAVE_COMMAND = "script-message-to bluray_defaults save"
-FILTER_MENU = "VapourSynth Presets"
-FILTER_OFF = "Turn Off VapourSynth Preset"
-FILTER_STATE = 'p["user-data/bluray-vs/active"]'
-MULTIPLIER_MENU = "Interpolation Multiplier"
-MULTIPLIER_CUSTOM = "Custom Multiplier…"
-MULTIPLIER_STATE = 'p["user-data/bluray-vs/multiplier"]'
-MULTIPLIERS = (
-    ("1.5×", "3/2"), ("2×", "2"), ("2.5×", "5/2"), ("3×", "3"),
-    ("4×", "4"), ("5×", "5"), ("10×", "10"),
-)
-PRESETS = {
-    "mvtools": ("MVTools Interpolation", ("mvtools.so",)),
-    "rife": ("RIFE Vulkan Interpolation", (*RIFE_FILES, "libmiscfilters.so")),
-    "ccd": ("CCD Chroma Denoise", ("libccd.so",)),
-    "bm3d": ("BM3D CPU Luma Denoise", ("bm3d.so",)),
-}
 
 
 def write_if_changed(path: Path, content: bytes) -> None:
@@ -192,31 +177,7 @@ def localize_menu(original: str, language: str, presets: list[str]) -> str:
         lines.insert(position, f"{label}\t{SAVE_COMMAND}")
         save_position = position + 1
     labels = to_chinese if language == "zh" else {}
-    group = []
-    if presets:
-        group.append(labels.get(FILTER_MENU, FILTER_MENU))
-        for name in presets:
-            title = PRESETS[name][0]
-            group.append(
-                f"\t{labels.get(title, title)}\tscript-message-to bluray_vs toggle {name}"
-                f'\tchecked={FILTER_STATE} == "{name}"'
-            )
-        if "mvtools" in presets or "rife" in presets:
-            group.append(f"\t{labels.get(MULTIPLIER_MENU, MULTIPLIER_MENU)}")
-            for title, value in MULTIPLIERS:
-                group.append(
-                    f"\t\t{title}\tscript-message-to bluray_vs multiplier {value}"
-                    f'\tchecked={MULTIPLIER_STATE} == "{value}"'
-                )
-            common = " or ".join(f'{MULTIPLIER_STATE} == "{value}"' for _, value in MULTIPLIERS)
-            group.append(
-                f"\t\t{labels.get(MULTIPLIER_CUSTOM, MULTIPLIER_CUSTOM)}\tscript-message-to bluray_vs custom-multiplier"
-                f"\tchecked={MULTIPLIER_STATE} and not ({common})"
-            )
-        group.append(
-            f"\t{labels.get(FILTER_OFF, FILTER_OFF)}\tscript-message-to bluray_vs off"
-            f'\tdisabled=not {FILTER_STATE} or {FILTER_STATE} == ""'
-        )
+    group = preset_menu(presets, labels)
     if not has_lazy_menu:
         group.extend(lazy_menu(labels))
     position = next(
@@ -354,7 +315,7 @@ def stage_controls(support: Path, assets: Path, plugins: Path, menu: str) -> Non
     install_lazy_assets(assets)
     files = playback_files(assets, plugins, menu)
     files.update({
-        assets / "mpv.conf": ("\n".join(PLAYBACK_INCLUDES) + "\n").encode("utf-8"),
+        assets / "mpv.conf": default_mpv_config().encode("utf-8"),
         assets / "bluray-defaults.conf": SAVED_SETTINGS_TEMPLATE,
         assets / "script-opts/context_menu.conf": update_context_options("").encode("utf-8"),
     })
@@ -412,20 +373,19 @@ def install_lazy_assets(destination: Path) -> None:
 
 
 def playback_files(destination: Path, plugin_dir: Path, original_menu: str) -> dict[Path, bytes]:
-    presets = [
-        name for name, (_, required) in PRESETS.items()
-        if all((plugin_dir / plugin_filename(filename)).is_file() for filename in required)
-    ]
+    presets = available_presets(plugin_dir)
     files = {
         destination / "bluray-vs" / name: (ASSETS / "vapoursynth" / name).read_bytes()
-        for name in ("rife_assets.py", "filters.py", *(f"{preset}.vpy" for preset in presets))
+        for name in ("filters.py", *(f"{preset}.vpy" for preset in presets))
     }
     files.update({
+        destination / "bluray-vs/rife_assets.py": (ASSETS.parents[1] / "src/core/mpv_plugins.py").read_bytes(),
         destination / "bluray-modules/atomic_write.lua": (ASSETS / "atomic_write.lua").read_bytes(),
         destination / "scripts/bluray_vs.lua": (ASSETS / "bluray_vs.lua").read_bytes(),
         destination / "scripts/bluray_defaults.lua": (ASSETS / "bluray_defaults.lua").read_bytes(),
-        destination / "scripts/bluray_chapters.lua": (ASSETS / "bluray_chapters.lua").read_bytes(),
     })
+    for script in SIDECAR_SCRIPTS:
+        files[destination / "scripts" / script] = (ASSETS / script).read_bytes()
     for code in ("en", "zh"):
         files[destination / f"menu.{code}.conf"] = localize_menu(original_menu, code, presets).encode("utf-8")
     return files

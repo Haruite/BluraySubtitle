@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from collections import Counter, defaultdict
 from contextlib import ExitStack
@@ -61,6 +62,7 @@ class FileState:
     manual: tuple | None = None
     checked: bool | None = None
     suffix: str | None = None
+    filtered: bool = False
     # Two MKVs assigned to the same episode may have different cuts.
     chapter_edits: dict[tuple, dict[int, int]] = field(default_factory=dict)
 
@@ -68,6 +70,11 @@ class FileState:
 def normalized_suffix(value):
     text = value.strip().lstrip('.')
     return '.' + text if text else ''
+
+
+def unchecked_suffixes(text):
+    parts = re.split(r'[\s,;\u3001\uff0c\uff1b]+', text.casefold())
+    return tuple(suffix for part in parts if (suffix := normalized_suffix(part)))
 
 
 class FileMatching(QObject):
@@ -238,7 +245,9 @@ class FileMatching(QObject):
     def _assign(self, row, index):
         state = self.files[row]
         state.manual = self.episodes[index - 1].key if index > 0 else ()
-        state.checked = index > 0
+        # Assigning an episode alone must not opt a filtered version back in.
+        if not state.filtered:
+            state.checked = index > 0
         self.rematch()
 
     def has_selection(self):
@@ -324,13 +333,17 @@ class FileMatching(QObject):
             suffix = state.file.suffix or variants.get(i, fallback)
             auto = spellings.setdefault(suffix.casefold(), suffix)
             suffixes.append(auto if state.suffix is None else state.suffix)
+        excluded = () if self.chapters else unchecked_suffixes(gui._app_config.ui.unchecked_subtitle_suffixes)
         groups = defaultdict(list)
         for i, state in enumerate(self.files):
             if state.manual is not None:
                 idx = by_key.get(state.manual, 0)
                 matches[i] = episodes[idx - 1] if idx else None
-            if matches[i] is not None:
-                groups[matches[i].key, '' if self.chapters else suffixes[i].casefold()].append(i)
+            # A leading dot keeps .chs distinct from .chs&jpn and also matches .group.chs.
+            suffix = '' if self.chapters else suffixes[i].casefold()
+            state.filtered = suffix.endswith(excluded)
+            if matches[i] is not None and not state.filtered:
+                groups[matches[i].key, suffix].append(i)
         defaults = set()
         for indices in groups.values():
             if any(self.files[i].checked is not None for i in indices):
@@ -372,8 +385,11 @@ class FileMatching(QObject):
                 item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
                 table.setItem(i, 2, QTableWidgetItem(get_time_str(file.seconds)))
                 hint = '' if ep else gui.t('Bonus feature' if file.bonus else 'Unmatched')
-                if ep and state.checked is None and not checked:
-                    hint = gui.t('Another version selected')
+                if ep and not checked:
+                    if state.filtered:
+                        hint = gui.t('Unchecked by suffix filter')
+                    elif state.checked is None:
+                        hint = gui.t('Another version selected')
                 if self.chapters:
                     diff = ep.difference(file.seconds) if ep else None
                     value = gui.t('{difference:+.3f} s').format(difference=diff) if ep else ''

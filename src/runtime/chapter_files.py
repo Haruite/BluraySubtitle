@@ -25,6 +25,7 @@ class ChapterMode(Enum):
 class SidecarFormat(Enum):
     PBF = '.pbf'
     FFMETADATA = '.chapters.ffmetadata'
+    XML = '.chapters.xml'
 
 
 @dataclass(frozen=True)
@@ -85,8 +86,12 @@ def _potplayer_bookmarks(target: ChapterTarget) -> bytes:
 
 def write_chapter_sidecar(target: ChapterTarget):
     output = Path(target.output)
-    is_pbf = output.suffix.lower() == SidecarFormat.PBF.value
-    content = _potplayer_bookmarks(target) if is_pbf else _ffmetadata(target)
+    if output == chapter_sidecar(target.source, SidecarFormat.XML):
+        content = chapter_document(target.entries, 'xml').replace('\r\n', '\n').replace('\n', '\r\n').encode('utf-8')
+    elif output == chapter_sidecar(target.source, SidecarFormat.PBF):
+        content = _potplayer_bookmarks(target)
+    else:
+        content = _ffmetadata(target)
     file = output.open('xb')
     try:
         with file:

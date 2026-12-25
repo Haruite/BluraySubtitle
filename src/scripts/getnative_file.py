@@ -1,4 +1,4 @@
-"""Print getnative results for one file, including sources taller than 1080p."""
+"""Analyze a single file independently of the automatic getnative height limit."""
 
 from __future__ import annotations
 

@@ -30,6 +30,7 @@ from tools.verify_freebsd_package import verify_package, verify_runtime
 
 def runtime_recipe():
     files = [ROOT / "setup_freebsd_environment.sh", ROOT / "LICENSE", ROOT / "tools/macos_build_support.py",
+             ROOT / "src/core/mpv_plugins.py", ROOT / "src/runtime/mpv_menu.py",
              ROOT / "tools/macos_media.py", ROOT / "tools/lsmash_ffmpeg_compat.py",
              ROOT / "tools/macos_python_runtime.py", ROOT / "tools/update_third_party_notices.py", ROOT / "tools/package_sources.py",
              ROOT / "tools/build_ass_extension.py", ROOT / "tools/build_bdj.py", *ASS_EXTENSION_SOURCES,

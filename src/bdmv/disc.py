@@ -136,6 +136,7 @@ class Disc:
     root: Path
     image: Path | None = None
     playlists: dict[str, Playlist] = field(default_factory=dict)
+    chapters: dict[str, Chapter] = field(default_factory=dict)
     clips: dict[str, Clip] = field(default_factory=dict)
     media: dict[str, Path] = field(default_factory=dict)
     transport: dict[str, dict[int, Stream]] = field(default_factory=dict)
@@ -347,16 +348,17 @@ def _stereo_tracks(data, items, paths):
 
 def playlist_metadata(path: str) -> tuple[Chapter, Playlist | None, MPLS | None]:
     """Read the header once. Optional STN or 3D data can fail on a readable chapter list."""
-    mpls = structure = None
+    mpls = structure = chapter = None
     try:
         mpls = MPLS(path, strict=False)
-        structure = playlist_structure(Path(path).stem, mpls.data)
+        chapter = Chapter(path, header=mpls.data)
+        structure = playlist_structure(Path(path).stem, mpls.data, chapter)
     except (ValueError, TypeError, KeyError, IndexError, struct.error, AssertionError):
         pass
-    return Chapter(path, header=mpls.data if mpls else None), structure, mpls
+    return chapter or Chapter(path), structure, mpls
 
 
-def playlist_structure(name: str, header: MPLSHeader) -> Playlist:
+def playlist_structure(name: str, header: MPLSHeader, chapter: Chapter) -> Playlist:
     """Describe a parsed playlist without requiring a disc inventory or a transport probe."""
     main = header["PlayList"]
     mask = header["AppInfoPlayList"]["UOMaskTable"]["raw"]
@@ -432,14 +434,13 @@ def playlist_structure(name: str, header: MPLSHeader) -> Playlist:
         features.add("Still")
     if any(item.mask & PG_MASK for item in items):
         features.add("PG UO")
-    marks = header["PlayListMark"]["PlayListMarks"]
     try:
         hdr, pip = playlist_extensions(extensions)
     except (ValueError, struct.error):
         hdr, pip = (), ()
     if pip:
         features.add("PiP")
-    return Playlist(name, tuple(items), subpaths, sum(m["MarkType"] == 1 for m in marks),
+    return Playlist(name, tuple(items), subpaths, sum(map(len, chapter.mark_info.values())),
                     frozenset(features), mask, header.source_digest, hdr, pip, sub_items)
 
 
@@ -487,11 +488,13 @@ def popup_free_copies(bdmv, playlists, chapters, check_canceled):
     return copies
 
 
-def _playlist(disc, name, raw):
+def _playlist(disc, path, raw):
+    name = path.stem
     if raw[:4] != b"MPLS":
         raise ValueError("MPLS")
     header = MPLSHeader.from_bytes(raw)
-    playlist = playlist_structure(name, header)
+    chapter = Chapter(str(path), header=header)
+    playlist = playlist_structure(name, header, chapter)
     items = playlist.items
     if not items:
         disc.findings.append(Finding("Empty playlist", playlist=name, blocking=True))
@@ -501,7 +504,7 @@ def _playlist(disc, name, raw):
             disc.findings.append(Finding("Mark outside PlayItem", playlist=name, item=index, blocking=True))
     if header.to_bytes() != raw:
         disc.findings.append(Finding("MPLS cannot be reproduced byte for byte", playlist=name, blocking=True))
-    return playlist
+    return playlist, chapter
 
 
 def _link(disc, playlist):
@@ -597,8 +600,9 @@ def _read_inventory(disc, check_cancel, progress, image):
         try:
             raw = disc_files.read_bytes(path)
             if is_mpls:
-                playlist = _playlist(disc, name, raw)
+                playlist, chapter = _playlist(disc, path, raw)
                 disc.playlists[name] = playlist
+                disc.chapters[name] = chapter
                 disc.features.update(playlist.features & {"3D", "UHD", "HDR10", "HDR10+", "DV"})
             elif is_clpi:
                 disc.clips[name] = _clip(disc, name, raw)

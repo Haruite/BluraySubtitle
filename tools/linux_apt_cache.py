@@ -18,7 +18,8 @@ REPLACED_APT_PACKAGES = {"ffmpeg"}
 # Packaging commands and the pkg-config probes used for the artifact keys.
 PACKAGING_PACKAGES = {
     "binutils", "gcc", "libc6-dev", "libass-dev", "libudfread-dev", "libavcodec-dev", "libavformat-dev",
-    "libglib2.0-dev", "libfribidi-dev", "libfftw3-dev",
+    # Ubuntu 26.04 ships glib-2.0.pc in libgio-2.0-dev, separate from libglib2.0-dev.
+    "libglib2.0-dev", "libgio-2.0-dev", "libfribidi-dev", "libfftw3-dev",
     "libavutil-dev", "libplacebo-dev", "libswresample-dev", "libswscale-dev", "libvulkan1", "python3-pip",
     "libarchive-tools", "libdouble-conversion3", "libxkbcommon-x11-0", "patchelf",
     "python3-venv", "python3-pip-whl", "xz-utils",

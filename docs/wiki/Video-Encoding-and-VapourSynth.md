@@ -81,6 +81,12 @@ rav1e --speed 10 --quantizer 80 -o {output.ivf} -
 
 ## The BluraySubtitle encode pipeline
 
+All videos selected in a row use that row’s script and encoder settings. Each keeps its own timestamps and start offset. Burned-in subtitles appear on every selected video. Allow space in the output directory for the current video extracted from a multi-video MKV. Audio, soft subtitles, chapters and attachments are muxed once.
+
+A Dolby Vision enhancement layer (EL) follows its base layer (BL) and is never encoded separately once identified. For separate-layer MKVs, place the EL immediately after the base video and name it `DV EL`. Check the selection before encoding, as an unidentified EL appears as an independent video.
+
+With no video selected, the task skips VPy, video encoding, comparison images and frame checks. Soft and external subtitles remain available. Burning in subtitles requires video.
+
 Each Blu-ray output uses its own time range.
 
 ```text
@@ -198,7 +204,9 @@ Use sufficient intermediate precision and dither when reducing bit depth. Verify
 
 BluraySubtitle's getnative is adapted from [Infiziert90/getnative](https://github.com/Infiziert90/getnative). It estimates the vertical resolution before mastering upscale and the scaling kernel. The results populate `native_h` and `native_kernel` in VPy for inverse scaling before filtering; this cannot restore detail absent from the source.
 
-Automatic getnative handles sources no taller than 1080p. For higher resolutions, run `src/scripts/getnative_file.py` manually and write the returned `height` and `kernel` into the VPy as `native_h` and `native_kernel`.
+Under **Settings → Advanced → Default encode settings**, **Maximum source height for getnative** defaults to 1080 pixels. Each video track is checked before cropping or scaling. A 2160-pixel limit allows 2160p sources. Set it to 0 for no height limit.
+
+The [standalone getnative script](../../src/scripts/getnative_file.py) is independent of this setting. Its `height` and `kernel` results can be entered in the VPy as `native_h` and `native_kernel`.
 
 #### Frame selection and scheduling
 

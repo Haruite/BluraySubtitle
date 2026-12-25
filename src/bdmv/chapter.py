@@ -4,10 +4,14 @@ from copy import copy
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from functools import cached_property
+from math import ceil
+from pathlib import Path
 from typing import Optional
 
 from src.core import disc_files
+from src.core.i18n import translate_text
 from .clpi import CLPI
+from .project_resources import bdj_features
 
 
 def clip_file_range(bdmv_dir: str, clip_name: str, stc_id: int = 0) -> tuple[Optional[int], Optional[int]]:
@@ -79,6 +83,9 @@ class PlaylistTimeline:
             self.marks.extend(offset + 2 * (mark - time_in) for mark in chapter.mark_info.get(index, ()))
             offset = end
         self.duration = offset
+        # Edge trimming must use the same evidence whether blank chapters are shown or hidden.
+        blank_end = getattr(chapter, "blank_end", None)
+        self.trim_marks = (*self.marks, blank_end[0]) if blank_end else tuple(self.marks)
 
     def chapter_range(self, first: int, after: int) -> tuple[int, int]:
         """Chapter numbers are one-based and the end selector is exclusive."""
@@ -86,6 +93,21 @@ class PlaylistTimeline:
             return 0, self.duration
         start = 0 if first == 1 else self.marks[first - 1]
         return start, self.marks[after - 1] if after <= len(self.marks) else self.duration
+
+    def m2ts_ranges(self, start: int, end: int):
+        """Intersect [start, end) with each PlayItem and map it to its 90 kHz source clock."""
+        if start >= end:
+            return
+        first = bisect_right(self.items, start, key=lambda item: item.end)
+        after = bisect_left(self.items, end, lo=first, key=lambda item: item.start)
+        for item in self.items[first:after]:
+            if item.start < item.end:
+                offset = item.source_in - item.start
+                yield item, max(start, item.start) + offset, min(end, item.end) + offset
+
+    def m2ts_files(self, start: int, end: int) -> list[str]:
+        """List files in playback order, counting each clip once within [start, end)."""
+        return list(dict.fromkeys(f'{item.stem}.m2ts' for item, _, _ in self.m2ts_ranges(start, end)))
 
     def covered_chapters(self, start: int, end: int) -> tuple[int, int]:
         """Return the one-based chapter range intersecting the half-open output window."""
@@ -136,12 +158,91 @@ class Chapter:
                 file_path, self._timeline_data)
             if os.path.abspath(source) != os.path.abspath(file_path):
                 self.backup = str(source)
+        self.blank_end: tuple[int, int] | None = None
         self.angle = 1
         self.stc_ids = tuple(group[0][1] for group in self.sources)
-        for kind, ref, pts in self.raw_marks:
-            if (kind == 1 and ref < len(self.in_out_time)
+        self.link_marks = {i for i, (kind, _, _) in enumerate(self.raw_marks) if kind == 2}
+        self.link_marks.update(self._mislabelled_links())
+        for i, (kind, ref, pts) in enumerate(self.raw_marks):
+            if (kind == 1 and i not in self.link_marks and ref < len(self.in_out_time)
                     and self.in_out_time[ref][1] <= pts <= self.in_out_time[ref][2]):
                 self.mark_info.setdefault(ref, []).append(pts)
+
+    def omit_blank_end(self, interval: tuple[int, int]) -> None:
+        """Remove only a verified final entry. Keep the original playback extent and navigation indices."""
+        timeline = self.timeline
+        if len(timeline.marks) < 2 or (timeline.marks[-1], timeline.duration) != interval:
+            raise ValueError(translate_text('Invalid chapter times for {path}.').format(path=self.file_path))
+        last = max(self.mark_info)
+        self.mark_info[last].pop()
+        if not self.mark_info[last]:
+            del self.mark_info[last]
+        timeline.marks.pop()
+        self.blank_end = interval
+        self.__dict__.pop("mark_chapters", None)
+
+    def _mislabelled_links(self) -> set[int]:
+        """Keep raw mark indices for navigation. Exclude only corroborated link/entry pairs."""
+        if self.backup:
+            return set()
+        candidates = [i for i, (a, b) in enumerate(zip(self.raw_marks, self.raw_marks[1:]))
+                      if a[0] == b[0] == 1 and a[1] == b[1] and a[2] < b[2]]
+        if not candidates:
+            return set()
+        path = Path(self.file_path)
+        backup = disc_files.backup_path(path)
+        if not backup:
+            return set()
+        folder = path.parent.parent / 'JAR'
+        try:
+            if not disc_files.isdir(folder) or not disc_files.isfile(backup):
+                return set()
+            projects = {table for name, _, table in bdj_features(folder) if name == path.stem}
+            if len(projects) != 1 or None in projects:
+                return set()
+            project = projects.pop()
+            items, sources, marks = self._timeline_data(disc_files.read_bytes(backup))
+        except (OSError, ValueError, IndexError, struct.error):
+            return set()
+
+        # A remux can change the transport clock origin. Compare the same ordered
+        # clips, angles and STCs, allowing one 45 kHz tick of rounding per item.
+        if (sources != self.sources or len(items) != project.items or len(marks) != len(project.marks)
+                or len(items) != len(self.in_out_time)):
+            return set()
+        offsets = []
+        elapsed = 0
+        for (_, begin, end), (_, new_begin, new_end) in zip(items, self.in_out_time):
+            if end <= begin or new_end <= new_begin or abs((end - begin) - (new_end - new_begin)) > 1:
+                return set()
+            offsets.append(elapsed - begin)
+            elapsed += end - begin
+
+        # The BD-J table stores seconds as float32, on the project clock.
+        if abs(elapsed / 45000 - project.duration) > .002:
+            return set()
+        for (kind, ref, stamp), (expected, seconds) in zip(marks, project.marks):
+            if (kind != expected or ref >= len(items) or not items[ref][1] <= stamp <= items[ref][2]
+                    or abs((offsets[ref] + stamp) / 45000 - seconds) > .002):
+                return set()
+
+        links = set()
+        frame = ceil(45000 / project.rate)
+        for i in candidates:
+            if i + 1 >= len(marks):
+                continue
+            _, ref, stamp = self.raw_marks[i]
+            following = self.raw_marks[i + 1][2]
+            link, entry = marks[i:i + 2]
+            if (link[:2] != (2, ref) or entry[:2] != (1, ref) or link[2] >= entry[2]
+                    or not self.in_out_time[ref][1] <= stamp < following <= self.in_out_time[ref][2]):
+                continue
+            # Both ends must have moved together. Never discard an isolated
+            # endpoint even if it is within one frame of a former link.
+            shift = stamp - self.in_out_time[ref][1] - (link[2] - items[ref][1])
+            if abs(shift) <= frame and abs((following - stamp) - (entry[2] - link[2])) <= 1:
+                links.add(i)
+        return links
 
     @property
     def angle_count(self):

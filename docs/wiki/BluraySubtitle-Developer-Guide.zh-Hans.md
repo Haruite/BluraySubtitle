@@ -73,7 +73,7 @@ mark_info: dict[int, list[int]]
 
 `get_total_time()` 对 `(out_time - in_time) / 45000` 求和。
 
-HDMV 命令按从 0 开始的索引访问 `raw_marks`。`mark_chapters` 将这些目标映射为入口索引以匹配标题。`mark_info` 只包含入口标记。
+HDMV 命令按从 0 开始的索引访问 `raw_marks`。`link_marks` 记录链接点的原始索引，包括通过 BACKUP 和 BD-J `bluray_project.bin` [核实的误标链接点](Blu-ray-Disc-Structure.zh-Hans.md#播放列表标记与章节)。`mark_info` 只包含用于分集和输出的章节入口。`mark_chapters` 将菜单目标映射到过滤后的章节索引以匹配标题。
 
 `Chapter.for_angle()` 在保持播放列表路径和时间边界的同时解析各片段及其 STC。正片和 SP 请求将所选角度传递给 `Source.selection()`，使不同角度分批提取。查看时间、搜索随机访问点和预览相邻帧时，程序采用所选 STC 的呈现时间和数据包范围。`Chapter.timeline` 把播放项和章节点映射到 90 kHz 的播放列表时间轴。分集仍使用原盘章节点。界面将[自动裁剪或手动选定的区间](Blu-ray-Disc-Structure.zh-Hans.md#分集自动裁剪)记录为 `[cut_start_pts, cut_end_pts)`，并据此计算时长和 M2TS 明细。
 
@@ -89,7 +89,7 @@ HDMV 命令按从 0 开始的索引访问 `raw_marks`。`mark_chapters` 将这�
 
 ### Matroska
 
-`src/domain/media/mkv_container.py` 直接读取 `Segment/Info` 中的时长。`chapter_files.py` 将[外挂章节](Media-Formats-and-Dolby-Vision.zh-Hans.md#外挂章节与-mkv-章节)写成 PBF 或 FFmetadata 文件。
+`src/domain/media/mkv_container.py` 直接读取 `Segment/Info` 中的时长。`chapter_files.py` 将[外挂章节](Media-Formats-and-Dolby-Vision.zh-Hans.md#外挂章节与-mkv-章节)写成 PBF、FFmetadata 或 Matroska XML 文件。
 
 直接编辑章节时，`mkv_chapter_patch.py` 在只含元数据的临时稀疏文件上运行 `mkvpropedit`，比较编辑前后的字节。`chapter_undo.py` 只对变动区间进行校验和写入，并保存撤销所需的原始字节。保留原有章节时，先用 `mkvextract` 读取已有章节。
 

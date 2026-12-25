@@ -32,6 +32,7 @@ DEFAULT_CONFIG_FILENAME = "config.default.json"
 CONFIG_SCHEMA_VERSION = 1
 MAX_BACKGROUND_BLUR = 40
 MAX_LOG_LINE_LIMIT = 100_000
+GETNATIVE_HEIGHT_RANGE = (0, 32768)
 MIN_OCR_CONFIDENCE = 50
 TABLE_HEIGHT_RANGE = (96, 4096)
 PLAYLIST_ROWS_RANGE = (1, 100)
@@ -91,6 +92,7 @@ class UiPreferences:
     suppress_mpv_output: bool = True
     mpls_player: str = "mpv"
     video_player: str = "mpv"
+    unchecked_subtitle_suffixes: str = ""
 
 
 @dataclass(frozen=True)
@@ -141,6 +143,7 @@ class RemuxPreferences:
     disc_title_source: str = "auto"
     disc_cover_source: str = "auto"
     trim_opening_logos: bool = False
+    filter_blank_end_chapters: bool = True
     bonus_episodes_as_sp: bool = True
 
 
@@ -169,6 +172,7 @@ class EncodePreferences:
     lossless_audio_codec: str = "flac"
     subtitle_mode: str = "external"
     use_getnative: bool = True
+    getnative_max_height: int = 1080
     auto_crop_black_borders: bool = False
     output_comparison_images: bool = True
     hdr_to_sdr: bool = False
@@ -594,6 +598,7 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
             suppress_mpv_output=_boolean_value(ui, "suppress_mpv_output", UiPreferences.suppress_mpv_output),
             mpls_player=mpls_player,
             video_player=video_player,
+            unchecked_subtitle_suffixes=_string_value(ui, "unchecked_subtitle_suffixes", ""),
             log_line_limit=_integer_value(ui, "log_line_limit", UiPreferences.log_line_limit, 1, MAX_LOG_LINE_LIMIT),
             log_theme=log_theme,
             close_to_tray=_boolean_value(ui, "close_to_tray", UiPreferences.close_to_tray),
@@ -709,6 +714,7 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
             disc_title_source=title_source,
             disc_cover_source=cover_source,
             trim_opening_logos=_boolean_value(remux, "trim_opening_logos", False),
+            filter_blank_end_chapters=_boolean_value(remux, "filter_blank_end_chapters", True),
             bonus_episodes_as_sp=_boolean_value(remux, "bonus_episodes_as_sp", True),
             ocr_confidence_threshold=_number_value(
                 remux, "ocr_confidence_threshold", RemuxPreferences.ocr_confidence_threshold, MIN_OCR_CONFIDENCE, 100,
@@ -733,6 +739,9 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
                 encode,
                 "use_getnative",
                 True,
+            ),
+            getnative_max_height=_integer_value(
+                encode, "getnative_max_height", EncodePreferences.getnative_max_height, *GETNATIVE_HEIGHT_RANGE,
             ),
             auto_crop_black_borders=_boolean_value(
                 encode,

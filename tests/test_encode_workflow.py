@@ -18,6 +18,7 @@ from unittest.mock import patch
 from src.core.tool_paths import default_tool_paths, tool_path, using_tool_paths
 from src.exports.utils import terminate_process_trees
 from src.runtime import dolby_vision
+from src.runtime.disc_demux import DiscMedia, Piece, Track
 from src.runtime.encode import EncodeRequest, EncodeRow, EncodeSettings, validate_encode_request
 from src.runtime.encode_command import format_encoder_command
 from src.runtime.encode_results import (
@@ -725,13 +726,56 @@ class EncodeWorkflowTests(unittest.TestCase):
             )
             self.assertEqual(list(output_folder.glob('*.encode-error*.txt')), [])
 
+    def test_profile_seven_enhancement_is_not_a_second_encode(self):
+        from src.runtime.matroska_input import _link_enhancement_layers
+
+        def video(index, width):
+            return dict(index=str(index), codec_type='video', codec_name='hevc', width=width, height=width * 9 // 16)
+
+        base, layer, alternate, combined = (video(i, width) for i, width in enumerate((3840, 1920, 1920, 1920)))
+        # A separately muxed EL can still advertise both presence flags.
+        layer['side_data_list'] = combined['side_data_list'] = [
+            dict(dv_profile=7, el_present_flag=1, bl_present_flag=1, rpu_present_flag=1)
+        ]
+        streams = [base, layer, alternate, combined]
+        _link_enhancement_layers(streams)
+        self.assertEqual([s.get('enhancement_for') for s in streams], [None, '0', None, None])
+
+    def test_video_selection_keeps_the_shared_clock_and_does_not_require_an_encoder_for_subtitles(self):
+        from src.runtime.encode_tracks import disc_video
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = Track('video', 'hevc', 'jpn', (Piece('first.hevc', 0, 90000),), layer_path='el.hevc')
+            other = Track('video', 'h264', 'eng', (Piece('other.h264', 0, 90000, delay=32400),), fps='25')
+            audio = Track('audio', 'ac3', 'eng', (Piece('audio.ac3', 0, 90000, delay=-450),))
+            media = DiscMedia((first, other, audio), 90000, fps='24', enhancement='el.hevc')
+            video = disc_video(media, other, root)
+            self.assertEqual((video.video, video.enhancement, video.fps), ('other.h264', '', '25'))
+            self.assertEqual(video.tracks[0].pieces[0].timeline_start + video.shift, 32850)
+            self.assertEqual(disc_video(media, first, root).enhancement, 'el.hevc')
+
+            source = root / 'source'
+            source.mkdir()
+            path = source / 'sample.mkv'
+            path.touch()
+            row = EncodeRow(str(path), str(root / 'output/sample.mkv'), '', source_signature=signature(path),
+                            video_tracks=(), source_video_ids=('0', '2'), subtitle_tracks=('3',))
+            request = EncodeRequest('remux', str(source), str(root / 'output'), (row,), (), _settings())
+            with using_tool_paths(default_tool_paths() | {'MKV_MERGE_PATH': sys.executable, 'VSPIPE_PATH': ''}):
+                self.assertFalse(validate_encode_request(request, check_tools=True).main_rows[0].encodes_video)
+                for invalid in (replace(row, subtitle_tracks=()), replace(row, video_tracks=('1',)),
+                                replace(row, video_tracks=('2',), enhancement_layers=(('0', '2'),))):
+                    with self.assertRaises(ValueError):
+                        validate_encode_request(replace(request, main_rows=(invalid,)))
+
     def test_bdmv_feeds_raw_video_and_only_retains_failed_work(self) -> None:
         from src.runtime.disc_pipeline import DiscJob
 
         def prepare(_job, _reader, work, *_args, **_kwargs):
             video = work / 'base.hevc'
             video.write_bytes(b'raw')
-            return SimpleNamespace(video=str(video), warnings=())
+            return DiscMedia((Track('video', 'hevc', 'und', (Piece(str(video), 0, 90000),)),), 90000)
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -58,6 +58,8 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
         self._sp_scan_worker = None
         if disc_load:
             if scan_completed and not self._close_pending and not self._bdmv_load_cancel_event.is_set():
+                load_dialog.bar.setRange(0, 0)
+                load_dialog.setLabelText(self.t('Updating SP output names'))
                 self._run_bdmv_table_updates(self._build_sp_output_names())
             else:
                 self._finish_bdmv_load(scan_error)
@@ -407,14 +409,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                     if not isinstance(available_config, dict):
                         available_config = {}
                         self._available_track_selection_config = available_config
-                    available_snapshot = {
-                        'audio': list(available_tracks.get('audio') or []),
-                        'subtitle': list(available_tracks.get('subtitle') or []),
-                    }
-                    if 'video' in available_tracks:
-                        available_snapshot['video'] = list(
-                            available_tracks.get('video') or []
-                        )
+                    available_snapshot = {kind: list(ids) for kind, ids in available_tracks.items()}
                     available_config[sp_key] = available_snapshot
                     path = os.path.normcase(os.path.abspath(payload['source_path']))
                     manual = self._manual_sp_tracks.get(path)
@@ -427,7 +422,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                         self._track_language_config.pop(sp_key, None)
                         self._track_lossless_audio_config.pop(sp_key, None)
                     chosen = available_snapshot if select_all else previous
-                    cfg[sp_key] = {kind: list(values) for kind, values in chosen.items()}
+                    cfg[sp_key] = {kind: list(values) for kind, values in chosen.items() if kind != 'enhancement'}
                     media = not special and m2ts_type != 'igs_menu'
                     if media and not manual and not sel_item.exclusion:
                         options = self._app_config.disc_selection

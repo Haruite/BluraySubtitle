@@ -38,6 +38,7 @@ R79_PLUGIN_NAMESPACES = {
     "misc": "misc",
     "vivtc": "vivtc",
 }
+PLAYBACK_PLUGIN_NAMESPACES = {"ccd": "ccd", "bm3d": "bm3d", "rife": "rife"}
 LEGACY_SOURCE_KEYS = {"eedi3": "legacy-filters", "misc": "legacy-filters"}
 
 

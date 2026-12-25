@@ -23,7 +23,7 @@ from tools.macos_media import build_media, hdr_providers, releases
 from tools.macos_plugins import build_plugins, plugin_releases
 from tools.macos_python_runtime import build_python, python_releases
 from tools.setup_tool_paths import prepare_tool_paths, read_tool_paths
-from tools.vapoursynth_plugin_releases import SOURCES, PluginRelease, latest_tag
+from tools.vapoursynth_plugin_releases import PLAYBACK_PLUGIN_NAMESPACES, SOURCES, PluginRelease, latest_tag
 
 
 def install_desktop_jdk(ctx: Build) -> None:
@@ -145,8 +145,9 @@ def main():
             recorded = plan["sources"] if plan else json.loads(versions_file.read_text())
             python = recorded["python"]
             media = recorded["media"]
-            if "opencv" not in python or "ispc" not in recorded or (ctx.arch == "arm64" and "sse2neon" not in media):
-                raise ValueError("The saved sources predate build dependency tracking. Run setup again to resolve a new build plan.")
+            if ("opencv" not in python or "ispc" not in recorded or (ctx.arch == "arm64" and "sse2neon" not in media)
+                    or not PLAYBACK_PLUGIN_NAMESPACES.keys() <= recorded["plugins"].keys()):
+                raise ValueError("The saved sources lack required dependencies. Run setup again to resolve a new build plan.")
             ctx.ispc_version = recorded["ispc"]
             ctx.hdr = recorded.get("hdr") or hdr_providers(ctx, media, offline=True)
             filters = {k: PluginRelease(**v) for k, v in recorded["plugins"].items()}

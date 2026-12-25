@@ -36,6 +36,7 @@ from src.core.vs_scripts import SCRIPTS
 from src.core.project_documentation import DOCS_DIRECTORY, README_PAGES
 from tools.build_ass_extension import MODULE as ASS_MODULE, build_ass_extension
 from tools.build_bdj import stage_bdj
+from tools.mpv import SIDECAR_SCRIPTS
 from tools.windows_native_tools import (
     ARM64_NLM_CPU, file_hash, has_pe_machine, mpv_runtime_files, pe_imports, pyqt_runtime, runtime_dependencies,
 )
@@ -522,9 +523,9 @@ if not compat_root:
             a.datas.append((name, str(required_path(file, "mpv runtime")), "DATA"))
     a.datas.append(("resource/mpv/menu.zh.tsv", str(PROJECT_ROOT / "resource/mpv/menu.zh.tsv"), "DATA"))
 else:
-    # The compatibility package uses an external player. Ship its standalone loader too.
-    a.datas.append(("mpv-defaults/scripts/bluray_chapters.lua",
-                    str(PROJECT_ROOT / "tools/mpv/bluray_chapters.lua"), "DATA"))
+    # The compatibility package uses an external player.
+    for script in SIDECAR_SCRIPTS:
+        a.datas.append((f"mpv-defaults/scripts/{script}", str(PROJECT_ROOT / "tools/mpv" / script), "DATA"))
 
 # Keep the separate MinGW QtCore and the shared MSVC Qt layout after Analysis.
 a.datas += package_tools(native_tools, WORK_PATH / "native-tools", a.binaries, a.datas, vs_bundle=vs_bundle)

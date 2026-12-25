@@ -39,6 +39,8 @@ class LanguageList(QWidget):
         self.search = StyledComboBox(self)
         self.search.setEditable(True)
         self.search.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        # Single-line entries share a height. Laying out the entire ISO catalogue on each tab change is costly.
+        self.search.view().setUniformItemSizes(True)
         self.search.setModel(model)
         self.search.setCurrentIndex(-1)
         self.search.lineEdit().setPlaceholderText(t("Search by language or ISO code"))
@@ -132,6 +134,7 @@ class NavigationSettings(QWidget):
         for key, label in PLAYER_FIELDS:
             choices = {"region": [(code, "") for code in "ABC"], "country": countries}.get(key, languages)
             combo = StyledComboBox(self)
+            combo.view().setUniformItemSizes(True)
             combo.addItem(t("Unspecified"), "")
             for code, name in choices:
                 combo.addItem(f"{code} · {name}" if name else code, code)

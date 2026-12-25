@@ -1,6 +1,7 @@
 """Read playlist descriptors in BD-J resources without extracting or running any application."""
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 import math
 import re
@@ -61,6 +62,72 @@ def menu_background(playlist):
         return False
     return all((item.clip, item.start, item.end, item.stc) == (loop.clip, loop.start, loop.end, loop.stc)
                and not item.angles for item in playlist.items[1:])
+
+
+# The tag is a length-prefixed project name, followed by a reserved word,
+# playlist number and a length-prefixed 2D/3D type.
+_FEATURE = re.compile(
+    rb"\x00(?:\x0fFPL_MainFeature|\x13FPL_MainFeature_([a-z]{3})|\x19FPL_MainFeature_(Narrative))"
+    rb"\x00\x00(.{4})\x00\x02[23]D", re.DOTALL,
+)
+
+
+@dataclass(frozen=True)
+class FeatureMarks:
+    rate: float
+    duration: float
+    items: int
+    marks: tuple[tuple[int, float], ...]
+
+
+def _feature_marks(data, start, end):
+    """Read a complete, indexed table on the project's floating-point clock."""
+    if end - start < 22:
+        return None
+    rate, duration, items, first_item, _, origin = struct.unpack_from(">ffIIHf", data, start)
+    if not (1 <= rate <= 120 and 0 < duration < math.inf and items and first_item == 0 and math.isfinite(origin)):
+        return None
+    pos = data.find(b"\x00\x00\x00\x00\x00\x0aentry-mark", start + 22, end)
+    if pos < start + 26:
+        return None
+    count = struct.unpack_from(">I", data, pos - 4)[0]
+    if not 0 < count <= 65535 or pos + count * 20 > end:
+        return None
+    marks = []
+    for index in range(count):
+        number, length, label, stamp = struct.unpack_from(">IH10sf", data, pos + index * 20)
+        if number != index or length != 10 or label not in (b"entry-mark", b"link point") or not math.isfinite(stamp):
+            return None
+        marks.append((1 if label == b"entry-mark" else 2, stamp - origin))
+    return FeatureMarks(rate, duration, items, tuple(marks))
+
+
+@lru_cache(maxsize=16)
+def _read_features(path, signature):
+    """Share parsed metadata across playlists, invalidating it with the file or ISO."""
+    data = disc_files.read_bytes(path)
+    headers = list(_FEATURE.finditer(data))
+    records = []
+    for i, header in enumerate(headers):
+        number = int.from_bytes(header[3], "big")
+        if number > 99999:
+            continue
+        end = headers[i + 1].start() if i + 1 < len(headers) else len(data)
+        tag = (header[1] or header[2] or b"").decode("ascii")
+        records.append((f"{number:05d}", tag, _feature_marks(data, header.end(), end)))
+    return tuple(records)
+
+
+def bdj_features(folder, check=None):
+    """Read the main, localized and narrative presentations without running BD-J."""
+    for name in disc_files.listdir(folder):
+        if check:
+            check()
+        if len(name) != 5 or not name.isascii() or not name.isdigit():
+            continue
+        path = folder / name / "bluray_project.bin"
+        if disc_files.isfile(path) and disc_files.getsize(path) <= 4 * 1024 * 1024:
+            yield from _read_features(path, disc_files.signature(path))
 
 
 def _binary_menu(source, raw, playlists):

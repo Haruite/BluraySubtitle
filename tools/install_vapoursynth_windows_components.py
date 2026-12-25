@@ -28,9 +28,10 @@ from zipfile import BadZipFile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from src.core.i18n import translate_text
-from tools import build_vsedit_windows as vsedit_build
+from tools import build_vsedit_windows as vsedit_build, vapoursynth_rife
+from tools.mpv.vapoursynth.rife_assets import RIFE_FILES
 from tools.vapoursynth_plugin_releases import (
-    LEGACY_SOURCE_KEYS, R79_PLUGIN_NAMESPACES, SOURCES, ispc_matches, latest_tag, prepare_bestsource, resolve_releases,
+    LEGACY_SOURCE_KEYS, PLAYBACK_PLUGIN_NAMESPACES, R79_PLUGIN_NAMESPACES, SOURCES, ispc_matches, latest_tag, prepare_bestsource, resolve_releases,
 )
 from tools.vapoursynth_plugin_versions import fallback_version, normalize_version, record_version, version_satisfies
 from tools.vs_placebo_compat import guard_placebo_context
@@ -44,7 +45,7 @@ from tools.windows_native_tools import (
 from tools.windows_tool_paths import normalize_vsedit_path
 
 BUILD_PROFILE = "static-runtime-shared-fftw-1"
-FFTW_PLUGINS = ("dfttest", "mvtools")
+FFTW_PLUGINS = ("dfttest", "mvtools", "bm3d")
 FFTW_DLL = "libfftw3f-3.dll"
 # Keep the ARM64 Autotools archive independent of the x64 CMake recipe.
 FFTW_X64_PROFILE = "fftw-x64-o2"
@@ -86,7 +87,7 @@ class Component:
 
 def upstream_component(key, filename, recipe="meson", asset="", **options):
     repository = SOURCES[LEGACY_SOURCE_KEYS.get(key, key)].repository
-    return Component(key, repository, "", filename, R79_PLUGIN_NAMESPACES[key], recipe, asset, **options)
+    return Component(key, repository, "", filename, (R79_PLUGIN_NAMESPACES | PLAYBACK_PLUGIN_NAMESPACES)[key], recipe, asset, **options)
 
 
 COMPONENTS = (
@@ -107,6 +108,9 @@ COMPONENTS = (
     upstream_component("zsmooth", "zsmooth.dll", "zig", r"zsmooth(?:[.]avx2[.]dll|-x86_64-windows)[.]zip$"),
     upstream_component("mvtools", "mvtools.dll", asset=r"win64[.]7z$"),
     upstream_component("removegrain", "RemoveGrainVS.dll", "removegrain", r"win64.*[.](?:zip|7z)$"),
+    upstream_component("ccd", "ccd.dll", "denoiser"),
+    upstream_component("bm3d", "bm3d.dll", "denoiser"),
+    upstream_component("rife", "rife.dll", "rife", data_files=RIFE_FILES[1:]),
 )
 R79_ADDITIONAL_COMPONENTS = (
     upstream_component("eedi3", "EEDI3.dll", "legacy-core"),
@@ -134,6 +138,12 @@ if sys.argv[2] == 'descale':
 elif sys.argv[2] == 'fmtconv':
     clip = vs.core.std.BlankClip(width=64, height=48, format=vs.YUV420P16, length=1)
     assert p.bitdepth(clip, bits=10).get_frame(0).format.bits_per_sample == 10
+elif sys.argv[2] == 'ccd':
+    assert p.CCD(vs.core.std.BlankClip(width=96, height=64, format=vs.RGBS), threshold=4.0).get_frame(0).width == 96
+elif sys.argv[2] == 'bm3d':
+    assert p.Basic(vs.core.std.BlankClip(width=96, height=64, format=vs.YUV420P10), sigma=[3.0, 0.0, 0.0]).get_frame(0).width == 96
+elif sys.argv[2] == 'rife':
+    assert p.RIFE and 'factor_num' in p.RIFE.signature
 elif sys.argv[2] == 'nlm_ispc':
     clip = vs.core.std.BlankClip(width=64, height=48, format=vs.YUV420P10, length=1)
     assert p.NLMeans(clip, d=0, a=2, s=2, h=0.6, channels='Y', wmode=3).get_frame(0).width == 64
@@ -240,6 +250,8 @@ class Installer:
             recipe.append(self.prepare_sdk)
         if component.key in FFTW_PLUGINS:
             inputs.append(FFTW_CACHE_RECIPE)
+        if component.key == "rife":
+            recipe.extend((vapoursynth_rife.checkout, vapoursynth_rife.prepare_cmake))
         if component.key == "assrender":
             inputs += [self.args.libass_version, file_hash(self.args.libass)]
         if component.key == "bestsource":
@@ -306,7 +318,9 @@ class Installer:
                 staged.mkdir()
                 for name, (path, _) in files.items():
                     if path in plugin_files:
-                        shutil.copyfile(payload / name, staged / path.name)
+                        dest = staged / path.relative_to(plugin_files[0].parent)
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(payload / name, dest)
                 effective = {}
                 for name, digest in dependencies.items():
                     target = self.runtime / name
@@ -486,6 +500,8 @@ class Installer:
 
     def source(self, component, ref):
         parent = self.work / component.key / ("source-" + ref.replace("/", "_"))
+        if component.key == "rife":
+            return vapoursynth_rife.checkout(parent, ref, self.args.git)
         if component.source_archive:
             url, digest = component.source_archive
             archive = self.download(url, parent / "source.tar.gz", digest)
@@ -1229,6 +1245,23 @@ class Installer:
                            + shlex.quote(flags)
                            + " --extra-ldflags='-static -static-libgcc -static-libstdc++ -Wl,--gc-sections -s'", "make -j" + jobs], source)
 
+    def build_denoiser(self, component, source, commands):
+        include = shlex.quote(self.posix(self.sdk / "include/vapoursynth"))
+        inputs = "src/ccd.cpp"
+        if component.key == "bm3d":
+            prefix = shlex.quote(self.posix(self.fftw_prefix))
+            inputs = f"-Iinclude -I{prefix}/include -DVS_USE_API_42 source/*.cpp {prefix}/lib/libfftw3f.dll.a"
+        self.run_msys(commands + [
+            f'$CXX -std=c++20 -O3 -shared -I{include} {inputs} $LDFLAGS -o {component.filename}',
+        ], source)
+
+    def build_rife(self, component, source, commands):
+        vapoursynth_rife.prepare_cmake(source, self.sdk / "include/vapoursynth")
+        self.run_msys(commands + [
+            'cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.10',
+            f'cmake --build build --target rife -j {self.args.jobs}',
+        ], source)
+
     def build_legacy_core(self, component, source, commands):
         include = self.sdk / "include/vapoursynth"
         classic_source = component.repository == "AmusementClub/vapoursynth-classic"
@@ -1477,12 +1510,14 @@ class Installer:
         staged_binary = stage / component.filename
         shutil.copyfile(binary, staged_binary)
         for name in component.data_files:
+            (stage / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / name, stage / name)
         dependencies = self.dependencies(binary, stage)
         probe = self.probe(staged_binary, component, target_ref)
         folder.mkdir(parents=True, exist_ok=True)
         for path in reversed(plugin_files):
-            shutil.copyfile(stage / path.name, path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(stage / path.relative_to(folder), path)
         record_version(target, target_ref, probe["native_version"])
         dependency_names = []
         for dependency in dependencies:
@@ -1724,6 +1759,7 @@ class Installer:
                 "assert c.descale.Debilinear(clip,48,32).get_frame(0).width==48; "
                 "assert c.rgvs.RemoveGrain(clip,mode=1).get_frame(0).width==64; "
                 "assert c.znedi3.nnedi3(clip, field=0, dh=True).get_frame(0).height==96; "
+                "assert c.ccd.CCD and c.bm3d.Basic and c.rife.RIFE; "
                 "assert c.lsmas.LWLibavSource and c.bs.VideoSource and c.eedi2.EEDI2 and c.nlm_ispc.NLMeans and c.assrender.TextSub"
             )
             subprocess.run([sys.executable, "-I", "-c", code], check=True, timeout=120)

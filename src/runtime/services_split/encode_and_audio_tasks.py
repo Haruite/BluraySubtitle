@@ -991,6 +991,28 @@ def _estimate_native_from_images_worker(
     return results
 
 
+def _getnative_skip_reason(
+        source: str, probe: ActualEncodeSource | None, limit: int, cancel_event: threading.Event | None,
+) -> str:
+    """Compare the selected video track before cropping, VPy processing or output scaling."""
+    if not limit:
+        return ''
+    try:
+        if probe is None:
+            width, height, _ = probe_video_geometry(source, cancel_event=cancel_event)
+        else:
+            width, height = (int(probe.stream[axis]) for axis in ('width', 'height'))
+    except (OSError, RuntimeError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
+        return translate_text(
+            'Could not probe source resolution for getnative; automatic analysis was skipped: {error}'
+        ).format(error=f'{type(error).__name__}: {error}')
+    if height > limit:
+        return translate_text(
+            'Skipped automatic getnative for {width}×{height}. Source height exceeds the {limit} px limit.'
+        ).format(width=width, height=height, limit=limit)
+    return ''
+
+
 def _getnative_result_weight(row: dict) -> float:
     score = min(2.0, max(0.0, float(row.get("score", 0.0))))
     height = max(1.0, float(row.get("height", 0.0)))
@@ -1468,6 +1490,9 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             compress_pgs: bool = False,
             audio_encoding: AudioEncodingSettings = AudioEncodingSettings(),
             disc_media: Optional[DiscMedia] = None,
+            enhancement_file: str = '',
+            frame_check_output: tuple[str, int] | None = None,
+            getnative_max_height: int | None = None,
             auto_crop_black_borders: bool = False,
             vpy_denoise_strength: float = 0.6,
             vpy_dehalo_strength: float = 0.0,
@@ -1605,7 +1630,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                 )
             _emit_encode_log_line(f'[encode-crop] {crop_message}')
             self._progress(text=crop_message)
-        enhancement = disc_media.enhancement if disc_media else ''
+        enhancement = disc_media.enhancement if disc_media else enhancement_file
         if not hdr_to_sdr and (enhancement or source_media.lower().endswith('.mkv')) and os.path.isfile(source_media):
             dv_tid = 0 if enhancement else MediaInfoTrackMappingMixin.mkvinfo_dolby_vision_track_id(source_media)
             if dv_tid is not None:
@@ -1617,7 +1642,9 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                         'Dolby Vision: preparing {name}'
                     ).format(name=progress_name))
                     try:
-                        source_info = {} if enhancement else MediaInfoTrackMappingMixin._mkvmerge_identify_json(source_media)
+                        # A separate EL can accompany an MKV. Its base still owns the container timeline.
+                        source_info = ({} if disc_media else
+                                       MediaInfoTrackMappingMixin._mkvmerge_identify_json(source_media))
                         default_duration_ns = next((
                             track.get('properties', {}).get('default_duration')
                             for track in source_info.get('tracks', []) if track.get('id') == dv_tid
@@ -1657,41 +1684,14 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                 # Keep HDR precision through the user graph, then quantize the mapped output.
                 bits_int = max(bits_int, 10)
                 self._progress(text=translate_text('Converting HDR to SDR: {name}').format(name=progress_name))
-            use_getnative = bool(getattr(self, "use_getnative", True))
             native_info = None
-            if use_getnative:
-                automatic_getnative_allowed = True
-                try:
-                    if source_probe is None:
-                        source_width, source_height, _ = probe_video_geometry(
-                            vpy_video_source, cancel_event=cancel_event,
-                        )
-                    else:
-                        source_width, source_height = (int(source_probe.stream[axis]) for axis in ('width', 'height'))
-                except TaskCancelled:
-                    raise
-                except Exception as error:
-                    automatic_getnative_allowed = False
-                    message = translate_text(
-                        'Could not probe source resolution for getnative; '
-                        'automatic analysis was skipped: {error}'
-                    ).format(error=f'{type(error).__name__}: {error}')
-                    _emit_encode_log_line(
-                        f'[encode-getnative] {message}'
-                    )
+            # None disables analysis. Zero enables it without a height limit.
+            if getnative_max_height is not None:
+                message = _getnative_skip_reason(vpy_video_source, source_probe, getnative_max_height, cancel_event)
+                if message:
+                    _emit_encode_log_line(f'[encode-getnative] {message}')
                     self._progress(text=message)
                 else:
-                    # Confirmed GUI-contract exception: UHD getnative is manual-only.
-                    if source_height > 1080:
-                        automatic_getnative_allowed = False
-                        message = translate_text(
-                            'Automatic getnative was skipped for {width}x{height} source. '
-                            'Run src/scripts/getnative_file.py manually and write the '
-                            'detected parameters into the VPy if needed.'
-                        ).format(width=source_width, height=source_height)
-                        _emit_encode_log_line(f'[encode-getnative] {message}')
-                        self._progress(text=message)
-                if automatic_getnative_allowed:
                     _emit_encode_log_line(
                         f'{self.t("[BluraySubtitle] getnative - start analyzing ")}{os.path.basename(vpy_video_source)}')
                     try:
@@ -2329,6 +2329,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                         ffmpeg_executable=tool_path("FFMPEG_PATH"),
                         ffprobe_executable=tool_path("FFPROBE_PATH"),
                         encoded_path=output_file,
+                        report_output=frame_check_output,
                         expected_reference_frames=expected_output_frames,
                         frame_timestamps_ns=output_timeline.timestamps_ns[:-1],
                         luma_psnr_threshold_db=(

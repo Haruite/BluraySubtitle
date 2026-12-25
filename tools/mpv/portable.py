@@ -13,7 +13,7 @@ import sys
 import tarfile
 import zipfile
 
-from tools.mpv import install
+from tools.mpv import SIDECAR_SCRIPTS, install
 
 
 def build_uosc(source: Path, work: Path, stage: Path) -> None:
@@ -55,8 +55,9 @@ def build_uosc(source: Path, work: Path, stage: Path) -> None:
     shutil.copyfile(source / "LICENSE.LGPL", stage / "legal/uosc/LICENSE.LGPL")
 
 
-def verify_player(runtime: Path, work: Path, environment: dict, vsscript: Path) -> None:
+def verify_player(runtime: Path, work: Path, environment: dict, vsscript: Path, plugins: Path) -> None:
     """Play the package verifier's clip through the relocated player and VSScript."""
+    from src.core.mpv_plugins import PRESETS, available_presets
     from src.runtime.mpv_menu import prepare_mpv_config
 
     windows = sys.platform == "win32"
@@ -64,10 +65,19 @@ def verify_player(runtime: Path, work: Path, environment: dict, vsscript: Path) 
     player = programs / ("mpv.exe" if windows else "mpv")
     ziggy = programs / ("ziggy-windows.exe" if windows else "ziggy-darwin")
     config = work / "mpv config"
-    prepare_mpv_config(runtime, config)
-    for path in (ziggy, vsscript, config / install.UOSC_DIR / "main.lua", config / "scripts/bluray_chapters.lua",
-                 config / "menu.zh.conf",
-                 config / "menu.en.conf", config / "mpv.conf", runtime / "legal/uosc/LICENSE.LGPL"):
+    missing = set(PRESETS).difference(available_presets(plugins))
+    if missing:
+        raise RuntimeError(f"Missing bundled mpv filter dependencies: {sorted(missing)}")
+    prepare_mpv_config(runtime, config, plugins)
+    for language in ("en", "zh"):
+        menu = (config / f"menu.{language}.conf").read_text(encoding="utf-8")
+        for preset in PRESETS:
+            if (menu.count(f"script-message-to bluray_vs toggle {preset}\t") != 1
+                    or not (config / f"bluray-vs/{preset}.vpy").is_file()):
+                raise RuntimeError(f"Missing or duplicate mpv preset in {language}: {preset}")
+    for path in (ziggy, vsscript, config / install.UOSC_DIR / "main.lua",
+                 *(config / "scripts" / name for name in SIDECAR_SCRIPTS),
+                 config / "menu.zh.conf", config / "menu.en.conf", config / "mpv.conf", runtime / "legal/uosc/LICENSE.LGPL"):
         if not path.is_file():
             raise FileNotFoundError(path)
     env = dict(environment, MPV_UOSC_ZIGGY=str(ziggy), VSSCRIPT_PATH=str(vsscript), PYTHONDONTWRITEBYTECODE="1")

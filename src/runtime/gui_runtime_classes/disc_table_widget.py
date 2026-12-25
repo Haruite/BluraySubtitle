@@ -61,7 +61,6 @@ class PlaylistNoteItem(QTableWidgetItem):
         self.random_menu = False
         self.captions: dict[int, MenuTitle] = {}
         self.edits: dict[int, str] = {}
-        self.chapter_times: dict[int, int] = {}
         self.filename = Path(chapter.file_path).name
         self.menu = menu
         self.audio_description = audio_description
@@ -79,7 +78,7 @@ class PlaylistNoteItem(QTableWidgetItem):
         self.relation = relation
         self.related = related
         self.items = len(chapter.in_out_time)
-        self.marks = sum(map(len, chapter.mark_info.values()))
+        self.marks = len(chapter.raw_marks)
         self.playlist = playlist
 
     def audio_role(self, slot, threshold):
@@ -111,7 +110,7 @@ class PlaylistNoteItem(QTableWidgetItem):
         names = {number: caption.heading for number, caption in self.captions.items()
                  if caption.heading and caption.can_name(table.ocr_threshold)}
         return ChapterNames(table.filenames.chapter_title, names, dict(self.edits),
-                            table.filenames.chapter_title_untitled, dict(self.chapter_times))
+                            table.filenames.chapter_title_untitled, blank_end=self.chapter.blank_end)
 
     def _structure_details(self, t):
         playlist = self.playlist

@@ -52,10 +52,12 @@ class _ProcessOutcome:
     ffmpeg_log: str
 
 
-def frame_check_report_path(encoded_path: str) -> str:
+def frame_check_report_path(encoded_path: str, video_number: int = 0) -> str:
     """Return the deterministic report path owned by one encoded video."""
     normalized = os.path.abspath(os.path.normpath(encoded_path))
     stem = os.path.splitext(os.path.basename(normalized))[0]
+    if video_number:
+        stem += f".V{video_number}"
     return os.path.join(os.path.dirname(normalized), "FrameCheck", f"{stem}.frame-check.json")
 
 
@@ -465,6 +467,7 @@ def run_full_frame_check(
         ffmpeg_executable: str,
         ffprobe_executable: str,
         encoded_path: str,
+        report_output: tuple[str, int] | None = None,
         expected_reference_frames: int | None = None,
         frame_timestamps_ns: tuple[int, ...] | None = None,
         luma_psnr_threshold_db: float = DEFAULT_LUMA_PSNR_THRESHOLD_DB,
@@ -477,7 +480,11 @@ def run_full_frame_check(
     """Compare the exact Encode VPy output with the completed encoded video."""
     normalized_vpy = os.path.abspath(os.path.normpath(vpy_path))
     normalized_encoded = os.path.abspath(os.path.normpath(encoded_path))
-    report_path = frame_check_report_path(normalized_encoded)
+    output, number = report_output or (normalized_encoded, 0)
+    report_path = frame_check_report_path(output, number)
+    identity = {"path": output}
+    if number:
+        identity["video_number"] = number
     if os.path.exists(report_path):
         raise FileExistsError(report_path)
     vpy_digest = hashlib.sha256(Path(normalized_vpy).read_bytes()).hexdigest()
@@ -541,7 +548,7 @@ def run_full_frame_check(
                 "expected_frames": expected_reference_frames,
             },
             "encoded": {
-                "path": normalized_encoded,
+                **identity,
                 **encoded_video,
             },
             "thresholds_db": {
@@ -582,7 +589,7 @@ def run_full_frame_check(
                 "vpy_sha256": vpy_digest,
                 "expected_frames": expected_reference_frames,
             },
-            "encoded": {"path": normalized_encoded},
+            "encoded": identity,
             "error": f"{type(error).__name__}: {error}",
         }
     _write_report(report_path, document)
