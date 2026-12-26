@@ -68,9 +68,24 @@ class Source:
     end: int = 0
     angle: int = 1
     subpath_clock: int | None = None
+    output: str = ''
+
+    @property
+    def physical_path(self):
+        return next((s['_mpls_backup_path'] for s in self.slots if s.get('_mpls_backup_path')
+                     and Path(s['_mpls_source_path']) == Path(self.path)), self.path)
+
+    def error_context(self):
+        result = dict(scope='extraction', input=self.path, actualInput=self.physical_path, angle=self.angle)
+        if self.subpath_clock is not None:
+            result['subPathClock'] = self.subpath_clock
+        if self.output:
+            result['output'] = self.output
+        return result
 
     def selection(self) -> tuple:
-        return self.path, self.angle, self.subpath_clock, tuple((_selector(s), s['codec_name']) for s in self.slots)
+        return (self.path, self.physical_path, self.angle, self.subpath_clock,
+                tuple((_selector(s), s['codec_name']) for s in self.slots))
 
 
 @dataclass(frozen=True)
@@ -193,14 +208,14 @@ def _repair_message(source: Source, slot: dict, counts: tuple[int, ...]) -> str:
 
 
 class DiscDemuxer:
-    def __init__(self, service, cancel_event: Event | None, *, log_folder: str = ''):
+    def __init__(self, service, cancel_event: Event | None, *, log_folder: str = '', disc_errors=()):
         self.service = service
         self.cancel = cancel_event
         self.exe = require_tool_path('TS_MUXER_PATH')
         self.ffmpeg = tool_path('FFMPEG_PATH')
-        self.error_log = DiscErrorLog(log_folder) if log_folder else None
+        self.error_log = DiscErrorLog(log_folder, disc_errors) if log_folder else None
 
-    def _request(self, source, slots, windows, work, progress=None):
+    def _request(self, source, slots, windows, work, progress=None, *, outputs=(), retry=False):
         work.mkdir()
         target = work / 'tracks'
         target.mkdir()
@@ -214,8 +229,7 @@ class DiscDemuxer:
             flags.append(f'--ffmpeg="{self.ffmpeg}"')
         lines = [' '.join(flags)]
         # All slots share one physical playlist. Keep the logical path for job identity.
-        playlist = next((s['_mpls_backup_path'] for s in slots if s.get('_mpls_backup_path')
-                         and Path(s['_mpls_source_path']) == Path(source.path)), source.path)
+        playlist = source.physical_path
         for slot in slots:
             codec = DISC_CODECS.get(slot['codec_name'])
             if not codec or slot.get('_mpls_append_compatible') is False:
@@ -240,7 +254,7 @@ class DiscDemuxer:
         if result.returncode not in (0, 2) or not report.is_file():
             detail = (result.stderr or result.stdout or str(result.returncode))[-1500:]
             if self.error_log:
-                self.error_log.write('demuxFailed', input=source.path, returncode=result.returncode, error=detail)
+                self.error_log.write('demuxFailed', **source.error_context(), returncode=result.returncode, error=detail)
             if source.subpath_clock is not None and '--subpath-clock' in detail:
                 detail = translate_text('Update tsMuxer to a version that supports --subpath-clock.')
             elif not report.is_file() and (not result.returncode or '--playlist-ranges' in detail or '--check-pmt' in detail):
@@ -251,7 +265,8 @@ class DiscDemuxer:
             if not isinstance(doc, dict):
                 raise ValueError
             if self.error_log:
-                self.error_log.extraction(source.path, doc)
+                self.error_log.extraction(source.path, doc, angle=source.angle, subpath_clock=source.subpath_clock,
+                                          outputs=outputs, retry=retry)
             if 'ranges' not in doc and doc.get('sourceErrors'):
                 raise DemuxError(str(doc['sourceErrors']))
             rows = doc['ranges']
@@ -285,7 +300,7 @@ class DiscDemuxer:
                 raise DemuxError(str(doc.get('sourceErrors') or result.stdout or result.returncode))
         except (KeyError, TypeError, ValueError) as error:
             if self.error_log:
-                self.error_log.write('invalidReport', input=source.path, error=str(error))
+                self.error_log.write('invalidReport', **source.error_context(), error=str(error))
             raise DemuxError(translate_text('Invalid tsMuxer extraction report for {path}.').format(
                 path=source.path)) from error
         return target, rows, doc.get('durationEstimated', False)
@@ -365,7 +380,8 @@ class DiscDemuxer:
                 windows = [(o['start'], o['end']) for o in part['occurrences']]
                 if not windows:
                     raise DemuxError(f"{source.path}: {part['error']}")
-                directory, rows, _ = self._request(source, [slot], windows, folder.parent / f'{retry}-{n}')
+                directory, rows, _ = self._request(source, [slot], windows, folder.parent / f'{retry}-{n}',
+                                                   outputs=(source.output,) * len(windows), retry=True)
                 for interval in rows:
                     yield from self._parts(source, slot, interval['tracks'][0], interval, directory, None, warnings)
                 continue
@@ -392,6 +408,10 @@ class DiscDemuxer:
             results = list(self._parts(source, slot, track, row, folder, f'retry-{index}-{i}', warnings))
             if not results:
                 failures = [_part_error(track, p) for p in track['parts'] if p.get('error')]
+                if self.error_log and not failures:
+                    self.error_log.write('trackError', **source.error_context(), selector=track['selector'],
+                                         rangeStart=row['start'], rangeEnd=row['end'], pid=slot['pid'],
+                                         error=translate_text('No data for PID {pid}.').format(pid=slot['pid']))
                 raise _no_data(source.path, slot['pid'], '\n'.join(dict.fromkeys(failures)))
             pieces, parts = zip(*results)
             first = parts[0]
@@ -435,8 +455,8 @@ class DiscDemuxer:
                             for p in pieces if p.sample_rate), default=0)
                 if loss > PTS_HZ // 10:
                     if self.error_log:
-                        self.error_log.write('extractionShortfall', input=source.path, selector=track['selector'],
-                                             seconds=loss / PTS_HZ)
+                        self.error_log.write('extractionShortfall', **source.error_context(), selector=track['selector'],
+                                             rangeStart=row['start'], rangeEnd=row['end'], seconds=loss / PTS_HZ)
                     warnings.append(translate_text(
                         'Extraction shortfall for {source} ({track}): up to {loss:.3f} seconds per interval.'
                     ).format(source=Path(source.path).name, track=track['selector'], loss=loss / PTS_HZ))
@@ -467,7 +487,8 @@ class DiscDemuxer:
         if any(source.selection() != first.selection() for source in sources[1:]):
             raise ValueError(translate_text('Cannot batch different playlist angles or tracks.'))
         windows = [(s.start, s.end) for s in sources] if first.end else []
-        folder, rows, estimated = self._request(first, first.slots, windows, work, progress)
+        folder, rows, estimated = self._request(first, first.slots, windows, work, progress,
+                                                outputs=tuple(s.output for s in sources))
         try:
             return [self._media(source, row, folder, estimated, i)
                     for i, (source, row) in enumerate(zip(sources, rows, strict=True))]

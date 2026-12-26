@@ -631,7 +631,9 @@ class EncodeWorkflowTests(unittest.TestCase):
             for path in paths:
                 path.write_bytes(b'source')
             from src.runtime.disc_errors import DiscErrorLog
-            disc_log = DiscErrorLog(str(sources)).path
+            log = DiscErrorLog(sources)
+            log.write('decodeFailed', input='00000.mpls', returncode=1)
+            disc_log = log.path
             (sources / 'disc-errors-notes.log').write_bytes(b'notes')
             device = GpuEncodeDevice('adapter1', 'GPU', 'nvenc', formats=(('hevc', '10'),))
             other_device = replace(device, key='adapter2')

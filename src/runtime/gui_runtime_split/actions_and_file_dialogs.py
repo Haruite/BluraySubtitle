@@ -1008,6 +1008,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                                   dolby_vision_checkbox is None or dolby_vision_checkbox.isChecked()),
                 compress_pgs=self._app_config.remux.compress_pgs,
                 save_disc_error_log=self._app_config.remux.save_disc_error_log,
+                disc_errors=(self.table1.disc_errors() if input_mode == 'bdmv'
+                             and self._app_config.remux.save_disc_error_log else ()),
                 allow_partial_missing_non_video_tracks=(
                     bool(getattr(
                         getattr(self._app_config, 'remux', None),

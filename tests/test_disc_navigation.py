@@ -92,10 +92,11 @@ class NavigationTests(unittest.TestCase):
         info = DiscInfo(titles=(Title(1, 0, 0, 0, "", route),))
         with TemporaryDirectory() as root:
             checks = list(navigation_checks(Path(root), info, {pl.name: pl}, {pl.name: chapter}, None))
-        self.assertIn(("00001", "#1 → Mark 3", "Invalid mark reference"), checks)
-        self.assertEqual(sum(reason == "Invalid mark reference" for _, _, reason in checks), 1)
-        self.assertIn("Invalid SubPath reference", [c[2] for c in checks])
-        self.assertIn("Invalid stream reference", [c[2] for c in checks])
+        invalid, = [e for e in checks if e.message == "Invalid mark reference"]
+        self.assertEqual((invalid.playlist, invalid.location, invalid.details),
+                         ("00001", "#1 → Mark 3", {"title": 1, "mark": 2}))
+        self.assertIn("Invalid SubPath reference", [c.message for c in checks])
+        self.assertIn("Invalid stream reference", [c.message for c in checks])
 
     def test_unknown_language_keeps_only_shared_results(self):
         eng = int.from_bytes(b"eng", "big")

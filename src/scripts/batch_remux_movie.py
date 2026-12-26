@@ -61,6 +61,7 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
     from src.runtime.sp_scan import prepare_tracks
     from src.bdmv.menu_ocr import MenuOCR
     from src.bdmv.navigation import read_navigation
+    from src.runtime.disc_errors import scan_errors
     from src.runtime.sp import SpEntry, media_track_key
 
     bs = BluraySubtitle(bdmv_folder, [], False, _progress_cb, movie_mode=True, disc_folders=[bdmv_folder])
@@ -154,6 +155,7 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
         convert_immersive_audio_to_flac=remux.convert_immersive_audio_to_flac,
         save_audio_gaps=remux.save_audio_gaps,
         save_disc_error_log=remux.save_disc_error_log,
+        disc_errors=tuple(scan_errors(bd, navigation.info)) if remux.save_disc_error_log else (),
         compress_pgs=remux.compress_pgs,
         allow_partial_missing_non_video_tracks=remux.allow_partial_missing_non_video_tracks,
         audio_encoding=AudioEncodingSettings(**asdict(app_config.audio)),

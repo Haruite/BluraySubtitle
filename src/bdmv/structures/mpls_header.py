@@ -29,11 +29,15 @@ class MPLSHeader(InfoDict):
         self["PlayListMark"] = PlayListMark.from_bytes(
             data[self["PlayListMarkStartAddress"]: self["PlayListMarkStartAddress"] + playlist_mark_display_size + 4]
         )
+        end = self["PlayListMarkStartAddress"] + playlist_mark_display_size + 4
         if self["ExtensionDataStartAddress"]:
             ext_size = unpack_bytes(data, self["ExtensionDataStartAddress"], 4)
+            end = self["ExtensionDataStartAddress"] + ext_size + 4
             self["ExtensionData"] = ExtensionData.from_bytes(
                 data[self["ExtensionDataStartAddress"]: self["ExtensionDataStartAddress"] + ext_size + 4]
             )
+        # Some authoring tools pad the file outside the length of the last section.
+        self.trailing_bytes = data[end:]
         return self
 
     def update_addresses(self, offset=0):
@@ -56,7 +60,7 @@ class MPLSHeader(InfoDict):
         data += self["PlayListMark"].to_bytes()
         if self["ExtensionDataStartAddress"]:
             data += self["ExtensionData"].to_bytes()
-        return data
+        return data + getattr(self, "trailing_bytes", b"")
 
 
 __all__ = ["MPLSHeader"]

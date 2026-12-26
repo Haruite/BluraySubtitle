@@ -7,6 +7,17 @@ from .core import InfoDict, unpack_bytes
 from .control_data import extensions
 
 
+def clock_error(start, end, bounds):
+    if end <= start:
+        return "Invalid PlayItem duration"
+    if not bounds:
+        return "Missing STC"
+    # MPLS and CLPI round independently to 45 kHz, including on alternate angles.
+    if start < bounds[0] - 1 or end > bounds[1] + 1:
+        return "PlayItem outside CLPI time range"
+    return ""
+
+
 class CLPI:
     def __init__(self, filename=None, strict=True):
         self.strict = strict

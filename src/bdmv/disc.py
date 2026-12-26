@@ -13,7 +13,7 @@ from .mpls import MPLS
 from .core import unpack_bytes
 from .control_data import PiP, StaticHDR, extensions as _extensions, playlist_extensions
 from .m2ts import M2TS
-from .navigation import index_objects
+from .inspection import NavigationIssue, index_objects, playlist_checks
 from .structures import MPLSHeader, STNTable, StreamEntry, SubPath
 from .structures.sub_path import SubPlayItem
 from src.core import disc_files
@@ -39,7 +39,10 @@ class Finding:
     def level(self):
         if self.blocking:
             return "Blocker"
-        return "Warning" if self.message in (PMT_REPEAT, "tsMuxeR warning") else "Review"
+        if self.message in (PMT_REPEAT, "tsMuxeR warning", "Audio ends early",
+                            "SUP frame rate differs from video", "Menu selection may change"):
+            return "Warning"
+        return "Review"
 
     @classmethod
     def pmt_repeat(cls, clip, pid, received, total):
@@ -77,6 +80,7 @@ class PlayItem:
     angles: tuple[str, ...]
     still: int
     angle_stcs: tuple[int, ...] = ()
+    video_format: tuple[int, int] = ()
 
     @property
     def pg_count(self):
@@ -95,6 +99,7 @@ class Playlist:
     hdr: tuple[StaticHDR, ...] = ()
     pip: tuple[PiP, ...] = ()
     sub_items: tuple[tuple[SubPlayItem, ...], ...] = ()
+    version: str = ""
 
     @property
     def clips(self):
@@ -141,6 +146,12 @@ class Disc:
     media: dict[str, Path] = field(default_factory=dict)
     transport: dict[str, dict[int, Stream]] = field(default_factory=dict)
     references: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    track_references: dict[tuple[str, int], set[str]] = field(default_factory=lambda: defaultdict(set))
+    # Verified transport reports belong to this loaded source snapshot only.
+    version_roles: dict[str, list] = field(default_factory=dict, repr=False)
+    menu_references: dict[tuple[str, str], tuple[str, ...]] = field(default_factory=dict, repr=False)
+    input_checks: dict[tuple, object] = field(default_factory=dict, repr=False)
+    deep_checks: dict[tuple, dict] = field(default_factory=dict, repr=False)
     reserved: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
     features: set[str] = field(default_factory=set)
     findings: list[Finding] = field(default_factory=list)
@@ -153,6 +164,7 @@ class Disc:
     backup_changes: int = 0
     incomplete_references: bool = False
     linked_subtitles: tuple[str, ...] = ()
+    validation: tuple[NavigationIssue, ...] = ()
 
     @property
     def clip_names(self):
@@ -438,10 +450,13 @@ def playlist_structure(name: str, header: MPLSHeader, chapter: Chapter) -> Playl
                 tracks.append(Track(slot, pid, stream, sources, subpath, subclip, pair.get("StreamReferences", ())))
                 slots[slot].append(pid)
         tracks.extend(stereo[number])
+        video = pi["STNTable"]["PrimaryVideoStreamEntries"]
+        attrs = video[0]["StreamAttributes"] if video else {}
         items.append(PlayItem(clip, pi["INTime"], pi["OUTTime"], pi["RefToSTCID"],
                               pi["ConnectionCondition"], mask | pi["UOMaskTable"]["raw"],
                               tuple(tracks), angles, pi["StillMode"],
-                              tuple(angle["RefToSTCID"] for angle in pi["Angles"])))
+                              tuple(angle["RefToSTCID"] for angle in pi["Angles"]),
+                              (attrs.get("VideoFormat"), attrs.get("FrameRate")) if video else ()))
     if any(len(pids) != len(items) for pids in slots.values()):
         features.add("Partial STN")
     if any(len(set(pids)) > 1 for pids in slots.values()):
@@ -459,7 +474,7 @@ def playlist_structure(name: str, header: MPLSHeader, chapter: Chapter) -> Playl
     if pip:
         features.add("PiP")
     return Playlist(name, tuple(items), subpaths, sum(map(len, chapter.mark_info.values())),
-                    frozenset(features), mask, header.source_digest, hdr, pip, sub_items)
+                    frozenset(features), mask, header.source_digest, hdr, pip, sub_items, header["VersionNumber"])
 
 
 def mvc_files(playlists) -> set[str]:
@@ -520,20 +535,17 @@ def popup_free_copies(bdmv, playlists, chapters, check_canceled):
     return copies
 
 
-def _playlist(disc, path, raw):
+def _playlist(disc, path, raw, backup=""):
     name = path.stem
     if raw[:4] != b"MPLS":
         raise ValueError("MPLS")
     header = MPLSHeader.from_bytes(raw)
+    header.backup = backup
     chapter = Chapter(str(path), header=header)
     playlist = playlist_structure(name, header, chapter)
     items = playlist.items
     if not items:
         disc.findings.append(Finding("Empty playlist", playlist=name, blocking=True))
-    for mark in header["PlayListMark"]["PlayListMarks"]:
-        index = mark["RefToPlayItemID"]
-        if index >= len(items) or not items[index].start <= mark["MarkTimeStamp"] <= items[index].end:
-            disc.findings.append(Finding("Mark outside PlayItem", playlist=name, item=index, blocking=True))
     if header.to_bytes() != raw:
         disc.findings.append(Finding("MPLS cannot be reproduced byte for byte", playlist=name, blocking=True))
     return playlist, chapter
@@ -546,15 +558,8 @@ def _link(disc, playlist):
             for clip, _ in sub.clips:
                 disc.references[clip].add(name)
     for number, item in enumerate(playlist.items):
-        for clip, stc in zip((item.clip, *item.angles), (item.stc, *item.angle_stcs)):
+        for clip in (item.clip, *item.angles):
             disc.references[clip].add(name)
-            source = disc.clips.get(clip)
-            window = source.windows.get(stc) if source else None
-            if source and (not window or not window[0] <= item.start < item.end <= window[1]):
-                detail = f"STC {stc}"
-                if window:
-                    detail += f" · IN {item.start - window[0]:+d} · OUT {item.end - window[1]:+d} (45 kHz)"
-                disc.findings.append(Finding("PlayItem outside CLPI time range", detail, name, number, clip, True))
         for track in item.tracks:
             if track.stream.coding == 0x20:
                 if len(track.sources) != 1:
@@ -567,14 +572,7 @@ def _link(disc, playlist):
                                                      f"{item.clip} + {dependent}", name, number, item.clip, True))
             for clip in track.sources:
                 disc.reserved[clip].add(track.pid)
-                if clip not in disc.clips:
-                    continue
-                physical = disc.clips[clip].streams.get(track.pid)
-                detail = f"{track.slot} · 0x{track.pid:04X}"
-                if physical is None:
-                    disc.findings.append(Finding("STN PID absent from CLPI", detail, name, number, clip, True))
-                elif physical.coding != track.stream.coding:
-                    disc.findings.append(Finding("STN and CLPI codecs differ", detail, name, number, clip, True))
+                disc.track_references[clip, track.pid].add(name)
 
 
 def _read_pmt(disc, name):
@@ -619,9 +617,14 @@ def _read_inventory(disc, check_cancel, progress, image):
             disc.findings.append(Finding("Missing navigation file", nav, blocking=True))
     primary = {k: v for k, v in files.items() if not k.startswith("BACKUP/")}
     for relative in sorted(files.keys() - primary.keys()):
-        if relative[7:] not in primary:
+        logical = relative[7:]
+        if logical not in primary:
             disc.findings.append(Finding("Only present in BACKUP", relative))
             disc.backup_changes += 1
+            # A menu may still play this list. Include its physical references in PID
+            # reservation, shared-track protection and output verification.
+            if logical.startswith("PLAYLIST/") and logical.lower().endswith(".mpls"):
+                primary[logical] = files[relative]
     for index, (relative, path) in enumerate(sorted(primary.items())):
         check_cancel()
         progress(index, 2 * len(primary), relative)
@@ -632,7 +635,8 @@ def _read_inventory(disc, check_cancel, progress, image):
         try:
             raw = disc_files.read_bytes(path)
             if is_mpls:
-                playlist, chapter = _playlist(disc, path, raw)
+                logical = disc.root / relative
+                playlist, chapter = _playlist(disc, logical, raw, str(path) if path != logical else "")
                 disc.playlists[name] = playlist
                 disc.chapters[name] = chapter
                 disc.features.update(playlist.features & {"3D", "UHD", "HDR10", "HDR10+", "DV"})
@@ -650,6 +654,8 @@ def _read_inventory(disc, check_cancel, progress, image):
             disc.incomplete_references |= is_mpls
             continue
         backup = files.get(f"BACKUP/{relative}")
+        if path == backup:
+            continue
         try:
             if backup and raw == disc_files.read_bytes(backup):
                 continue
@@ -662,6 +668,18 @@ def _read_inventory(disc, check_cancel, progress, image):
     for playlist in disc.playlists.values():
         check_cancel()
         _link(disc, playlist)
+    disc.validation = tuple(playlist_checks(disc.root, disc.playlists, disc.chapters, check_cancel, inventory=disc))
+    for issue in disc.validation:
+        fields = issue.details
+        if issue.message == "Missing or unreadable CLPI":
+            continue  # The physical inventory below also covers unreferenced clips.
+        detail = issue.location
+        if "clipStart" in fields:
+            start = (fields["playlistIn"] - fields["clipStart"]) // 2
+            end = (fields["playlistOut"] - fields["clipEnd"]) // 2
+            detail += f" · IN {start:+d} · OUT {end:+d} (45 kHz)"
+        disc.findings.append(Finding(issue.message, detail, issue.playlist, fields.get("playItem"),
+                                     fields.get("clip", ""), True))
     for name in disc.clip_names:
         if name not in disc.clips:
             disc.findings.append(Finding("Missing or unreadable CLPI", clip=name, blocking=True))

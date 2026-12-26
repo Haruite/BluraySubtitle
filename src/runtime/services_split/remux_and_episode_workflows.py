@@ -579,7 +579,8 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             for output in plans:
                 if os.path.exists(audio_gap_sidecar_path(output)):
                     raise FileExistsError(audio_gap_sidecar_path(output))
-        reader = DiscDemuxer(self, cancel_event, log_folder=dst_folder if request.save_disc_error_log else '')
+        reader = DiscDemuxer(self, cancel_event, log_folder=dst_folder if request.save_disc_error_log else '',
+                            disc_errors=request.disc_errors)
         subtitle_by_output = {
             output: (request.subtitle_files[position], request.episode_subtitle_languages[position])
             for position, output in enumerate(
@@ -641,6 +642,10 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     mux_progress=lambda value: progress(index, mux_start + (1 - mux_start) * value / 1000),
                 )
                 progress(index, 1)
+            except (OSError, ValueError, RuntimeError) as error:
+                if reader.error_log:
+                    reader.error_log.write('outputFailed', scope='remux', output=name, error=str(error))
+                raise
             finally:
                 _remove_disc_work(work)
 
@@ -1225,7 +1230,8 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             cancel_event = threading.Event()
         reader = None
         if disc_jobs:
-            reader = DiscDemuxer(self, cancel_event, log_folder=request.output_folder if request.save_disc_error_log else '')
+            reader = DiscDemuxer(self, cancel_event, log_folder=request.output_folder if request.save_disc_error_log else '',
+                                disc_errors=request.disc_errors)
         source_counts = Counter(source_key(row.source_path) for _, row, _, _, _, lane in planned_rows if lane and not disc_jobs)
         source_locks = {
             key: threading.Lock() for key, count in source_counts.items() if parallel and count > 1
@@ -1365,6 +1371,8 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     _remove_disc_work(work)
                 raise
             except Exception as error:
+                if reader and reader.error_log:
+                    reader.error_log.write('outputFailed', scope='encode', output=row.output_path, error=str(error))
                 if isinstance(error.__cause__, FileExistsError):
                     raise
                 if work and any(work.iterdir()):

@@ -706,6 +706,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 ),
                 save_audio_gaps=self._app_config.remux.save_audio_gaps,
                 save_disc_error_log=self._app_config.remux.save_disc_error_log,
+                disc_errors=self.table1.disc_errors() if self._app_config.remux.save_disc_error_log else (),
                 compress_pgs=self._app_config.remux.compress_pgs,
                 allow_partial_missing_non_video_tracks=(
                     bool(getattr(

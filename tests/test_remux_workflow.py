@@ -502,6 +502,21 @@ class DemuxTests(unittest.TestCase):
                 self.assertEqual(media.tracks[0].pieces[0].timeline_start, 45000)
                 self.assertEqual(len(media.warnings), warnings)
 
+    def test_error_log_ignores_success_and_separates_physical_sources_and_angles(self):
+        from src.runtime.disc_errors import DiscErrorLog
+
+        log = DiscErrorLog(self.root)
+        report = dict(source='BACKUP/PLAYLIST/00001.mpls', issues=[],
+                      ranges=[dict(start=0, end=90000, tracks=[dict(selector='video:1', status='success', parts=[])])])
+        log.extraction(self.source.path, report)
+        log.decoder(['copy.ac3'], '[warning] sample warning', 0)
+        self.assertFalse(list(self.root.glob('disc-errors-*.log')))
+        report['issues'].append(dict(kind='pidNotInPmt', playItem=0, pid=4352))
+        for angle in (1, 1, 2):
+            log.extraction(self.source.path, report, angle=angle)
+        events = [json.loads(line) for line in log.path.read_text(encoding='utf-8').splitlines()]
+        self.assertEqual([(e['angle'], e['actualInput']) for e in events], [(1, report['source']), (2, report['source'])])
+
     def test_disc_log_reuses_audio_analysis_and_survives_failed_extraction(self):
         from src.runtime.disc_audio import prepare_audio
 
@@ -526,7 +541,7 @@ class DemuxTests(unittest.TestCase):
             reader.extract_ranges((source,), self.root / 'failed')
         path, = self.root.glob('disc-errors-*.log')
         events = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
-        self.assertEqual([e['tracks'] for e in events if e['kind'] == 'selection'], [{'audio:2': 'partial'}])
+        self.assertFalse(any(e['kind'] in ('start', 'selection') for e in events))
         self.assertEqual([e['selector'] for e in events if e['kind'] == 'decoder'], ['audio:2', 'audio:2'])
         self.assertEqual((events[-1]['kind'], events[-1]['pidHex']), ('partError', '0x1100'))
         self.assertEqual(events[-1]['source'], '0.m2ts')
@@ -560,9 +575,8 @@ class DemuxTests(unittest.TestCase):
         _standalone(media, output, None)
         self.assertEqual(output.read_bytes(), b'audio')
         events = [json.loads(line) for line in reader.error_log.path.read_text(encoding='utf-8').splitlines()]
-        self.assertEqual([e['kind'] for e in events], ['start', 'selection', 'audioRepair', 'earlyEnd'])
-        self.assertEqual([e['seconds'] for e in events[-2:]], [0.032, 1.0])
-        self.assertEqual((events[-1]['audioEnd'], events[-1]['expectedEnd']), (270000, 360000))
+        self.assertEqual([(e['kind'], e['seconds']) for e in events], [('audioRepair', 0.032)])
+        self.assertEqual(media.tracks[0].early_end_ticks, 90000)
 
     def test_failed_track_only_retries_affected_occurrences(self):
         self.fail = {('audio:2', 0, 180000), ('audio:2', 90000, 180000)}

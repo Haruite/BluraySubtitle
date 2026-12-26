@@ -1374,11 +1374,12 @@ def _merge_metadata(nav, info, chapters, playlists):
 
 
 def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None, chapters=None,
-                    preferences=PlayerPreferences()) -> Navigation:
+                    preferences=PlayerPreferences(), inventory=None) -> Navigation:
     """Parse both title types, even on discs with a BD-J top menu and HDMV playback."""
     playlists = playlists or {}
     chapters = chapters or {}
-    info, first, titles, objects, vm = inspect_disc(bdmv, playlists, chapters, preferences, check_canceled)
+    info, first, titles, objects, vm = inspect_disc(bdmv, playlists, chapters, preferences, check_canceled,
+                                                     inventory=inventory)
     nav = Navigation()
     if isinstance(titles[0], int) and titles[0] < len(objects):
         nav = _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, objects, vm, info)
@@ -1396,8 +1397,10 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
         except CONTROL_ERRORS:
             pass
     if chapters and playlists:
-        validation = navigation_checks(bdmv, info, playlists, chapters, check_canceled)
-        info = replace(info, validation=tuple(dict.fromkeys(validation)))
+        backups = list(info.backups)
+        validation = navigation_checks(bdmv, info, playlists, chapters, check_canceled,
+                                       inventory=inventory, backups=backups)
+        info = replace(info, validation=tuple(dict.fromkeys(validation)), backups=tuple(backups))
     return _merge_metadata(nav, info, chapters, playlists)
 
 

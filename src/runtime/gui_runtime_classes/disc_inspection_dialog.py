@@ -227,7 +227,7 @@ class DiscInspectionDialog(MediaDetailsDialog):
         self._tab(t("Main playlist selection"), ["MPLS", t("Distinct duration"), t("Score (best = 100)"),
                                                   t("Selection evidence")], _selection(disc, t), 3)
         self._tab(t("Navigation checks"), ["MPLS", t("Source"), t("Validation")],
-                  ((name, origin, t(issue)) for name, origin, issue in info.validation), 2)
+                  ((issue.playlist, issue.location, t(issue.message)) for issue in info.validation), 2)
         self._tab(t("Disc navigation"), [t("Title number"), t("Object"), t("Title"), t("First destination"), t("Access")],
                   _titles(info, t), 3)
         self._tab(t("Menu buttons"), ["MPLS", t("Page"), t("Button"), t("Target"), t("Track")],

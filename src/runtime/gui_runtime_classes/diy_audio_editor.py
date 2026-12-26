@@ -158,6 +158,8 @@ class AudioEditor(TrackEditor):
             if selected and selected.duration:
                 diff = (selected.duration + selected.offset - (end - start)) / 90 + delay.value()
                 delta = f"{diff:+.0f} ms"
+                if diff < -32:
+                    delta += " · " + self.t("Audio ends early")
             if selected:
                 delay.setToolTip(self.t("Source offset {source:+.1f} ms · adjusted {total:+.1f} ms").format(
                     source=selected.offset / 90, total=selected.offset / 90 + delay.value()))
@@ -228,15 +230,11 @@ class AudioEditor(TrackEditor):
             reason = self._restriction(row)
             action = self.tracks.cellWidget(n - 1, 6)
             if row.source and action:
-                blocked = row.action == "Keep" and self._overlap(row.group)
-                action.setEnabled(not blocked)
                 last = counts[row.group] == 1 and row.action != "Delete"
                 option = action.model().item(action.findData("Delete"))
                 option.setEnabled(not last)
                 option.setToolTip(self.t("Keep at least one primary audio track.") if last else "")
-                if blocked:
-                    reason = self.t("Partially overlapping playlists are unsupported")
-                elif last and row.action == "Keep":
+                if last and row.action == "Keep":
                     reason = self.t("Keep at least one primary audio track.")
             elif not row.source and action:
                 removable = counts[row.group] > 1 or not any(self.limits[row.group].counts)
@@ -244,6 +242,14 @@ class AudioEditor(TrackEditor):
                 action.setToolTip("" if removable else self.t("Keep at least one primary audio track."))
             if not reason and edit:
                 reason = self.file_error(root, edit)
+                if not reason:
+                    for part in edit.parts:
+                        end = part.track.duration + part.track.offset + part.delay_ms * 90
+                        gap = part.end - part.start - end
+                        if part.track.duration and gap > 2880:
+                            notes.append(f"MPLS {edit.names[0]} · {Path(part.path).name} · " + self.t(
+                                "Audio ends {seconds:.3f} s early. Its original duration will be preserved."
+                            ).format(seconds=gap / 90000))
             self._track_status(n - 1, row, edit, targets.get(n), deleted[row.group], orders.get(root, {}), reason)
         if selected:
             issue = self._add_restriction(selected.group)
@@ -253,7 +259,7 @@ class AudioEditor(TrackEditor):
                 notes.append(self.t(
                     "Positive offsets delay external audio. Press F8 in mpv to switch between disc and external audio."))
             if selected.action == "Delete":
-                notes.append(self.t("Deletion removes the audio data from the output and renumbers later audio slots."))
+                notes.append(self.t("Deletion renumbers later audio slots. Other playlists keep any shared data."))
         if any(any(p.track and p.track.offset + p.delay_ms * 90 > 0 for p in edit.parts[1:])
                for edit in edits.values()):
             notes.append(self.t("Delayed episodes start with a gap. Continuous playback may report a timestamp jump."))

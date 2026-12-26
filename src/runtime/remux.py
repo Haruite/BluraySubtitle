@@ -88,6 +88,7 @@ class RemuxRequest:
     demux: bool = False
     export_chapters: bool = False
     preserve_mvc: bool = True
+    disc_errors: tuple[dict, ...] = ()
 
 
 def validate_remux_tools(request: RemuxRequest) -> None:

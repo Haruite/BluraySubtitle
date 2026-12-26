@@ -747,6 +747,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.diy_tabs.addTab(self.diy_page.author.audio, self.t("Audio DIY"))
         self.diy_tabs.currentChanged.connect(self._refresh_function_page_colors)
         self.layout.insertWidget(self.layout.indexOf(self.bdmv_path_row) + 1, self.diy_tabs)
+        self.layout.addWidget(self.diy_page.author.footer)
         self.bottom_message_label = QLabel('', self)
         self.bottom_message_label.setStyleSheet('color: #007BFF;')
         self.bottom_message_label.setVisible(False)

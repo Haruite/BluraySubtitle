@@ -7,14 +7,14 @@ Blu-ray DIY reads a BDMV folder or UDF ISO without changing it. You can add, rep
 ## Using the page
 
 1. Choose a BDMV directory or its parent, or click **Select ISO**. You can also drag an image onto the Blu-ray path box. Switch volumes using the drop-down list inside **Disc preflight**. **Play disc in mpv** starts menu playback for that volume. Changing the volume here leaves the scope of the other tabs unchanged. Loading checks navigation files, playlists, CLPI and BACKUP copies. It reads the program map table (PMT) near the start of each referenced clip, including external menus and alternate angles.
-2. Under **Disc preflight**, select a row to inspect it. Check the playlists to verify together. Changing the selection or subtitle PID immediately updates the candidate PID, shared references and findings using the loaded information.
-3. Click **Run DIY preflight** below the target playlists. The application reads the full main clips, alternate angles and SubPaths referenced by the checked playlists. Each file is checked once. You can browse the lower tables, view the log or click the preflight button again to cancel. The bottom button is reserved for the main task.
+2. Under **Disc preflight**, click a row to inspect it and check the playlists you want to process. Playlists with identical timelines share edits by default. Check **Independent** on a version to match files, reorder tracks or delete a track separately.
+3. Click **Run DIY preflight** below the target playlists. The application reads the full main clips, alternate angles and SubPaths referenced by the checked playlists. Each file is checked once. Canceling retains completed clip checks so you can resume with the remaining clips. You can browse the lower tables, view the log or click the preflight button again to cancel. The bottom button is reserved for the main task.
 4. Open **Preflight** and use **Copy report** to keep the summary, table data and track mappings for the checked playlists. After a deep check the report includes the hashes and diagnostics returned by each checker. Reload the disc if its contents have changed.
-5. Review chapter ranges under **Disc episodes** and select actions and files in **Subtitle DIY** and **Audio DIY**. Both tabs share the output folder and compatibility setting. Click **Start Blu-ray DIY** from either editor to write audio and subtitles together. During the same session, the task reuses a successful deep check for a loaded disc if the clip set, compatibility mode and tsMuxeR path still match. Otherwise it runs a new deep check.
+5. Review chapter ranges under **Disc episodes** and select actions and files in **Subtitle DIY** and **Audio DIY**. Choose the output format and folder at the bottom of the Blu-ray DIY page. Both editors share the compatibility setting. Run preflight after matching files to check external tracks and menu selections. Click **Start Blu-ray DIY** from either editor to write audio and subtitles together. Manual preflight covers all checked playlists. Writing checks the changed playlists and their dependencies. If the source, compatibility setting and tsMuxeR are unchanged, the application reuses successful checks across selections. Expanding the selection checks only additional clips and retries failures.
 
 ## Disc episodes
 
-The upper table uses the disc and playlist controls from Blu-ray Remux. All volumes start checked. Drag a row number or disc path to reorder the volumes, or uncheck a volume to exclude it. The lower table and both editors follow the checked volumes in this order. MPLS and M2TS numbers are local to each disc. The main playlist buttons and preflight checkboxes stay in sync. Playlists share an episode layout, subtitles and external audio when their ordered video clip IDs, STC clock IDs, angles and IN/OUT times match. Each retains its own track order. Independent playlists can be processed together. Except for the linked BD-J playlists described below, if different timelines share a main clip, such as a full movie and a shorter cut, process them separately.
+The upper table uses the disc and playlist controls from Blu-ray Remux. All volumes start checked. Drag a row number or disc path to reorder the volumes, or uncheck a volume to exclude it. The lower table and both editors follow the checked volumes in this order. MPLS and M2TS numbers are local to each disc. The main playlist buttons and preflight checkboxes stay in sync. Playlists share an episode layout, subtitles and external audio by default when their ordered video clip IDs, STC IDs, angles and IN/OUT times match. Check **Independent** to give a version its own rows. Splitting carries over current files, languages, offsets and order. When assignments conflict, the versions stay separate until their settings match. You can also edit cuts that share only some clips together. The BD-J links described below apply to a specific menu version.
 
 Click **view tracks** on a playlist to inspect the original track order, PIDs, languages, codecs and availability across clips. The window shows the source tracks in read-only mode.
 
@@ -28,17 +28,17 @@ Choose **Movie mode** in the **Disc type** column to start with the whole playli
 
 ## Subtitle DIY
 
-**Subtitle tracks** lists the source subtitles by disc and video timeline. Each original track has one row. In the **Action** column, choose **Replace** or **Delete**, or return to **Keep** to undo the change. For a read-only track, **Status** gives the reason, including any unchecked playlists that use the track. Deletion needs no file.
+**Subtitle tracks** lists the source subtitles by disc and video timeline. Each original track has one row. In the **Action** column, choose **Replace** or **Delete**, or return to **Keep** to undo the change. **Status** identifies other playlists using the track and explains any editing restrictions. Deletion needs no file.
 
 Drag a row or its number to the insertion line to change the output order on the same timeline. Hold the pointer near an edge to scroll or press Esc to cancel. Rows marked for deletion do not participate. **Source PG** identifies the original track, while **Output PG** updates as you move rows. For an order-only change, the application updates the playlist’s PG entries and copies the media files intact. A standalone M2TS player may list streams in a different order.
 
-Select a row on the intended timeline and click **Add subtitle**. With multiple timelines, **Add to all timelines** adds a track to each and lets you match the files together. Select a new or replaced track and choose **Copy as new track** to reuse its files, language and offsets. **Remove** cancels only the new row. Volumes with no changes are omitted.
+Select a row on the intended timeline and click **Add subtitle**. New tracks default to **By episode**, with a separate time origin for each episode. Choose **By playlist** for one file covering the entire feature. With multiple timelines, **Add to all timelines** adds a track to each and lets you match the files together. Select a new or replaced track and choose **Copy as new track** to reuse its files, language and offsets. **Remove** cancels only the new row. Volumes with no changes are omitted.
 
 | Column | Meaning |
 | --- | --- |
 | bdmv index, MPLS | Disc number and playlists sharing the track. |
-| Source PG, Output PG | The original and resulting PG numbers. Replacing keeps the PID. Deleting shifts later numbers down. If you delete PG2 and replace the original PG3, the replacement occupies PG2. |
-| PID, Format, sub language | Stream ID, PGS or TextST format and language codes. An arrow shows a change of language. |
+| Source PG, Output PG | The original and resulting PG numbers. Deleting shifts later numbers down. If you delete PG2 and replace the original PG3, the replacement occupies PG2. |
+| PID, Format, sub language | Arrows indicate PID or language changes. Hover over the PID to see the output number for each clip. |
 | Action, Status | The current choice and the filename, number of matches or reason a track is read-only. |
 
 ### Subtitle files
@@ -64,9 +64,9 @@ Select a new or replaced track to display its file assignments below. **By playl
 - **ASS and SSA** are rendered to PGS in parallel with libass. The application assigns workers according to the available CPU cores and logs the worker count. Set an extra font folder under Blu-ray DIY settings if needed. The animation step defaults to 1 frame. If animated effects exceed the clip's available bandwidth, try 4 frames. This reduces the animation update rate.
 - **SUP** uses existing graphics. Its canvas must match the target subtitle canvas. Pictures crossing a clip boundary reappear at the start of the next clip. UHD uses a 1920×1080 subtitle canvas.
 
-Replacement and deletion require an identifiable track in every PlayItem. In-mux PGS must have a consistent PID. One PID can have different PG numbers across playlists. If an unchecked playlist references that subtitle in a shared clip, the row is read-only. A playlist sharing only the video does not prevent the edit.
+Replacement and deletion require an identifiable track in every PlayItem. One PG slot can use different PIDs across clips. One PID can have different PG numbers across playlists. When another playlist needs the original track, replacement uses a new PID and deletion removes only the selected reference from the shared clip.
 
-Each playlist supports one TextST track. An isolated preloaded TextST clip on the last SubPath can be replaced with SRT or deleted if no other playlist needs it. Further additions use PGS when TextST is already in use. Writing is unavailable for PiP, still frames, unsupported SubPaths and interleaved 3D discs. PGS writing also excludes multi-angle playlists and repeated main clips.
+Each playlist supports one TextST track. An isolated preloaded TextST clip on the last SubPath can be replaced with SRT or deleted. Its original clip remains while any playlist still references it. Further additions use PGS when TextST is already in use. Writing is unavailable for PiP, still frames, unsupported SubPaths and interleaved 3D discs. PGS writing also excludes multi-angle playlists and repeated main clips.
 
 ### BD-J playlist links and track selection
 
@@ -80,14 +80,16 @@ In-place replacement retains the original menu selection. When the table needs t
 
 **Disc audio track** shows primary audio slots in the playlist. A1 and A2 describe playback order. A PID identifies a physical stream in a clip, including hidden streams. A track can occupy different slots in playlists sharing a clip. TrueHD and its companion AC-3 on the same PID appear as one track. AC-3 on a separate PID has its own row. The multichannel designation alone cannot distinguish 5.1 from 7.1.
 
-- **Add audio track** assigns a PID available in every target clip. Use **Add to all timelines** to match files across volumes. **Copy as new track** copies the files, offsets and language for independent editing.
-- **Replace** keeps the PID. **Delete** removes the stream from the output clips. Keep at least one primary audio track. Replacement and deletion are unavailable when an unchecked playlist uses the PID, when the PID changes between clips, when multiple slots share the PID or when it carries the program clock.
+- **Add audio track** assigns a PID automatically, preferring one number across the target clips. Use **Add to all timelines** to match files across volumes. **Copy as new track** copies the files, offsets and language for independent editing.
+- **Replace** assigns a new PID where another playlist needs the original stream. **Delete** must leave at least one primary audio track. Only streams with no remaining references are removed from a clip. A primary audio slot can use different PIDs across clips. Tracks sharing a PID with another slot or carrying the program clock remain protected.
 - Drag a row or its number to change the **Output track** order. Order-only edits preserve the media files byte for byte. Player and menu preferences can override the first track.
 - Audio editing is unavailable for recognized BD-J audio links, primary audio selection restrictions, multiple angles, repeated clips and picture-in-picture dependencies. Check **Status** for the reason.
 
 ### File matching and listening
 
-Match a single-clip movie by playlist. For independent episodes, match one file per PlayItem, with each episode inside its corresponding PlayItem. Splitting continuous audio across clips is unsupported. **Match audio folder** sorts filenames in natural numeric order and fills rows in table order. The counts must match. For multiple volumes you can also select a parent folder containing one audio subfolder per volume and no audio files at the top level. Subfolders in natural filename order correspond to volumes in table order. Check the files, tracks and timing, particularly for repeated episode numbers or different cuts.
+Use **By playlist** for one continuous audio file or **By episode** for separate files. A file can span several PlayItems. The start time of each complete audio frame determines its destination clip. Each clip needs frames from exactly one file. If two episodes share a clip, use one continuous file for the playlist.
+
+**Match audio folder** sorts filenames in natural numeric order and fills rows in table order. The counts must match. For multiple volumes you can also select a parent folder containing one audio subfolder per volume and no audio files at the top level. Subfolders in natural filename order correspond to volumes in table order. Check the files, tracks and timing, particularly for repeated episode numbers or different cuts.
 
 | Column | Meaning |
 | --- | --- |
@@ -103,9 +105,19 @@ The writer copies whole compressed frames whose start times fall inside the inte
 
 **Blu-ray player compatibility** is enabled by default. Change the default under Blu-ray DIY settings. The active setting applies to both preflight and writing. Disc profiles limit the transport rate to 48 Mbit/s for regular Blu-ray and 109 or 127.9 Mbit/s for UHD. For software playback, if animated effects exceed the available bandwidth, try clearing the checkbox to retain per-frame animation. This requires a build of [Haruite/tsMuxer](https://github.com/Haruite/tsMuxer) with `--clip-profile=software`. It allows up to 256 Mbit/s while retaining clock, decode deadline, payload and subtitle mapping checks. The result can exceed hardware player limits.
 
+## External tracks and menu checks
+
+After matching files, click **Run DIY preflight**. External files and their playback intervals are checked before the full clip checks. Starting a write directly runs the same checks. Successful checks are reused for unchanged inputs.
+
+- The selected external audio stream is decoded. Damaged frames block writing. If audio ends more than 32 ms early, the warning shows the shortfall. The track keeps its actual length.
+- SUP checks cover the canvas, windows, bitmap size and placement, palette references and run-length coding. A frame rate mismatch calls for a sync check. If no subtitles fall within the assigned interval, adjust the file or offset.
+- After deleting, replacing or reordering a track, look under **Preflight** for affected slots. For example, after deleting A1 a menu command for A1 plays the former A2. The table lists known HDMV titles, menu pages and buttons, plus related versions such as audio description and commentary. A question mark indicates an uncertain target. Verify unresolved mappings and dynamic BD-J selections on a player.
+
 ## Output and playback checks
 
-Choose **Select parent folder** and edit the proposed folder name if needed. Use a new folder outside the source disc. Allow space for the full copy and temporary files. The output keeps BDMV and CERTIFICATE, with updated playlists, clip information and backups. For one disc, the folder contains BDMV directly. The application does not create an ISO.
+Choose **Select parent folder** and edit the proposed folder name if needed. Use a new folder outside the source disc. Choose **BDMV folder** or **ISO image** under **Output format**. Folder output keeps BDMV and the original CERTIFICATE directory. The image uses the volume folder name and resides inside that folder. ISO-only output still requires space for a temporary disc tree. Preflight estimates peak usage. Rendering and layer padding affect actual size.
+
+Select **View output comparison** or open **Disc preflight → Output comparison** to review playlist digests, slots, languages, codecs, clip PIDs, shared tracks, video hashes, timestamps, backups and sizes. ISO checks compare file sizes, control files and media boundaries. Each volume includes `diy-report.txt` outside BDMV and the image. **Copy comparison** copies the current volume’s report. The separate disc error log is created only when enabled and an error occurs.
 
 For multiple discs, the application numbers the selected discs in order and saves each verified disc in its own subfolder immediately. If a disc fails, processing continues without renumbering later discs. The final summary shows success and failure counts and identifies each failed disc and the reason. Canceling stops further work and keeps completed discs. To retry, select only failed or unprocessed discs and choose a new output folder.
 
@@ -122,15 +134,15 @@ The application uses libudfread to open the image in place. It reads navigation 
 
 Packages include libudfread. When running from source, leave `LIBUDFREAD_PATH` empty for automatic discovery, or select the shared library in **Settings**. An explicit path takes priority. If the image changes, reload it before checking again.
 
-## New subtitle PID
+## Shared clips and automatic PID assignment
 
-A packet identifier (PID) distinguishes packets in a transport stream. Video, audio, subtitles and menu graphics in one M2TS each have a PID. Blu-ray uses PGS for graphics subtitles and IG for interactive menus.
+Each playlist (MPLS) uses a stream table (STN) to map slots such as A1 and PG2 to a PID in each clip. Versions can share an M2TS and retain distinct track orders. To add a track to another version, check its MPLS under **Disc preflight** and locate its number in the editor.
 
-**Usually you can leave this field blank.** For each distinct video timeline the application looks for a different free PID for each new PGS track across all its main clips. This includes all alternative angles. It avoids hidden streams, program map and clock PIDs, and references from other playlists sharing those clips. A separate menu clip is checked without assigning the new subtitle to it. A manual PID applies to the first PGS added on each timeline. Other PIDs are assigned automatically. Dragging rows preserves their PIDs.
+For example, two versions can use the same subtitle on PID 0x1200. Replacing PG1 in the first version assigns a free PID to the new subtitle. The second version still plays 0x1200. Deleting PG1 in the first version changes only its STN. Deleting both references removes the subtitle data if no other playlist uses it.
 
-For example, suppose the main clip has a `PG1` track on `0x1200` and a second playlist declares `0x1201` in that same clip. If all other main clips allow `0x1202`, the new subtitle can use that PID while appearing as the second subtitle (`PG2`) in the current playlist. For an explicit PID, enter a hexadecimal value such as `1202` or `0x1202`. The standard range is `0x1200–0x121F`. When all main clips are UHD, the application prefers `0x12A0–0x12BF`.
+The application combines all audio and PGS changes for a clip in one mux. Playlists can share an output stream when the input file, track, language and timing match. Different files, offsets or cut positions can require separate PIDs. Order or reference changes alone leave the media intact. Unedited playlists remain unchanged. Opening a shared M2TS directly may expose extra tracks, so check each version through its MPLS.
 
-A TextST subtitle can take a PG slot while using a different file and PID. Several such subtitles may use the same PID in separate clips. The next PG number and the available PGS PIDs answer different questions. If all 32 standard PGS PIDs are in use on a regular Blu-ray, typing an occupied PID cannot add a track.
+Automatic assignment avoids hidden streams, clock and program table PIDs and all remaining references. Standard PGS uses 0x1200–0x121F. UHD clips prefer 0x12A0–0x12BF. When a common PID is unavailable, individual clips can use different numbers. If a clip has no free PID, the message identifies the clip and playlists so you can reduce the track count or adjust the assignments.
 
 ## Target playlists
 
@@ -139,6 +151,7 @@ Playlists are initially ordered by the combined duration of distinct main clip w
 | Column | Meaning |
 | --- | --- |
 | MPLS | Playlist file number. Checkboxes control preflight and track assignment. The highlighted row controls the details below. |
+| Independent | Give this MPLS its own settings on a shared timeline. Check the MPLS itself to include it in preflight or writing. |
 | Duration | Sum of OUT minus IN across main PlayItems, counting each repeated interval. |
 | Chapters | Number of chapter entry marks. |
 | PlayItems | Number of playback entries. A clip can appear more than once. |
@@ -186,7 +199,7 @@ For example, video `V1` may come from `00002.m2ts` and menu `IG1` from `00015.m2
 
 ## Preflight and source findings
 
-**Source findings** retains issues across the entire disc at load time. **Preflight** focuses on the checked playlists, relevant clips and constraints on adding subtitles. STN errors in other playlists sharing the same clips are flagged separately. An unreadable playlist could hide PID references, preventing a recommendation.
+**Source findings** retains issues across the entire disc at load time. **Preflight** lists the checked playlists, relevant clips, retained tracks and output mappings. STN errors in other playlists sharing the same clips are flagged separately. An unreadable playlist prevents verification of all PID references and blocks writing.
 
 | Column | Meaning |
 | --- | --- |
@@ -197,7 +210,7 @@ For example, video `V1` may come from `00002.m2ts` and menu `IG1` from `00015.m2
 | Finding | Check that passed, issue or advisory. |
 | Details | Passed clips show stream count and file size. Issues may list paths, PIDs, other playlists, clock differences or tool diagnostics. Differences use a 45 kHz clock with 45000 ticks per second. |
 
-After loading, Passed means the PMT and CLPI have matching stream PIDs and codecs. After preflight, the Finding column identifies the check that passed. Clips that finish with a warning count as verified and have a Warning row. Each clip has at most one Passed row. MPLS and PI identify its first occurrence in the checked playlists. Changing the selection or subtitle PID restores the initial check results.
+After loading, Passed means the PMT and CLPI have matching stream PIDs and codecs. After preflight, the Finding column identifies the check that passed. Clips that finish with a warning count as verified and have a Warning row. Each clip has at most one Passed row. MPLS and PI identify its first occurrence in the checked playlists. Changing the selection or track assignments refreshes the findings from the loaded structures. Run preflight again to see counts for reused checks and clips that need muxing.
 
 - **tsMuxeR deep check** covers standard clips, including alternate angles. A clip may end partway through the last repeat of its PMT. For example, `183/227 B` means 183 of the expected 227 bytes are present. When the fixed header is present and every available byte matches the start of a complete, CRC-checked PMT, this is a warning. The checker continues verifying tracks and entry points. A conflicting map, an incomplete PAT or an interrupted table within the clip still blocks the proposal. If tsMuxeR reports that it stopped at the final program table, update it and repeat the check.
 - **TextST stream check** reads the entire standalone subtitle clip, checks packet continuity and PES lengths, and compares the number of dialogs with the style segment.

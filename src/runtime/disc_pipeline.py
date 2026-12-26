@@ -201,7 +201,9 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
     for job in jobs.values():
         if not job.image and not job.sources and not (chapters_only and job.chapters):
             raise ValueError(translate_text('No tracks are selected for output: {path}').format(path=job.output))
-    return {name: replace(job, sources=_shared_inputs(job.sources, timeline_for)) for name, job in jobs.items()}
+    return {name: replace(job, sources=tuple(replace(source, output=name)
+                                            for source in _shared_inputs(job.sources, timeline_for)))
+            for name, job in jobs.items()}
 
 
 def selected_sources(job: DiscJob, keep_dv: bool) -> tuple[Source, ...]:

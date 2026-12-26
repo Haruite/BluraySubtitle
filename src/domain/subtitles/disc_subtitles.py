@@ -56,7 +56,85 @@ def _displays(data, cancel):
         raise ValueError(translate_text("Incomplete SUP display set."))
 
 
-def _pictures(data, width, height, cancel):
+def _rle_colors(parts, width, height):
+    """Check object bounds without allocating a decoded bitmap."""
+    data = parts[0][11:] + b"".join(part[4:] for part in parts[1:])
+    pos = x = y = 0
+    colors = set()
+    invalid = translate_text("Invalid SUP bitmap or run length.")
+    while pos < len(data):
+        if y >= height:
+            raise ValueError(invalid)
+        if data[pos]:
+            end = data.find(b"\0", pos)
+            if end < 0:
+                raise ValueError(invalid)
+            x += end - pos
+            colors.update(data[pos:end])
+            pos = end
+        if pos + 2 > len(data):
+            raise ValueError(invalid)
+        code = data[pos + 1]
+        pos += 2
+        if not code:
+            if x != width:
+                raise ValueError(invalid)
+            x = 0
+            y += 1
+            continue
+        length = code & 63
+        if code & 64:
+            if pos >= len(data):
+                raise ValueError(invalid)
+            length = (length << 8) | data[pos]
+            pos += 1
+        if not length or x + length > width or (code & 128 and pos >= len(data)):
+            raise ValueError(invalid)
+        colors.add(data[pos] if code & 128 else 0)
+        pos += int(bool(code & 128))
+        x += length
+    if y != height or x:
+        raise ValueError(invalid)
+    return colors - {255}
+
+
+def _check_picture(pcs, window, objects, colors, validated, width, height):
+    invalid = translate_text("Invalid SUP window, bitmap position or crop.")
+    if not window or len(window) != 1 + 9 * window[0]:
+        raise ValueError(invalid)
+    windows = {}
+    for i in range(1, len(window), 9):
+        key, x, y, w, h = unpack_from(">BHHHH", window, i)
+        if not w or not h or x + w > width or y + h > height or key in windows:
+            raise ValueError(invalid)
+        windows[key] = x, y, x + w, y + h
+    pos = 11
+    for _ in range(pcs[10]):
+        key = pcs[pos:pos + 2]
+        parts = objects[key]
+        w, h = unpack_from(">HH", parts[0], 7)
+        if not w or not h or w > width or h > height:
+            raise ValueError(invalid)
+        win, flags, x, y = unpack_from(">BBHH", pcs, pos + 2)
+        if key not in validated:
+            validated[key] = _rle_colors(parts, w, h)
+        if not validated[key].issubset(colors):
+            raise ValueError(translate_text("Missing SUP palette entries."))
+        if flags & 128:
+            left, top, cw, ch = unpack_from(">HHHH", pcs, pos + 8)
+            if not cw or not ch or left + cw > w or top + ch > h:
+                raise ValueError(invalid)
+            w, h = cw, ch
+        if win not in windows:
+            raise ValueError(invalid)
+        left, top, right, bottom = windows[win]
+        if not (left <= x and top <= y and x + w <= right and y + h <= bottom):
+            raise ValueError(invalid)
+        pos += 16 if flags & 128 else 8
+
+
+def _pictures(data, width, height, cancel, *, validate=False):
+    validated = {}
     objects, palettes = {}, {}
     window = b''
     previous = None
@@ -73,6 +151,7 @@ def _pictures(data, width, height, cancel):
         if pcs[7] & 128:
             palettes.clear()
             objects.clear()
+            validated.clear()
             window = b''
         for kind, _, _, payload in display[1:]:
             if kind == 0x17:
@@ -89,6 +168,9 @@ def _pictures(data, width, height, cancel):
                 key = payload[:2]
                 if payload[3] & 128:
                     objects[key] = []
+                    validated.pop(key, None)
+                elif key in objects and (objects[key][-1][3] & 64 or objects[key][0][2] != payload[2]):
+                    raise ValueError(translate_text("Incomplete SUP graphics object."))
                 if key not in objects:
                     raise ValueError(translate_text("Invalid {segment} in SUP.").format(segment="ODS"))
                 objects[key].append(payload)
@@ -104,6 +186,8 @@ def _pictures(data, width, height, cancel):
             fragments.extend(parts)
         if not window or pos != len(pcs) or pcs[9] not in palettes:
             raise ValueError(translate_text("Missing SUP window or palette."))
+        if validate:
+            _check_picture(pcs, window, objects, palettes[pcs[9]], validated, width, height)
         palette = bytes((pcs[9], 0)) + b''.join(palettes[pcs[9]].values())
         previous = pts, pcs, window, palette, tuple(fragments), max(0, pts - dts) if dts else 0
     if previous:

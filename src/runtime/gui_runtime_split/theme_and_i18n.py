@@ -39,7 +39,7 @@ _COLORFUL_TABLE_COLORS = (
     (('table1', 'playlistTable', 'chapterTable', 'timingTable', 'subtitleEditorTable',
       'diyPlaylistTable', 'diyTrackTable'),
      '#f1f7ff', '#e6f0ff', '#e4edfc', '#cdddf1', '#60a5fa', '#2563eb'),
-    (('table2', 'trackTable', 'diyPlayItemTable', 'diyFileTable', 'diyCheckTable', 'diyReferenceTable'),
+    (('table2', 'trackTable', 'diyPlayItemTable', 'diyFileTable', 'diyCheckTable', 'diyReferenceTable', 'diyComparisonTable'),
      '#f0fff6', '#e3f8eb', '#e4f3ea', '#cfe4d8', '#34d399', '#059669'),
     (('table3', 'attachmentTable', 'diyStreamTable', 'diyFindingTable'),
      '#fff8ee', '#fff0df', '#fceede', '#ead8c3', '#fb923c', '#ea580c'),
@@ -416,8 +416,8 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
             f'QPushButton:enabled:hover,QToolButton:enabled:hover{{background:{selection};}}'
             f'QPushButton:enabled:pressed,QToolButton:enabled:pressed{{background:{tint};}}'
         ))
-    if colorful:
-        # Both DIY tab bars sit on the gradient, where native tab edges are nearly invisible.
+    if not dark:
+        # Native tab edges fade into both the light surface and the colorful gradient.
         diy_bar = 'QTabWidget#diyTabs QTabBar'
         styles.append(
             f'{diy_bar}{{background:{pane};border-bottom:1px solid {tab_edge};}}'
@@ -428,6 +428,7 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
             f'{diy_bar}::tab:enabled:hover:!selected{{background:{tab_hover};}}'
             f'{diy_bar}::tab:selected{{background:{tab_selected};border-bottom-color:{focus};}}'
         )
+    if colorful:
         styles.append(_colorful_table_popup_colors())
         for names, base, stripe, heading, border, scrollbar, scrollbar_hover in _COLORFUL_TABLE_COLORS:
             selectors = tuple(f'QTableWidget#{name}' for name in names)

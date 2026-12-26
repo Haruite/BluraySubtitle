@@ -32,7 +32,8 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 - Set the default output parent folders for Blu-ray Remux, Encode and Blu-ray DIY under **Settings → General**.
 - Open **Tools** to check for updates or create launch shortcuts.
 - Interactive controls and editable cells have a highlighted border. Hover over an editable cell for a tooltip. Double-click a read-only cell for a message that its contents can only be copied.
-- The main window runs independently of the terminal by default. View logs in the separate log window.
+- The main window runs independently of the terminal by default. View the application log in the separate log window.
+- **Settings → General → Save a Blu-ray error log** is off by default. When enabled, the first error creates `disc-errors-*.log`. Blu-ray Remux, Demux and Encode save it in the output folder. DIY saves it in the parent of the destination folder. Manual preflight does not create a [Blu-ray error log](docs/development/media-pipeline-and-tool-selection.md#blu-ray-error-log).
 - Choose background images, opacity and blur for the main and log windows under **Settings → Interface**.
 
 ### Remux controls
@@ -50,7 +51,6 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 - **Analyze BD-J menu** runs a trusted disc’s application in a separate process and shows the menu overlay and navigation events.
 - In **Edit tracks**, select a row to see its stream parameters and menu evidence. For tracks spanning multiple clips, choose a PlayItem to compare them. Remux and Encode write the selected track names to the output MKV.
 - **Allow partially missing non-video tracks** is off by default. When enabled, audio or subtitle clips that still fail after individual retries leave gaps. Missing video or a whole selected track still fails. See [missing-track handling](docs/development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback).
-- **Settings → General → Save a Blu-ray error log** is off by default. Enable it to write `disc-errors-*.log` in the output folder during Blu-ray Remux or Encode. Checking audio that would otherwise be copied takes extra time. An audio track that ends early keeps its actual length. See [disc diagnostics](docs/development/media-pipeline-and-tool-selection.md#blu-ray-error-log).
 - Disc extraction automatically attempts to [repair damaged audio](docs/development/media-pipeline-and-tool-selection.md#audio-repair-and-authored-gaps). The completion report lists repaired, recovered, silence-padded and unfilled units per affected track. Authored gaps stay in place.
 - **Automatically trim extra content** applies to movies and episodes as soon as you toggle it. It removes [recognized silent clips](docs/wiki/Blu-ray-Disc-Structure.md#automatic-episode-trimming) at either end. Use **Adjust time** to review the images and reasons or change the cuts. Time edits update SP coverage and filenames without rescanning the media.
 - In Remux and Encode, double-click **Subtitle path** to choose a file per episode. Click **×** to clear it. Remux embeds the subtitle track.
@@ -68,8 +68,15 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 - Choose **Settings → Advanced → Audio encoding → AAC encoder** for tracks set to AAC. The default is FDK-AAC. Auto targets 160 kbps for stereo, 384 for 5.1 and 512 for 7.1. A manual rate applies to each track. See the [encoder comparison](docs/development/media-pipeline-and-tool-selection.md#aac-lc-speed-and-quality).
 - On Windows, select **Download qaac** in **Encode** if qaac is missing. Native AAC requires FFmpeg 9.1 or later with the AAC encoder enabled.
 - **Save .audio-gaps.json during Remux** in **Settings → Advanced → Audio encoding** is off by default. If you plan to encode the Remux output later, enable the option and keep the `.audio-gaps.json` file beside the output so Encode can reuse the audio gap information.
+- With Blu-ray error logging enabled, checking audio that would otherwise be copied takes extra time. Audio that ends early keeps its actual length without added silence.
 - Extraction and decoding losses are reported separately. FLAC must preserve the input PCM sample count in every interval. The configurable duration-loss threshold applies to AAC and Opus only (default 1 second). Conversion or validation failure keeps the entire original track.
 - See [audio formats and conversion targets](docs/wiki/Media-Formats-and-Dolby-Vision.md#lossless-audio-conversion-decisions) for format choices, and [media processing](docs/development/media-pipeline-and-tool-selection.md#audio-processing) for cleanup and validation rules.
+
+### Blu-ray DIY
+
+- Check the target playlists under **Disc preflight**. Versions with identical timelines share edits by default. Check **Independent** to configure subtitles and audio separately for a version.
+- Match files under **Subtitle DIY** and **Audio DIY**. New subtitles default to **By episode**.
+- At the bottom of the page, choose the destination folder and output format (BDMV folder or ISO image). After writing, select **View output comparison** to review tracks and menu selections. See the [Blu-ray DIY guide](docs/wiki/Blu-ray-DIY.md).
 
 ### Merge subtitles and add chapters
 

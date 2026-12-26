@@ -27,6 +27,7 @@ from src.core.filenames import ChapterNames, DiscBatchNames, FilenamePreferences
 from src.runtime.gui_runtime_classes.sp_table_items import output_name
 from src.core.i18n import translate_text
 from src.runtime.diy import video_timeline
+from src.runtime.disc_errors import scan_errors
 from .custom_table_widget import CustomTableWidget, PathCellDelegate, StyledComboBox
 from .disc_metadata_dialog import DiscMetadataCell
 from .disc_inspection_dialog import DiscInspectionDialog, playback_target, playlist_sources, technical_lines
@@ -796,6 +797,12 @@ class DiscTableWidget(RowDragTable):
             if series and samples[series]:
                 plans[path] = EpisodePlan((), median(samples[series]))
         return plans
+
+    def disc_errors(self):
+        return tuple(error for row in range(self.rowCount())
+                     if self.item(row, 0).checkState() == Qt.CheckState.Checked
+                     and (source := self.disc_type(row)) is not None
+                     for error in scan_errors(Path(source.root) / 'BDMV', source.disc.navigation.info))
 
     def disc_covers(self):
         result = {}

@@ -263,7 +263,7 @@ class SettingsDialog(AnimatedDialog):
         form.addRow(self.t("DIY output parent folder"), diy_row)
         self.save_disc_error_log_checkbox = QCheckBox(self.t("Save a Blu-ray error log"), tab)
         self.save_disc_error_log_checkbox.setToolTip(self.t(
-            "Save disc-errors-*.log in the output folder during Blu-ray Remux and Encode. "
+            "Create disc-errors-*.log only for errors. Save it in the Remux or Encode output folder or beside the DIY destination. "
             "Checking selected audio tracks that would otherwise be copied takes extra time."
         ))
         form.addRow(self.save_disc_error_log_checkbox)

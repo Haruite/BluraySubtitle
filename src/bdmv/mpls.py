@@ -264,7 +264,9 @@ class MPLS:
             before.append(stn["PrimaryAudioStreamEntries"])
             if stn["SecondaryAudioStreamEntries"]:
                 raise ValueError(translate_text("Secondary audio references the primary audio table."))
-            for slot, pid, stream in changes:
+            for slot, source, stream, clip_pids in changes:
+                clip = item["ClipInformationFileName"]
+                pid = source.get(clip) if isinstance(source, dict) else source
                 if slot and (not 1 <= slot <= len(entries)
                              or entries[slot - 1]["StreamEntry"]["StreamType"] != 1
                              or entries[slot - 1]["StreamEntry"]["RefToStreamPID"] != pid):
@@ -272,8 +274,9 @@ class MPLS:
                 if stream is None:
                     entries.pop(slot - 1)
                     continue
+                dest = clip_pids[item["ClipInformationFileName"]] if clip_pids else pid
                 pair = InfoDict(
-                    StreamEntry=StreamEntry(Length=9, StreamType=1, RefToStreamPID=pid),
+                    StreamEntry=StreamEntry(Length=9, StreamType=1, RefToStreamPID=dest),
                     StreamAttributes=StreamAttributes(Length=5, StreamCodingType=stream.coding,
                                                       AudioFormat=stream.audio_format, SampleRate=stream.sample_rate,
                                                       LanguageCode=stream.language))
@@ -310,7 +313,7 @@ class MPLS:
 
     @staticmethod
     def with_subtitle(original: bytes, pid: int, language: str, *, text_clip: str = '',
-                      replace_slot: int = 0, delete_slot: int = 0) -> bytes:
+                      replace_slot: int = 0, delete_slot: int = 0, clip_pids=None, source_pids=None) -> bytes:
         """Change only the specified PG slot and, for TextST, append its subpath."""
         header = MPLSHeader.from_bytes(original)
         playlist = header["PlayList"]
@@ -340,11 +343,15 @@ class MPLS:
             paths.append(SubPath(Length=len(raw), raw=raw))
         elif original_path is None and not MPLS.valid_pgs_pid(pid):
             raise ValueError(translate_text("Invalid PGS PID"))
-        removed = []
+        removed, expected = [], []
         ordinal = replace_slot or delete_slot or len(items[0]["STNTable"]["PrimaryPGStreamEntries"]) + 1
         for item in items:
             entries = item["STNTable"]["PrimaryPGStreamEntries"]
-            entry = StreamEntry(Length=9, StreamType=1, RefToStreamPID=pid)
+            dest = clip_pids[item["ClipInformationFileName"]] if clip_pids else pid
+            if clip_pids and not MPLS.valid_pgs_pid(dest):
+                raise ValueError(translate_text("Invalid PGS PID"))
+            entry = StreamEntry(Length=9, StreamType=1, RefToStreamPID=dest)
+            expected.append(entry)
             attributes = StreamAttributes(Length=5, StreamCodingType=0x90, LanguageCode=language)
             if text_clip:
                 entry.update(StreamType=2, RefToSubPathID=path_id, RefToSubClipID=0)
@@ -355,7 +362,8 @@ class MPLS:
                     raise ValueError(translate_text("Unknown PG slot"))
                 old = entries[ordinal - 1]
                 source = old["StreamEntry"]
-                if (source["RefToStreamPID"] != pid or source["StreamType"] != (2 if original_path else 1)
+                original_pid = pid if original_path or not source_pids else source_pids[item["ClipInformationFileName"]]
+                if (source["RefToStreamPID"] != original_pid or source["StreamType"] != (2 if original_path else 1)
                         or original_path and source["RefToSubPathID"] != path_id
                         or old["StreamAttributes"]["StreamCodingType"] != (0x92 if original_path else 0x90)):
                     raise ValueError(translate_text("Inconsistent PGS replacement"))
@@ -384,7 +392,7 @@ class MPLS:
                 entries.insert(ordinal - 1, removed[n])
                 continue
             actual = entries.pop(ordinal - 1)
-            if (actual["StreamEntry"].to_bytes() != entry.to_bytes()
+            if (actual["StreamEntry"].to_bytes() != expected[n].to_bytes()
                     or actual["StreamAttributes"].to_bytes() != attributes.to_bytes()):
                 raise ValueError(translate_text("Invalid output subtitle entry"))
             if replace_slot:

@@ -637,6 +637,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         self.chapter_format.setVisible(function_id == 2)
         self.undo_chapters_button.setVisible(function_id == 2)
         self.diy_tabs.setVisible(function_id == 5)
+        self.diy_page.author.footer.setVisible(function_id == 5)
         for field in ('title', 'cover'):
             self.table1.setColumnHidden(BDMV_LABELS.index(field), function_id not in (3, 4))
         self.diy_page.author.attach(function_id == 5)

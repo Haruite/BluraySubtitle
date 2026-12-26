@@ -128,6 +128,7 @@ class EncodeRequest:
     track_names: dict[str, dict[str, OutputTrackName]] | None = None
     disc_covers: dict[str, str] | None = None
     demux_plan: MuxRequest | None = None
+    disc_errors: tuple[dict, ...] = ()
 
 
 def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -> EncodeRequest:

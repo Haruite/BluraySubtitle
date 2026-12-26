@@ -1912,3 +1912,11 @@ The editor preserves chapter editions and nesting in Matroska XML and supports f
 ## Encoding Demux track files
 
 Encode and track assembly share directory scanning, grouping and output planning. Encode reads each selected elementary video directly. The default VPy uses the frame rate in the filename when available. Audio conversion splits single-track MKA files at timestamp discontinuities and preserves the gaps when muxing. Windows checks used chapter 8 of *Stars Align* episode 2. After resolving chapter clock rounding against the IDR timestamp, direct Remux, disc encoding, track assembly and encoding from Demux all produced 2,207 frames. The last two outputs had matching decoded audio hashes and chapters, with at most 1 ms between corresponding video timestamps.
+
+## Disc preflight and Blu-ray error logs
+
+Manual preflight covers all checked playlists. Writing checks only edited playlists and their dependencies. External subtitle and audio checks precede transport scans. Verified clips are reused across selections and after cancellation. The Blu-ray error log uses existing navigation and track checks and is created on the first error. Windows checks covered 50 volumes, rejection of damaged SUP and AC-3 files and reuse after cancellation. Editing and reverting 112 padded playlists from a 15-volume collection restored every file byte for byte.
+
+## Multi-playlist DIY and output verification
+
+DIY separates each playlist’s assignments from the physical write plan. Identical timelines can have independent settings, and slots remain editable across PID changes. Automatic PID allocation protects streams used by other playlists, including backup-only lists. Continuous AC-3 and DTS core files split at frame starts. Menu analysis reuses title, button and version information. Each BDMV folder or ISO image comes with a separate comparison report. Both interface languages and guides were updated. Windows checks used Zootopia to verify assignment changes. Two playlists on The Godfather Coda UHD referenced four clips five times, with one deep check and one mux per clip. AC-3 frames extracted after four multi-clip writes matched the input byte for byte. The first RE-MAIN volume’s ISO retained matching digests for all 41 unedited playlists. Hardware players and dynamic menu selections still need playback checks.

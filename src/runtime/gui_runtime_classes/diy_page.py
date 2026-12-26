@@ -2,7 +2,7 @@
 
 from collections import Counter, defaultdict
 from contextvars import copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import threading
@@ -10,7 +10,7 @@ import traceback
 
 from PyQt6.QtCore import QSignalBlocker, QThread, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
+    QApplication, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
     QTabWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -18,7 +18,7 @@ from src.core import disc_files
 from src.core.disc_options import PlayerPreferences
 from src.bdmv import Chapter, M2TS
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
-from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Disc, Playlist, disc_roots, popup_free_copies, read_disc
+from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Disc, Finding, Playlist, disc_roots, popup_free_copies, read_disc
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
 from src.bdmv.extra_content import EdgeCards, filter_blank_end_chapters, inspect_edges
@@ -28,7 +28,11 @@ from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.exports.utils import get_time_str
 from src.runtime import TaskCancelled
-from src.runtime.diy import DiyRequest, Preflight, preflight, video_timeline
+from src.runtime.disc_errors import DiscErrorLog, diy_errors
+from src.runtime.diy import DiyRequest, Preflight, checked_scope, preflight, video_timeline
+from src.runtime.diy_inputs import capture_inputs
+from src.runtime.diy_menu import menu_references, version_roles
+from src.runtime.diy_output import Comparison, HEADERS, require_space, space_estimate
 from src.runtime.disc_author import AuthorRequest, DiscBatch, DiscBatchResult, author_batch, author_disc
 from .disc_scan_worker import DISC_READ_ERRORS, log_skipped_disc
 from .diy_author import DiyAuthor
@@ -49,18 +53,26 @@ class Volume:
     popup_free: dict[str, str]
     profile: DiscProfile
     edge_cards: EdgeCards
-    pid: str = ""
+    independent: set[str] = field(default_factory=set)
     checked: Preflight | None = None
+    comparison: Comparison | None = None
+
+    def __post_init__(self):
+        self.disc.menu_references = menu_references(self.navigation)
+        self.disc.version_roles = version_roles(self.navigation, self.audio_roles, self.popup_free)
 
 
 class DiyWorker(QThread):
     progress = pyqtSignal(int, str)
     verified = pyqtSignal(object)
+    compared = pyqtSignal(object)
 
     def __init__(self, request: Path | DiyRequest | AuthorRequest | DiscBatch, parent, *,
-                 mode="auto", episode_seconds=None, player=PlayerPreferences(), filter_blank_end_chapters=True):
+                 mode="auto", episode_seconds=None, player=PlayerPreferences(), filter_blank_end_chapters=True,
+                 disc_errors=None):
         super().__init__(parent)
         self.request = request
+        self.disc_errors = disc_errors
         self.mode = mode
         self.episode_seconds = episode_seconds
         self.player = player
@@ -123,14 +135,16 @@ class DiyWorker(QThread):
                             ordered = sorted(disc.playlists.values(), key=Playlist.sort_key)
                             chapters = {p.name: disc.chapters[p.name] for p in ordered}
                             navigation = read_navigation(disc.root, self.check_cancel, ocr=ocr,
-                                                         playlists=disc.playlists, chapters=chapters, preferences=self.player)
+                                                         playlists=disc.playlists, chapters=chapters, preferences=self.player,
+                                                         inventory=disc)
                             stage("Identifying main playlists and episodes")
                             candidates = []
                             for p in ordered:
                                 path = chapters[p.name].file_path
                                 if p.name != navigation.menu:
                                     candidates.append(PlaylistCandidate.from_chapter(
-                                        path, chapters[p.name], disc_files.getsize(path), disc.size_of(i.clip for i in p.items),
+                                path, chapters[p.name], disc_files.getsize(chapters[p.name].backup or path),
+                                disc.size_of(i.clip for i in p.items),
                                     ))
                             key = str(disc.root.parent)
                             profile, mains = plan_disc(
@@ -154,7 +168,7 @@ class DiyWorker(QThread):
                         log_skipped_disc(root, exc)
                         continue
                     movie = self.mode == "movie" or (self.mode == "auto" and profile.kind == "movie")
-                    # DIY cannot author partially overlapping movie cuts together.
+                    # Start with the main cut. Other versions can be checked independently.
                     selected = tuple(Path(path).stem for path in (mains[:1] if movie else mains))
                     if selected and selected[0] in disc.linked_subtitles:
                         selected = tuple(n for n in chapters if n in disc.linked_subtitles)
@@ -163,10 +177,13 @@ class DiyWorker(QThread):
                     progress(1, 1, "BDMV")
                     print(translate_text("Disc loaded · {root} · PMT read for {read}/{count} referenced clips").format(
                         root=disc.root, read=len(disc.transport), count=len(disc.references)), flush=True)
-        elif isinstance(self.request, DiscBatch):
-            self.result = author_batch(self.request, self.cancel_event, self.update_progress, self.verified.emit)
-        elif isinstance(self.request, AuthorRequest):
-            self.result = author_disc(self.request, self.cancel_event, self.update_progress, self.verified.emit)
+        elif isinstance(self.request, WRITING):
+            # The output tree is published atomically and may never exist on failure.
+            log = (DiscErrorLog(self.request.destination.parent, self.disc_errors)
+                   if self.disc_errors is not None else None)
+            write = author_batch if isinstance(self.request, DiscBatch) else author_disc
+            self.result = write(self.request, self.cancel_event, self.update_progress, self.verified.emit,
+                                error_log=log, compared=self.compared.emit)
         else:
             self.result = preflight(self.request, self.cancel_event, self.update_progress)
 
@@ -253,22 +270,12 @@ class DiyPage(QWidget):
         self.author = DiyAuthor(self, parents)
         self.summary = _label()
         layout.addWidget(self.summary)
-        options = QHBoxLayout()
-        options.addWidget(QLabel(self.t("New subtitle PID (hex, optional)")))
-        self.pid = QLineEdit()
-        self.pid.setMaximumWidth(145)
-        self.pid.textChanged.connect(self._invalidate)
-        options.addWidget(self.pid)
-        hint = _label()
-        hint.setText(self.t("Optional PID for the first new PGS per timeline. Additional PIDs are assigned automatically."))
-        options.addWidget(hint, 1)
-        layout.addLayout(options)
         self.status = _label()
         layout.addWidget(self.status)
         self.playlists = self._table(
             layout, "diyPlaylistTable", "Target playlists",
-            "Select a row to inspect it. Run DIY preflight to deep-check all clips referenced by checked playlists. No files are changed.",
-            ("MPLS", "Duration", "Chapters", "PlayItems", "Clips", "Shared", "Hidden PIDs", "Size",
+            "Check the playlists to inspect. Identical timelines share edits unless you check Independent. Preflight reads each clip once.",
+            ("MPLS", "Independent", "Duration", "Chapters", "PlayItems", "Clips", "Shared", "Hidden PIDs", "Size",
              "New slot", "Same timeline", "Features"), 500,
         )
         self.playlists.itemChanged.connect(self._select_playlist)
@@ -308,7 +315,61 @@ class DiyPage(QWidget):
         )
         link_layout.addStretch()
         self.links.cellDoubleClicked.connect(self._locate_clip)
+        self.author.output_mode.currentIndexChanged.connect(self._output_changed)
+        self.comparison_tab = QWidget()
+        self.tabs.addTab(self.comparison_tab, self.t("Output comparison"))
+        comparison_layout = QVBoxLayout(self.comparison_tab)
+        bar = QHBoxLayout()
+        self.report_path = _label()
+        bar.addWidget(self.report_path, 1)
+        self.copy_comparison = QPushButton(self.t("Copy comparison"))
+        self.copy_comparison.clicked.connect(self._copy_comparison)
+        bar.addWidget(self.copy_comparison)
+        comparison_layout.addLayout(bar)
+        self.comparison = self._table(
+            comparison_layout, "diyComparisonTable", "Source and output",
+            "Last verified output for this volume. Hover over a cell to see its full value.", HEADERS, 640)
+        comparison_layout.addStretch()
         self.refresh()
+
+    def _output_changed(self):
+        if self.disc:
+            # Discard the previous space estimate. The per-clip cache remains valid.
+            self.checked = None
+            self.volumes[str(self.disc.root.parent)].checked = None
+            self._invalidate()
+
+    def _compared(self, report):
+        volume = self.volumes.get(str(report.source))
+        if volume:
+            volume.comparison = report
+            if volume.disc is self.disc:
+                self._show_comparison()
+            self.author.compare_button.setEnabled(True)
+
+    def _show_comparison(self):
+        volume = self.volumes.get(self.roots.currentData())
+        report = volume.comparison if volume else None
+        self.report_path.setText(str(report.path) if report else self.t("No verified output for this volume."))
+        self.copy_comparison.setEnabled(bool(report))
+        self.author.compare_button.setEnabled(any(v.comparison for v in self.volumes.values()))
+        self._fill(self.comparison, report.rows if report else ())
+
+    def _copy_comparison(self):
+        report = self.volumes[self.roots.currentData()].comparison
+        if report:
+            QApplication.clipboard().setText(report.text())
+
+    def show_comparison(self):
+        volume = self.volumes.get(self.roots.currentData())
+        if not volume or not volume.comparison:
+            key = next((k for k, v in self.volumes.items() if v.comparison), None)
+            if key is None:
+                return
+            self.roots.setCurrentIndex(self.roots.findData(key))
+        self.gui.diy_tabs.setCurrentWidget(self)
+        self.tabs.setCurrentWidget(self.comparison_tab)
+        self.gui.content_scroll.ensureWidgetVisible(self.report_path)
 
     def _table(self, layout, name, title, hint, headers, height):
         table = SelectionTableWidget(self)
@@ -342,6 +403,10 @@ class DiyPage(QWidget):
                     item = QTableWidgetItem(str(text))
                     if col == 0 and checked is not None:
                         item.setCheckState(Qt.CheckState.Checked if text in checked else Qt.CheckState.Unchecked)
+                    elif table is self.playlists and col == 1 and not text:
+                        independent = self.volumes[str(self.disc.root.parent)].independent
+                        item.setCheckState(Qt.CheckState.Checked if row[0] in independent else Qt.CheckState.Unchecked)
+                        item.setToolTip(self.t("Edit this playlist separately from others on the same timeline."))
                     if len(str(text)) > 24:
                         item.setToolTip(str(text))
                     table.setItem(index, col, item)
@@ -353,6 +418,13 @@ class DiyPage(QWidget):
                 table.setColumnWidth(col, min(430, table.columnWidth(col) + 12))
 
     def _select_playlist(self, item):
+        if item.column() == 1:
+            name = self.rows[item.row()].name
+            independent = self.volumes[str(self.disc.root.parent)].independent
+            if item.checkState() == Qt.CheckState.Checked:
+                independent.add(name)
+            else:
+                independent.discard(name)
         if item.column() == 0 and item.text() in self.disc.linked_subtitles:
             with QSignalBlocker(self.playlists):
                 for row, playlist in enumerate(self.rows):
@@ -410,8 +482,6 @@ class DiyPage(QWidget):
         self.checked = volume.checked
         self.result = None
         self.rows = []
-        with QSignalBlocker(self.pid):
-            self.pid.setText(volume.pid)
         self.tabs.setCurrentIndex(0)
         self.refresh()
 
@@ -419,6 +489,7 @@ class DiyPage(QWidget):
         self.disc = self.result = self.checked = None
         self.volumes.clear()
         self.author.clear()
+        self._show_comparison()
         self.rows = []
         for table in self.headers:
             with QSignalBlocker(table):
@@ -442,11 +513,23 @@ class DiyPage(QWidget):
             self.gui.on_bdmv_folder_path_change()
             return
         try:
-            scope = self.author.scope()
+            scope = checked_scope(self.author.scope(), self._selected())
             if not (scope.disc.image or scope.disc.root).exists():
                 raise ValueError("The disc is no longer available. Reload the folder.")
+            settings = self.gui._app_config.diy
+            capture_inputs(scope, settings.font_directory)
+            if scope.write_playlists:
+                font_size = len(self.author._font(settings.text_font)) if any(e.text for e in scope.edits) else 0
+                mode = self.author.output_mode.currentData()
+                if mode == "iso":
+                    require_tool_path("LIBUDFREAD_PATH")
+                peak, retained = space_estimate(scope, mode, font_size)
+                destination = self.author.output.text().strip()
+                if destination and Path(destination).expanduser().parent.is_dir():
+                    require_space(Path(destination).expanduser().parent, peak)
+                scope.findings.append(Finding("Estimated peak space and final size", f"{_size(peak)} / {_size(retained)}"))
             request = DiyRequest(scope, require_tool_path("TS_MUXER_PATH"))
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             self._error(str(exc))
             return
         self.result = scope
@@ -463,25 +546,33 @@ class DiyPage(QWidget):
         for control in (self.playlists, self.roots, self.reload_button, self.gui.bdmv_path_row,
                         self.gui.function_tabbar, self.gui.settings_button, self.gui.language_combo):
             control.setEnabled(not busy)
-        self.pid.setReadOnly(busy)
         self.author.episodes.setEnabled(not busy)
         self.author.setEnabled(not busy)
         self.author.audio.setEnabled(not busy)
+        self.author.footer.setEnabled(not busy)
         self.gui.exe_button.setEnabled(busy and self.worker is not None and isinstance(self.worker.request, WRITING))
         if not busy:
             self.author.update_button()
 
     def _run(self, request):
+        writing = isinstance(request, WRITING)
+        errors = None
+        if writing and self.gui._app_config.remux.save_disc_error_log:
+            requests = [r for _, r in request.volumes] if isinstance(request, DiscBatch) else [request]
+            discs = [r.scope.disc if isinstance(r, AuthorRequest) else r.disc for r in requests]
+            errors = tuple(error for disc in discs
+                           for error in diy_errors(disc, self.volumes[str(disc.root.parent)].navigation.info))
         self.worker = DiyWorker(request, self, mode=self.gui._app_config.startup.episode_mode,
                                 player=self.gui._app_config.player,
+                                disc_errors=errors,
                                 filter_blank_end_chapters=self.gui._app_config.remux.filter_blank_end_chapters,
                                 episode_seconds=self.gui._get_approx_episode_duration_seconds())
-        writing = isinstance(request, WRITING)
         if writing:
             self.gui._current_cancel_event = self.worker.cancel_event
         self._set_busy(True)
         self.preflight_button.setEnabled(not writing)
         self.worker.verified.connect(self._verified)
+        self.worker.compared.connect(self._compared)
         self.worker.progress.connect(self._progress)
         self.worker.finished.connect(self._finished)
         self._progress(0, self.t("Scanning for Blu-ray discs...") if isinstance(request, Path)
@@ -495,7 +586,8 @@ class DiyPage(QWidget):
         if result.blocked and result.disc is not self.disc and not isinstance(getattr(self.worker, "request", None), DiscBatch):
             self.roots.setCurrentIndex(self.roots.findData(key))
         if result.disc is self.disc:
-            self.result = self.checked = result
+            self.checked = result
+            self.result = checked_scope(result, self._selected())
             self._render_result()
 
     def _progress(self, value, name):
@@ -563,7 +655,10 @@ class DiyPage(QWidget):
                 previous = self.volumes[key]
                 volume = worker.volumes[key]
                 if previous.disc.stamps == volume.disc.stamps:
-                    volume.selected, volume.pid = previous.selected, previous.pid
+                    volume.selected, volume.independent = previous.selected, previous.independent
+                    volume.disc.deep_checks = previous.disc.deep_checks
+                    volume.disc.input_checks = previous.disc.input_checks
+                    volume.comparison = previous.comparison
                 else:
                     self.author.forget_volume(key)
                 self.volumes[key] = volume
@@ -581,7 +676,7 @@ class DiyPage(QWidget):
 
     def refresh(self):
         self.author.retranslate()
-        self.pid.setPlaceholderText(self.t("Auto"))
+        self._show_comparison()
         self.play_disc.setEnabled(self.disc is not None)
         self.copy.setEnabled(self.disc is not None)
         for table, headers in self.headers.items():
@@ -615,10 +710,12 @@ class DiyPage(QWidget):
             clips = playlist.clips
             hidden = set().union(*(disc.hidden(i) for i in playlist.items))
             shared = sum(len(disc.references[clip]) > 1 for clip in clips)
-            data.append((playlist.name, _time(playlist.duration), playlist.chapters, len(playlist.items), len(clips),
+            peers = [n for n in timelines[video_timeline(playlist)] if n != playlist.name]
+            independent = "" if peers and playlist.name not in disc.linked_subtitles else "—"
+            data.append((playlist.name, independent, _time(playlist.duration), playlist.chapters, len(playlist.items), len(clips),
                          shared, len(hidden), _size(disc.size_of(clips)),
                          ", ".join(f"PG{slot}" for slot in playlist.next_pg_slots),
-                         ", ".join(name for name in timelines[video_timeline(playlist)] if name != playlist.name),
+                         ", ".join(peers),
                          " · ".join(self.t(f) for f in sorted(playlist.features))))
         item_row = self.items.currentRow()
         self._fill(self.playlists, data, checked, self.playlists.currentRow())
@@ -680,7 +777,9 @@ class DiyPage(QWidget):
         for track in item.tracks:
             path = ""
             if track.subpath is not None:
-                path = f"#{track.subpath} · {playlist.subpaths[track.subpath][0]}"
+                kind = (playlist.subpaths[track.subpath][0] if 0 <= track.subpath < len(playlist.subpaths)
+                        else self.t("Invalid SubPath reference"))
+                path = f"#{track.subpath} · {kind}"
             for source in track.sources or ("—",):
                 add(track.slot, track.pid, source, path, track.stream)
         for pid in sorted(self.disc.hidden(item)):
@@ -703,6 +802,8 @@ class DiyPage(QWidget):
                     if track.subpath is not None:
                         for clip in track.sources:
                             locations.setdefault(clip, (name, index))
+        for name, detail in result.verified_inputs:
+            yield self.t("Passed"), name, "", "", self.t("Verified external track"), detail
         for clip in result.passed_clips:
             if result.deep_reports is None:
                 check = self.t("PMT and CLPI match")
@@ -721,21 +822,19 @@ class DiyPage(QWidget):
             key = str(self.disc.root.parent)
             volume = self.volumes[key]
             volume.selected = self._selected()
-            volume.pid = self.pid.text()
             self.author.sync()
-            edits = self.author.edits(key)
-            self.pid.setEnabled((not edits and not self.author.orders(key)
-                                 and not self.author.audio.edits(key) and not self.author.audio.orders(key))
-                                or any(not (e.text or e.replace_slot or e.delete_slot) for e in edits))
-            scope = self.author.scope()
+            scope = checked_scope(self.author.scope(), volume.selected)
             if (self.checked and not self.checked.blocked and not scope.blocked
                     and self.checked.disc is scope.disc and self.checked.compatible == scope.compatible
                     and self.checked.playlists == scope.playlists
+                    and self.checked.write_playlists == scope.write_playlists
+                    and self.checked.edits == scope.edits and self.checked.audio_edits == scope.audio_edits
                     and self.checked.targets == scope.targets and self.checked.menu_fields == scope.menu_fields
                     and self.checked.pg_orders == scope.pg_orders
                     and self.checked.audio_targets == scope.audio_targets
                     and self.checked.audio_orders == scope.audio_orders
-                    and self.checked.clip_pids == scope.clip_pids):
+                    and self.checked.written_pids == scope.written_pids
+                    and self.checked.removals == scope.removals and self.checked.findings[:len(scope.findings)] == scope.findings):
                 scope = self.checked
             self.result = scope
         except ValueError as exc:
@@ -750,7 +849,8 @@ class DiyPage(QWidget):
 
     def _render_result(self):
         result = self.result
-        self.author.show_plan(result)
+        extra_checks = result.write_playlists and result.write_playlists != result.playlists
+        self.author.show_plan(self.author.scope() if extra_checks else result)
         text = self.t(
             "{lists} checked · {count} main clips ({size}) · {extra} other clips · Full copy estimate {total} before adding tracks"
         ).format(lists=len(result.playlists), count=len(result.clips), size=_size(self.disc.size_of(result.clips)),
@@ -764,10 +864,12 @@ class DiyPage(QWidget):
         counts = result.counts
         text += "\n" + self.t(
             "{mode} · Blockers {errors} · Warnings {warnings} · For review {notes} · "
-            "{related} other playlists affected · Candidate PGS PID {pid}"
+            "{related} other playlists share clips · Reused checks {reused} · Clips to mux {mux}"
         ).format(mode=mode, errors=counts["Blocker"], warnings=counts["Warning"], notes=counts["Review"],
-                 related=len(result.related), pid=", ".join(f"0x{pid:04X}" for pid in sorted({p for ids in result.clip_pids.values() for p in ids}))
-            if not result.blocked and result.clip_pids else "—")
+                 related=len(result.related), reused=len(result.reused_clips),
+                 mux=len(result.written_pids.keys() | result.removals.keys()))
+        if self.author.group_warning:
+            text += "\n" + self.author.group_warning
         self.status.setText(text)
         rows = self._finding_rows(result.findings)
         rows.extend(self._passed_rows(result))
@@ -807,10 +909,22 @@ class DiyPage(QWidget):
     def _copy_report(self):
         selected = self._selected()
         lines = [str(self.disc.root), self.summary.text(), self.status.text(), ", ".join(selected)]
+        if self.result:
+            lines.append(self.t("Playlists to write") + " · " + (", ".join(self.result.write_playlists) or "—"))
+            lines.append(self.t("Clips to check") + " · " + ", ".join(self.result.check_clips))
+            for clip in sorted(self.result.written_pids.keys() | self.result.removals.keys()):
+                changes = [f"+0x{pid:04X}" for pid in sorted(self.result.written_pids.get(clip, ()))]
+                changes.extend(f"−0x{pid:04X}" for pid in sorted(self.result.removals.get(clip, ())))
+                lines.append(f"{clip}.m2ts · " + ", ".join(changes))
+        info = self.volumes[str(self.disc.root.parent)].navigation.info
+        lines.extend(f"{e.playlist} · {e.location} · {self.t(e.message)}" for e in info.validation)
         for table in (self.playlists, self.links, self.checks, self.baseline):
             lines.append("\t".join(table.horizontalHeaderItem(c).text() for c in range(table.columnCount())))
             for row in range(table.rowCount()):
-                lines.append("\t".join(table.item(row, c).text() for c in range(table.columnCount())))
+                values = [table.item(row, c).text() for c in range(table.columnCount())]
+                if table is self.playlists and table.item(row, 1).checkState() == Qt.CheckState.Checked:
+                    values[1] = "✓"
+                lines.append("\t".join(values))
         headers = ["MPLS", "PI", "IN (45 kHz)", "OUT (45 kHz)", "UO"]
         headers.extend(self.tracks.horizontalHeaderItem(c).text() for c in range(self.tracks.columnCount()))
         lines.append("\t".join(headers))

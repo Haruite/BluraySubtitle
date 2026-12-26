@@ -6,7 +6,7 @@ import struct
 from src.core import disc_files
 from src.core.disc_options import PlayerPreferences
 from .catalog import Catalog, read_catalog
-from .clpi import CLPI
+from .clpi import CLPI, clock_error
 from .control_data import JavaObject, extensions, parse_bdjo, sound_index
 from .hdmv import HDMV, Playback, Route
 from .project_resources import ResourceTitle, playlist_resources
@@ -74,6 +74,15 @@ class MenuAction:
 
 
 @dataclass(frozen=True)
+class NavigationIssue:
+    playlist: str
+    location: str
+    message: str
+    # Keep machine coordinates separate from the one-based display labels.
+    details: dict = field(hash=False)
+
+
+@dataclass(frozen=True)
 class DiscInfo:
     catalog: Catalog = Catalog()
     preferences: PlayerPreferences = PlayerPreferences()
@@ -90,86 +99,143 @@ class DiscInfo:
     quality: dict = field(default_factory=dict, compare=False, repr=False)
     missing: tuple[str, ...] = ()
     buttons: tuple[MenuAction, ...] = ()
-    validation: tuple[tuple[str, str, str], ...] = ()
+    validation: tuple[NavigationIssue, ...] = ()
 
 
-def navigation_checks(bdmv, info, playlists, chapters, check):
-    """Cross-check navigation addresses on the raw mark, PlayItem and STC clocks."""
-    clocks = {}
+def playlist_checks(bdmv, playlists, chapters, check, *, inventory=None, backups=None):
+    """Validate raw references and 45 kHz boundaries once per scan. Report times at 90 kHz."""
+    clocks, codecs = {}, {}
+    if inventory is not None:
+        for clip, source in inventory.clips.items():
+            clocks[clip] = source.windows
+            codecs[clip] = {pid: stream.coding for pid, stream in source.streams.items()}
     for name, chapter in chapters.items():
         if check:
             check()
         for n, (_, ref, pts) in enumerate(getattr(chapter, 'raw_marks', ()), 1):
             if (ref >= len(chapter.in_out_time)
                     or not chapter.in_out_time[ref][1] <= pts <= chapter.in_out_time[ref][2]):
-                yield name, f"Mark {n} → PI {ref + 1}", "Mark outside PlayItem"
+                details = dict(mark=n - 1, playItem=ref, markPts=pts * 2)
+                if ref < len(chapter.in_out_time):
+                    clip, start, end = chapter.in_out_time[ref]
+                    details.update(clip=clip, playlistIn=start * 2, playlistOut=end * 2)
+                yield NavigationIssue(name, f"Mark {n} → PI {ref + 1}", "Mark outside PlayItem", details)
         playlist = playlists.get(name)
         if not playlist:
             continue
         for i, item in enumerate(playlist.items):
             where = f"PI {i + 1}"
             if item.end <= item.start:
-                yield name, where, "Invalid PlayItem duration"
-            for clip, stc in zip((item.clip, *item.angles), (item.stc, *item.angle_stcs)):
-                if clip not in clocks:
+                yield NavigationIssue(name, where, "Invalid PlayItem duration",
+                                      dict(playItem=i, playlistIn=item.start * 2, playlistOut=item.end * 2))
+            for angle, (clip, stc) in enumerate(zip((item.clip, *item.angles), (item.stc, *item.angle_stcs)), 1):
+                if clip not in clocks and inventory is not None:
+                    clocks[clip] = None
+                    yield NavigationIssue(name, clip + ".clpi", "Missing or unreadable CLPI", dict(clip=clip))
+                elif clip not in clocks:
                     if check:
                         check()
                     try:
-                        data = CLPI(bdmv / "CLIPINF" / (clip + ".clpi")).data
+                        clpi = CLPI(bdmv / "CLIPINF" / (clip + ".clpi"))
+                        if clpi.backup and backups is not None:
+                            backups.append(clpi.backup)
+                        data = clpi.data
+                        programs = data["ProgramInfo"]["Programs"]
+                        # A PID can have a different definition in another program.
+                        if len(programs) == 1:
+                            codecs[clip] = {s["StreamPID"]: s["StreamCodingInfo"]["StreamCodingType"]
+                                            for s in programs[0]["StreamsInPS"]}
                         clocks[clip] = {s["STCID"]: (s["PresentationStartTime"], s["PresentationEndTime"])
                                         for atc in data["SequenceInfo"]["ATCSequences"] for s in atc["STCSequences"]}
                     except CONTROL_ERRORS:
                         clocks[clip] = None
-                        yield name, clip + ".clpi", "Missing or unreadable CLPI"
+                        yield NavigationIssue(name, clip + ".clpi", "Missing or unreadable CLPI", dict(clip=clip))
                 if clocks[clip] is not None:
                     bounds = clocks[clip].get(stc)
-                    # Allow one 45 kHz tick for independently rounded MPLS and CLPI boundaries.
-                    if not bounds or item.start < bounds[0] - 1 or item.end > bounds[1] + 1:
-                        yield name, f"{where} · {clip} · STC {stc}", "PlayItem outside CLPI time range"
+                    base = dict(playItem=i, clip=clip, angle=angle, stc=stc)
+                    error = clock_error(item.start, item.end, bounds)
+                    if error and item.end > item.start:
+                        times = dict(playlistIn=item.start * 2, playlistOut=item.end * 2)
+                        if bounds:
+                            times.update(clipStart=bounds[0] * 2, clipEnd=bounds[1] * 2)
+                        yield NavigationIssue(name, f"{where} · {clip} · STC {stc}", error, base | times)
             slots = {track.slot for track in item.tracks}
             for track in item.tracks:
+                for clip in track.sources:
+                    if clip not in codecs:
+                        continue
+                    # The ordinary scan reads only main/angle clocks, without the MVC program extension.
+                    if inventory is None and (track.stream.coding == 0x20 or clip not in (item.clip, *item.angles)):
+                        continue
+                    actual = codecs[clip].get(track.pid)
+                    if actual != track.stream.coding:
+                        message = "STN PID absent from CLPI" if actual is None else "STN and CLPI codecs differ"
+                        details = dict(playItem=i, slot=track.slot, clip=clip, pid=track.pid,
+                                       expectedType=track.stream.coding, actualType=actual)
+                        if clip == item.clip:
+                            details['angle'] = 1
+                        elif clip in item.angles:
+                            details['angle'] = item.angles.index(clip) + 2
+                        yield NavigationIssue(name, f"{where} · {clip} · {track.slot} · 0x{track.pid:04X}", message, details)
                 ref = track.subpath
                 if ref is not None and (ref >= len(playlist.sub_items) or not playlist.sub_items[ref]
                                         or any(track.subclip >= len(sub.clips) for sub in playlist.sub_items[ref])):
-                    yield name, f"{where} · {track.slot} → {ref}", "Invalid SubPath reference"
+                    yield NavigationIssue(name, f"{where} · {track.slot} → {ref}", "Invalid SubPath reference",
+                                          dict(playItem=i, slot=track.slot, pid=track.pid, subPath=ref, subClip=track.subclip))
                 kinds = ("SA", "SPG") if track.slot.startswith("SV") else ("A",)
                 for kind, refs in zip(kinds, track.references):
                     for number in refs:
                         if kind + str(number + 1) not in slots:
-                            yield name, f"{where} · {track.slot} → {kind}{number + 1}", "Invalid stream reference"
+                            target = kind + str(number + 1)
+                            yield NavigationIssue(name, f"{where} · {track.slot} → {target}", "Invalid stream reference",
+                                                  dict(playItem=i, slot=track.slot, target=target, pid=track.pid))
         for idx, items in enumerate(playlist.sub_items):
             for n, sub in enumerate(items):
                 if sub.end <= sub.start or (playlist.subpaths[idx][0] not in (2, 3, 6)
                                             and sub.sync_item >= len(playlist.items)):
-                    yield name, f"SubPath {idx} · {n + 1}", "Invalid MPLS SubPlayItem"
+                    yield NavigationIssue(name, f"SubPath {idx} · {n + 1}", "Invalid MPLS SubPlayItem",
+                                          dict(subPath=idx, subPlayItem=n, playItem=sub.sync_item,
+                                               subIn=sub.start * 2, subOut=sub.end * 2))
         for pip in playlist.pip:
             if pip.item >= len(playlist.items) or not any(
                     s.slot == f"SV{pip.video + 1}" for s in playlist.items[pip.item].tracks):
-                yield name, f"PI {pip.item + 1} → SV{pip.video + 1}", "Invalid stream reference"
+                yield NavigationIssue(name, f"PI {pip.item + 1} → SV{pip.video + 1}", "Invalid stream reference",
+                                      dict(playItem=pip.item, target=f"SV{pip.video + 1}"))
+
+
+def navigation_checks(bdmv, info, playlists, chapters, check, *, inventory=None, backups=None):
+    """DIY has already checked all playlist references while reserving the physical streams."""
+    if inventory is None:
+        yield from playlist_checks(bdmv, playlists, chapters, check, backups=backups)
+    else:
+        yield from inventory.validation
 
     def destinations():
         for title in info.titles:
             for play in title.route.plays:
-                yield f"#{title.number}", play
+                yield f"#{title.number}", play, dict(title=title.number)
         for action in info.buttons:
             if action.play:
-                yield f"{action.playlist} · {action.page}/{action.button}", action.play
+                yield f"{action.playlist} · {action.page}/{action.button}", action.play, dict(
+                    menu=action.playlist, page=action.page, button=action.button)
 
-    for label, play in destinations():
+    for label, play, origin in destinations():
         name = play.playlist
         chapter = chapters.get(name)
         if not chapter:
-            yield name, label, "Missing playlist"
+            yield NavigationIssue(name, label, "Missing playlist", origin)
         elif play.item is not None and play.item >= len(chapter.in_out_time):
-            yield name, f"{label} → PI {play.item + 1}", "Invalid PlayItem reference"
+            yield NavigationIssue(name, f"{label} → PI {play.item + 1}", "Invalid PlayItem reference",
+                                  dict(origin, playItem=play.item))
         elif play.mark is not None and play.mark >= len(chapter.raw_marks):
-            yield name, f"{label} → Mark {play.mark + 1}", "Invalid mark reference"
+            yield NavigationIssue(name, f"{label} → Mark {play.mark + 1}", "Invalid mark reference",
+                                  dict(origin, mark=play.mark))
         elif play.angle and play.angle > getattr(chapter, "angle_count", 1):
-            yield name, f"{label} → {play.angle}", "Angle mismatch"
+            yield NavigationIssue(name, f"{label} → {play.angle}", "Angle mismatch", dict(origin, angle=play.angle))
     for obj in info.java:
         for name in obj.playlists:
             if name not in chapters:
-                yield name, obj.identifier + ".bdjo", "Missing playlist"
+                yield NavigationIssue(name, obj.identifier + ".bdjo", "Missing playlist", dict(bdjo=obj.identifier))
 
 
 def _index(data):
@@ -210,7 +276,7 @@ def _quality(playlist):
     return max(counts, key=counts.get, default=())
 
 
-def inspect_disc(bdmv, playlists, chapters, preferences, check):
+def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=None):
     backups = [chapter.backup for chapter in chapters.values() if getattr(chapter, "backup", "")]
     issues = []
 
@@ -275,7 +341,8 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check):
     streams = bdmv / "STREAM"
     if playlists:
         try:
-            present = {name.lower() for name in disc_files.listdir(streams)}
+            present = ({name + ".m2ts" for name in inventory.media} if inventory is not None
+                       else {name.lower() for name in disc_files.listdir(streams)})
         except OSError:
             present = set()
         referenced = {clip + ".m2ts" for p in playlists.values() for clip in p.clips}

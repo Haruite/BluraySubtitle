@@ -118,23 +118,44 @@ def audio_tracks(data, stamp):
     return tuple(result)
 
 
+def audio_windows(playlist, parts):
+    """Return the physical clips covered by each independent file on the 90 kHz timeline."""
+    groups = [[] for _ in parts]
+    previous = 0
+    duration = playlist.duration * 2
+    for part in parts:
+        if not previous <= part.start < part.end <= duration:
+            raise ValueError(translate_text("Invalid or overlapping episode intervals in {name}.").format(
+                name=playlist.name))
+        previous = part.end
+    cursor = index = 0
+    for item in playlist.items:
+        end = cursor + 2 * (item.end - item.start)
+        while index < len(parts) and parts[index].end <= cursor:
+            index += 1
+        if index == len(parts) or parts[index].start >= end:
+            raise ValueError(translate_text("No audio file covers clip {clip}.").format(clip=item.clip))
+        if index + 1 < len(parts) and parts[index + 1].start < end:
+            raise ValueError(translate_text("Multiple audio files overlap clip {clip}. Use one file for the playlist.").format(
+                clip=item.clip))
+        groups[index].append((item, cursor, end))
+        cursor = end
+    return groups
+
+
 def audio_error(edit, playlist):
-    """An independent file can start inside its own PlayItem, never in another episode's clip."""
     if edit.delete_slot:
         return ""
     if not edit.language.isascii() or len(edit.language) != 3 or not edit.language.isalpha():
         return translate_text("Use a three-letter audio language code.")
-    if len(edit.parts) != len(playlist.items):
-        return translate_text("Match one audio file per PlayItem. Continuous audio across clips is not supported.")
-    cursor = 0
+    try:
+        groups = audio_windows(playlist, edit.parts)
+    except ValueError as exc:
+        return str(exc)
     formats = set()
-    for part, item in zip(edit.parts, playlist.items):
-        end = cursor + 2 * (item.end - item.start)
-        if not cursor <= part.start < part.end <= end:
-            return translate_text("The episode must fit inside a single PlayItem.") + f" · {item.clip}"
-        cursor = end
+    for part, group in zip(edit.parts, groups):
         if not part.path or Path(part.path).suffix.lower() not in AUDIO_EXTENSIONS:
-            return translate_text("Select an AC-3, DTS, MKV or MKA file.") + f" · {item.clip}"
+            return translate_text("Select an AC-3, DTS, MKV or MKA file.") + f" · {group[0][0].clip}"
         track = part.track
         if not track or not track.supported:
             return translate_text("Select a 48 kHz AC-3 or DTS core track.") + f" · {Path(part.path).name}"
@@ -179,8 +200,8 @@ def _packet_times(path):
                 yield round(int(fields[2]) * step), int(fields[4])
 
 
-def prepare_audio(part, language, origin, work, ffmpeg, cancel_event, cancel, progress=None):
-    """Map one independent episode into the physical clip clock and trim only at frame boundaries."""
+def prepare_audio(part, language, windows, work, ffmpeg, cancel_event, cancel, progress=None):
+    """Demux once per file and assign whole frames by their original, unrounded start times."""
     source = Path(part.path).absolute()
     track = part.track
     raw = source
@@ -205,7 +226,10 @@ def prepare_audio(part, language, origin, work, ffmpeg, cancel_event, cancel, pr
     first_pts = None
     pts = 0
     offset = track.offset + part.delay_ms * 90
-    count = 0
+    outputs = {}
+    index = count = 0
+    split = len(windows) > 1
+    segment = None
     length = raw.stat().st_size
     start_at = stop_at = shift = 0
     layout = None
@@ -214,7 +238,8 @@ def prepare_audio(part, language, origin, work, ffmpeg, cancel_event, cancel, pr
             while f.tell() < length:
                 cancel()
                 pos = f.tell()
-                size, duration, mode, audio_format = _frame(f.read(12), track.codec)
+                header = f.read(12)
+                size, duration, mode, audio_format = _frame(header, track.codec)
                 if pos + size > length or layout not in (None, mode):
                     raise ValueError(translate_text("Truncated audio frame or changing channel layout."))
                 layout = mode
@@ -224,23 +249,50 @@ def prepare_audio(part, language, origin, work, ffmpeg, cancel_event, cancel, pr
                         first_pts = stamp
                     if size != packet_size or abs(stamp - first_pts - pts) > 90:
                         raise ValueError(translate_text("External track has discontinuous timestamps or incomplete frames."))
-                if 0 <= pts + offset < part.end - part.start:
+                tick = part.start + offset + pts
+                if part.start <= tick < part.end:
+                    if split and tick >= windows[index][1] and count:
+                        index += 1
+                        count = 0
+                        segment.close()
+                    clip, end, origin = windows[index]
+                    if tick >= end:
+                        raise ValueError(translate_text("No audio frames in clip {clip}.").format(clip=clip))
                     if not count:
                         start_at = pos
-                        shift = round((part.start - origin + pts + offset) / 90)
+                        shift = round((tick - origin) / 90)
+                        path = work.with_suffix(f".{clip}.{track.codec}") if split else raw
+                        if split:
+                            segment = path.open("xb")
                     count += 1
                     stop_at = pos + size
-                f.seek(size - 12, 1)
+                    if split:
+                        data = f.read(size - 12)
+                        if len(data) != size - 12:
+                            raise ValueError(translate_text("Truncated audio frame or changing channel layout."))
+                        segment.write(header + data)
+                    if tick + duration >= min(end, part.end) or stop_at == length:
+                        outputs[clip] = MuxInput(language, path, 0x81 if track.codec == "ac3" else 0x82,
+                                                 audio_format, shift, count)
+                if not split or not part.start <= tick < part.end:
+                    f.seek(pos + size)
                 pts += duration
-        if not count:
-            raise ValueError(translate_text("Audio is outside the playback interval."))
+        if len(outputs) != len(windows):
+            missing = next(clip for clip, _, _ in windows if clip not in outputs)
+            raise ValueError(translate_text("No audio frames in clip {clip}.").format(clip=missing))
         if times is not None and next(times, None) is not None:
             raise ValueError(translate_text("External track has discontinuous timestamps or incomplete frames."))
     except (ValueError, IndexError) as exc:
         raise ValueError(f"{source} · {exc}") from exc
     finally:
+        if segment:
+            segment.close()
         if times is not None:
             times.close()
+    if split:
+        if timing:
+            raw.unlink()
+        return outputs
     # The extracted stream belongs to this task. Trim its tail in place when possible.
     if timing and not start_at and stop_at < length:
         with raw.open("r+b") as f:
@@ -257,7 +309,7 @@ def prepare_audio(part, language, origin, work, ffmpeg, cancel_event, cancel, pr
                 dst.write(block)
         if timing:
             raw.unlink()
-        raw = clipped
+        outputs[clip] = MuxInput(language, clipped, outputs[clip].coding, audio_format, shift, count)
     print(translate_text("{file} · {frames} audio frames · clip offset {shift} ms · trimmed {bytes} bytes").format(
         file=source.name, frames=count, shift=shift, bytes=length - (stop_at - start_at)), flush=True)
-    return MuxInput(language, raw, 0x81 if track.codec == "ac3" else 0x82, audio_format, shift, count)
+    return outputs

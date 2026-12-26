@@ -73,8 +73,6 @@ class TrackTable(RowDragTable):
         limits = self.author.limits[row.group]
         if row.action in ("", "Delete") or (limits.blocker if self.author.is_audio else limits.append):
             return False
-        if self.author._overlap(row.group):
-            return False
         destination = target - 1 if source < target else target
         return rows[destination].group == row.group
 
@@ -204,9 +202,9 @@ class TrackEditor(QWidget):
         if row is None:
             return
         groups = self.owner.groups if all_groups else (row.group,)
-        if (all_groups and self.owner.overlaps) or any(self._add_restriction(group) for group in groups):
+        if any(self._add_restriction(group) for group in groups):
             return
-        episodes = bool(self.current and self.current.episodes)
+        episodes = not self.is_audio or bool(self.current and self.current.episodes)
         if self.is_audio and not self.current:
             episodes = any(len(self.page.volumes[root].disc.playlists[names[0]].items) > 1 for root, names in groups)
         files = deepcopy(row.files) if copy else TrackFiles(not self.is_audio and self.gui._app_config.diy.text_srt, episodes)
@@ -225,15 +223,76 @@ class TrackEditor(QWidget):
         index = self.tracks.currentRow()
         return self.track_rows[index] if 0 <= index < len(self.track_rows) else None
 
-    def _overlap(self, group):
-        for pair in self.owner.overlaps:
-            if group in pair:
-                other = pair[1] if pair[0] == group else pair[0]
-                for editor in (self.owner, self.owner.audio):
-                    if other in editor.by_group and (any(r.action != "Keep" for r in editor.by_group[other])
-                                                     or editor._group_order(other)):
-                        return True
-        return False
+    def _project(self, parent, group):
+        """Copy an assignment to another grouping using a common playlist's local slots."""
+        if parent == group:
+            return self.by_group[parent]
+        anchor = next(n for n in group[1] if n in parent[1])
+        old_index, new_index = parent[1].index(anchor), group[1].index(anchor)
+        originals = self._group_tracks(group)
+        by_slot = {r.source.slots[new_index]: r for r in originals if r.source.slots[new_index]}
+        additions = sorted(r.source_position for r in self.by_group[parent] if not r.source)
+        order = self._group_order(parent)
+        rows = []
+        for shared in self.by_group[parent]:
+            if shared.source:
+                row = by_slot.get(shared.source.slots[old_index])
+                if not row or (row.source.restriction and shared.action != "Keep"):
+                    if shared.action != "Keep":
+                        return None
+                    continue
+            else:
+                position = len(originals) + additions.index(shared.source_position) + 1
+                row = TrackRow(group, None, shared.action, TrackFiles(False), position)
+            old = shared.files
+            row.action = shared.action
+            row.files = TrackFiles(old.text, old.episodes)
+            if parent in old.languages:
+                row.files.languages[group] = old.languages[parent]
+            for src, dst in ((old.matches, row.files.matches), (old.references, row.files.references)):
+                for (key, count, index), value in src.items():
+                    if key == parent:
+                        dst[group, count, index] = value
+            rows.append(row)
+        missing = [r for r in originals if r not in rows]
+        if order and missing:
+            return None
+        rows.extend(missing)
+        if not order:
+            rows.sort(key=lambda row: row.source_position)
+        return rows
+
+    def regroup(self, previous, groups):
+        # Keep the latest assignment for every MPLS, including a temporarily
+        # unchecked one. Never restore a stale snapshot keyed by the full selection.
+        for parent in previous:
+            if parent not in self.by_group or parent in groups:
+                continue
+            for name in parent[1]:
+                single = parent[0], (name,)
+                self.by_group[single] = self._project(parent, single)
+            if len(parent[1]) > 1:
+                self.by_group.pop(parent)
+                self.limits.pop(parent, None)
+        conflicts = set()
+        for group in groups:
+            if group in previous or len(group[1]) == 1:
+                continue
+            root, names = group
+            parents = [(root, (n,)) for n in names if (root, (n,)) in self.by_group]
+            if not parents:
+                continue
+            variants = [self._project(parent, group) for parent in parents]
+
+            def settings(rows):
+                return [(r.source_position, r.action, vars(r.files)) for r in rows]
+
+            if any(rows is None for rows in variants) or any(
+                    settings(rows) != settings(variants[0]) for rows in variants[1:]):
+                conflicts.add(group)
+            else:
+                self.by_group[group] = variants[0]
+        return conflicts
 
     def _group_order(self, group):
         # Edits first remove source slots and append new streams. The drag
@@ -257,16 +316,14 @@ class TrackEditor(QWidget):
                 for name, order in self._group_order(group).items()}
 
     def _add_restriction(self, group):
-        if self._overlap(group):
-            return self.t("Partially overlapping playlists are unsupported")
         limits = self.limits[group]
         tracks = self.by_group[group]
         change = sum(r.source is None for r in tracks) - sum(r.action == "Delete" for r in tracks)
         if self.is_audio:
             if limits.blocker:
                 return self.t(limits.blocker) + (" · " + limits.detail if limits.detail else "")
-            if max(limits.counts) + change >= 32 or sum(r.source is None for r in tracks) >= len(limits.free):
-                return self.t("No common free audio PID.")
+            if max(limits.counts) + change >= 32 or sum(r.source is None for r in tracks) >= limits.free:
+                return self.t("No free primary audio slot or PID.")
             return ""
         if limits.append:
             return self.t(limits.append) + (" · " + limits.detail if limits.detail else "")
@@ -275,7 +332,7 @@ class TrackEditor(QWidget):
         has_text = any(r.source and "TextST" in r.source.formats and r.action != "Delete" for r in tracks)
         capacity = limits.free_pgs + int(not limits.text and not has_text)
         if sum(r.source is None for r in tracks) >= capacity:
-            return self.t(limits.pgs or "No common free PGS PID")
+            return self.t(limits.pgs or "No free PGS PID.")
         return ""
 
     def _restriction(self, row):
@@ -360,7 +417,8 @@ class TrackEditor(QWidget):
         row = self._selected()
         self.current = row.files if row and row.uses_files else None
         with QSignalBlocker(self.mode):
-            self.mode.setCurrentIndex(int(bool(not self.owner.movie and self.current and self.current.episodes)))
+            episodes = self.current and self.current.episodes and (not self.is_audio or not self.owner.movie)
+            self.mode.setCurrentIndex(int(bool(episodes)))
         if not self.is_audio:
             with QSignalBlocker(self.text):
                 self.text.setChecked(bool(self.current and self.current.text))
@@ -523,12 +581,10 @@ class TrackEditor(QWidget):
         self.duplicate.setToolTip(reason or self.t("Copy the selected file assignments to a new track."))
         self.add_all.setVisible(len(self.owner.groups) > 1)
         blocked = next((msg for group in self.owner.groups if (msg := self._add_restriction(group))), "")
-        if self.owner.overlaps:
-            blocked = self.t("Partially overlapping playlists are unsupported")
         self.add_all.setEnabled(bool(self.owner.groups and not blocked))
         self.add_all.setToolTip(blocked)
         if selected and self.current:
-            self.mode.setEnabled(not self.owner.movie)
+            self.mode.setEnabled(not self.is_audio or not self.owner.movie)
             if not self.is_audio:
                 self.text.setVisible(selected.source is None)
             current = [str(i) for i, row in enumerate(self.track_rows, 1) if row.files is self.current and row.uses_files]
@@ -553,7 +609,8 @@ class TrackEditor(QWidget):
         elif row.uses_files and edit:
             if target:
                 output = self._numbers(target.output) if target.pid else "—"
-                pid = f"0x{target.pid:04X}" if target.pid else "—"
+                assigned = ", ".join(f"0x{p:04X}" for p in target.output_pids)
+                pid = f"{pid} → {assigned}" if source and assigned != pid else assigned
             if self.is_audio:
                 external = next((p.track for p in edit.parts if p.track), None)
                 if external:
@@ -570,7 +627,26 @@ class TrackEditor(QWidget):
                 reason = Path(paths[0]).name if len(paths) == 1 else self.t("{count} files").format(count=len(paths))
         elif row.action == "Delete":
             reason = self.t("Delete on output")
+            if target and target.protected:
+                root, names = row.group
+                disc = self.page.volumes[root].disc
+                clips = set().union(*(disc.playlists[n].clips for n in names))
+                if target.text_source or clips == target.protected.keys():
+                    reason = self.t("Remove playlist reference only")
+        details = []
+        if target:
+            if target.protected:
+                users = sorted(set().union(*target.protected.values()))
+                details.append(self.t("Original track retained for other playlists") + " · " + ", ".join(users))
+            if target.reused:
+                users = sorted(set().union(*target.reused.values()))
+                details.append(self.t("Output track shared with other playlists") + " · " + ", ".join(users))
+        elif source and source.shared:
+            details.append(self.t("Also used by MPLS {names}").format(names=", ".join(source.shared)))
+        reason = " · ".join(filter(None, (reason, *details)))
         for col, value in ((3, pid), (4, kind), (5, language or "—"), (7, output), (8, reason)):
             item = self.tracks.item(index, col)
             item.setText(value)
             item.setToolTip(value)
+            if col == 3 and target and target.clip_pids:
+                item.setToolTip("\n".join(f"{clip}.m2ts · 0x{p:04X}" for clip, p in target.clip_pids.items()))
