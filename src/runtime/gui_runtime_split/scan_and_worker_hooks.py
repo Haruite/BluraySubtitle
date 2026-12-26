@@ -312,7 +312,6 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             type_col = ENCODE_SP_LABELS.index('m2ts_type')
             out_col = ENCODE_SP_LABELS.index('output_name')
             tracks_col = ENCODE_SP_LABELS.index('tracks')
-            play_col = ENCODE_SP_LABELS.index('play') if 'play' in ENCODE_SP_LABELS else -1
         except Exception:
             return
         if row < 0 or row >= self.table3.rowCount():
@@ -389,10 +388,11 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             btn_tracks = self.table3.cellWidget(row, tracks_col)
             if isinstance(btn_tracks, QToolButton):
                 btn_tracks.setEnabled((not disabled) or allow_tracks_when_disabled)
-            if play_col >= 0:
-                btn_play = self.table3.cellWidget(row, play_col)
-                if isinstance(btn_play, QToolButton):
-                    btn_play.setEnabled(not disabled)
+            # Preview the source independently of the output checkboxes and track filters.
+            sel_item.playback_source = ''
+            if (not disabled and not special and isinstance(payload, dict)
+                    and payload.get('classified_type') in ('video', 'audio_only', 'audio_with_subtitle')):
+                sel_item.playback_source = payload['source_path']
             try:
                 select_all = bool(
                     getattr(self, 'select_all_tracks_checkbox', None) and self.select_all_tracks_checkbox.isChecked())
@@ -414,12 +414,14 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                     path = os.path.normcase(os.path.abspath(payload['source_path']))
                     manual = self._manual_sp_tracks.get(path)
                     if manual:
-                        previous, languages, conversion = manual
+                        previous, languages, conversion, delays = manual
+                        self._track_delay_config[sp_key] = dict(delays)
                         self._track_language_config[sp_key] = dict(languages)
                         self._track_lossless_audio_config[sp_key] = dict(conversion)
                     else:
                         previous = tracks_payload
                         self._track_language_config.pop(sp_key, None)
+                        self._track_delay_config.pop(sp_key, None)
                         self._track_lossless_audio_config.pop(sp_key, None)
                     chosen = available_snapshot if select_all else previous
                     cfg[sp_key] = {kind: list(values) for kind, values in chosen.items() if kind != 'enhancement'}
@@ -463,7 +465,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
         if 'bdmv_index' not in labels:
             source = self._get_remux_source_path_from_table2_row(row)
             if source:
-                return ('remux', os.path.normcase(os.path.abspath(source)))
+                return (self._encode_input_mode, os.path.normcase(os.path.abspath(source)))
         elif table is self.table3:
             entry = SpEntry.from_mapping(self._table3_get_sp_entry_for_row(row))
             if entry.bdmv_root and (entry.mpls_file or entry.m2ts_files):
@@ -496,8 +498,9 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             return
         column = labels.index('video_encode_device')
         if (table is self.table3 and not self._is_independent_sp_video_row(row)
-                or table is self.table2 and self._encode_input_mode == 'remux'
-                and self._get_remux_source_path_from_table2_row(row).lower().endswith('.mka')):
+                or table is self.table2 and self._encode_input_mode != 'bdmv'
+                and (not (source := self._get_remux_source_path_from_table2_row(row))
+                     or source.lower().endswith('.mka'))):
             if table.cellWidget(row, column) is not None:
                 table.removeCellWidget(row, column)
             return

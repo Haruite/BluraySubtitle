@@ -48,7 +48,7 @@ In **Blu-ray Encode**, choose **Output resolution** above the lossless audio con
 
 In **Custom resolution**, changing either dimension adjusts the other to match the source video’s display aspect ratio. With **Allow upscaling** cleared, the original width and height cap the two inputs. The batch controls use the first available main video as the reference, or the first selected standalone SP video if there is no main video. A row override uses that row’s source.
 
-The batch setting applies to main and SP videos from Blu-ray and Remux sources. Right-click a video row and choose **Output resolution** to override it. VSEdit previews use the selected dimensions and can analyze black borders on the preview source. For a Blu-ray playlist, the encode analyzes the assembled source. Managed subtitles render at the output size, while scaling preserves the frame order and timestamps.
+The batch setting applies to video from Blu-ray, Remux and Demux sources. Right-click a video row and choose **Output resolution** to override it. VSEdit previews use the selected dimensions and can analyze black borders on the preview source. For a Blu-ray playlist, the encode analyzes the assembled source. Managed subtitles render at the output size, while scaling preserves the frame order and timestamps.
 
 The existing color and format checks govern HDR retention. With a verified resize, Dolby Vision L5 offsets follow the crop and the final picture size. The automatic HDR10+ path retains verified full-frame metadata. If the picture geometry or processing windows cannot be verified, Encode reports the omitted metadata and keeps the encoded video.
 
@@ -62,7 +62,7 @@ See the [AI encode assistant guide](AI-Encode-Assistant.md) for MCP setup and re
 
 ## CPU encoder command
 
-For either Blu-ray or Remux input, the CPU section generates **Encoder command** from the selected tool, bit depth, and chroma sampling. Choose these settings before editing the command. x264 and x265 offer `yuv420`, `yuv422`, and `yuv444`. The bundled SVT-AV1 uses `yuv420`. The default x264 command applies `--profile high422 --output-csp i422` for 4:2:2 and `--profile high444 --output-csp i444` for 4:4:4.
+The CPU section generates **Encoder command** from the selected tool, bit depth, and chroma sampling. Choose these settings before editing the command. x264 and x265 offer `yuv420`, `yuv422`, and `yuv444`. The bundled SVT-AV1 uses `yuv420`. The default x264 command applies `--profile high422 --output-csp i422` for 4:2:2 and `--profile high444 --output-csp i444` for 4:4:4.
 
 At launch, a standalone `{params}` expands to the arguments in **Encoder parameters**. Changing the preset or its parameters updates the arguments used by the command. For a fully manual command, enter the arguments directly in **Encoder command**.
 
@@ -86,6 +86,8 @@ All videos selected in a row use that row’s script and encoder settings. Each 
 A Dolby Vision enhancement layer (EL) follows its base layer (BL) and is never encoded separately once identified. For separate-layer MKVs, place the EL immediately after the base video and name it `DV EL`. Check the selection before encoding, as an unidentified EL appears as an independent video.
 
 With no video selected, the task skips VPy, video encoding, comparison images and frame checks. Soft and external subtitles remain available. Burning in subtitles requires video.
+
+Demux input groups files by [output name and directory](Media-Formats-and-Dolby-Vision.md#demux-and-remuxing). Each group shares one VPy script and encoder configuration. The default script opens the elementary video directly and uses the frame rate in the filename when present. Subtitles checked in the track table become separate tracks. To burn in subtitles, assign the file in the output row below and uncheck any subtitle tracks you do not want to keep.
 
 Each Blu-ray output uses its own time range.
 
@@ -190,7 +192,7 @@ Manage templates under **Settings > VPy templates**. The built-in template is re
 
 Choose **Batch VPy template** on the Encode page. Switching it regenerates the script for every main video and independent SP that follows the batch. Use a video's **VPy template** context menu to assign its own template or choose **Follow batch setting** to regenerate it from the batch template. A script imported through the row's file selector belongs to that video.
 
-Loading a source creates a separate `.vpy` per video. Use **Edit** on a row to change it. For Blu-ray, Encode fills in `a` on a working copy once the elementary video path is known. Remux-source rows use the existing MKV.
+Loading a source creates a separate `.vpy` for each output row with video. Use **Edit** on a row to change it. For Blu-ray, Encode fills in `a` on a working copy once the elementary video path is known. Remux-source rows use the existing MKV.
 
 A template uses one top-level string assignment to `a` for the input path, opens that path, and exposes the processed video at output `0`. Use absolute paths for other files the template needs. The built-in template's text hardsub step uses the selected ASS, SSA, or SRT path. The Encode job prepares its own working copy for the selected output format and optional getnative processing.
 
@@ -263,8 +265,9 @@ A full check renders every VPy frame and can take substantially longer than the 
 
 ### Automatic black-border cropping
 
-Automatic black-border cropping is opt-in. Before preparing the final VPy, BluraySubtitle probes duration and dimensions, then uses FFmpeg input-side seeks to analyze one pseudo-random point in each time bucket. It samples one point per 150 seconds, bounded to 4–24 points, and decodes only three nearby frames at each point without writing image files. The fixed crop is derived from the union of all detected active rectangles, so a pixel used by any sampled frame is kept. The managed `src8.std.Crop(...)` operation is inserted before the rest of the filter graph.
-Automatic analysis is necessarily heuristic: dark scenes, credits, overlays, and unusual borders can produce a wrong result, so inspect the reported margins and encoded picture.
+Automatic black-border cropping is opt-in. BluraySubtitle samples one point per 150 seconds, aiming for 4–24 points spread across the video. It seeks by time in M2TS clips and Remux files. For Demux input, BestSource supplies the frame count, so sampling works even when the elementary stream has no duration. The frame rate in the track filename takes precedence. The default VPy reuses the index built for sampling. When a template uses the built-in filters and ends with a fixed prefix such as `res = res.std.Trim(first=0, length=360)`, Demux samples the requested frames. For short AVC or HEVC trials, it can index just the beginning of the stream. A VPy trim applies to video only. Selected audio and chapters keep their original length and timing.
+
+FFmpeg detects the active picture at each point. The fixed crop keeps the union of these areas and runs before the other filters. Check the margins and encoded picture, especially for dark scenes, credits, and overlays.
 
 The crop is even-aligned. Existing managed blocks are replaced or removed between rows. A custom VPy must expose a safe `src8`/`res` insertion boundary; an unknown boundary or a non-managed `Crop`/`CropAbs` call combined with nonzero automatic cropping fails the row to prevent ambiguous or double cropping.
 
@@ -300,7 +303,7 @@ CFR and VFR encoding both preserve the source MKV presentation timestamps and vi
 
 ### Implementation notes
 
-For elementary Blu-ray video, the VPy frame count and rate plus the start offset define the timeline. Remux input uses video presentation timestamps from `mkvextract timestamps_v2`. The output mux applies the timeline with `mkvmerge --timestamps`.
+For elementary video from Blu-ray or Demux input, the VPy frame count and rate plus the start offset define the timeline. Remux input uses video presentation timestamps from `mkvextract timestamps_v2`. The output mux applies the timeline with `mkvmerge --timestamps`.
 
 [Prefix tests](../../README.md#how-do-i-run-a-short-encode-test) read timestamps for the actual output frame count and its end boundary. An unavailable source frame count or timestamps requiring sub-microsecond precision requires full-track extraction.
 

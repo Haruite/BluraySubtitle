@@ -409,6 +409,9 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         elif function_id == 3 and self.demux_radio.isChecked():
             title = self.t('Main outputs')
             description = self.t('The .* placeholder represents the exported track suffixes. You can deselect video in Edit tracks.')
+        elif function_id == 4 and self._encode_input_mode == 'demux':
+            title = self.t('Encode outputs')
+            description = self.t('Edit output names in the track list above. Video tracks in each group share these settings.')
         elif function_id == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux':
             title = self.t('MKV and MKA files')
             description = self._matroska_error or self.t(

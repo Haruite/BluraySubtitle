@@ -36,6 +36,27 @@ VPY_HARDSUB_PATTERN = (
 )
 
 
+def main_video_track(streams):
+    """Use the source's primary view as the clock, independent of track checkboxes."""
+    videos = (s for s in streams if s.get('codec_type', s.get('type')) == 'video'
+              and s.get('_mpls_append_compatible') is not False
+              and 'enhancement_for' not in s and 'dv_base_pid' not in s
+              and s.get('_mpls_bucket') != 'DVStreamEntries')
+    return min(videos, key=lambda s: (
+        bool(s.get('_whole_main_alternate_track')),
+        s.get('_mpls_bucket') == 'SecondaryVideoStreamEntries',
+        s.get('_mpls_slot_index', 0),
+        not s.get('disposition', {}).get('default'),
+    ), default=None)
+
+
+def track_delay_ms(start: int | None, reference: int | None, units_per_ms: int) -> int | None:
+    """Subtract on the source clock before rounding to the editor's millisecond precision."""
+    if start is None or reference is None:
+        return None
+    return round((start - reference) / units_per_ms)
+
+
 @dataclass(frozen=True)
 class VideoTimeline:
     """Absolute frame starts followed by one end timestamp, in nanoseconds."""
@@ -62,8 +83,8 @@ class VideoTimeline:
             ).format(path=path)) from error
         return cls(timestamps)
 
-    def write_prefix(self, path: str, frame_count: int) -> VideoTimeline:
-        """Keep the first N frames and their end; do not rebase the source clock."""
+    def write_prefix(self, path: str, frame_count: int, *, shift_ms: int = 0) -> VideoTimeline:
+        """Keep the first N frames and their end on the source clock plus the requested shift."""
         if not 0 < frame_count < len(self.timestamps_ns):
             raise ValueError(translate_text(
                 'Video timestamps cover {source_frames} frames, but VPy outputs {output_frames}'
@@ -71,7 +92,10 @@ class VideoTimeline:
                 source_frames=len(self.timestamps_ns) - 1,
                 output_frames=frame_count,
             ))
-        prefix = VideoTimeline(self.timestamps_ns[:frame_count + 1])
+        stamps = self.timestamps_ns[:frame_count + 1]
+        if shift_ms:
+            stamps = tuple(t + shift_ms * 1_000_000 for t in stamps)
+        prefix = VideoTimeline(stamps)
         with open(path, 'x', encoding='utf-8', newline='\r\n') as stream:
             stream.write('# timecode format v2\n')
             for timestamp in prefix.timestamps_ns:

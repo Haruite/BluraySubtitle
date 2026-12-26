@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 from typing import Callable
 
-from src.bdmv.chapter import PTS_HZ
+from src.bdmv.chapter import PTS_HZ, clip_file_range
 from src.bdmv.m2ts import DISC_CODECS, M2TS
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path, tool_path
 from src.exports.utils import run_command_with_progress
 from src.runtime.chapter_files import ChapterEntries
 from src.runtime.disc_errors import DiscErrorLog
+from src.runtime.video_timeline import main_video_track, track_delay_ms
 
 _RATES = {1: '24000/1001', 2: '24', 3: '25', 4: '30000/1001', 6: '50', 7: '60000/1001'}
 _CATEGORIES = {
@@ -22,6 +24,33 @@ _CATEGORIES = {
     'SecondaryAudioStreamEntries': 'secondary-audio', 'SecondaryVideoStreamEntries': 'secondary-video',
     'DVStreamEntries': 'dv',
 }
+
+
+def disc_delays_ms(starts: dict, reference: int | None) -> dict:
+    """Keep signed differences from the base video, even when audio precedes it."""
+    if reference is None:
+        reference = min(0, min(starts.values(), default=0))
+    return {key: track_delay_ms(pts, reference, 90) for key, pts in starts.items()}
+
+
+def standalone_starts(path: Path, streams) -> dict[str, int]:
+    """Reuse the probed stream timestamps on the standalone clip's presentation clock."""
+    starts = {}
+    for row in streams:
+        if row['codec_type'] not in ('audio', 'video') or 'dv_base_pid' in row:
+            continue
+        samples = [s for s in row['_detail_streams'] if s.get('start_time') not in (None, 'N/A')]
+        if samples:
+            # TrueHD and its AC-3 compatibility stream can share a transport PID.
+            sample = next((s for s in samples if s.get('codec_name') == row['codec_name']), samples[0])
+            starts[row['index']] = round(float(sample['start_time']) * PTS_HZ)
+    start, _ = clip_file_range(str(path.parents[1]), path.stem)
+    if start is not None:
+        origin = 2 * start
+    else:
+        video = main_video_track(streams)
+        origin = starts[video['index']] if video and video['index'] in starts else min(starts.values(), default=0)
+    return {tid: pts - origin for tid, pts in starts.items()}
 
 
 def _selector(slot: dict) -> str:
@@ -87,6 +116,8 @@ class Track:
     stereo_mode: int = 0
     mvc_path: str = ''
     mvc_right: bool = False
+    delay_ms: int = 0
+    first_cue_ticks: int = 0
 
 
 @dataclass(frozen=True)
@@ -100,6 +131,7 @@ class DiscMedia:
     work_folder: str = ''
     warnings: tuple[str, ...] = ()
     video_clips: tuple[tuple[Clip, int], ...] = ()
+    chapter_file: str = ''
 
     @property
     def video(self) -> str:
@@ -107,7 +139,10 @@ class DiscMedia:
 
     @property
     def shift(self) -> int:
-        return max(0, -min((t.pieces[0].timeline_start for t in self.tracks), default=0))
+        # Keep the source origin. Extend it only for tracks advanced across zero.
+        earliest = min((t.pieces[0].timeline_start + min(0, t.delay_ms * 90 + t.first_cue_ticks)
+                        for t in self.tracks), default=0)
+        return max(0, -earliest)
 
 
 @dataclass(frozen=True)
@@ -255,6 +290,60 @@ class DiscDemuxer:
                 path=source.path)) from error
         return target, rows, doc.get('durationEstimated', False)
 
+    def opening_times(self, sources: tuple[Source, ...], windows: tuple[tuple[int, int], ...], items):
+        """Measure opening packets at each cut using the same decoder preroll as extraction."""
+        starts = [{} for _ in windows]
+        with tempfile.TemporaryDirectory(prefix='track-timing-') as tmp:
+            for i, source in enumerate(sources):
+                # A logical audio slot may first appear after one or more PlayItems.
+                # Seek to its first authored interval without reading the gap.
+                groups = {}
+                for slot in source.slots:
+                    entries = slot.get('_mpls_occurrences')
+                    if entries and None in entries:
+                        active = [item for item, entry in zip(items, entries) if entry]
+                        positions = tuple(next((max(a, item.start) for item in active
+                                                if item.end > a and item.start < b), None) for a, b in windows)
+                    else:
+                        positions = tuple(a for a, _ in windows)
+                    groups.setdefault(positions, []).append(slot)
+                for j, (positions, slots) in enumerate(groups.items()):
+                    probes = [(index, pos, windows[index][1]) for index, pos in enumerate(positions) if pos is not None]
+                    if not probes:
+                        continue
+                    ranges = [(pos, min(end, pos + PTS_HZ // 4)) for _, pos, end in probes]
+                    _, rows, _ = self._request(source, slots, ranges, Path(tmp) / f'{i}-{j}')
+                    for row, (index, _, _) in zip(rows, probes, strict=True):
+                        for slot, track in zip(slots, row['tracks'], strict=True):
+                            offset = next((p['fileOffset'] for p in track['parts'] if 'fileOffset' in p), None)
+                            if offset is not None:
+                                starts[index][str(slot['index'])] = row['outputStart'] + offset - windows[index][0]
+        video = main_video_track(slot for source in sources for slot in source.slots)
+        reference = str(video['index']) if video else None
+        return tuple(disc_delays_ms(times, times.get(reference)) if not video or reference in times else {}
+                     for times in starts)
+
+    def omitted_video_start(self, source: Source, work: Path) -> int | None:
+        """An audio-only output still uses the original video's clock at this cut."""
+        path = Path(source.path)
+        if path.suffix.lower() == '.mpls':
+            video = main_video_track(self.service._mpls_track_streams(source.path))
+            if video is None:
+                return None
+            end = min(source.end, source.start + PTS_HZ // 4)
+            _, (row,), _ = self._request(source, [dict(video, type='video')], [(source.start, end)], work)
+            return row['outputStart'] - source.start
+
+        video = main_video_track(self.service._m2ts_track_streams(source.path))
+        if video is None:
+            return None
+        streams = self.service._read_media_streams(source.path, cancel_event=self.cancel)
+        samples = [s for s in streams if self.service._stream_service_id(s) == video['pid']]
+        starts = standalone_starts(path, [dict(video, _detail_streams=samples)])
+        if video['index'] not in starts:
+            raise _no_data(source.path, video['pid'])
+        return starts[video['index']]
+
     def _parts(self, source, slot, track, row, folder, retry, warnings):
         """Reuse good files and isolate only the failed PlayItems of a non-video track."""
         video = slot['type'] == 'video'
@@ -351,10 +440,22 @@ class DiscDemuxer:
                     warnings.append(translate_text(
                         'Extraction shortfall for {source} ({track}): up to {loss:.3f} seconds per interval.'
                     ).format(source=Path(source.path).name, track=track['selector'], loss=loss / PTS_HZ))
+            # A subtitle file may start long before its first cue. Advancing a late
+            # cue within that gap should not move the video or the chapter clock.
+            delay_ms = (slot.get('delay_ms') or 0) if slot['type'] == 'subtitles' else 0
+            first_cue = 0
+            if delay_ms < 0 and slot['codec_name'] == 'pgs':
+                with open(pieces[0].path, 'rb') as stream:
+                    header = stream.read(6)
+                if len(header) == 6 and header[:2] == b'PG':
+                    first_cue = int.from_bytes(header[2:], 'big')
+            elif delay_ms < 0 and pieces[0].cue_bounds_ms:
+                first_cue = pieces[0].cue_bounds_ms[0] * 90
             tracks.append(Track(slot['type'], slot['codec_name'], slot.get('language') or 'und', pieces,
                                 target=slot.get('target', ''), profile=' '.join(dict.fromkeys(p.get('profile', '') for p in parts)),
                                 channels=first.get('channels', 0), bits=first.get('bitsPerSample', 0),
-                                enhancement=enhancement, order=slot.get('order', i),
+                                enhancement=enhancement, order=slot.get('order', i), delay_ms=delay_ms,
+                                first_cue_ticks=first_cue,
                                 fps=rate, video_clips=tuple(clips),
                                 early_end_ticks=parts[-1].get('earlyEndTicks', 0), name=slot.get('track_name', '')))
         return DiscMedia(tuple(tracks), row['end'] - row['start'], fps=fps, warnings=tuple(warnings),

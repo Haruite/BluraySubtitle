@@ -68,6 +68,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         playlist = self._loaded_playlist(mpls_path)
         chapter = playlist.chapter if playlist else Chapter(mpls_path)
         timeline = chapter.timeline
+        stream_dir = self._get_stream_dir_for_bdmv_index(bdmv_index)
+        has_media = playlist and any(t.get('codec_type') in ('video', 'audio') for t in playlist.tracks)
 
         def _find_insert_row(target_bdmv: int, target_mpls: str, start_pts: int) -> int:
             if not hasattr(self, 'table3') or not self.table3:
@@ -166,16 +168,20 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     dur_col = ENCODE_SP_LABELS.index('duration')
                     out_col = ENCODE_SP_LABELS.index('output_name')
                     tracks_col = ENCODE_SP_LABELS.index('tracks')
-                    play_col = ENCODE_SP_LABELS.index('play')
 
                     default_selected = 'segment' in self._app_config.disc_selection.sp_categories
                     reason = 'Chapters excluded from the main output.'
-                    self.table3.setItem(row, sel_col, SpSelectionItem(
+                    selection = SpSelectionItem(
                         default_selected, reason,
                         disc_root=self._get_disc_root_for_bdmv_index(bdmv_index),
                         allow_default_selection=self._app_config.remux.keep_sp_by_default,
-                    ))
-                    self.table3.item(row, sel_col).category = 'segment'
+                    )
+                    selection.category = 'segment'
+                    # A chapter checkbox change can insert rows without another SP scan.
+                    if has_media and m2ts_files and (playlist.can_preview or all(
+                            disc_files.isfile(os.path.join(stream_dir, name)) for name in m2ts_files)):
+                        selection.playback_source = mpls_path
+                    self.table3.setItem(row, sel_col, selection)
 
                     self.table3.setItem(row, bdmv_col, QTableWidgetItem(str(bdmv_index)))
                     self.table3.setItem(row, mpls_col, QTableWidgetItem(os.path.basename(mpls_path)))
@@ -215,13 +221,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     btn_tracks.setText(self.t('edit tracks'))
                     btn_tracks.clicked.connect(partial(self.on_edit_tracks_from_sp_table, -1))
                     self.table3.setCellWidget(row, tracks_col, btn_tracks)
-
-                    # Set play button
-                    self.table3.setItem(row, play_col, None)
-                    btn_play = QToolButton(self.table3)
-                    btn_play.setText(self.t('play'))
-                    btn_play.clicked.connect(self._on_play_sp_table_row_clicked)
-                    self.table3.setCellWidget(row, play_col, btn_play)
         finally:
             self._updating_sp_table = False
 
@@ -674,6 +673,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         if self._sp_scan_error:
             return
         try:
+            self._refresh_sp_play_buttons()
             self._apply_table3_uncheck_rows_covered_by_table2()
             if self._bdmv_load_dialog is None:
                 self._recompute_sp_output_names()
@@ -1221,6 +1221,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         'm2ts_type': type_item.text().strip() if type_item else '',
                     }
 
+                play_col = ENCODE_SP_LABELS.index('play')
                 self.table3.setRowCount(len(entries))
                 for i, e in enumerate(entries):
                     bdmv_index = int(e.get('bdmv_index') or 0)
@@ -1269,13 +1270,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     btn_tracks.setText(self.t('edit tracks'))
                     btn_tracks.clicked.connect(partial(self.on_edit_tracks_from_sp_table, -1))
                     self.table3.setCellWidget(i, tracks_col, btn_tracks)
-                    play_col = ENCODE_SP_LABELS.index('play') if 'play' in ENCODE_SP_LABELS else -1
-                    if play_col >= 0:
-                        self.table3.setItem(i, play_col, None)
-                        btn_play = QToolButton(self.table3)
-                        btn_play.setText(self.t('play'))
-                        btn_play.clicked.connect(self._on_play_sp_table_row_clicked)
-                        self.table3.setCellWidget(i, play_col, btn_play)
+                    self.table3.removeCellWidget(i, play_col)
                     for key in ('vpy_path', 'edit_vpy', 'preview_script'):
                         column = ENCODE_SP_LABELS.index(key)
                         self.table3.setItem(i, column, None)

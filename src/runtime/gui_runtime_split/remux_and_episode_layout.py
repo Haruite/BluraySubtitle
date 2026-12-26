@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import QTableWidget, QToolButton, QTableWidgetItem, \
 from src.bdmv.episodes import episode_plan
 from src.core import disc_files
 from src.core import BDMV_LABELS, \
-    ENCODE_REMUX_LABELS, ENCODE_LABELS, \
+    ENCODE_LABELS, \
     REMUX_LABELS, CURRENT_UI_LANGUAGE, MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
 from src.exports.utils import get_time_str
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
@@ -77,16 +77,16 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         return out
 
     def _get_remux_source_path_from_table2_row(self, row_index: int) -> str:
-        try:
-            out_col = ENCODE_REMUX_LABELS.index('output_name')
-        except Exception:
-            out_col = 3
+        labels = self.table2.property('columnKeys') or ()
+        if 'output_name' not in labels:
+            return ''
+        out_col = labels.index('output_name')
         item = self.table2.item(row_index, out_col)
         if item:
             data = item.data(Qt.ItemDataRole.UserRole)
             if isinstance(data, str) and data:
                 return os.path.normpath(data)
-        if hasattr(self, 'remux_folder_path'):
+        if self._encode_input_mode == 'remux' and hasattr(self, 'remux_folder_path'):
             folder = self._normalize_path_input(self.remux_folder_path.text())
             if folder and item and item.text().strip():
                 return os.path.normpath(os.path.join(folder, item.text().strip()))
@@ -194,6 +194,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
     def on_bdmv_folder_path_change(self):
         if self._close_pending:
             return
+        if self.get_selected_function_id() == 4 and self._encode_input_mode == 'bdmv':
+            self._update_3d_controls(reset=True)
         self._bdmv_load_pending = True
         self._bdmv_load_replaced = self._bdmv_load_dialog is not None
         self._cancel_subtitle_folder_scan()
@@ -221,7 +223,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             self._bdmv_load_pending = False
             self.diy_page.load_folder(path)
             return
-        if function_id == 4 and self._encode_input_mode == 'remux':
+        if function_id == 4 and self._encode_input_mode != 'bdmv':
             self._bdmv_load_pending = False
             return
         if not path:
@@ -326,7 +328,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         current_path = self._normalize_path_input(self.bdmv_folder_path.text())
         self._bdmv_load_replaced |= (
             current_path != worker.source_folder or self.get_selected_function_id() != worker.function_id
-            or (worker.function_id == 4 and self._encode_input_mode == 'remux')
+            or (worker.function_id == 4 and self._encode_input_mode != 'bdmv')
         )
         if self._close_pending or self._bdmv_load_replaced:
             self._finish_bdmv_load()
@@ -348,6 +350,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         def apply_inventory() -> Generator[None, None, None]:
             # A small PLAYLIST can finish before the queued source reset even starts.
             self._bdmv_inventory = inventory
+            self._track_timing_cache.clear()
             # Queued playlist updates use the original row numbers, even if a later stream read failed.
             if skipped_rows and not has_discs:
                 self._clear_bdmv_tables(keep_secondary_table=function_id in (1, 2))
@@ -355,9 +358,9 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 for row in reversed(skipped_rows):
                     self.table1.removeRow(row)
                     yield
-            if function_id == 3:
-                self._apply_remux_mode()
             self._bdmv_source_state_path = os.path.normcase(os.path.abspath(current_path))
+            if function_id in (3, 4):
+                self._update_3d_controls()
             self._resize_table_columns_for_language(self.table1)
             self._scroll_table_to_primary_column(self.table1)
             self.table1.sync_selection()
@@ -465,7 +468,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
 
     def _clear_bdmv_tables(self, *, keep_secondary_table: bool = False) -> None:
         self._bdmv_inventory = {}
-        self.preserve_mvc_checkbox.hide()
+        self._update_3d_controls(reset=True)
         with QSignalBlocker(self.table1):
             self.table1.setRowCount(0)
         self.table1.sync_selection()
@@ -489,6 +492,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._manual_sp_tracks = {}
         self._track_lossless_audio_config = {}
         self._track_language_config = {}
+        self._track_delay_config = {}
+        self._track_timing_cache.clear()
         self._sp_scan_completed = False
         self._sp_scan_error = ''
         self.altered = True

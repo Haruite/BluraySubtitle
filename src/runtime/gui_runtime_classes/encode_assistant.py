@@ -971,8 +971,9 @@ class EncodeAssistant(QObject):
 
     def _source_scope(self) -> tuple:
         gui = self.gui
-        path = gui.remux_folder_path if gui._encode_input_mode == 'remux' else gui.bdmv_folder_path
-        return gui._encode_input_mode, path.text().strip(), gui._is_movie_mode()
+        path = {'remux': gui.remux_folder_path, 'demux': gui.track_file_panel.folder}.get(
+            gui._encode_input_mode, gui.bdmv_folder_path)
+        return gui._encode_input_mode, path.text().strip(), gui._encode_input_mode == 'bdmv' and gui._is_movie_mode()
 
     def _rows(self, choices) -> dict[str, dict]:
         gui = self.gui
@@ -992,7 +993,7 @@ class EncodeAssistant(QObject):
                 template_id = vpy_widget.property('vpyTemplateId') if vpy_widget is not None else ''
                 output = table.item(index, columns.index('output_name'))
                 duration_key = 'duration' if kind == 'sp' else 'ep_duration'
-                duration = table.item(index, columns.index(duration_key))
+                duration = table.item(index, columns.index(duration_key)) if duration_key in columns else None
                 row_id = sha256(json.dumps(key).encode()).hexdigest()[:20]
                 rows[row_id] = {
                     'table': table, 'index': index, 'key': key, 'choice': choice, 'parameter_key': parameter_key,
@@ -1129,7 +1130,7 @@ class EncodeAssistant(QObject):
     def _check_playlists(self) -> dict:
         gui = self.gui
         if gui._encode_input_mode != 'bdmv':
-            return {'source_mode': 'remux', 'playlists': [], 'episodes': [],
+            return {'source_mode': gui._encode_input_mode, 'playlists': [], 'episodes': [],
                     'issues': [gui.t('Load a Blu-ray source to check playlists and episodes.')]}
         inputs = gui._collect_config_inputs()
         selected = {os.path.normcase(os.path.normpath(path)): path for path in inputs['segments']}
@@ -1318,7 +1319,9 @@ class EncodeAssistant(QObject):
                 bit_depth=choice.bit_depth if choice else '10',
                 chroma_format=choice.output_chroma_format if choice and choice.chroma_format else 'yuv420',
                 resolution=resolution, hdr_to_sdr=context['hdr_to_sdr'],
-                auto_crop=context['auto_crop'] and (resolution.enabled or context['hdr_to_sdr']),
+                auto_crop=context['auto_crop'] and (
+                    resolution.enabled or context['hdr_to_sdr'] or context['source_mode'] == 'demux'
+                ),
             ))
         if not samples:
             raise ValueError(gui.t('No selected video is available for sampling.'))

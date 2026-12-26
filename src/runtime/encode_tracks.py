@@ -42,7 +42,7 @@ def disc_video(media: DiscMedia, track: Track, folder: Path) -> DiscMedia:
     # Compute the shift before isolating the track. Audio may have started before the first video.
     piece = track.pieces[0]
     video = replace(track, pieces=(replace(piece, delay=piece.delay + media.shift),))
-    return replace(media, tracks=(video,), cover='', chapters=(), work_folder=str(folder),
+    return replace(media, tracks=(video,), cover='', chapters=(), chapter_file='', work_folder=str(folder),
                    video_clips=track.video_clips, fps=track.fps or media.fps, enhancement=track.layer_path)
 
 

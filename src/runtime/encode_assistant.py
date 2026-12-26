@@ -16,8 +16,9 @@ from src.core.atomic_text import write_text_atomic as write_assistant_text
 from src.core.tool_paths import require_tool_path, tool_path
 from src.core.video_format import OutputResolution
 from src.exports.utils import get_vspipe_environment, run_vspipe
-from src.runtime.encode_source import hdr_to_sdr_source, probe_actual_encode_source
+from src.runtime.encode_source import DEMUX_SOURCE_VPY, hdr_to_sdr_source, probe_actual_encode_source
 from src.runtime.hdr_to_sdr import vpy_hdr_to_sdr
+from src.runtime.track_files import demux_video_options
 from src.runtime.video_crop import detect_black_borders, write_vapoursynth_crop
 from src.runtime.vpy_output import vpy_with_output_format
 from src.runtime.vpy_templates import bind_vpy_paths, bind_vpy_source
@@ -203,6 +204,8 @@ def render_assistant_sample(sample: AssistantSample, folder: Path, *, input_mode
     with tempfile.TemporaryDirectory(prefix='vpy-', dir=folder) as work, media_input(sample.source) as media_url:
         environment['BLURAYSUB_VPY_SOURCE'] = media_url
         working_dir = Path(work)
+        if input_mode == 'demux':
+            environment.update(demux_video_options(sample.source, working_dir))
         draft = None
         if sample.vpy_text is not None:
             script = bind_vpy_paths(sample.vpy_text, sample.source, sample.subtitle_path)
@@ -215,7 +218,10 @@ def render_assistant_sample(sample: AssistantSample, folder: Path, *, input_mode
             draft = working_dir / 'candidate.vpy'
             draft.write_text(script, encoding='utf-8')
             if sample.auto_crop:
-                crop = detect_black_borders(sample.source, cancel_event=cancel_event)
+                crop = detect_black_borders(
+                    sample.source, cancel_event=cancel_event, source_probe=source,
+                    demux_env=environment if input_mode == 'demux' else None,
+                )
                 write_vapoursynth_crop(str(draft), crop)
         request = {
             'folder': str(folder), 'source': media_url, 'range': sample.media_range,
@@ -225,7 +231,7 @@ def render_assistant_sample(sample: AssistantSample, folder: Path, *, input_mode
         wrapper = working_dir / 'render.vpy'
         wrapper.write_text(
             f'import json\nrequest = json.loads({json.dumps(request)!r})\n'
-            + _LOAD_SOURCE
+            + (DEMUX_SOURCE_VPY if input_mode == 'demux' else _LOAD_SOURCE)
             + (vpy_hdr_to_sdr(hdr_source) if hdr_source.is_hdr else '')
             + _RENDER_FRAMES,
             encoding='utf-8',

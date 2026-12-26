@@ -7,6 +7,7 @@ The declarations are verified against the mixins by
 from __future__ import annotations
 
 from collections.abc import Generator
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
     from src.runtime.gui_runtime_classes.disc_table_widget import MenuFilename
     from src.runtime.gui_runtime_classes.settings_dialog import SettingsDialog
     from src.runtime.remux import RemuxRequest
+    from src.runtime.sp import SpEntry
     from src.runtime.track_files import MuxRequest
     from src.runtime.video_crop import VideoCropPlan
 
@@ -123,6 +125,8 @@ class BluraySubtitleGuiBase(QWidget):
         self._track_selection_config = None
         self._track_lossless_audio_config = None
         self._track_language_config = None
+        self._track_delay_config = None
+        self._track_timing_cache = None
         self._updating_sp_table = None
         self._vsedit_edit_sessions = None
         self._vsedit_preview_sessions = None
@@ -137,6 +141,7 @@ class BluraySubtitleGuiBase(QWidget):
         self.encode_box = None
         self.encode_source_bdmv_radio = None
         self.encode_source_remux_radio = None
+        self.encode_source_demux_radio = None
         self.encode_source_row = None
         self.episode_length_row = None
         self.exe_button = None
@@ -407,9 +412,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _dismiss_sp_scan_progress_ui(self):
         raise NotImplementedError
 
-    def _edit_chapters_for_mkv(self, mkv_path: str):
-        raise NotImplementedError
-
     def _edit_output_folder(self, text: str) -> None:
         raise NotImplementedError
 
@@ -447,9 +449,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _exit_application(self) -> None:
-        raise NotImplementedError
-
-    def _extract_attachment_to_temp_and_open(self, mkv_path: str, attachment_id: str, filename: str):
         raise NotImplementedError
 
     def _extract_track_to_temp_and_open(self, mkv_path: str, track_id: int, codec_id: str):
@@ -514,7 +513,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _iter_table2_episode_m2ts_details(self, bdmv_index: int):
         raise NotImplementedError
 
-    def _launch_row_preview(self, path: Path, source_path: str, subtitle_path: str, *, bit_depth: str, chroma_format: str, resolution: OutputResolution, crop_plan: VideoCropPlan | None, hdr_source: HdrToSdrSource | None) -> None:
+    def _launch_row_preview(self, path: Path, source_path: str, subtitle_path: str, *, bit_depth: str, chroma_format: str, resolution: OutputResolution, crop_plan: VideoCropPlan | None, hdr_source: HdrToSdrSource | None, streams: ExitStack, demux_options: dict[str, str]) -> None:
         raise NotImplementedError
 
     def _loaded_playlist(self, path: str) -> PlaylistInventory | None:
@@ -718,6 +717,9 @@ class BluraySubtitleGuiBase(QWidget):
     def _refresh_sp_outputs_after_selection_change(self) -> None:
         raise NotImplementedError
 
+    def _refresh_sp_play_buttons(self) -> None:
+        raise NotImplementedError
+
     def _refresh_subtitle_suffix_options(self):
         raise NotImplementedError
 
@@ -846,9 +848,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _show_app_config_error(self, action: str, error: Exception | str) -> None:
         raise NotImplementedError
 
-    def _show_attachments_dialog(self, mkv_path: str):
-        raise NotImplementedError
-
     def _show_bottom_message(self, text: str, duration_ms: int=10000):
         raise NotImplementedError
 
@@ -864,7 +863,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _show_task_summary(self, title: str, message: str, *, hint: str='') -> None:
         raise NotImplementedError
 
-    def _show_tracks_dialog(self, title: str, streams: list[dict[str, object]], selected_indexes: Optional[set[str]]=None, pid_lang: Optional[dict[int, str]]=None, source_mkv: Optional[str]=None, language_map: Optional[dict[str, str]]=None, lossless_audio_map: Optional[dict[str, str]]=None, *, read_only: bool=False) -> Optional[set[str]]:
+    def _show_tracks_dialog(self, title: str, streams: list[dict[str, object]], selected_indexes: Optional[set[str]]=None, pid_lang: Optional[dict[int, str]]=None, source_mkv: Optional[str]=None, language_map: Optional[dict[str, str]]=None, lossless_audio_map: Optional[dict[str, str]]=None, *, track_key: str='', read_only: bool=False, sp_entry: SpEntry | None=None) -> Optional[set[str]]:
         raise NotImplementedError
 
     def _sp_coverage_reason(self, bdmv_index, sp_detail, sp_track_key, sp_mpls_path, commentary_main=None):
@@ -944,6 +943,9 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _translate_widget_texts(self):
+        raise NotImplementedError
+
+    def _update_3d_controls(self, *, reset: bool=False) -> None:
         raise NotImplementedError
 
     def _update_builtin_vpy_strength(self, name: str, value: float) -> None:
@@ -1045,12 +1047,6 @@ class BluraySubtitleGuiBase(QWidget):
     def on_disc_table_changed(self) -> None:
         raise NotImplementedError
 
-    def on_edit_attachments_from_mkv_row(self, table: QTableWidget, row_index: int | str):
-        raise NotImplementedError
-
-    def on_edit_chapters_from_mkv_row(self, table: QTableWidget, row_index: int | str):
-        raise NotImplementedError
-
     def on_edit_sp_vpy_clicked(self):
         raise NotImplementedError
 
@@ -1102,7 +1098,7 @@ class BluraySubtitleGuiBase(QWidget):
     def open_vpy_in_editor(self, path: str):
         raise NotImplementedError
 
-    def open_vpy_in_vsedit(self, path: str) -> Optional[QProcess]:
+    def open_vpy_in_vsedit(self, path: str, *, demux_options: dict[str, str] | None=None) -> Optional[QProcess]:
         raise NotImplementedError
 
     def refresh_sp_table(self, configuration: dict[int, dict[str, int | str]]):

@@ -21,7 +21,8 @@ from src.runtime.audio_conversion import (
     _identify_tracks, audio_gap_sidecar_path, pgs_compression_args, write_audio_gap_sidecar,
 )
 from src.runtime.disc_audio import prepare_audio
-from src.runtime.disc_demux import DiscDemuxer, DiscMedia, Piece, Source, Track
+from src.runtime.disc_demux import DiscDemuxer, DiscMedia, Piece, Source, Track, disc_delays_ms
+from src.runtime.video_timeline import main_video_track
 from src.runtime.dolby_vision import inspect_dolby_vision, mux_dolby_vision_layers
 from src.runtime.encode_source import matroska_static_hdr_arguments
 from src.runtime.mvc import prepare_stereo
@@ -39,8 +40,10 @@ class DiscJob:
     image: SpJob | None = None
 
 
-def _sources(path, slots, start, end, choices, languages, *, include_video, first_order=0, track_names=None, angle=1):
+def _sources(path, slots, start, end, choices, languages, *, include_video, first_order=0, track_names=None,
+             angle=1, delays=()):
     providers = {}
+    targets = dict(delays)
     for order, slot in enumerate(slots, start=first_order):
         if slot['type'] == 'video' and not include_video:
             continue
@@ -51,6 +54,7 @@ def _sources(path, slots, start, end, choices, languages, *, include_video, firs
             slot, order=order, target=choices.get(key, choices.get(pid, '')),
             language=languages.get(key) or languages.get(pid) or slot.get('language') or 'und',
             track_name=title.for_range(start, end) if title else '',
+            delay_ms=targets.get(key, targets.get(pid)),
         ))
     return [Source(provider, tuple(rows), start, end, angle if Path(provider) == Path(path) else 1)
             for provider, rows in providers.items()]
@@ -157,7 +161,12 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
                 end = timeline.items[job.maximum_clips - 1].end
         sources = _sources(job.source_path, job.slots, start, end, choices(row), dict(job.track_language_overrides),
                            include_video=not job.episode_main_mpls_path and (row.encodes_video if row else ext == '.mkv'),
-                           first_order=first_order, track_names=track_names, angle=job.entry.angle)
+                           first_order=first_order, track_names=track_names, angle=job.entry.angle,
+                           delays=row.container_edits.track_delays_ms if row else ())
+        if ext not in MATROSKA_SUFFIXES and any(s['delay_ms'] is not None for source in sources for s in source.slots):
+            raise ValueError(translate_text(
+                'SP output in row {row} cannot store track delays: {path}'
+            ).format(row=job.entry_index, path=job.output_path))
         return sources, start, end
 
     for job in main_jobs:
@@ -165,8 +174,8 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
             row = main_by_key.get(key)
             sources = _sources(job.mpls_path, job.slots, start, end, choices(row),
                                dict(job.track_language_overrides), include_video=row is None or row.encodes_video,
-                               track_names=track_names,
-                               angle=job.angle)
+                               track_names=track_names, angle=job.angle,
+                               delays=row.container_edits.track_delays_ms if row else ())
             # One logical track can have zero, one, or several physical PID relations.
             next_order = len(job.slots)
             for sp in linked.get(os.path.normcase(os.path.abspath(name)), ()):
@@ -262,6 +271,20 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
     tracks = [t for t in tracks if not t.enhancement]
     tracks.sort(key=lambda t: (('video', 'audio', 'subtitles').index(t.kind), t.order))
     if encode:
+        # The same playlist can supply several episodes with different first packets.
+        # Resolve edited starts once per output, after joining all providers.
+        targets = {slot['order']: slot['delay_ms'] for source in sources for slot in source.slots
+                   if slot.get('delay_ms') is not None and slot['type'] in ('audio', 'video')}
+        if targets:
+            video = main_video_track(slot for source in sources for slot in source.slots)
+            starts = {t.order: t.pieces[0].timeline_start for t in tracks if t.kind in ('audio', 'video')}
+            if video is None or video.get('_mpls_slot_index', 0) != 0:
+                reference = reader.omitted_video_start(sources[0], work / 'video-start')
+            else:
+                reference = starts[video['order']]
+            original = disc_delays_ms(starts, reference)
+            tracks = [replace(t, delay_ms=targets[t.order] - original[t.order]) if t.order in targets else t
+                      for t in tracks]
         enhancement = next((t.layer_path for t in tracks if t.kind == 'video'), '')
     cover = job.cover
     if cover and disc_files.image_path(cover):
@@ -379,7 +402,7 @@ def subtitle_pieces(track: Track, work: Path, index: int, cancel_event) -> tuple
 
 def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_file='', encoded_videos: tuple[str, ...] = (),
              video_timestamps_file='', encoded_video_hdr=None, encoded_video_bt709=False,
-             subtitle_file='', subtitle_language='', chapter_file='', compress_pgs=False, save_gaps=False, cancel_event=None,
+             subtitle_file='', subtitle_language='', compress_pgs=False, save_gaps=False, cancel_event=None,
              mux_progress: Callable[[int], None] | None = None):
     """One final mux. Input-local IDs are independent of transport PIDs and STN slot numbers."""
     output = Path(output_file)
@@ -397,6 +420,7 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
         if not tracks:
             raise ValueError(translate_text('No tracks are selected for output: {path}').format(path=output))
         args = [require_tool_path('MKV_MERGE_PATH'), '-o', str(temporary)]
+        chapter_file = media.chapter_file
         if chapter_file:
             if media.shift:
                 args.extend(['--chapter-sync', str(round(media.shift / 90))])
@@ -422,7 +446,7 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
             if track.kind == 'audio':
                 runs = track.audio_runs or tuple((p.timeline_start / PTS_HZ, (p.end - p.start) / PTS_HZ)
                                                  for p in parts)
-                offset = media.shift / PTS_HZ
+                offset = media.shift / PTS_HZ + track.delay_ms / 1000
                 audio_runs[index] = tuple((start + offset, length) for start, length in runs)
             staged = bool(encoded_videos) and track.kind == 'video'
             encoded = bool(encoded_video_file) and track.kind == 'video'
@@ -440,7 +464,8 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
                            if previous.sample_duration else previous.end)
                     delay = round((piece.timeline_start - end) / 90)
                 else:
-                    delay = round((piece.timeline_start + media.shift) / 90)
+                    # Subsequent joins are relative to the previous part. Shift the track only once.
+                    delay = round((piece.timeline_start + media.shift) / 90) + track.delay_ms
                 inputs.append('--no-chapters')
                 if track.codec == 'truehd' and piece.path.lower().endswith('.thd+ac3'):
                     # The second input-local track is the embedded AC-3 compatibility stream.

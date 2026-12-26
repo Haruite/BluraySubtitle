@@ -49,6 +49,10 @@ The [output plan](../../src/runtime/disc_pipeline.py) deduplicates selected main
 
 **Save .audio-gaps.json during Remux** records known gaps against final track UIDs. A continuous result has an empty track list. Remux-source Encode checks the media size and UIDs before reusing a record. If it is missing or invalid, FFmpeg detects timestamp gaps while decoding.
 
+Encode measures delays from the main video on a disc or the default independent video track in a Remux file. If no video is marked as default, it uses the first independent video. Audio-only files use the file origin. The editor compares first packet times at each disc cut and shows differing delays in output order. Muxing preserves the original video start and shifts each edited track by the difference between its requested and original delay. Subtitle shifts apply to all cues and default to zero. Audio deduplication compares decoded content and adjusted playback intervals, including the source start time for tracks omitted from the gap record.
+
+For Remux input, the chapter editor reads the full Matroska XML. Before accepting edits, it checks time bounds and tests the chapters in a small mux with the installed MKVToolNix. Untouched chapters pass through. Clearing the list removes them from the output. Encode applies attachment edits to the temporary mux result, checks the metadata and extracts new or replaced attachments to compare their SHA-256 hashes with those captured during editing.
+
 ## Blu-ray extraction and tool selection
 
 BluraySubtitle selects logical tracks from the STN, extracts them with tsMuxer and uses MKVToolNix for Matroska assembly. Tests on 2026-12-17 covered [opening delay](#eac3to-and-opening-delay), [playback windows and logical tracks](#playback-windows-and-logical-tracks), [MPLS identification](#mkvtoolnix-chapters-and-track-detection), [individual M2TS files](#reading-individual-m2ts-files-with-mkvtoolnix), [muxing performance](#mkvtoolnix-muxing-performance) and [damaged audio](#extracting-damaged-audio). Track counts and durations can match even when the extracted pictures or audio are wrong.

@@ -62,7 +62,7 @@ def preview_strip(
     return round((center - edge) / step) + int(end), frames
 
 
-def chapter_frames(source: str, duration: int, tick: int, delta: int, offset: int, cancel: Event):
+def chapter_frames(source: str, duration: int, tick: int, delta: int, offset: int, cancel: Event, *, video_stream=None):
     """Step through a matched MKV by decoded presentation timestamps, including VFR sources."""
     # Re-anchor long drags in the most recently decoded buffer, keeping reads bounded.
     span = PTS_HZ * (2 if abs(delta) >= STRIP_RADIUS else 1)
@@ -72,7 +72,8 @@ def chapter_frames(source: str, duration: int, tick: int, delta: int, offset: in
                f'scale={WIDTH}:{HEIGHT}:flags=fast_bilinear,format=rgb24,showinfo=checksum=0')
     command = [
         require_tool_path('FFMPEG_PATH'), '-nostdin', '-hide_banner', '-nostats', '-loglevel', 'info',
-        '-copyts', '-ss', f'{seek:.6f}', '-i', source, '-map', '0:v:0', '-vf', filters,
+        '-copyts', '-ss', f'{seek:.6f}', '-i', source, '-map',
+        '0:V:0' if video_stream is None else f'0:{video_stream}', '-vf', filters,
         '-fps_mode', 'passthrough', '-f', 'rawvideo', 'pipe:1',
     ]
     result = run_command(command, capture_output=True, cancel_event=cancel)

@@ -79,6 +79,7 @@ MKV_LABELS = ["select", "filename", "duration", "episode", "duration_difference"
 REMUX_LABELS = ["sub_path", "language", "ep_duration", "bdmv_index", "start_at_chapter", "end_at_chapter", "adjust_time", "m2ts_file", "m2ts_file_detail", "output_name", "play"]
 ENCODE_LABELS = ["sub_path", "language", "ep_duration", "bdmv_index", "start_at_chapter", "end_at_chapter", "adjust_time", "m2ts_file", "m2ts_file_detail", "output_name", "vpy_path", "edit_vpy", "preview_script", "play", "video_encode_device"]
 ENCODE_SP_LABELS = ["select", "bdmv_index", "mpls_file", "m2ts_file", "m2ts_file_detail", "m2ts_type", "duration", "playlist_notes", "output_name", "tracks", "vpy_path", "edit_vpy", "preview_script", "play", "video_encode_device"]
+ENCODE_DEMUX_LABELS = ["output_name", "sub_path", "language", "vpy_path", "edit_vpy", "preview_script", "play", "video_encode_device"]
 ENCODE_REMUX_LABELS = ["filename", "sub_path", "language", "ep_duration", "output_name", "vpy_path", "edit_vpy", "preview_script", "play", "edit_tracks", "edit_chapters", "edit_attachments", "video_encode_device"]
 DEFAULT_APPROX_EPISODE_DURATION_SECONDS = 24 * 60
 CURRENT_UI_LANGUAGE = "en"

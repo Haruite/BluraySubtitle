@@ -16,10 +16,11 @@ from unittest.mock import Mock, patch
 from src.bdmv.metadata import read_metadata
 from src.bdmv.navigation import read_navigation
 from src.runtime.disc_demux import DemuxError, DiscDemuxer, DiscMedia, Piece, Source, Track
+from src.runtime.encode_tracks import disc_video
 from src.runtime.remux import RemuxRequest
 from src.runtime import TaskCancelled
 from src.runtime.track_files import (
-    check_demux_bases, collect_track_files, export_tracks, mux_track_files, plan_mux, scan_track_folder,
+    check_demux_bases, collect_track_files, export_tracks, mux_track_files, plan_mux, scan_track_folder, track_media,
 )
 from src.runtime.services import BluraySubtitle  # Import the composed service before its split mixins.
 from src.runtime.services_split import remux_and_episode_workflows as remux_service_module
@@ -28,6 +29,22 @@ from src.runtime.services_split.remux_and_episode_workflows import RemuxEpisodeW
 
 
 class TrackFileTests(unittest.TestCase):
+    def test_encoding_each_loose_video_uses_the_group_origin_but_not_its_shared_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ('EP.T01.und FPS 24000-1001 DELAY 0ms.264', 'EP.T02.eng DELAY -125ms.ac3',
+                         'EP.T03.jpn FPS 25 DELAY 250ms.264', 'EP.chapters.xml', 'EP.cover.jpg'):
+                (root / name).write_bytes(b'track')
+            scan = scan_track_folder(root)
+            settings = SimpleNamespace(cleanup_enabled=False)
+            media = track_media(scan.tracks, root, combine_dv=True, progress=None, cancel_event=None,
+                                audio_settings=settings, audio_choices=('',))
+            self.assertEqual((media.chapter_file, media.cover), (str(root / 'EP.chapters.xml'), str(root / 'EP.cover.jpg')))
+            videos = [disc_video(media, t, root) for t in media.tracks if t.kind == 'video']
+            self.assertEqual([(v.fps, v.tracks[0].pieces[0].timeline_start // 90) for v in videos],
+                             [('24000/1001', 125), ('25', 375)])
+            self.assertTrue(all(len(v.tracks) == 1 and not v.chapter_file and not v.cover for v in videos))
+
     def test_recursive_mux_keeps_local_groups_and_copies_only_companions(self):
         with tempfile.TemporaryDirectory() as folder, patch('src.runtime.track_files.require_tool_path'):
             root = Path(folder)

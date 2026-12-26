@@ -1,17 +1,22 @@
 """Read-only Matroska inventory and edits captured for the new output container."""
 from __future__ import annotations
 
+import hashlib
 import json
+import mimetypes
 import os
 import re
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from src.core.episode_files import natural_key
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.exports.utils import run_command
 from src.runtime import TaskCancelled
+from src.runtime.matroska_chapters import chapter_tree, validate_chapters
 
 
 @dataclass(frozen=True)
@@ -23,6 +28,64 @@ class Attachment:
     file_size: int
     description: str = ''
     replacement: str = ''
+    replacement_stamp: tuple[int, int] | None = None
+    replacement_digest: bytes = b''
+
+    @classmethod
+    def from_file(cls, path, cancel, original=None):
+        source = Path(path)
+        stamp = signature(source)
+        checksum = _file_digest(source, cancel)
+        if stamp != signature(source):
+            raise ValueError(translate_text('Attachment file changed: {path}').format(path=path))
+        mime = mimetypes.guess_type(source.name)[0] or 'application/octet-stream'
+        return cls(original.id if original else 0, source.name, mime, original.uid if original else '',
+                   stamp[0], original.description if original else '', str(source), stamp, checksum)
+
+    def validate_file(self):
+        if not self.replacement:
+            return
+        if not os.path.isfile(self.replacement):
+            raise FileNotFoundError(translate_text('File does not exist: {path}').format(path=self.replacement))
+        stamp = signature(self.replacement)
+        if stamp[0] != self.file_size or (self.replacement_stamp and stamp != self.replacement_stamp):
+            raise ValueError(translate_text('Attachment file changed: {path}').format(path=self.replacement))
+
+
+def _file_digest(path, cancel=None):
+    checksum = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        while block := stream.read(1024 * 1024):
+            if cancel and cancel.is_set():
+                raise TaskCancelled()
+            checksum.update(block)
+    return checksum.digest()
+
+
+def export_attachment(source, entry, destination: Path, cancel):
+    """Export original and staged attachments to a new file without opening the payload."""
+    entry.validate_file()
+    with TemporaryDirectory(dir=destination.parent) as tmp:
+        path = Path(tmp) / 'attachment'
+        if entry.replacement:
+            path = Path(entry.replacement)
+        else:
+            result = run_command([require_tool_path('MKV_EXTRACT_PATH'), source, 'attachments',
+                                  f'{entry.id}:{path}'], capture_output=True, text=True, encoding='utf-8',
+                                 errors='replace', cancel_event=cancel)
+            if result.returncode not in (0, 1) or not path.is_file():
+                raise RuntimeError(result.stderr or result.stdout or translate_text('Attachment extraction failed'))
+        with path.open('rb') as stream, destination.open('xb') as out:
+            try:
+                while block := stream.read(1024 * 1024):
+                    if cancel.is_set():
+                        raise TaskCancelled()
+                    out.write(block)
+                out.flush()
+            except (OSError, TaskCancelled):
+                out.close()
+                destination.unlink(missing_ok=True)
+                raise
 
 
 @dataclass(frozen=True)
@@ -30,17 +93,34 @@ class ContainerEdits:
     chapters: str | None = None
     attachments: tuple[Attachment, ...] | None = None
     original_count: int = 0
+    # Absence retains the source name. An explicit empty name clears it.
+    track_names: tuple[tuple[str, str], ...] = ()
+    # A/V delays relative to the main video, or whole-track shifts for subtitles.
+    # An omitted track keeps its timing. Zero explicitly aligns a track to the video.
+    track_delays_ms: tuple[tuple[str, int], ...] = ()
+    reference_video_id: int | None = None
 
     def validate(self):
+        if any(ord(c) < 32 for _, name in self.track_names for c in name):
+            raise ValueError(translate_text('Track names cannot contain control characters.'))
+        if self.chapters:
+            validate_chapters(chapter_tree(self.chapters))
         if self.attachments is None:
             return
         require_tool_path('MKV_PROP_EDIT_PATH')
+        if any(entry.replacement_digest for entry in self.attachments):
+            require_tool_path('MKV_EXTRACT_PATH')
         uids = set()
         for entry in self.attachments:
-            if entry.replacement and not os.path.isfile(entry.replacement):
-                raise FileNotFoundError(translate_text('File does not exist: {path}').format(path=entry.replacement))
+            entry.validate_file()
+            if (not entry.filename.strip() or not all(entry.mime_type.partition('/'))
+                    or any(c.isspace() for c in entry.mime_type)
+                    or any(ord(c) < 32 for value in (entry.filename, entry.description) for c in value)):
+                raise ValueError(translate_text('Invalid attachment name, MIME type or description: {name}').format(
+                    name=entry.filename))
             if entry.uid:
-                if not entry.uid.isdecimal() or not 0 < int(entry.uid) < 2**64 or int(entry.uid) in uids:
+                if (not entry.uid.isascii() or not entry.uid.isdecimal() or len(entry.uid.lstrip('0')) > 20
+                        or not 0 < int(entry.uid) < 2**64 or int(entry.uid) in uids):
                     raise ValueError(translate_text('Invalid or duplicate attachment UID: {uid}').format(uid=entry.uid))
                 uids.add(int(entry.uid))
 
@@ -48,16 +128,17 @@ class ContainerEdits:
         """Only edit the private mux result. Descending IDs survive deletions."""
         if self.attachments is None:
             return
-        self.validate()
-        retained = {e.id: e for e in self.attachments if e.id}
+        retained = {e.id for e in self.attachments if e.id}
         args = [require_tool_path('MKV_PROP_EDIT_PATH'), temporary_output]
         for index in range(self.original_count, 0, -1):
             if index not in retained:
                 args.extend(['--delete-attachment', str(index)])
         for entry in self.attachments:
-            for key, value in (('name', entry.filename), ('mime-type', entry.mime_type), ('uid', entry.uid)):
-                if value:
-                    args += ['--attachment-' + key, value]
+            entry.validate_file()
+            args += ['--attachment-name', entry.filename, '--attachment-mime-type', entry.mime_type,
+                     '--attachment-description', entry.description]
+            if entry.uid:
+                args += ['--attachment-uid', str(int(entry.uid))]
             if not entry.id:
                 args += ['--add-attachment', entry.replacement]
             elif entry.replacement:
@@ -66,13 +147,26 @@ class ContainerEdits:
                 args += ['--update-attachment', str(entry.id)]
         if len(args) > 2 and run_command(args).returncode not in (0, 1):
             raise RuntimeError(translate_text('Attachment update failed, please check'))
-        actual = identify(temporary_output).get('attachments', [])
+
+    def verify_attachments(self, temporary_output: str, actual: list):
+        if self.attachments is None:
+            return
         if len(actual) != len(self.attachments) or any(
                 (expected.filename and row.get('file_name') != expected.filename)
-                or (expected.uid and str(row.get('properties', {}).get('uid')) != expected.uid)
+                or (expected.uid and str(row.get('properties', {}).get('uid')) != str(int(expected.uid)))
+                or row.get('description', '') != expected.description
                 or (expected.mime_type and row.get('content_type') != expected.mime_type)
                 or row.get('size') != expected.file_size for expected, row in zip(self.attachments, actual)):
             raise RuntimeError(translate_text('Attachment update failed, please check'))
+        changed = [(row['id'], entry) for row, entry in zip(actual, self.attachments) if entry.replacement_digest]
+        if changed:
+            with TemporaryDirectory(dir=Path(temporary_output).parent) as tmp:
+                args = [require_tool_path('MKV_EXTRACT_PATH'), temporary_output, 'attachments']
+                args.extend(f'{index}:{Path(tmp) / str(index)}' for index, _ in changed)
+                result = run_command(args)
+                if result.returncode not in (0, 1) or any(
+                        _file_digest(Path(tmp) / str(index)) != entry.replacement_digest for index, entry in changed):
+                    raise RuntimeError(translate_text('Attachment update failed, please check'))
 
 
 def identify(path, cancel_event=None):
@@ -91,6 +185,11 @@ class MatroskaInput:
     streams: tuple[dict, ...]
     attachments: tuple[Attachment, ...]
     has_chapters: bool
+    has_mvc: bool
+
+
+def is_mvc_video(properties: dict) -> bool:
+    return properties.get('codec_id') == 'V_MPEG4/ISO/AVC' and properties.get('stereo_mode') in (13, 14)
 
 
 def signature(path):
@@ -126,6 +225,21 @@ def _link_enhancement_layers(streams):
             base = stream
 
 
+def first_packet_ns(path, stream, cancel_event=None):
+    # mkvmerge's short probe can miss a late first cue. FFprobe stream.start_time
+    # may then be the container start, so read one packet only when needed.
+    result = run_command([
+        require_tool_path('FFPROBE_PATH'), '-v', 'error', '-select_streams', str(stream),
+        '-read_intervals', '%+#1', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', str(path),
+    ], capture_output=True, text=True, encoding='utf-8', errors='replace', cancel_event=cancel_event, timeout=30)
+    if not result.returncode and result.stdout.strip():
+        try:
+            return int(Decimal(result.stdout.splitlines()[0].split(',')[0]) * 1_000_000_000)
+        except (InvalidOperation, ValueError, OverflowError):
+            pass
+    return None
+
+
 def inspect_input(path, cancel_event=None):
     stamp = signature(path)
     info = identify(path, cancel_event)
@@ -152,14 +266,19 @@ def inspect_input(path, cancel_event=None):
             raise ValueError(translate_text('Could not identify media tracks: {path}').format(path=path))
         probes.remove(details)
         props = track['properties']
+        start = props.get('minimum_timestamp')
+        if start is None and kind in ('audio', 'video'):
+            start = first_packet_ns(path, details['index'], cancel_event)
         streams.append(dict(details, index=str(track['id']), track_id=track['id'], track_number=props.get('number'),
                             track_type=track['type'], codec_id=props.get('codec_id'), language=props.get('language', 'und'),
                             bcp47=props.get('language_ietf', ''), track_name=props.get('track_name', ''),
-                            track_uid=props.get('uid'), _detail_streams=[details]))
+                            track_uid=props.get('uid'), minimum_timestamp=start,
+                            _detail_streams=[details]))
     _link_enhancement_layers(streams)
     attachments = tuple(Attachment(t['id'], t['file_name'], t['content_type'], str(t['properties'].get('uid', '')),
                                    t['size'], t.get('description', '')) for t in info.get('attachments', []))
-    return MatroskaInput(str(path), stamp, duration, tuple(streams), attachments, bool(info.get('chapters')))
+    has_mvc = any(track['type'] == 'video' and is_mvc_video(track['properties']) for track in tracks)
+    return MatroskaInput(str(path), stamp, duration, tuple(streams), attachments, bool(info.get('chapters')), has_mvc)
 
 
 def scan_matroska(root, cancel_event):

@@ -26,6 +26,7 @@ from src.runtime.hardware_encode import GPU_BACKENDS, VideoEncodeChoice, gpu_chr
 from src.runtime.matroska_input import ContainerEdits, signature
 from src.runtime.output_files import validate_output_directory
 from src.runtime.sp import SpEntry
+from src.runtime.track_files import MuxRequest
 from src.runtime.vpy_templates import bind_vpy_source
 
 
@@ -126,11 +127,12 @@ class EncodeRequest:
     chapter_titles: dict[str, ChapterNames] | None = None
     track_names: dict[str, dict[str, OutputTrackName]] | None = None
     disc_covers: dict[str, str] | None = None
+    demux_plan: MuxRequest | None = None
 
 
 def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -> EncodeRequest:
     """Check the request and capture the visible CPU command when a row needs it."""
-    if request.input_mode not in ('bdmv', 'remux'):
+    if request.input_mode not in ('bdmv', 'remux', 'demux'):
         raise ValueError(
             translate_text('Unsupported encode input mode: {mode}').format(mode=request.input_mode)
         )
@@ -212,8 +214,25 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                 path=output_folder
             )
         )
-    if not request.main_rows and not (request.input_mode == 'bdmv' and any(row.selected for row in request.sp_rows)):
+    if (not request.main_rows and not (request.input_mode == 'bdmv' and any(row.selected for row in request.sp_rows))
+            and not (request.demux_plan and request.demux_plan.copies)):
         raise ValueError(translate_text('Encode task has no main rows'))
+
+    audio_codecs = {'flac', 'aac', 'opus'}
+    if request.input_mode == 'demux':
+        # Loose tracks use the empty choice for passthrough, including lossy audio.
+        audio_codecs.add('')
+        plan = request.demux_plan
+        if not plan or request.sp_rows or len(request.main_rows) != len(plan.outputs):
+            raise ValueError(translate_text('Task configuration is empty'))
+        for row, (target, tracks) in zip(request.main_rows, plan.outputs):
+            if (Path(row.output_path) != target or not tracks
+                    or row.video_tracks != tuple(str(i) for i, t in enumerate(tracks) if t.kind == 'video')
+                    or row.audio_tracks != tuple(str(i) for i, t in enumerate(tracks) if t.kind == 'audio')
+                    or row.subtitle_tracks != tuple(str(i) for i, t in enumerate(tracks) if t.kind == 'subtitles')):
+                raise ValueError(translate_text('Source changed. Reload the folder: {path}').format(path=source_root))
+    elif request.demux_plan is not None:
+        raise ValueError(translate_text('Unsupported encode input mode: {mode}').format(mode=request.input_mode))
 
     if request.input_mode == 'bdmv':
         if request.main_rows and not request.selected_mpls:
@@ -284,6 +303,9 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
         for number in range(1, 10)
     }
     planned_outputs: set[str] = set()
+    if request.demux_plan:
+        planned_outputs.update(os.path.normcase(str(p)) for p in request.demux_plan.directories)
+        planned_outputs.update(os.path.normcase(str(p)) for _, p in request.demux_plan.copies)
     selected_rows = [(row, request.input_mode == 'remux' and row.source_path.lower().endswith('.mka'))
                      for row in request.main_rows]
     selected_rows.extend((row, True) for row in request.sp_rows if row.selected)
@@ -345,7 +367,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                     row=row_number
                 )
             )
-        if any(codec not in ('flac', 'aac', 'opus') for codec in row.audio_codec_choices):
+        if any(codec not in audio_codecs for codec in row.audio_codec_choices):
             raise ValueError(
                 translate_text('Invalid audio codec choice in row {row}').format(row=row_number)
             )
@@ -448,6 +470,13 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                     path=output_path
                 )
             )
+        if request.demux_plan and subtitle_path and request.settings.subtitle_mode == 'external':
+            sidecar = Path(output_path).with_suffix(Path(subtitle_path).suffix)
+            if os.path.normcase(str(sidecar)) in planned_outputs:
+                raise ValueError(translate_text('Duplicate output path: {path}').format(path=sidecar))
+            if os.path.lexists(sidecar):
+                raise FileExistsError(translate_text('Output file already exists: {path}').format(path=sidecar))
+            planned_outputs.add(os.path.normcase(str(sidecar)))
         normalized_output = os.path.normcase(output_path)
         if normalized_output in planned_outputs:
             if not (request.input_mode == 'bdmv' and is_sp_row and row.uses_main_output):
@@ -535,9 +564,11 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
         require_tool_path("MKV_MERGE_PATH")
         if pending_video_rows and request.input_mode == "remux":
             require_tool_path("MKV_EXTRACT_PATH")
-    if request.input_mode == 'bdmv' and any(row.audio_tracks for row, _ in pending_rows):
+    if request.input_mode in ('bdmv', 'demux') and any(
+            row.audio_tracks and (request.input_mode == 'bdmv' or request.settings.audio_encoding.cleanup_enabled
+                                  or any(row.audio_codec_choices)) for row, _ in pending_rows):
         validate_audio_cleanup_tools()
-    if request.input_mode == 'bdmv' and any(
+    if request.input_mode in ('bdmv', 'demux') and any(
             'aac' in row.audio_codec_choices or row.output_path.lower().endswith('.m4a')
             for row, _ in pending_rows
     ):

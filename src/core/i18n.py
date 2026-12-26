@@ -21,6 +21,11 @@ I18N_ZH_TO_EN = {
     '正在导出 {name} 的轨道': 'Exporting tracks for {name}',
     '正在封装 {path}': 'Muxing {path}',
     '轨道文件': 'Track files',
+    '压制输出': 'Encode outputs',
+    '在上方轨道表修改输出文件名。同组视频共用这里的压制设置。': (
+        'Edit output names in the track list above. Video tracks in each group share these settings.'
+    ),
+    '保留原音轨': 'Keep original audio',
     '轨道文件夹': 'Track folder',
     'BDMV、PLAYLIST 或 ISO': 'BDMV, PLAYLIST or ISO',
     '可拖入原盘文件夹、PLAYLIST 文件夹或 ISO': 'Drop a disc folder, PLAYLIST or ISO here',
@@ -70,7 +75,47 @@ I18N_ZH_TO_EN = {
     '未能单独读取视频轨道 {track}：{path}': 'Could not isolate video track {track}: {path}',
     '来源已更改，请重新加载文件夹：{path}': 'Source changed. Reload the folder: {path}',
     '附件 UID 无效或重复：{uid}': 'Invalid or duplicate attachment UID: {uid}',
-    '已保存，修改仅用于新输出。': 'Saved for the new output only.',
+    '恢复原始内容': 'Restore original',
+    '已修改': 'Edited',
+    '修改仅用于新输出，已有的非空输出文件会跳过。': (
+        'Changes apply only to new outputs. Existing nonempty outputs are skipped.'
+    ),
+    '新增章节': 'Add chapter',
+    '导入章节': 'Import chapters',
+    '正在读取章节…': 'Reading chapters…',
+    '正在检查章节…': 'Checking chapters…',
+    '章节版本 {number}': 'Edition {number}',
+    '有序播放': 'Ordered',
+    '标题版本': 'Title variant',
+    '可拖入 XML 或 OGM 章节文本。结束时间可留空。': (
+        'Drop chapter XML or OGM text here to import. Leave the end blank for a point chapter.'
+    ),
+    '章节指向其他媒体分段。': 'This chapter points to another segment.',
+    '章节文件 (*.xml *.txt *.XML *.TXT)': 'Chapter files (*.xml *.txt *.XML *.TXT)',
+    '请选择一个 XML 或 OGM 章节文件。': 'Select one XML or OGM chapter file.',
+    'Matroska 章节 (*.xml)': 'Matroska chapters (*.xml)',
+    '已导出至 {path}': 'Exported to {path}',
+    '章节时间 {time} 无效。请使用 HH:MM:SS.mmm 格式。': 'Invalid chapter time: {time}. Use HH:MM:SS.mmm.',
+    '章节起点超出文件或上级章节的范围。': 'The chapter starts outside the file or parent chapter.',
+    '结束时间应晚于开始时间，且不能超出文件或上级章节的范围。': (
+        'The end must follow the start and stay inside the file or parent chapter.'
+    ),
+    '同级章节的开始时间必须递增。': 'Chapter starts must increase within the same level.',
+    '版本 {edition}，章节 {chapter}：{error}': 'Edition {edition}, chapter {chapter}: {error}',
+    '描述': 'Description',
+    '大小（字节）': 'Size (bytes)',
+    '已替换': 'Replaced',
+    '已添加': 'Added',
+    '可拖入多个文件添加附件，双击单元格修改信息。新增附件的 UID 留空时会在封装时自动分配。': (
+        'Drop files here to add attachments. Double-click a cell to edit it. '
+        'A blank UID on a new attachment is assigned during muxing.'
+    ),
+    '正在读取附件…': 'Reading attachments…',
+    '提取附件': 'Extract attachment',
+    '正在提取附件…': 'Extracting attachment…',
+    '附件文件已更改：{path}': 'Attachment file changed: {path}',
+    '附件名、MIME 类型或描述无效：{name}': 'Invalid attachment name, MIME type or description: {name}',
+    '输出文件的章节与设置不符。': 'The output chapters do not match the requested changes.',
     '保留子目录结构。轨道、章节和附件的修改仅用于新输出。':
         'Subfolders are preserved. Track, chapter and attachment edits apply only to new outputs.',
     '请核对集数和章节范围。结束章节不计入当前集。':
@@ -1126,7 +1171,7 @@ I18N_ZH_TO_EN = {
     '字幕时长': 'sub duration',
     '轨道': 'tracks',
     '原盘序号': 'bdmv index',
-    '章节序号': 'chapter index',
+    '章节序号': 'Chapter no.',
     '起始章节': 'start at chapter',
     '结束章节': 'end at chapter',
     '偏移': 'offset',
@@ -1140,6 +1185,25 @@ I18N_ZH_TO_EN = {
     '类型': 'track type',
     '逻辑轨道': 'Logical track',
     '轨道名称': 'Track name',
+    '主视频固定为 0 ms，其他音视频轨道的延迟以此为基准。': (
+        'Main video. Other audio and video delays are relative to this track.'
+    ),
+    '相对主视频的延迟。负值表示提前播放，清空可恢复原始时间。': (
+        'Delay relative to the main video. Negative values play earlier. Clear to restore the original timing.'
+    ),
+    '从文件时间轴零点算起的起始时间。清空可恢复原始时间。': (
+        'Start time from the beginning of the file. Clear to restore the original timing.'
+    ),
+    '整体移动这条字幕轨的所有字幕。0 保留原始显示时间。': (
+        'Move all subtitle cues together. Zero keeps their original display times.'
+    ),
+    '按输出顺序排列的延迟为 {values} ms。输入一个数值可统一修改，清空可恢复各自的原始延迟。': (
+        'Delays in output order: {values} ms. Enter one value for all outputs, or clear to restore each original delay.'
+    ),
+    '无法确定轨道 {track} 的起始时间：{path}': 'Cannot determine the start of track {track}: {path}',
+    '轨道 UID': 'Track UID',
+    '原始起始时间': 'Original start time',
+    '第 {row} 行的 SP 输出格式不支持轨道延迟：{path}': 'SP output in row {row} cannot store track delays: {path}',
     '菜单选轨指令': 'Menu stream command',
     '菜单按钮编号': 'Numbered menu button',
     '菜单轨道顺序': 'Menu track order',
@@ -1547,8 +1611,8 @@ I18N_ZH_TO_EN = {
     '添加后缀': 'Add suffix',
     '编辑轨道': 'edit tracks',
     '查看轨道': 'view tracks',
-    '编辑章节': 'edit chapters',
-    '编辑附件': 'Edit Attachment',
+    '编辑章节': 'Edit chapters',
+    '编辑附件': 'Edit attachments',
     '选择所有轨道': 'Select all tracks',
     '自动裁剪多余内容': 'Automatically trim extra content',
     '调整时间': 'Adjust time',
@@ -1640,7 +1704,7 @@ I18N_ZH_TO_EN = {
     'Dolby Vision 不支持 h264 或输出位深 8bit': 'Dolby Vision is not supported with H.264 or 8-bit output depth',
     'm2ts 类型': 'm2ts type',
     '文件名': 'filename',
-    'MIME 类型': 'mime_type',
+    'MIME 类型': 'MIME type',
     'UID': 'UID',
     '全选': 'Select all',
     '提取': 'extract',
@@ -2343,7 +2407,6 @@ I18N_ZH_TO_EN = {
     'mkvextract 未生成 Dolby Vision 视频轨道：{path}': 'mkvextract did not create the Dolby Vision video track: {path}',
     'mkvmerge 未生成 Dolby Vision 基础层 MKV：{path}': 'mkvmerge did not create the Dolby Vision base-layer MKV: {path}',
     '未找到 mkvextract': 'mkvextract not found',
-    '未找到附件 ID': 'Attachment ID not found',
     '附件提取失败': 'Attachment extraction failed',
     '轨道提取失败': 'Track extraction failed',
     '未找到 mkvextract 或 mkvpropedit': 'mkvextract or mkvpropedit not found',
@@ -2363,6 +2426,7 @@ I18N_ZH_TO_EN = {
     'BDN 语言代码': 'BDN language code',
     '无效的视频格式：{value}': 'Invalid video format: {value}',
     '无效的帧率：{value}': 'Invalid frame rate: {value}',
+    '无法确定视频帧率：{path}': 'Cannot determine the video frame rate: {path}',
     '无法加载 libass；已尝试：{paths}': 'Failed to load libass; tried: {paths}',
     'Worker 无法加载字幕轨道': 'Worker failed to load subtitle track',
     '未找到输入文件：{path}': 'Input file not found: {path}',

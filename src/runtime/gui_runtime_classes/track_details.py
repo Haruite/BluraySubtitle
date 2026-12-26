@@ -9,7 +9,7 @@ import struct
 
 from PyQt6.QtCore import Qt, QThreadPool, QTimer
 from PyQt6.QtGui import QPixmap
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QTextBrowser, QToolButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout, QWidget
 
 from src.bdmv.m2ts import M2TS
 from src.bdmv.clpi import CLPI, clpi_path_from_m2ts_path
@@ -17,7 +17,11 @@ from .disc_inspection_dialog import technical_lines
 from src.bdmv.track_names import playlist_key
 from src.runtime import TaskCancelled
 from src.core.i18n import translate_text as tr
+from src.runtime.disc_demux import DiscDemuxer, Source
 from src.runtime.services import BluraySubtitle
+from src.runtime.matroska_input import first_packet_ns
+from src.runtime.video_timeline import track_delay_ms
+from src.exports.utils import get_time_str
 from .custom_table_widget import StyledComboBox
 from .media_read_task import MediaReadTask
 
@@ -133,6 +137,58 @@ def main_ranges(gui):
     return result
 
 
+class TrackDelayItem(QTableWidgetItem):
+    """The main video is fixed at zero. Clearing another cell restores its own delay."""
+
+    def __init__(self, stream, override, reference):
+        super().__init__()
+        self.is_reference = stream is reference
+        if self.is_reference:
+            self.original = '0'
+            self.setToolTip(tr('Main video. Other audio and video delays are relative to this track.'))
+            self.setFlags(self.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        elif stream['codec_type'] in ('subtitle', 'subtitles'):
+            self.original = '0'
+            self.setToolTip(tr('Move all subtitle cues together. Zero keeps their original display times.'))
+        else:
+            self.setToolTip(tr(
+                'Delay relative to the main video. Negative values play earlier. Clear to restore the original timing.'
+            ) if reference else tr('Start time from the beginning of the file. Clear to restore the original timing.'))
+            if stream.get('_mpls_pid_row'):
+                self.original = '…'
+                self.setFlags(self.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            else:
+                origin = reference.get('minimum_timestamp') if reference else 0
+                delay = track_delay_ms(stream.get('minimum_timestamp'), origin, 1_000_000)
+                self.original = tr('unknown') if delay is None else str(delay)
+        self.setText(self.original if self.is_reference or override is None else str(override))
+
+    def set_delays(self, delays, error):
+        if self.is_reference:
+            return
+        values = [tr('unknown') if ms is None else str(ms) for ms in delays]
+        mixed = len(set(values)) > 1
+        original = ' / '.join(values) if mixed else values[0]
+        if self.text() == self.original:
+            self.setText(original)
+        self.original = original
+        self.setFlags(self.flags() | Qt.ItemFlag.ItemIsEditable)
+        if mixed:
+            self.setToolTip(tr('Delays in output order: {values} ms. Enter one value for all outputs, '
+                               'or clear to restore each original delay.').format(values=original))
+        if error:
+            self.setToolTip(self.toolTip() + '\n' + error)
+
+    def override(self):
+        text = self.text().strip()
+        if self.is_reference or not text or text == self.original:
+            return None
+        value = int(text)
+        if not -2_147_483_648 <= value <= 2_147_483_647:
+            raise ValueError
+        return value if str(value) != self.original else None
+
+
 class TrackDetails(QWidget):
     def __init__(self, gui, dialog, table, streams, cols, providers, mkv):
         super().__init__(dialog)
@@ -180,6 +236,53 @@ class TrackDetails(QWidget):
         table.currentCellChanged.connect(self.select_row)
         table.cellClicked.connect(self.select_row)
         self.toggle.setChecked(True)
+
+    def load_playlist_delays(self, gui, dialog, cells, track_key, sp_entry):
+        groups = defaultdict(list)
+        for stream in self.streams:
+            if str(stream['index']) in cells and stream['codec_type'] in ('audio', 'video'):
+                groups[stream['_mpls_source_path']].append(dict(stream, type=stream['codec_type']))
+        if not groups:
+            return
+        path = track_key.removeprefix('main::') if not sp_entry else next(iter(groups))
+        playlist = self.providers.get(playlist_key(path)) or gui._loaded_playlist(path)
+        if not playlist:
+            for source in groups.values():
+                for slot in source:
+                    cells[str(slot['index'])].set_delays([None], tr('Stream parameters unavailable'))
+            return
+        chapter = playlist.chapter
+        angle = sp_entry.angle if sp_entry else chapter.angle
+        if sp_entry:
+            ranges = (sp_entry.chapter_window or (0, chapter.timeline.duration),)
+        else:
+            ranges = tuple(self.ranges.get(playlist_key(path), ())) or ((0, chapter.timeline.duration),)
+        sources = tuple(Source(provider, tuple(rows), angle=angle if playlist_key(provider) == playlist_key(path) else 1)
+                        for provider, rows in groups.items())
+        cache = gui._track_timing_cache
+        key = (ranges, tuple(s.selection() for s in sources), tuple(cells))
+
+        def display(results, error=''):
+            for source in sources:
+                for slot in source.slots:
+                    tid = str(slot['index'])
+                    cells[tid].set_delays([times.get(tid) for times in results], error)
+            self.table.resizeColumnToContents(self.cols.index('track_delay'))
+
+        if key in cache:
+            display(cache[key])
+            return
+
+        def loaded(cancel, results, error):
+            if not cancel.is_set():
+                if results:
+                    cache[key] = results
+                display(results or ({},), error)
+
+        items = tuple(chapter.timeline.items)
+        task = MediaReadTask(lambda cancel: DiscDemuxer(None, cancel).opening_times(sources, ranges, items), loaded)
+        dialog.finished.connect(lambda: task.cancel.set())
+        QThreadPool.globalInstance().start(task)
 
     def stop(self):
         self.pending.stop()
@@ -280,20 +383,33 @@ class TrackDetails(QWidget):
         row = self.streams[self.row]
         self.path, self.pid = self.clips.currentData() or ('', row.get('pid'))
         self.subtitles = row.get('codec_name') == 'pgs' and self.path not in self.sampled
-        if self.path and (self.path not in self.cache or self.subtitles):
+        if (self.mkv and row.get('minimum_timestamp') is None and self.row not in self.cache
+                and row.get('_detail_streams')):
+            self._render()
+            self.pending.start(90)
+        elif self.path and (self.path not in self.cache or self.subtitles):
             self._display(tr('Reading stream parameters…'))
             self.pending.start(90)
         else:
             self._render()
 
     def _load(self):
-        task = MediaReadTask(partial(_probe, self.path, self.cache.get(self.path), self.subtitles), self._loaded)
+        if self.mkv:
+            stream = self.streams[self.row]['_detail_streams'][0]
+            operation = partial(first_packet_ns, self.mkv, stream['index'])
+        else:
+            operation = partial(_probe, self.path, self.cache.get(self.path), self.subtitles)
+        task = MediaReadTask(operation, self._loaded)
         self.cancel = task.cancel
         QThreadPool.globalInstance().start(task)
 
     def _loaded(self, cancel, streams, error):
         if cancel is self.cancel and not cancel.is_set():
             self.cancel = None
+            if self.mkv:
+                self.cache[self.row] = streams
+                self._render()
+                return
             if self.subtitles:
                 self.sampled.add(self.path)
             if streams is not None:
@@ -315,6 +431,15 @@ class TrackDetails(QWidget):
         # TrueHD and its AC-3 compatibility stream can use the same transport PID.
         truehd = any(s.get('codec_name') == 'truehd' for s in candidates)
         summaries = []
+        if self.mkv:
+            start = row.get('minimum_timestamp')
+            if start is None:
+                start = self.cache.get(self.row)
+            time = tr('unknown')
+            if start is not None:
+                time = ('-' if start < 0 else '') + (get_time_str(abs(start) / 1e9) if start else '00:00:00.000')
+            uid = row.get('track_uid') or tr('unknown')
+            summaries.append(f"{tr('Track UID')}  {uid}  ·  {tr('Original start time')}  {time}")
         for stream in candidates:
             summary = _summary(stream, bool(self.mkv))
             if truehd and stream.get('codec_name') == 'ac3':

@@ -2,10 +2,12 @@
 
 import json
 import shutil
-import sys
 import subprocess
+import sys
+import tarfile
 import tempfile
 import urllib.request
+import zlib
 from pathlib import Path
 
 from tools.build_ass_extension import SOURCES as ASS_EXTENSION_SOURCES
@@ -226,6 +228,35 @@ def python_releases(arch):
     }
 
 
+def previous_opencv_dependencies(ctx, numpy_digest, cached):
+    # Old OpenCV archives included the entire Python component key. When only another
+    # wheel changed, verify the original NumPy wheel in the matching Python archive.
+    current = [ctx.previous_keys["python"]]
+    if cached(current) or not numpy_digest:
+        return current
+    for archive in ctx.components.glob("python-*.tar.gz"):
+        keys = [archive.name.removeprefix("python-").removesuffix(".tar.gz")]
+        if not cached(keys):
+            continue
+        try:
+            if archive.with_suffix(".sha256").read_text().strip() != digest(archive):
+                continue
+            with tarfile.open(archive) as runtime:
+                for member in runtime:
+                    if not member.name.endswith("/direct_url.json") or not member.isfile():
+                        continue
+                    package = Path(member.name).parent
+                    if package.parent != SITE or not package.match("numpy-*.dist-info"):
+                        continue
+                    record = json.load(runtime.extractfile(member))
+                    if record["archive_info"]["hashes"]["sha256"] == numpy_digest:
+                        return keys
+                    break
+        except (OSError, EOFError, ValueError, KeyError, TypeError, tarfile.TarError, zlib.error):
+            continue
+    return current
+
+
 def build_python(ctx, versions):
     from tools.macos_build_support import recipe_digest
 
@@ -237,10 +268,16 @@ def build_python(ctx, versions):
         scope="python",
         recipe=recipe_digest(install_python),
     )
+    # The binding uses Python's ABI and NumPy headers, independent of the other runtime wheels.
+    numpy_digest = next((wheel.rpartition("#sha256=")[2] for wheel in ctx.python_requirements
+                         if wheel.partition(" @ ")[0].casefold() == "numpy"), None)
+    opencv_recipe = recipe_digest(build_menu_opencv)
     ctx.component(
         "opencv", [versions["opencv"], digest(ROOT / "tools/menu_opencv.cmake")],
         lambda work, stage: build_menu_opencv(ctx, work, stage, versions["opencv"], SITE),
-        dependencies=("python",), recipe=recipe_digest(build_menu_opencv), python_abi=True,
+        recipe=[opencv_recipe, numpy_digest], python_abi=True,
+        previous_recipe=opencv_recipe,
+        previous_dependencies=lambda cached: previous_opencv_dependencies(ctx, numpy_digest, cached),
     )
     ass_builder = ROOT / "tools/build_ass_extension.py"
     ctx.component(

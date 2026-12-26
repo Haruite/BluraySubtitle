@@ -22,8 +22,9 @@ from .widget_animations import MediaDetailsDialog
 class ChapterFrameStrip(FrameStrip):
     centered = pyqtSignal(object)
 
-    def __init__(self, source, duration, parent):
+    def __init__(self, source, duration, parent, video_stream):
         super().__init__(source, False, parent)
+        self.video_stream = video_stream
         self.duration = duration
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setToolTip(translate_text('Click a frame to select it. Drag or scroll to step through frames.'))
@@ -31,8 +32,8 @@ class ChapterFrameStrip(FrameStrip):
     def _load(self):
         tick = self.buffer[STRIP_RADIUS][0] if self.buffer else self.edge
         delta = self.offset - self.buffer_offset if self.buffer else self.offset
-        task = MediaReadTask(partial(chapter_frames, self.chapter, self.duration, tick, delta, self.offset),
-                             self._loaded)
+        task = MediaReadTask(partial(chapter_frames, self.chapter, self.duration, tick, delta, self.offset,
+                                     video_stream=self.video_stream), self._loaded)
         self.cancel = task.cancel
         QThreadPool.globalInstance().start(task)
 
@@ -169,7 +170,7 @@ class ChapterTimeline(PlaylistAxis):
 class ChapterTimeDialog(MediaDetailsDialog):
     """Stage edits until Apply. Browsing moves only the selected chapter, never the episode cut."""
 
-    def __init__(self, parent, source, duration, entries, edits):
+    def __init__(self, parent, source, duration, entries, edits, *, video_stream=None):
         super().__init__(parent)
         self.setWindowTitle(translate_text('Adjust chapter timing'))
         self.duration = duration
@@ -192,7 +193,7 @@ class ChapterTimeDialog(MediaDetailsDialog):
         ))
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        self.strip = ChapterFrameStrip(source, duration, self)
+        self.strip = ChapterFrameStrip(source, duration, self, video_stream)
         self.strip.centered.connect(self._centered)
         layout.addWidget(self.strip, 1)
         self.timeline = ChapterTimeline(duration, titles, self)

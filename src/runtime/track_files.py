@@ -1,6 +1,7 @@
 """Flat Demux filenames and single-track file inputs for Matroska."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -15,6 +16,9 @@ from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.runtime import TaskCancelled
 from src.runtime.chapter_files import chapter_document
+from src.exports.utils import run_command
+from src.runtime.disc_audio import prepare_audio
+from src.runtime.matroska_input import signature
 from src.runtime.disc_demux import DiscMedia, Piece, Track
 from src.runtime.disc_pipeline import mux_disc, subtitle_pieces
 from src.runtime.dolby_vision import inspect_dolby_vision, mux_dolby_vision_layers
@@ -162,6 +166,16 @@ class TrackFile:
     default: bool = False
     layer: str = ''
     metadata: Path | None = None
+    stamp: tuple[int, int] | None = None
+
+    @property
+    def may_be_lossless(self) -> bool:
+        return self.kind == 'audio' and self.path.suffix.lower() not in {
+            '.ac3', '.eac3', '.ec3', '.e-ac3', '.ddp', '.aac', '.mp2', '.mp3', '.opus', '.ogg',
+        }
+
+    def relative_output(self, root: Path, number: int) -> Path:
+        return self.path.relative_to(root).parent / mkv_output_name(self.output, number)
 
 
 def _language(token: str) -> str:
@@ -257,6 +271,18 @@ def identify_track_file(path: Path) -> TrackFile | None:
                      default=bool(re.search(r'\bdefault\b', info, re.I)), layer=layer)
 
 
+def demux_video_options(source: str, work: Path, fps: str | None = None) -> dict[str, str]:
+    """Use a per-video index. Previews read the same rate as the track list."""
+    if fps is None:
+        track = identify_track_file(Path(source))
+        fps = track.fps if track else ''
+    return {
+        'BLURAYSUB_VPY_SOURCE': os.path.normpath(source),
+        'BLURAYSUB_BS_CACHE': str(work / 'source'),
+        'BLURAYSUB_DEMUX_FPS': fps,
+    }
+
+
 def collect_track_files(paths) -> list[TrackFile]:
     rows = [row for path in paths if (row := identify_track_file(path))]
     groups = {row.output for row in rows if row.kind in _KINDS}
@@ -313,7 +339,7 @@ def scan_track_folder(root: Path, interrupted=None) -> TrackFolder:
         for row in rows:
             if row.output not in groups:
                 continue
-            tracks.append(row)
+            tracks.append(replace(row, stamp=signature(row.path)))
             used.add(row.path)
             if row.metadata:
                 used.add(row.metadata)
@@ -377,14 +403,17 @@ def plan_mux(rows: list[TrackFile], folder: str, compress_pgs: bool = False, com
             copies.append((path, target))
     groups: dict[Path, list[TrackFile]] = {}
     for n, row in enumerate(rows, 1):
-        if not row.path.is_file() or not row.path.stat().st_size:
+        if not row.path.is_file() or not (stamp := signature(row.path))[0]:
             raise ValueError(translate_text('Missing or empty track file: {path}').format(path=row.path))
+        if row.stamp and (row.stamp != stamp or row.path.is_symlink()):
+            raise ValueError(translate_text('Source changed. Reload the folder: {path}').format(path=row.path))
+        if row.fps and not re.fullmatch(r'[1-9][0-9]*(?:/[1-9][0-9]*)?', row.fps):
+            raise ValueError(translate_text('Invalid track metadata: {path}').format(path=row.path))
         if row.language and not re.fullmatch(r'[a-zA-Z0-9-]+', row.language):
             raise ValueError(translate_text('Invalid track language: {language}').format(language=row.language))
-        directory = root / row.path.relative_to(source.root).parent if source else root
-        if directory not in output_dirs:
-            raise ValueError(translate_text('Invalid output folder: {path}').format(path=directory))
-        target = directory / mkv_output_name(row.output, n)
+        target = root / (row.relative_output(source.root, n) if source else mkv_output_name(row.output, n))
+        if target.parent not in output_dirs:
+            raise ValueError(translate_text('Invalid output folder: {path}').format(path=target.parent))
         if target in output_dirs or target in copy_targets:
             raise ValueError(translate_text('Duplicate output path: {path}').format(path=target))
         group = groups.setdefault(target, [])
@@ -408,6 +437,77 @@ def plan_mux(rows: list[TrackFile], folder: str, compress_pgs: bool = False, com
                       tuple(directories), tuple(copies))
 
 
+def track_media(rows: tuple[TrackFile, ...], work: Path, *, combine_dv: bool, progress,
+                cancel_event, audio_settings=None, audio_choices=()) -> DiscMedia:
+    """Resolve one output group. Encode consumes elementary video directly, including a verified EL."""
+    encode = audio_settings is not None
+    for row in rows:
+        if row.stamp and signature(row.path) != row.stamp:
+            raise ValueError(translate_text('Source changed. Reload the folder: {path}').format(path=row.path))
+    layer_path = ''
+    if combine_dv and (pair := _layer_pair(rows)):
+        base, enhancement = pair
+        profile, layer = inspect_dolby_vision(str(enhancement.path), str(work / 'layer.rpu'), check_cancel=progress)
+        # Resolution alone does not prove a pair. Never discard an unrelated second video.
+        if profile == 7:
+            rows = tuple(r for r in rows if r is not enhancement)
+            if encode:
+                layer_path = str(enhancement.path)
+            else:
+                video = work / 'combined.hevc'
+                mux_dolby_vision_layers(str(base.path), str(enhancement.path), convert_to_p81=layer == 'MEL',
+                                        destination=str(video))
+                rows = tuple(replace(r, path=video) if r is base else r for r in rows)
+    tracks = []
+    chapters = cover = ''
+    choices = iter(audio_choices)
+    for row in rows:
+        if cancel_event and cancel_event.is_set():
+            raise TaskCancelled()
+        if row.kind == 'chapters':
+            chapters = str(row.path)
+        elif row.kind == 'cover':
+            cover = str(row.path)
+        else:
+            codec = {'.sup': 'pgs', '.thd+ac3': 'truehd'}.get(row.path.suffix.lower(), 'external')
+            piece = Piece(str(row.path), 0, 0, row.delay * 90)
+            track = Track(row.kind, codec, row.language, (piece,), name=row.name, forced=row.forced,
+                          default=row.default, fps=row.fps, layer_path=layer_path if row.kind == 'video' else '')
+            if encode and row.kind == 'audio':
+                target = next(choices)
+                if target or audio_settings.cleanup_enabled:
+                    track = _audio_input(track, target, cancel_event)
+            tracks.append(track)
+    rates = [t.fps for t in tracks if t.kind == 'video']
+    fps = rates[0] if len(rates) == 1 else ''
+    media = DiscMedia(tuple(tracks), 0, cover=cover, fps=fps, enhancement=layer_path,
+                      work_folder=str(work), chapter_file=chapters)
+    if encode:
+        media = prepare_audio(media, work, audio_settings, clean=True, cancel_event=cancel_event, progress=progress)
+    return media
+
+
+def _audio_input(track: Track, target: str, cancel_event) -> Track:
+    piece = track.pieces[0]
+    result = run_command([
+        require_tool_path('FFPROBE_PATH'), '-v', 'error', '-select_streams', 'a:0',
+        '-show_entries', 'stream=codec_name,profile,channels,bits_per_raw_sample,bits_per_sample',
+        '-of', 'json', piece.path,
+    ], capture_output=True, cancel_event=cancel_event)
+    streams = json.loads(result.stdout).get('streams') if not result.returncode else None
+    if not streams:
+        raise ValueError(translate_text('Could not identify media tracks: {path}').format(path=piece.path))
+    stream = streams[0]
+    codec = stream['codec_name']
+    if codec == 'flac' and target == 'flac':
+        target = ''
+    if codec.startswith('pcm_'):
+        codec = 'pcm'
+    return replace(track, target=target, codec=codec, profile=stream.get('profile') or '',
+                   channels=stream.get('channels', 0),
+                   bits=int(stream.get('bits_per_raw_sample') or stream.get('bits_per_sample') or 0))
+
+
 def mux_track_files(request: MuxRequest, progress, cancel_event) -> None:
     count = len(request.outputs)
     for directory in request.directories:
@@ -418,30 +518,9 @@ def mux_track_files(request: MuxRequest, progress, cancel_event) -> None:
     for i, (target, rows) in enumerate(request.outputs):
         progress(i * mux_end // count, translate_text('Muxing {path}').format(path=target))
         with tempfile.TemporaryDirectory(dir=target.parent, prefix='.mux-') as work:
-            if request.combine_dv and (pair := _layer_pair(rows)):
-                base, enhancement = pair
-                profile, layer = inspect_dolby_vision(str(enhancement.path), str(Path(work) / 'layer.rpu'),
-                                                      check_cancel=progress)
-                # Resolution alone does not prove a pair. Never discard an unrelated second video.
-                if profile == 7:
-                    video = Path(work) / 'combined.hevc'
-                    mux_dolby_vision_layers(str(base.path), str(enhancement.path), convert_to_p81=layer == 'MEL',
-                                            destination=str(video))
-                    rows = tuple(replace(r, path=video) if r is base else r for r in rows if r is not enhancement)
-            tracks = []
-            chapters = cover = ''
-            for row in rows:
-                if row.kind == 'chapters':
-                    chapters = str(row.path)
-                elif row.kind == 'cover':
-                    cover = str(row.path)
-                else:
-                    codec = {'.sup': 'pgs', '.thd+ac3': 'truehd'}.get(row.path.suffix.lower(), 'external')
-                    piece = Piece(str(row.path), 0, 0, row.delay * 90)
-                    tracks.append(Track(row.kind, codec, row.language, (piece,), name=row.name,
-                                        forced=row.forced, default=row.default, fps=row.fps))
-            media = DiscMedia(tuple(tracks), 0, cover=cover)
-            mux_disc(media, str(target), Path(work), chapter_file=chapters, compress_pgs=request.compress_pgs,
+            media = track_media(rows, Path(work), combine_dv=request.combine_dv,
+                                progress=progress, cancel_event=cancel_event)
+            mux_disc(media, str(target), Path(work), compress_pgs=request.compress_pgs,
                      cancel_event=cancel_event,
                      mux_progress=lambda value: progress((i * 1000 + value) * mux_end // (1000 * count)))
     for i, (source, target) in enumerate(request.copies):

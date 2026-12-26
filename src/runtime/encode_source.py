@@ -10,14 +10,16 @@ import tempfile
 from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
 from fractions import Fraction
+from pathlib import Path
 from threading import Event
 from typing import Sequence
 
 from src.core import disc_files
 from src.core.disc_stream import media_input
 from src.core.i18n import translate_text
-from src.core.tool_paths import require_tool_path, tool_path
+from src.core.tool_paths import require_tool_path, tool_path, tool_path_exists
 from src.exports.utils import run_command, run_vspipe
+from src.runtime import TaskCancelled
 from src.runtime.hdr_to_sdr import HdrToSdrSource
 from src.runtime.vpy_output import VpyOutputGeometry
 
@@ -182,6 +184,22 @@ _VS_COLOR_MATRICES = {
     int(value): name
     for name, value in reversed(tuple(_SVT_COLOR_MATRICES.items()))
 }
+# Inspect unfiltered frames with the same index and timing as the default Demux VPy.
+DEMUX_SOURCE_VPY = """
+import os
+import vapoursynth as vs
+
+plugins = os.environ.get('BLURAYSUB_PLUGIN_PATH', '')
+if not hasattr(vs.core, 'bs') and os.path.isdir(plugins):
+    vs.core.std.LoadAllPlugins(plugins)
+before = vs.core.bs.VideoSource(os.environ['BLURAYSUB_VPY_SOURCE'], cachemode=4,
+                                cachepath=os.environ['BLURAYSUB_BS_CACHE'])
+fps = os.environ.get('BLURAYSUB_DEMUX_FPS')
+if fps:
+    num, _, den = fps.partition('/')
+    before = vs.core.std.AssumeFPS(before, fpsnum=int(num), fpsden=int(den or 1))
+"""
+
 _VS_OUTPUT_PROBE_SCRIPT = """import json
 import os
 import runpy
@@ -517,6 +535,42 @@ def build_automatic_encoder_metadata_arguments(
     return tuple(arguments)
 
 
+def demux_video_prefix(source: str, work: Path, frames: int, cancel_event: Event | None) -> str:
+    """Give BestSource a complete access-unit prefix for short AVC/HEVC trial encodes."""
+    path = Path(source)
+    # Bound packet inspection and scratch space. Full-length jobs keep the original input.
+    if frames > 4096 or path.suffix.lower() not in ('.264', '.h264', '.avc', '.265', '.h265', '.hevc'):
+        return source
+    ffprobe = tool_path('FFPROBE_PATH')
+    if not tool_path_exists('FFPROBE_PATH', ffprobe):
+        return source
+    # Leave 16 pictures of decode-order lookahead for B-frame reordering.
+    # If no access point follows within the probe window, keep the whole source.
+    result = run_command(
+        [ffprobe, '-v', 'error', '-select_streams', 'v:0', '-read_intervals', f'%+#{frames + 128}',
+         '-show_packets', '-show_entries', 'packet=pos,flags', '-of', 'json', source],
+        capture_output=True, cancel_event=cancel_event,
+    )
+    if result.returncode:
+        return source
+    packets = json.loads(result.stdout).get('packets', [])
+    stop = next((int(p['pos']) for p in packets[frames + 16:]
+                 if 'K' in p.get('flags', '') and str(p.get('pos', '')).isdigit()), 0)
+    if not 0 < stop < path.stat().st_size // 2:
+        return source
+    prefix = work / ('prefix' + path.suffix)
+    with path.open('rb') as original, prefix.open('xb') as output:
+        while stop:
+            if cancel_event is not None and cancel_event.is_set():
+                raise TaskCancelled()
+            chunk = original.read(min(stop, 4 * 1024 * 1024))
+            if not chunk:
+                raise ValueError(translate_text('Source changed. Reload the folder: {path}').format(path=source))
+            output.write(chunk)
+            stop -= len(chunk)
+    return str(prefix)
+
+
 def probe_video_geometry(
         source_path: str, *, cancel_event: Event | None = None, timeout: float | None = None,
 ) -> tuple[int, int, Fraction]:
@@ -635,6 +689,7 @@ def probe_vapoursynth_output_metadata(
         vpy_path: str,
         vspipe_executable: str,
         environment: dict[str, str],
+        cancel_event: Event | None = None,
 ) -> tuple[ActualEncodeSource, bool, tuple[int, int, int], int | None]:
     """Overlay stable final-output frame properties on the source snapshot."""
     script_path = os.path.abspath(os.path.normpath(vpy_path))
@@ -656,7 +711,7 @@ def probe_vapoursynth_output_metadata(
             text=True,
             encoding='utf-8',
             errors='replace',
-            timeout=600,
+            timeout=600, cancel_event=cancel_event,
         )
         if result.returncode != 0:
             raise RuntimeError(
@@ -764,28 +819,36 @@ def probe_vapoursynth_output_metadata(
     )
 
 
-def probe_vapoursynth_frame_count(
+def probe_vapoursynth_timing(
         vpy_path: str,
         vspipe_executable: str,
         environment: dict[str, str],
-) -> int:
-    """Read clip length when optional color/HDR metadata probing was unavailable."""
+        *, cancel_event: Event | None = None,
+) -> tuple[int, Fraction | None]:
+    """Read output zero's frame count and nominal rate without rendering the graph."""
     result = run_vspipe(
         [vspipe_executable, '--info', vpy_path],
         cwd=os.path.dirname(os.path.abspath(vpy_path)), env=environment,
         capture_output=True, text=True, encoding='utf-8', errors='replace',
-        timeout=600,
+        timeout=600, cancel_event=cancel_event,
     )
     if result.returncode == 0:
         output_index = '0'
+        frame_count = 0
+        rate = None
         for line in result.stdout.splitlines():
             label, _, value = line.partition(':')
             if label.strip() == 'Output Index':
                 output_index = value.strip()
             elif output_index == '0' and label.strip() == 'Frames' and value.strip().isdigit():
                 frame_count = int(value)
-                if frame_count > 0:
-                    return frame_count
+            elif output_index == '0' and label.strip() == 'FPS':
+                try:
+                    rate = Fraction(value.strip().partition(' ')[0])
+                except (ValueError, ZeroDivisionError):
+                    rate = None
+        if frame_count > 0:
+            return frame_count, rate if rate and rate > 0 else None
     raise RuntimeError(
         result.stderr.strip() or translate_text(
             'Could not determine the VPy output frame count: {path}'

@@ -279,31 +279,42 @@ class Build:
         )
 
     def component(self, name, revision, build, *, dependencies=(), recipe="", scope="native",
-                  packages=(), build_tools=(), python_abi=False, previous_recipe=None):
+                  packages=(), build_tools=(), python_abi=False, previous_recipe=None, previous_dependencies=None):
         tool_versions = {p: version(p) for p in build_tools}
 
         def component_key(recipe, keys, inputs):
             return fingerprint([self.arch, self.identities[scope], name, revision, recipe, inputs, tool_versions,
-                                self.python_abi if python_abi else None, [keys[n] for n in dependencies]])
+                                self.python_abi if python_abi else None, keys])
 
-        key = component_key(recipe, self.built, self.conda_inputs(packages))
+        key = component_key(recipe, [self.built[n] for n in dependencies], self.conda_inputs(packages))
         if self.expected is not None and self.expected.get(name) != key:
             raise ValueError(f"The build inputs for {name} changed after resolving its cache key")
         if self.planning:
             self.built[name] = key
             return
-        artifact = self.components / f"{name}-{key}.tar.gz"
+
+        def archive_path(cache_key):
+            return self.components / f"{name}-{cache_key}.tar.gz"
+
+        artifact = archive_path(key)
         receipt = artifact.with_suffix(".sha256")
         candidate = artifact
         if self.previous_keys is not None:
             # Match the old recipe, full Conda inputs and all transitive component keys.
-            previous_key = component_key(
-                recipe if previous_recipe is None else previous_recipe, self.previous_keys,
-                self.conda_inputs(packages, include_fonts=True),
-            )
-            self.previous_keys[name] = previous_key
-            if not artifact.exists():
-                candidate = self.components / f"{name}-{previous_key}.tar.gz"
+            old_inputs = self.conda_inputs(packages, include_fonts=True)
+            old_recipe = recipe if previous_recipe is None else previous_recipe
+
+            def previous_key(keys):
+                return component_key(old_recipe, keys, old_inputs)
+
+            present = artifact.is_file()
+            if previous_dependencies is not None:
+                keys = previous_dependencies(lambda deps: present or archive_path(previous_key(deps)).is_file())
+            else:
+                keys = [self.previous_keys[n] for n in dependencies]
+            self.previous_keys[name] = previous_key(keys)
+            if not present:
+                candidate = archive_path(self.previous_keys[name])
         with tempfile.TemporaryDirectory(dir=self.cache, prefix=f".{name}-") as temp:
             work = Path(temp)
             stage = work / "stage"

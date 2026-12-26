@@ -17,7 +17,7 @@ from src.bdmv.chapter import Chapter
 from src.core import ENCODE_SP_LABELS, disc_files
 from src.runtime.sp import SpEntry, media_track_key
 from src.core.disc_stream import media_input
-from src.core.tool_paths import is_bundled_tool, mpv_runtime_directory, require_tool_path, tool_path
+from src.core.tool_paths import is_bundled_tool, mpv_runtime_directory, require_tool_path, tool_path, tool_path_exists
 from src.exports.utils import print_terminal_line, run_command, system_tool_environment
 from src.runtime.chapter_files import SidecarFormat, chapter_sidecar
 from src.runtime.desktop_integration import supports_desktop_entries
@@ -380,6 +380,25 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                 self._play_video_file(video_path)
         except Exception:
             self._show_error_dialog(traceback.format_exc())
+
+    def _refresh_sp_play_buttons(self) -> None:
+        select_col = ENCODE_SP_LABELS.index('select')
+        play_col = ENCODE_SP_LABELS.index('play')
+        mpv = tool_path_exists('MPV_PATH', tool_path('MPV_PATH'))
+        ui = self._app_config.ui
+        for row in range(self.table3.rowCount()):
+            source = getattr(self.table3.item(row, select_col), 'playback_source', '')
+            player = ui.mpls_player if source.lower().endswith('.mpls') else ui.video_player
+            # ISO members always use mpv, even with the system player selected.
+            playable = source and (mpv or (player == 'system' and not disc_files.image_path(source)))
+            button = self.table3.cellWidget(row, play_col)
+            if playable and button is None:
+                button = QToolButton(self.table3)
+                button.setText(self.t('play'))
+                button.clicked.connect(self._on_play_sp_table_row_clicked)
+                self.table3.setCellWidget(row, play_col, button)
+            elif not playable and button is not None:
+                self.table3.removeCellWidget(row, play_col)
 
     def on_play_sp_table_row(self, row_index: int, bdmv_col: int, mpls_col: int, m2ts_col: int):
         try:

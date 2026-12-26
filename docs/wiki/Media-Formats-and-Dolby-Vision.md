@@ -112,7 +112,7 @@ Demux exports selected tracks before muxing. Video is optional. The trailing `.*
 
 A single-track MKA can preserve gaps between audio segments. The filename delay positions the entire track. If you already applied the delay to its timeline while editing, set it to 0 when muxing.
 
-The scanner recognizes common filenames from BluraySubtitle, eac3to and DGDemux. It matches tracks, chapters and covers within each folder. Tracks with the same output name are muxed in table order. Output preserves relative paths, copies companion files and skips unchecked tracks.
+Track assembly and Encode with Demux input share a track table that recognizes common BluraySubtitle, eac3to and DGDemux filenames. It matches tracks, chapters and covers within each folder. Tracks with the same output name are muxed in table order. Output preserves relative paths, copies companion files and skips unchecked tracks.
 
 ## Subtitle models
 

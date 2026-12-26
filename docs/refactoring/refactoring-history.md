@@ -1900,3 +1900,15 @@ mpv uses a seekable local video track for on-demand MVC playback. The original i
 ## mpv timeline thumbnails
 
 uosc uses the bundled thumbfast adaptation. The preview process opens the active disc playlist and angle and discards stale images on title changes. Windows comparisons covered direct playback, title selection from the menu, seeks across clips, both angles of a UHD title, tone mapping and single-eye MVC previews. Linux checks covered repeated seeks on the same playlist.
+
+## Per-track timing in Encode
+
+For both disc and Remux inputs, Encode shows audio and video delays relative to the main video and shifts subtitles as a whole. Encode shifts frame timestamps directly, moves each segmented track once and compares adjusted timelines during audio deduplication. Windows checks using the same clip from volume 1 of The Apothecary Diaries season 2 and its Remux produced matching video, audio and PGS start times and retained all 279 frames.
+
+## Chapter and attachment editing for Remux input
+
+The editor preserves chapter editions and nesting in Matroska XML and supports frame selection for video files. Attachment replacement and deletion use the original attachment IDs. A Windows batch re-encoded all 34,095 frames of *Sword Art Online Alicization* episode 9 from HEVC to H.264 and processed the MKA for *Durarara!!* episode 1. Both outputs kept their source durations. The extracted chapters, timings and attachment contents matched the edits.
+
+## Encoding Demux track files
+
+Encode and track assembly share directory scanning, grouping and output planning. Encode reads each selected elementary video directly. The default VPy uses the frame rate in the filename when available. Audio conversion splits single-track MKA files at timestamp discontinuities and preserves the gaps when muxing. Windows checks used chapter 8 of *Stars Align* episode 2. After resolving chapter clock rounding against the IDR timestamp, direct Remux, disc encoding, track assembly and encoding from Demux all produced 2,207 frames. The last two outputs had matching decoded audio hashes and chapters, with at most 1 ms between corresponding video timestamps.

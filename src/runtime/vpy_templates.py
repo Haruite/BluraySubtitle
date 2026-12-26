@@ -2,6 +2,7 @@
 
 import ast
 from dataclasses import dataclass
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,35 @@ _TITLE = '# BluraySubtitle template name: '
 _TEMPLATE_ID = re.compile(r'[0-9a-f]{32}|legacy')
 _SUBTITLE = re.compile(r'^[ \t]*(?:#[ \t]*)?sub_file[ \t]*=')
 _MANAGED_HARDSUB = re.compile(VPY_HARDSUB_PATTERN)
+
+
+# Older copies of the built-in template put a second index beside the input.
+_PREVIOUS_LOADER = """if os.path.splitext(a)[1].lower() in (".264", ".h264", ".avc", ".265", ".h265", ".hevc", ".vc1", ".m2v", ".mpv", ".mvc"):
+    # Elementary streams have no container timestamps. Keep the index with the task's demux files.
+    src8 = core.bs.VideoSource(a, cachemode=4, cachepath=a)
+else:
+    _source_key = hashlib.sha1(
+        os.path.normcase(os.path.abspath(a)).encode("utf-8")
+    ).hexdigest()
+    _lwi = os.path.join(tempfile.gettempdir(), "bluraysub_lwlibav_" + _source_key + ".lwi")
+    src8 = core.lsmas.LWLibavSource(a, cache=1, cachefile=_lwi)
+"""
+
+
+def _builtin_script() -> str:
+    return (application_support_directory() / 'resource/vpy/default.vpy').read_text(encoding='utf-8')
+
+
+def demux_script(script: str) -> str:
+    """Update only the historical source block in the execution copy."""
+    if _PREVIOUS_LOADER not in script:
+        return script
+    current = _builtin_script()
+    start = current.find('if os.path.splitext(a)')
+    end = current.find('if int(src8.get_frame(0)', start)
+    if start < 0 or end <= start:
+        return script
+    return script.replace(_PREVIOUS_LOADER, current[start:end], 1)
 
 
 def _vpy_assignments(script: str, name: str) -> list[ast.expr]:
@@ -102,6 +132,52 @@ def reusable_vpy(script: str) -> str:
     return script
 
 
+def _filter_graph(script: str) -> ast.Module:
+    tree = ast.parse(with_script_path(reusable_vpy(script)))
+    # Per-row filter strengths do not change which source frames the graph reads.
+    for stmt in tree.body:
+        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id.endswith('_strength')
+                and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, (int, float))):
+            stmt.value = ast.Constant(0)
+    return tree
+
+
+@cache
+def _builtin_graph() -> str:
+    return ast.dump(_filter_graph(_builtin_script()))
+
+
+def demux_prefix_frames(script: str) -> int | None:
+    """Bound reads only for a literal prefix on the built-in frame-preserving graph."""
+    if not any(line.startswith('res') and ('Trim' in line or 'res[' in line) for line in script.splitlines()):
+        return None
+    tree = _filter_graph(script)
+    if len(tree.body) < 3:
+        return None
+    trim = tree.body.pop(-3)  # Immediately before res.set_output() and src8.set_output(1).
+    if not (isinstance(trim, ast.Assign) and len(trim.targets) == 1
+            and isinstance(trim.targets[0], ast.Name) and trim.targets[0].id == 'res'):
+        return None
+    match trim.value:
+        case ast.Call(func=ast.Attribute(value=ast.Attribute(value=ast.Name(id='res'), attr='std'), attr='Trim'),
+                      args=[], keywords=keywords):
+            args = {k.arg: k.value for k in keywords}
+            if not args.keys() <= {'first', 'length'}:
+                return None
+            start, length = args.get('first'), args.get('length')
+        case ast.Subscript(value=ast.Name(id='res'), slice=ast.Slice(lower=start, upper=length, step=None)):
+            pass
+        case _:
+            return None
+    if start is not None and not (isinstance(start, ast.Constant) and start.value == 0):
+        return None
+    if not isinstance(length, ast.Constant) or type(length.value) is not int or length.value <= 0:
+        return None
+    # A custom filter can use future frames or the full length even for a prefix.
+    return length.value if ast.dump(tree) == _builtin_graph() else None
+
+
 @dataclass(frozen=True)
 class VpyTemplate:
     id: str
@@ -125,8 +201,7 @@ class VpyTemplateLibrary:
 
     def read(self, template_id: str) -> VpyTemplate:
         if template_id == BUILTIN_VPY_TEMPLATE:
-            path = application_support_directory() / 'resource' / 'vpy' / 'default.vpy'
-            return VpyTemplate(template_id, translate_text('Built-in VPy template'), path.read_text(encoding='utf-8'))
+            return VpyTemplate(template_id, translate_text('Built-in VPy template'), _builtin_script())
         header, _, script = self._path(template_id).read_text(encoding='utf-8').partition('\n')
         if not header.startswith(_TITLE):
             raise ValueError(translate_text('Invalid VPy template file: {name}').format(name=template_id))

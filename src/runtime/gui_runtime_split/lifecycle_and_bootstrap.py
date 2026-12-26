@@ -408,9 +408,11 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         encode_source_layout.addWidget(self.label1)
         self.encode_source_bdmv_radio = QRadioButton('Blu-ray', encode_source_row)
         self.encode_source_remux_radio = QRadioButton('Remux', encode_source_row)
+        self.encode_source_demux_radio = QRadioButton('Demux', encode_source_row)
         self.encode_source_bdmv_radio.setChecked(True)
         encode_source_layout.addWidget(self.encode_source_bdmv_radio)
         encode_source_layout.addWidget(self.encode_source_remux_radio)
+        encode_source_layout.addWidget(self.encode_source_demux_radio)
         encode_source_layout.addStretch(1)
         self.encode_source_row = encode_source_row
         self.encode_source_row.setVisible(self.get_selected_function_id() == 4)
@@ -419,19 +421,21 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         def on_encode_source_changed(checked: bool):
             if not checked:
                 return
-            self._encode_input_mode = 'remux' if self.encode_source_remux_radio.isChecked() else 'bdmv'
+            self._encode_input_mode = ('demux' if self.encode_source_demux_radio.isChecked()
+                                       else 'remux' if self.encode_source_remux_radio.isChecked() else 'bdmv')
             self._sync_output_folder()
             self._remux_folder_debounce.stop()
             self._cancel_subtitle_folder_scan()
             try:
                 self._apply_encode_input_mode_ui()
-                if self._encode_input_mode != 'remux':
+                if self._encode_input_mode == 'bdmv':
                     self.on_subtitle_folder_path_change()
             except Exception:
                 print_exc_terminal()
 
         self.encode_source_bdmv_radio.toggled.connect(on_encode_source_changed)
         self.encode_source_remux_radio.toggled.connect(on_encode_source_changed)
+        self.encode_source_demux_radio.toggled.connect(on_encode_source_changed)
         label1_layout.addWidget(bdmv)
 
         bdmv_body = QWidget(bdmv)
@@ -457,6 +461,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         select_all_tracks_layout.addWidget(self.mux_dolby_vision_checkbox)
         self.stereo_label = QLabel(self.t('3D output'), select_all_tracks_row)
         self.stereo_combo = StyledComboBox(select_all_tracks_row)
+        self.stereo_label.hide()
+        self.stereo_combo.hide()
         self.stereo_combo.addItem('2D', '2d')
         self.stereo_combo.addItem(self.t('Side by side'), 'sbs')
         self.stereo_combo.addItem(self.t('Top and bottom'), 'tab')
@@ -613,9 +619,9 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         bdmv.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         subtitle.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.layout.addWidget(label1_container)
-        self.layout.addWidget(label2_container)
         self.track_file_panel = TrackFilePanel(self)
         self.layout.addWidget(self.track_file_panel, 1)
+        self.layout.addWidget(label2_container)
 
         self.encode_box = QGroupBox('Encode', self)
         self.encode_box.setObjectName('encodeBox')
@@ -753,6 +759,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._track_selection_config: dict[str, dict[str, list[str]]] = {}
         self._track_lossless_audio_config: dict[str, dict[str, str]] = {}
         self._track_language_config: dict[str, dict[str, str]] = {}
+        self._track_delay_config: dict[str, dict[str, int]] = {}
+        self._track_timing_cache = {}
         self._apply_saved_ui_preferences()
         # Qt uses the widget palette when creating the native window frame.
         self.ensurePolished()

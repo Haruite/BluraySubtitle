@@ -104,6 +104,8 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
             task = 'Encode'
             if self._encode_input_mode == 'remux':
                 field = self.remux_folder_path
+            elif self._encode_input_mode == 'demux':
+                field = self.track_file_panel.folder
         elif self.mux_files_radio.isChecked():
             task = 'Mux'
             field = self.track_file_panel.folder
@@ -351,7 +353,7 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
                 self._on_auto_trim_toggled()
             changed_mains = False
             loaded_disc = (self._bdmv_source_state_path and self.get_selected_function_id() in (3, 4)
-                           and not (self.get_selected_function_id() == 4 and self._encode_input_mode == 'remux'))
+                           and not (self.get_selected_function_id() == 4 and self._encode_input_mode != 'bdmv'))
             if loaded_disc and selected.remux.bonus_episodes_as_sp != previous.remux.bonus_episodes_as_sp:
                 for row in range(self.table1.rowCount()):
                     if source := self.table1.disc_type(row):
@@ -361,6 +363,9 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
                 self._resync_episode_tables_from_main_mpls_selection()
             elif rules_changed and loaded_disc:
                 self.refresh_sp_table(self._last_configuration_34)
+            elif loaded_disc and (tools_changed or selected.ui.mpls_player != previous.ui.mpls_player
+                                  or selected.ui.video_player != previous.ui.video_player):
+                self._refresh_sp_play_buttons()
             self._apply_saved_ui_preferences(previous_ui)
             self._apply_window_opacity(dialog)
             if selected.ui.scale_percent != previous.ui.scale_percent:

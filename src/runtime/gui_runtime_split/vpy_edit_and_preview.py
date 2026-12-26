@@ -20,10 +20,10 @@ from PyQt6.QtWidgets import (
 from src.core import disc_files
 from src.core.disc_stream import media_input
 from src.core.atomic_text import write_text_atomic
-from src.core.settings import ENCODE_REMUX_LABELS, ENCODE_LABELS, ENCODE_SP_LABELS
+from src.core.settings import ENCODE_SP_LABELS
 from src.core.tool_paths import bundle_directory, is_bundled_tool, require_tool_path, tool_path
 from src.core.video_format import OutputResolution
-from src.exports.utils import system_tool_environment
+from src.exports.utils import get_vspipe_environment, system_tool_environment
 from src.runtime import TaskCancelled
 from src.runtime.encode_source import hdr_to_sdr_source, probe_actual_encode_source
 from src.runtime.gui_runtime_classes.custom_box import PathEdit
@@ -31,6 +31,7 @@ from src.runtime.gui_runtime_classes.custom_table_widget import StyledComboBox
 from src.runtime.gui_runtime_classes.file_dialog import choose_path
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
 from src.runtime.hdr_to_sdr import HdrToSdrSource
+from src.runtime.track_files import demux_video_options
 from src.runtime.video_crop import VideoCropPlan, detect_black_borders, remove_vapoursynth_crop, write_vapoursynth_crop
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedDialog, AnimatedMessageBox
 from src.runtime.vpy_output import vpy_with_output_format
@@ -49,12 +50,14 @@ class _LoadedVpy:
 class _PreviewSourceThread(QThread):
     def __init__(
             self, source: str, parent: QWidget, *, input_mode: str, analyze_crop: bool, hdr_to_sdr: bool,
+            demux_options: dict[str, str],
     ) -> None:
         super().__init__(parent)
         self.source = source
         self.context = copy_context()
         self.cancel = Event()
         self.input_mode = input_mode
+        self.demux_options = demux_options
         self.analyze_crop = analyze_crop
         self.hdr_to_sdr = hdr_to_sdr
         self.crop_plan: VideoCropPlan | None = None
@@ -67,11 +70,21 @@ class _PreviewSourceThread(QThread):
 
     def run(self) -> None:
         try:
+            source = None
             if self.hdr_to_sdr:
                 source = self.context.run(probe_actual_encode_source, self.source, cancel_event=self.cancel)
                 self.hdr_source = hdr_to_sdr_source(source, input_mode=self.input_mode)
             if self.analyze_crop:
-                self.crop_plan = self.context.run(detect_black_borders, self.source, cancel_event=self.cancel)
+                environment = None
+                if self.demux_options:
+                    environment = get_vspipe_environment(
+                        self.context.run(require_tool_path, 'VSPIPE_PATH'), self.context.run(tool_path, 'PLUGIN_PATH'),
+                    )
+                    environment.update(self.demux_options)
+                self.crop_plan = self.context.run(
+                    detect_black_borders, self.source, cancel_event=self.cancel, source_probe=source,
+                    demux_env=environment,
+                )
         except TaskCancelled:
             pass
         except Exception as error:
@@ -183,7 +196,8 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
                 identity += (menu_name.fallback if menu_name else str(name_item.data(Qt.ItemDataRole.UserRole) or row),)
             source_path = ''  # The worker binds the demuxed stream when it exists.
         else:
-            root = self.remux_folder_path.text().strip()
+            root = (self.track_file_panel.folder if self._encode_input_mode == 'demux'
+                    else self.remux_folder_path).text().strip()
             source_path = self._encode_row_video_path(table, row)
             if not source_path:
                 return
@@ -425,7 +439,7 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
     def get_vpy_path_from_row(self, row_index: int) -> str:
         if self.get_selected_function_id() != 4:
             return ''
-        labels = ENCODE_REMUX_LABELS if getattr(self, '_encode_input_mode', 'bdmv') == 'remux' else ENCODE_LABELS
+        labels = self._table2_labels_for_current_mode()
         vpy_col = labels.index('vpy_path')
         w = self.table2.cellWidget(row_index, vpy_col)
         if w:
@@ -441,7 +455,7 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
             return
         self.open_file_path(path)
 
-    def open_vpy_in_vsedit(self, path: str) -> Optional[QProcess]:
+    def open_vpy_in_vsedit(self, path: str, *, demux_options: dict[str, str] | None = None) -> Optional[QProcess]:
         path = str(path or '').strip()
         if not path:
             AnimatedMessageBox.information(self, self.t('Prompt'), self.t('VPy path is empty'))
@@ -475,6 +489,8 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
             environment.insert('BLURAYSUB_PLUGIN_PATH', plugin_path)
             if plugin_path:
                 environment.insert('VAPOURSYNTH_EXTRA_PLUGIN_PATH', plugin_path)
+            for name, value in (demux_options or {}).items():
+                environment.insert(name, value)
             proc.setProcessEnvironment(environment)
             proc.setProgram(vsedit_exe)
             proc.setArguments([os.path.normpath(path)])
@@ -494,14 +510,14 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
 
     def _launch_row_preview(self, path: Path, source_path: str, subtitle_path: str, *,
                             bit_depth: str, chroma_format: str, resolution: OutputResolution,
-                            crop_plan: VideoCropPlan | None, hdr_source: HdrToSdrSource | None) -> None:
+                            crop_plan: VideoCropPlan | None, hdr_source: HdrToSdrSource | None,
+                            streams: ExitStack, demux_options: dict[str, str]) -> None:
         original = path.read_text(encoding='utf-8-sig')
         if not disc_files.isfile(source_path):
             raise FileNotFoundError(source_path)
         descriptor, temporary = tempfile.mkstemp(prefix='.preview-', suffix='.vpy', dir=path.parent)
         os.close(descriptor)
         preview = Path(temporary)
-        streams = ExitStack()
         try:
             script = bind_vpy_paths(original, source_path, subtitle_path)
             if disc_files.image_path(source_path):
@@ -514,7 +530,7 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
             if crop_plan is not None:
                 write_vapoursynth_crop(str(preview), crop_plan)
             opened_text = preview.read_text(encoding='utf-8-sig')
-            process = self.open_vpy_in_vsedit(str(preview))
+            process = self.open_vpy_in_vsedit(str(preview), demux_options=demux_options)
             if process is None:
                 streams.close()
                 preview.unlink(missing_ok=True)
@@ -580,20 +596,30 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
             AnimatedMessageBox.information(self, self.t('Prompt'), self.t('VPy path is empty'))
             return
         hdr_to_sdr = self.hdr_to_sdr_checkbox.isChecked()
+        streams = ExitStack()
+        demux_options = {}
         try:
             resolution = self._encode_row_resolution(table, row) or self.encode_resolution_row.selected_resolution()
-        except ValueError as error:
+            if self._encode_input_mode == 'demux':
+                folder = streams.enter_context(tempfile.TemporaryDirectory(prefix='vpy-preview-'))
+                demux_options = demux_video_options(video_path, Path(folder))
+        except (OSError, ValueError) as error:
+            streams.close()
             AnimatedMessageBox.warning(self, self.t('Prompt'), self.t('Preview script failed: {error}').format(error=error))
             return
-        analyze_crop = (resolution.enabled or hdr_to_sdr) and self.auto_crop_black_borders_checkbox.isChecked()
+        analyze_crop = self.auto_crop_black_borders_checkbox.isChecked() and (
+            resolution.enabled or hdr_to_sdr or bool(demux_options)
+        )
 
         def preview(crop_plan: VideoCropPlan | None = None, hdr_source: HdrToSdrSource | None = None) -> None:
             try:
                 self._launch_row_preview(
                     Path(vpy_path), video_path, subtitle_path, bit_depth=bit_depth, chroma_format=chroma_format,
                     resolution=resolution, crop_plan=crop_plan, hdr_source=hdr_source,
+                    streams=streams, demux_options=demux_options,
                 )
             except (OSError, RuntimeError, SyntaxError, ValueError) as error:
+                streams.close()
                 AnimatedMessageBox.warning(
                     self, self.t('Prompt'), self.t('Preview script failed: {error}').format(error=error),
                 )
@@ -607,6 +633,7 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
         self._apply_window_opacity(dialog)
         worker = _PreviewSourceThread(
             video_path, self, input_mode=self._encode_input_mode, analyze_crop=analyze_crop, hdr_to_sdr=hdr_to_sdr,
+            demux_options=demux_options,
         )
         dialog.cancel_requested.connect(worker.requestInterruption)
 
@@ -614,8 +641,10 @@ class VpyEditPreviewMixin(BluraySubtitleGuiBase):
             dialog.finish()
             worker.deleteLater()
             if worker.cancel.is_set() or self._close_pending:
+                streams.close()
                 return
             if worker.error is not None:
+                streams.close()
                 AnimatedMessageBox.warning(
                     self, self.t('Prompt'), self.t('Preview script failed: {error}').format(error=worker.error),
                 )

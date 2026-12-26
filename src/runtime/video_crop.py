@@ -9,7 +9,11 @@ import math
 import os
 import random
 import re
+import subprocess
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
+from threading import Event
 from typing import TYPE_CHECKING
 
 from src.bdmv.chapter import PTS_HZ
@@ -17,7 +21,8 @@ from src.core import disc_files
 from src.core.disc_stream import media_input
 from src.core.i18n import translate_text
 from src.core.tool_paths import tool_path
-from src.exports.utils import run_command
+from src.exports.utils import run_command, run_vspipe
+from src.runtime.encode_source import DEMUX_SOURCE_VPY, probe_vapoursynth_timing, probe_video_geometry
 
 if TYPE_CHECKING:
     from src.runtime.disc_demux import Clip
@@ -160,14 +165,58 @@ def _valid_crop_rectangles(
     return rectangles
 
 
-def detect_black_borders(
-        video_path: str, *, cancel_event=None,
-        video_clips: tuple[tuple[Clip, int], ...] = (), source_probe: ActualEncodeSource | None = None,
-) -> VideoCropPlan:
-    """Detect a fixed crop from stratified time seeks without writing images."""
-    source_path = os.path.abspath(os.path.normpath(video_path))
-    if not disc_files.isfile(source_path):
-        raise FileNotFoundError(source_path)
+def _sample_demux_frames(
+        source: str, environment: dict[str, str], cancel_event: Event | None, prefix_frames: int | None,
+) -> tuple[float, tuple[float, ...], str]:
+    """Build the job's BestSource index once, then send only the sampled frames to cropdetect."""
+    vspipe = tool_path('VSPIPE_PATH')
+    with tempfile.TemporaryDirectory(prefix='crop-') as folder:
+        script = Path(folder) / 'sample.vpy'
+        script.write_text(DEMUX_SOURCE_VPY + 'before.set_output()\n', encoding='utf-8')
+        frames, rate = probe_vapoursynth_timing(str(script), vspipe, environment, cancel_event=cancel_event)
+        if not rate:
+            raise ValueError(translate_text('Cannot determine the video frame rate: {path}').format(path=source))
+        if prefix_frames:
+            frames = min(frames, prefix_frames)
+        duration = float(frames / rate)
+        points = stratified_crop_timestamps(duration, adaptive_crop_sample_count(duration),
+                                            f'{os.path.normcase(source)}|{duration:.6f}')
+        indices = sorted({min(frames - 1, int(t * rate)) for t in points})
+        script.write_text(
+            DEMUX_SOURCE_VPY + f'vs.core.std.Splice([before[i:i + 1] for i in {indices}]).set_output()\n',
+            encoding='utf-8',
+        )
+        # Keep requests ordered for large GOPs. Each sampled frame needs its own
+        # detection, including the first two normally skipped by cropdetect.
+        with tempfile.TemporaryFile() as errors:
+            reader = run_vspipe(
+                [vspipe, '--requests', '1', '--container', 'y4m', str(script), '-'],
+                env=environment, wait=False, stdout=subprocess.PIPE, stderr=errors,
+            )
+            result = None
+            try:
+                result = run_command(
+                    [tool_path('FFMPEG_PATH'), '-hide_banner', '-nostdin', '-i', 'pipe:0',
+                     '-vf', 'cropdetect=limit=0.094:round=2:reset=1:skip=0', '-f', 'null', '-'],
+                    stdin=reader.stdout, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                    cancel_event=cancel_event,
+                )
+            finally:
+                reader.stdout.close()
+                if (result is None or result.returncode) and reader.poll() is None:
+                    reader.kill()
+                reader.wait()
+            if reader.returncode or result.returncode:
+                errors.seek(0)
+                raise RuntimeError((errors.read().decode('utf-8', 'replace') + result.stderr).strip()[-3500:]
+                                   or translate_text('Automatic black-border analysis failed: {path}').format(path=source))
+    return duration, tuple(float(i / rate) for i in indices), result.stderr
+
+
+def _sample_timed_video(
+        source_path: str, video_clips: tuple[tuple[Clip, int], ...],
+        source_probe: ActualEncodeSource | None, cancel_event: Event | None,
+) -> tuple[int, int, float, tuple[float, ...], list[tuple[int, int, int, int]]]:
     if video_clips and source_probe is not None:
         source_width, source_height = (int(source_probe.stream[axis]) for axis in ('width', 'height'))
         duration = video_clips[-1][0].end / PTS_HZ
@@ -238,6 +287,29 @@ def detect_black_borders(
             source_width,
             source_height,
         ))
+    return source_width, source_height, duration, timestamps, rectangles
+
+
+def detect_black_borders(
+        video_path: str, *, cancel_event=None,
+        video_clips: tuple[tuple[Clip, int], ...] = (), source_probe: ActualEncodeSource | None = None,
+        demux_env: dict[str, str] | None = None, prefix_frames: int | None = None,
+) -> VideoCropPlan:
+    """Detect a fixed crop from stratified samples without writing images."""
+    source_path = os.path.abspath(os.path.normpath(video_path))
+    if not disc_files.isfile(source_path):
+        raise FileNotFoundError(source_path)
+    if demux_env is not None:
+        if source_probe is None:
+            source_width, source_height, _ = probe_video_geometry(source_path, cancel_event=cancel_event)
+        else:
+            source_width, source_height = (int(source_probe.stream[axis]) for axis in ('width', 'height'))
+        duration, timestamps, log = _sample_demux_frames(source_path, demux_env, cancel_event, prefix_frames)
+        rectangles = _valid_crop_rectangles(log, source_width, source_height)
+    else:
+        source_width, source_height, duration, timestamps, rectangles = _sample_timed_video(
+            source_path, video_clips, source_probe, cancel_event,
+        )
     if not rectangles:
         raise RuntimeError(
             translate_text('Automatic black-border analysis returned no valid frames: {path}').format(
@@ -266,7 +338,7 @@ def detect_black_borders(
         source_width=source_width,
         source_height=source_height,
         duration_seconds=duration,
-        sample_count=sample_count,
+        sample_count=len(timestamps),
         sampled_timestamps=timestamps,
         left=left,
         right=right,

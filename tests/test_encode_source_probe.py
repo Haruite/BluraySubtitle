@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -15,7 +16,7 @@ from src.runtime.encode_source import (
     extract_hdr10plus_metadata,
     hdr_to_sdr_source,
     inject_hdr10plus_metadata,
-    probe_vapoursynth_frame_count,
+    probe_vapoursynth_timing,
     probe_vapoursynth_output_metadata,
     source_has_hdr10plus,
     verify_hdr10plus_metadata,
@@ -108,12 +109,14 @@ class EncodeSourceProbeTests(unittest.TestCase):
             self.assertEqual(result.geometry.resize_input_size, (3840, 1600))
             self.assertEqual(result.geometry.output_size, (1920, 800))
 
-    def test_frame_count_comes_from_output_zero(self) -> None:
+    def test_frame_count_and_rate_come_from_output_zero(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             vpy_path = str(Path(directory) / "test.vpy")
-            for output in (
-                "Width: 1920\nFrames: 23\n",
-                "Output Index: 1\nFrames: 100\n\nOutput Index: 0\nFrames: 23\n",
+            for output, rate in (
+                ("Width: 1920\nFrames: 23\n", None),
+                ("Output Index: 1\nFrames: 100\nFPS: 25/1\n\nOutput Index: 0\nFrames: 23\n", None),
+                ("Output Index: 0\nFrames: 23\nFPS: 24000/1001 (23.976 fps)\n"
+                 "Output Index: 1\nFrames: 100\nFPS: 25/1\n", Fraction(24000, 1001)),
             ):
                 with (
                     self.subTest(output=output),
@@ -121,7 +124,7 @@ class EncodeSourceProbeTests(unittest.TestCase):
                         returncode=0, stdout=output, stderr="",
                     )),
                 ):
-                    self.assertEqual(probe_vapoursynth_frame_count(vpy_path, "vspipe", {}), 23)
+                    self.assertEqual(probe_vapoursynth_timing(vpy_path, "vspipe", {}), (23, rate))
 
     def test_hdr10plus_requires_matching_frames_without_relying_on_nominal_fps(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

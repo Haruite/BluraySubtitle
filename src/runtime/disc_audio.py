@@ -11,7 +11,7 @@ from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.exports.utils import run_command
 from src.runtime.audio_conversion import (
-    AudioEncodingSettings, _ExtractedAudioRun, _analyze_audio_track,
+    AudioEncodingSettings, _ExtractedAudioRun, _analyze_audio_track, _extract_selected_audio_tracks,
     _convert_audio_runs, _selected_audio_after_cleanup,
     is_immersive_audio_codec, is_lossless_audio_codec,
 )
@@ -112,14 +112,25 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings 
                     raise RuntimeError(translate_text('Audio decoding failed for {path}.').format(path=source))
                 channels = json.loads(probe.stdout)['streams'][0]['channels']
             properties['audio_channels'] = channels
-            intervals = _intervals(track)
-            decoded[i] = tuple(
-                _decode(ffmpeg, group, work / f'pcm-{i}-{n}.w64', cancel_event,
-                        cleanup=settings if clean else None, convert=bool(convert), track_id=i, error_log=error_log)
-                for n, group in enumerate(intervals)
-            )
-            if convert:
+            if source.lower().endswith('.mka'):
+                # Demux stores the first offset in the filename and internal gaps in the container.
+                runs = _extract_selected_audio_tracks(ffmpeg, source, str(work), {i: 0}, (i,),
+                                                      detect_timeline_gaps=True)
+                if not runs.get(i):
+                    raise RuntimeError(translate_text('Audio decoding failed for {path}.').format(path=source))
+                offset = track.pieces[0].timeline_start / PTS_HZ
+                decoded[i] = tuple(replace(r, timeline_start_seconds=r.timeline_start_seconds + offset)
+                                   for r in runs[i])
+                depth = 32
+            else:
+                intervals = _intervals(track)
+                decoded[i] = tuple(
+                    _decode(ffmpeg, group, work / f'pcm-{i}-{n}.w64', cancel_event,
+                            cleanup=settings if clean else None, convert=bool(convert), track_id=i, error_log=error_log)
+                    for n, group in enumerate(intervals)
+                )
                 depth = track.bits if track.bits and all(len(group) == 1 for group in intervals) else 24
+            if convert:
                 conversions[i] = codec, channels, depth
         except (OSError, ValueError, KeyError, IndexError, RuntimeError) as error:
             warnings.append(translate_text(
@@ -131,7 +142,10 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings 
     if clean:
         if progress:
             progress(text=translate_text(settings.cleanup_progress))
-        kept = _selected_audio_after_cleanup(ffmpeg, str(work), originals, kept, {}, decoded, settings)
+        kept = _selected_audio_after_cleanup(
+            ffmpeg, str(work), originals, kept, {}, decoded, settings,
+            delays_ms={i: track.delay_ms for i, track in audio.items()},
+        )
     processed = []
     for i, track in enumerate(media.tracks):
         if i in audio and i not in kept:
@@ -149,8 +163,10 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings 
                     i, runs, target, channels, depth, settings, str(work), source, warning=warnings.append,
                 )
                 if result:
-                    path, codec, _ = result
+                    path, codec, delay = result
                     first = track.pieces[0]
+                    if source.lower().endswith('.mka') and delay is not None:
+                        first = replace(first, delay=delay * 90)
                     track = replace(track, codec=codec, pieces=(
                         Piece(path, first.start, track.pieces[-1].end, first.delay),
                     ), audio_runs=tuple((r.timeline_start_seconds, r.timeline_duration_seconds) for r in runs))

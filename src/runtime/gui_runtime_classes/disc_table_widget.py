@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src.bdmv.auto_selection import compilation_parts
-from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Playlist
+from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Playlist, mvc_files
 from src.bdmv.episodes import EpisodePlan
 from src.bdmv.m2ts import M2TS
 from src.bdmv.navigation import MenuTitle
@@ -404,8 +404,9 @@ class DiscTypeWidget(QWidget):
         self.info = info
         self.gui = gui
         self.profile = disc.profile
+        # Stereoscopic graphics metadata alone does not supply a second video view.
         self.mvc_playlists = frozenset(name for name, playlist in disc.structures.items()
-                                       if "3D" in playlist.features)
+                                       if "3D" in playlist.features and mvc_files((playlist,)))
         self.root = disc.source_path
         self.edge_cards = disc.edge_cards
         self.metadata = disc.metadata

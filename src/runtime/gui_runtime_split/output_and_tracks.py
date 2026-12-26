@@ -13,6 +13,7 @@ from src.bdmv.navigation import MenuTitle
 from src.core import disc_files
 from src.bdmv.track_names import commentary
 from src.core.filenames import episode_prefixes, safe_menu_text
+from src.core.settings import ENCODE_DEMUX_LABELS
 from src.core import REMUX_LABELS, ENCODE_LABELS, ENCODE_REMUX_LABELS, CURRENT_UI_LANGUAGE, ENCODE_SP_LABELS, \
     MPLS_INFO_LABELS
 from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_ROLE
@@ -251,7 +252,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         if fid == 3:
             return REMUX_LABELS
         if fid == 4:
-            return ENCODE_REMUX_LABELS if getattr(self, '_encode_input_mode', 'bdmv') == 'remux' else ENCODE_LABELS
+            return {'remux': ENCODE_REMUX_LABELS, 'demux': ENCODE_DEMUX_LABELS}.get(self._encode_input_mode, ENCODE_LABELS)
         return None
 
     def _selected_playlist_tracks(self, path, key, *, main=False):
@@ -646,7 +647,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         if not hasattr(self, 'table3') or not self.table3:
             return
         function_id = self.get_selected_function_id()
-        if function_id not in (3, 4) or (function_id == 4 and self._encode_input_mode == 'remux'):
+        if function_id not in (3, 4) or (function_id == 4 and self._encode_input_mode != 'bdmv'):
             return
         labels = ENCODE_SP_LABELS
         try:
@@ -1089,7 +1090,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             if checked:
                 self._apply_select_all_tracks_to_main_and_sp()
             elif (self._bdmv_source_state_path and self.get_selected_function_id() in (3, 4)
-                  and not (self.get_selected_function_id() == 4 and self._encode_input_mode == 'remux')):
+                  and not (self.get_selected_function_id() == 4 and self._encode_input_mode != 'bdmv')):
                 self.refresh_sp_table(self._last_configuration_34)
         except Exception as exc:
             self._show_error_dialog(str(exc))
@@ -1123,7 +1124,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         if getattr(self, '_updating_sp_table', False):
             return
         function_id = self.get_selected_function_id()
-        if not item or function_id not in (3, 4) or (function_id == 4 and self._encode_input_mode == 'remux'):
+        if not item or function_id not in (3, 4) or (function_id == 4 and self._encode_input_mode != 'bdmv'):
             return
         if item.column() == ENCODE_SP_LABELS.index('select'):
             with QSignalBlocker(self.table3):

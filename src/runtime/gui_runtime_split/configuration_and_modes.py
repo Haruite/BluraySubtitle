@@ -10,7 +10,7 @@ from PyQt6.QtCore import QSignalBlocker, Qt
 from PyQt6.QtWidgets import QAbstractItemView, QComboBox, QTableWidgetItem, QTableWidget
 
 from src.bdmv.chapter import Chapter
-from src.core import ENCODE_REMUX_LABELS, ENCODE_LABELS, ENCODE_SP_LABELS, REMUX_LABELS, \
+from src.core import ENCODE_LABELS, ENCODE_SP_LABELS, REMUX_LABELS, \
     DEFAULT_APPROX_EPISODE_DURATION_SECONDS, CURRENT_UI_LANGUAGE, EPISODE_LABELS, BDMV_LABELS
 from src.exports.utils import print_exc_terminal
 from src.runtime.gui_runtime_classes.disc_table_widget import selected_playlist_paths
@@ -34,6 +34,20 @@ def _episodes_in_playlist_order(configuration, selected_mpls):
 
 
 class ConfigurationModesMixin(BluraySubtitleGuiBase):
+    def _update_3d_controls(self, *, reset: bool = False) -> None:
+        function = self.get_selected_function_id()
+        direct = function == 3 and not self.demux_radio.isChecked() and not self.mux_files_radio.isChecked()
+        mvc = False
+        if not reset and (direct or function == 4):
+            if function == 4 and self._encode_input_mode == 'remux':
+                mvc = self.table2.rowCount() > 0 and any(file.has_mvc for file in self._matroska_inputs.values())
+            elif self._bdmv_source_state_path:
+                mvc = any(getattr(self.table1.disc_type(row), 'mvc_playlists', ())
+                          for row in range(self.table1.rowCount()))
+        self.preserve_mvc_checkbox.setVisible(direct and mvc)
+        self.stereo_label.setVisible(function == 4 and mvc)
+        self.stereo_combo.setVisible(function == 4 and mvc)
+
     def _apply_remux_mode(self, *, switched: bool = False):
         active = self.get_selected_function_id() == 3
         mux = self.mux_files_radio.isChecked()
@@ -41,8 +55,12 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             table.setProperty('demuxOutputs', active and self.demux_radio.isChecked())
             table.viewport().update()
         self.remux_mode_row.setVisible(active)
-        self.track_file_panel.setVisible(active and mux)
-        self.bdmv_path_row.setVisible(not active or not mux)
+        loose = self.get_selected_function_id() == 4 and self._encode_input_mode == 'demux'
+        tracks = (active and mux) or loose
+        self.track_file_panel.setVisible(tracks)
+        self.bdmv_path_row.setVisible(not tracks)
+        if tracks:
+            self.track_file_panel.retranslate()
         if not active:
             return
         if switched and self._sp_scan_pending_function_id == 3:
@@ -51,15 +69,11 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             self._reset_exe_button()
         demux = self.demux_radio.isChecked()
         self.export_chapters_checkbox.setVisible(demux)
-        self.preserve_mvc_checkbox.setVisible(not demux and not mux and any(
-            getattr(self.table1.disc_type(row), 'mvc_playlists', ()) for row in range(self.table1.rowCount())
-        ))
+        self._update_3d_controls()
         for widget in (self.episode_length_row, self.select_all_tracks_row,
                        self.label1_container, self.label2_container):
             widget.setVisible(not mux)
-        if mux:
-            self.track_file_panel.retranslate()
-        elif switched:
+        if switched and not mux:
             if self._bdmv_source_state_path is None and self.bdmv_folder_path.text().strip():
                 self.on_bdmv_folder_path_change()
             elif self.table3.rowCount() and not getattr(self, '_sp_scan_thread', None):
@@ -74,8 +88,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
     def _apply_encode_input_mode_ui(self):
         if getattr(self, '_language_updating', False):
             return
-        self.stereo_label.setVisible(self.get_selected_function_id() == 4)
-        self.stereo_combo.setVisible(self.get_selected_function_id() == 4)
+        self._update_3d_controls(reset=self._encode_input_mode != 'bdmv' or not self._bdmv_source_state_path)
         allow_iso = self.get_selected_function_id() in (1, 2, 3, 4, 5)
         self.bdmv_folder_path.directory = None if allow_iso else True
         self.bdmv_folder_path.setPlaceholderText(self.t(
@@ -108,7 +121,9 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 pass
             return
 
-        remux_mode = getattr(self, '_encode_input_mode', 'bdmv') == 'remux'
+        demux = self._encode_input_mode == 'demux'
+        files = self._encode_input_mode != 'bdmv'
+        self._apply_remux_mode()
         try:
             self.label1.setText(self.t("Select folder"))
         except Exception:
@@ -116,45 +131,49 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
 
         try:
             if hasattr(self, 'bluray_path_box') and self.bluray_path_box:
-                self.bluray_path_box.setVisible(not remux_mode)
+                self.bluray_path_box.setVisible(not files)
             if hasattr(self, 'remux_path_box') and self.remux_path_box:
-                self.remux_path_box.setVisible(remux_mode)
+                self.remux_path_box.setVisible(files and not demux)
             if hasattr(self, 'bdmv_path_label') and self.bdmv_path_label:
                 self.bdmv_path_label.setText(
-                    self.t('Select the remux folder') if remux_mode else self.t('BDMV folder or ISO')
+                    self.t('Select the remux folder') if files else self.t('BDMV folder or ISO')
                 )
             if hasattr(self, 'table1') and self.table1:
-                self.table1.setVisible(not remux_mode)
+                self.table1.setVisible(not files)
             if hasattr(self, 'label1_container') and self.label1_container:
-                self.label1_container.setVisible(not remux_mode)
+                self.label1_container.setVisible(not files)
             if hasattr(self, 'select_all_tracks_row') and self.select_all_tracks_row:
-                self.select_all_tracks_row.setVisible(True)
+                self.select_all_tracks_row.setVisible(not demux)
             if hasattr(self, 'auto_trim_checkbox') and self.auto_trim_checkbox:
-                self.auto_trim_checkbox.setVisible(not remux_mode)
+                self.auto_trim_checkbox.setVisible(not files)
             if hasattr(self, 'mux_dolby_vision_checkbox') and self.mux_dolby_vision_checkbox:
-                self.mux_dolby_vision_checkbox.setVisible(not remux_mode)
+                self.mux_dolby_vision_checkbox.setVisible(not files)
             if hasattr(self, 'remux_flac_checkbox') and self.remux_flac_checkbox:
                 self.remux_flac_checkbox.setVisible(False)
         except Exception:
             pass
-        self.episode_length_row.setVisible(not remux_mode)
-        self.table3_section.setVisible(not remux_mode)
+        self.episode_length_row.setVisible(not files)
+        self.table3_section.setVisible(not files)
         self._cancel_matroska_scan()
 
-        if remux_mode:
+        if files:
             if self._bdmv_load_pending:
                 self.on_bdmv_folder_path_change()
             self._bdmv_source_state_path = None
             self._retire_sp_table_scan()
             self.table2.setRowCount(0)
             self.table3.setRowCount(0)
-            self.table2.setColumnCount(len(ENCODE_REMUX_LABELS))
+            labels = self._table2_labels_for_current_mode()
+            self.table2.setColumnCount(len(labels))
             for column in range(self.table2.columnCount()):
                 self.table2.showColumn(column)
-            self._set_table_headers(self.table2, ENCODE_REMUX_LABELS)
+            self._set_table_headers(self.table2, labels)
             self._set_table2_default_column_order()
             self._update_language_combo_enabled_state()
-            self._populate_encode_from_remux_folder()
+            if demux:
+                self.track_file_panel.update_outputs()
+            else:
+                self._populate_encode_from_remux_folder()
         else:
             # BDMV vs remux use different column counts and semantics (ENCODE_LABELS has bdmv/chapter/m2ts;
             # ENCODE_REMUX has output/vpy earlier + mkv track buttons). If we only resize columns, old
@@ -644,7 +663,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         if hasattr(self, 'encode_source_row') and self.encode_source_row:
             self.encode_source_row.setVisible(function_id == 4)
         if hasattr(self, 'table3'):
-            self.table3_section.setVisible(function_id == 3 or (function_id == 4 and self._encode_input_mode != "remux"))
+            self.table3_section.setVisible(function_id == 3 or (function_id == 4 and self._encode_input_mode == "bdmv"))
             try:
                 labels = ENCODE_SP_LABELS
                 if self.table3.columnCount() != len(labels):
@@ -771,7 +790,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         if function_changed and not (function_id == 3 and self.mux_files_radio.isChecked()):
             if function_id != 4:
                 self.on_bdmv_folder_path_change()
-            if function_id == 3 or (function_id == 4 and self._encode_input_mode != 'remux'):
+            if function_id == 3 or (function_id == 4 and self._encode_input_mode == 'bdmv'):
                 self.subtitle_folder_path.textChanged.emit(self.subtitle_folder_path.text())
         self._reposition_subtitle_path_box()
         self._apply_remux_mode()

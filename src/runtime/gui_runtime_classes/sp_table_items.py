@@ -22,6 +22,7 @@ class SpSelectionItem(QTableWidgetItem):
         self.disc_root = os.path.normcase(os.path.normpath(disc_root)) if disc_root else ''
         self.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
         self.category = ''
+        self.playback_source = ''
         self.exclusion = ''
         self.effective_seconds = None
         self.uncovered_default = None

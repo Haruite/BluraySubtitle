@@ -3,12 +3,14 @@ from dataclasses import replace
 from pathlib import Path
 import traceback
 
-from PyQt6.QtCore import Qt, QThread, QTimer
-from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QTableWidgetItem, QVBoxLayout, QWidget
+from PyQt6.QtCore import Qt, QThread, QTimer, QSignalBlocker
+from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget
 
 from src.runtime import TaskCancelled
 from src.runtime.gui_runtime_classes.custom_box import CustomBox
-from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget
+from src.core.settings import ENCODE_DEMUX_LABELS
+from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
+from src.runtime.gui_runtime_classes.episode_subtitle import EpisodeSubtitleEdit
 from src.runtime.gui_runtime_classes.file_dialog import choose_path
 from src.runtime.gui_runtime_classes.file_path_table_widget_item import RelativeOutputItem
 from src.runtime.track_files import MuxRequest, plan_mux, scan_track_folder
@@ -83,7 +85,8 @@ class TrackFilePanel(QWidget):
         self.clear_button.clicked.connect(self.clear)
         controls.addWidget(self.clear_button)
         self.table = SelectionTableWidget(self)
-        self.table.setColumnCount(6)
+        self.table.setColumnCount(7)
+        self.table.itemChanged.connect(self.track_changed)
         self.table.setShowGrid(False)
         gui._set_compact_table(self.table)
         section, _ = gui._create_table_section(
@@ -93,11 +96,10 @@ class TrackFilePanel(QWidget):
         )
         layout.addWidget(section)
         layout.addStretch(1)
-        self.retranslate()
         self.table.setWordWrap(False)
-        for column, width in enumerate((320, 170, 92, 88, 95, 180)):
+        for column, width in enumerate((320, 170, 92, 88, 95, 180, 122)):
             self.table.setColumnWidth(column, width)
-        self.table.horizontalHeader().setStretchLastSection(True)
+        self.retranslate()
 
     def retranslate(self):
         t = self.gui.t
@@ -109,14 +111,31 @@ class TrackFilePanel(QWidget):
             self.status.setText(self.error)
         self.status.setVisible(bool(self.status.text()))
         self.clear_button.setVisible(bool(self.table.rowCount()))
+        encoding = self.gui.get_selected_function_id() == 4 and self.gui._encode_input_mode == 'demux'
+        self.table.horizontalHeader().setStretchLastSection(not encoding)
+        self.table.setColumnHidden(6, not encoding)
+        if encoding:
+            self.table.setColumnWidth(0, max(420, self.table.columnWidth(0)))
         self.table.setHorizontalHeaderLabels([t(label) for label in (
-            'filename', 'output name', 'track type', 'Language', 'Delay (ms)', 'Track name',
+            'filename', 'output name', 'track type', 'Language', 'Delay (ms)', 'Track name', 'Lossless audio',
         )])
         kinds = {'video': t('Video'), 'audio': t('Audio'), 'subtitles': t('Subtitles'),
                  'chapters': t('Chapters'), 'cover': t('Cover')}
         for row in range(self.table.rowCount()):
             track = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
             self.table.item(row, 2).setText(kinds[track.kind])
+            if track.may_be_lossless and encoding:
+                box = self.table.cellWidget(row, 6)
+                if box is None:
+                    box = StyledComboBox()
+                    box.addItem(t('Default'), None)
+                    box.addItem(t('Keep original audio'), '')
+                    for codec in ('FLAC', 'AAC', 'Opus'):
+                        box.addItem(codec, codec.lower())
+                    self.table.setCellWidget(row, 6, box)
+                else:
+                    box.setItemText(0, t('Default'))
+                    box.setItemText(1, t('Keep original audio'))
 
     def clear(self):
         if self.folder.text():
@@ -137,6 +156,7 @@ class TrackFilePanel(QWidget):
         if self.folder.text().strip():
             self.debounce.start()
         self.retranslate()
+        self.update_outputs()
 
     def start_scan(self):
         path = self.gui._normalize_path_input(self.folder.text())
@@ -156,11 +176,13 @@ class TrackFilePanel(QWidget):
         self.scan = None
         self.error = scan.error
         self.source = scan.result
-        if self.source:
-            self.populate_table()
-        else:
-            self.table.setRowCount(0)
-        self.retranslate()
+        with QSignalBlocker(self.table):
+            if self.source:
+                self.populate_table()
+            else:
+                self.table.setRowCount(0)
+                self.retranslate()
+        self.update_outputs()
 
     def choose_folder(self):
         folder = choose_path(self.gui, self.gui.t('Select folder'), self.folder.text().strip())
@@ -181,8 +203,12 @@ class TrackFilePanel(QWidget):
         # Only a refresh of the same folder keeps rows. Match by path and parsed metadata,
         # since adding or removing a file can change every row number.
         previous = {}
+        codecs = {}
         for row in range(table.rowCount()):
             item = table.item(row, 0)
+            if box := table.cellWidget(row, 6):
+                codecs[item.data(Qt.ItemDataRole.UserRole)] = box.currentIndex()
+                table.removeCellWidget(row, 6)
             previous[item.data(Qt.ItemDataRole.UserRole)] = (
                 item.checkState(), (table.item(row, 1).filename(), *(table.item(row, c).text() for c in range(2, 6))),
             )
@@ -216,6 +242,73 @@ class TrackFilePanel(QWidget):
             for column, text in enumerate(values, 1):
                 item = RelativeOutputItem(text, relative) if column == 1 else QTableWidgetItem(text)
                 table.setItem(row, column, item, editable=column == 1 or media and column >= 3)
+
+        self.retranslate()
+        for row, file in enumerate(files):
+            if file in codecs and (box := table.cellWidget(row, 6)):
+                box.setCurrentIndex(codecs[file])
+
+    def audio_codecs(self, default):
+        result = {}
+        for i in range(self.table.rowCount()):
+            box = self.table.cellWidget(i, 6)
+            if box is not None:
+                file = self.table.item(i, 0).data(Qt.ItemDataRole.UserRole)
+                result[file.path] = default if box.currentIndex() == 0 else box.currentData()
+        return result
+
+    def track_changed(self, item):
+        if item.column() in (0, 1):
+            self.update_outputs(regroup=True)
+
+    def update_outputs(self, *, regroup=False):
+        gui = self.gui
+        if gui.get_selected_function_id() != 4 or gui._encode_input_mode != 'demux':
+            return
+        table = gui.table2
+        if list(table.property('columnKeys') or ()) != ENCODE_DEMUX_LABELS:
+            return
+        table.setRowCount(0)
+        if not self.source:
+            return
+        # Recompute groups only for membership changes. The launch plan checks the complete list.
+        groups = {}
+        for i in range(self.table.rowCount()):
+            item = self.table.item(i, 0)
+            if item.checkState() != Qt.CheckState.Checked:
+                continue
+            file = replace(item.data(Qt.ItemDataRole.UserRole), output=self.table.item(i, 1).filename())
+            try:
+                target = file.relative_output(self.source.root, i + 1)
+            except ValueError:
+                continue
+            groups.setdefault(target, []).append(file)
+        columns = {key: i for i, key in enumerate(ENCODE_DEMUX_LABELS)}
+        table.setRowCount(len(groups))
+        for row, (target, files) in enumerate(groups.items()):
+            video = next((f for f in files if f.kind == 'video'), None)
+            primary = video or next((f for f in files if f.kind in ('audio', 'subtitles')), files[0])
+            output = QTableWidgetItem(str(target))
+            output.setToolTip('\n'.join(str(f.path.relative_to(self.source.root)) for f in files))
+            output.setData(Qt.ItemDataRole.UserRole, str(video.path) if video else '')
+            table.setItem(row, columns['output_name'], output)
+            if video:
+                language = gui.create_language_combo(parent=table)
+                table.setCellWidget(row, columns['language'], language)
+                editor = EpisodeSubtitleEdit(gui, (str(video.path), 'demux'), row, columns['sub_path'], language, '')
+                table.setCellWidget(row, columns['sub_path'], editor)
+                gui.ensure_encode_row_widgets(row, table)
+            if primary.kind in ('audio', 'video'):
+                play = QToolButton(table)
+                play.setText(gui.t('play'))
+                play.clicked.connect(lambda _, path=str(primary.path): gui._play_video_file(path))
+                table.setCellWidget(row, columns['play'], play)
+        gui._resize_table_columns_for_language(table)
+        gui._scroll_table_to_primary_column(table)
+        if regroup:
+            gui._match_episode_subtitles(gui._episode_folder_subtitles)
+        else:
+            gui.on_subtitle_folder_path_change()
 
     def request(self, output_folder: str) -> MuxRequest:
         if self.error or self.scan or self.debounce.isActive():

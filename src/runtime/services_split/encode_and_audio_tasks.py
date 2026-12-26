@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from ...bdmv.chapter import PTS_HZ
-from src.runtime.matroska_input import ContainerEdits
+from src.runtime.matroska_input import ContainerEdits, is_mvc_video
 from ...core.tool_paths import bundle_directory, is_bundled_tool, tool_path
 from ...core.video_format import OutputResolution, yuv_format_matches
 from .service_base import BluraySubtitleServiceBase
@@ -46,12 +46,13 @@ from src.runtime.encode_source import (
     VapourSynthOutputMetadataMismatch,
     arguments_contain_option,
     build_automatic_encoder_metadata_arguments,
+    demux_video_prefix,
     extract_hdr10plus_metadata,
     hdr_to_sdr_source,
     inject_hdr10plus_metadata,
     parse_source_color_metadata,
     probe_actual_encode_source,
-    probe_vapoursynth_frame_count,
+    probe_vapoursynth_timing,
     probe_vapoursynth_output_metadata,
     probe_video_geometry,
     probe_x265_dynamic_metadata_options,
@@ -77,13 +78,14 @@ from src.runtime.video_timeline import (
     VPY_HARDSUB_PATTERN,
     extract_video_timeline,
 )
+from src.runtime.track_files import demux_video_options
 from src.runtime.video_crop import (
     VideoCropPlan,
     detect_black_borders,
     write_vapoursynth_crop,
 )
 from src.runtime.vpy_output import VpyOutputGeometry, remove_vpy_output_format, vpy_with_output_format
-from src.runtime.vpy_templates import bind_vpy_paths
+from src.runtime.vpy_templates import bind_vpy_paths, demux_prefix_frames, demux_script
 from src.runtime import TaskCancelled, worker_process_context
 from ...core.i18n import translate_text
 from ...exports.utils import (
@@ -237,6 +239,7 @@ def _plan_automatic_encoder_metadata(
         crop_plan: VideoCropPlan | None = None,
         source_probe: ActualEncodeSource | None = None,
         hdr_to_sdr: bool = False,
+        cancel_event: threading.Event | None = None,
 ) -> tuple[
     tuple[str, ...],
     bool,
@@ -318,6 +321,7 @@ def _plan_automatic_encoder_metadata(
             vpy_path,
             vspipe_executable,
             vspipe_environment,
+            cancel_event,
         )
     except (TaskCancelled, VapourSynthOutputMetadataMismatch):
         raise
@@ -1578,17 +1582,33 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
         encode_dovi_plan: Optional[DolbyVisionEncodePlan] = None
         dovi_completion_warning = ''
         preserve_dovi_work_folder = False
+        vspipe_exe = tool_path("VSPIPE_PATH")
+        vspipe_env = get_vspipe_environment(vspipe_exe, tool_path("PLUGIN_PATH"))
+        prefix_frames = None
+        demux_vpy = None
+        if disc_media is not None:
+            work = Path(disc_media.work_folder)
+            if input_mode == 'demux':
+                demux_vpy = demux_script(Path(vpy_path).read_text(encoding='utf-8-sig'))
+                if not (enhancement_file or disc_media.enhancement):
+                    prefix_frames = demux_prefix_frames(demux_vpy)
+                    if prefix_frames:
+                        vpy_video_source = demux_video_prefix(source_media, work, prefix_frames, cancel_event)
+            vspipe_env.update(demux_video_options(
+                vpy_video_source, work, disc_media.fps if input_mode == 'demux' else '',
+            ))
         if auto_crop_black_borders:
             try:
                 self._progress(text=translate_text(
                     'Analyzing black borders: {name}'
                 ).format(name=progress_name))
                 clips = disc_media.video_clips if disc_media is not None else ()
-                if clips:
+                if clips or input_mode == 'demux':
                     # The same raw base layer supplies crop geometry, getnative and HDR metadata.
                     source_probe = probe_actual_encode_source(source_media, cancel_event=cancel_event)
                 crop_plan = detect_black_borders(
                     source_media, cancel_event=cancel_event, video_clips=clips, source_probe=source_probe,
+                    demux_env=vspipe_env if input_mode == 'demux' else None, prefix_frames=prefix_frames,
                 )
             except TaskCancelled:
                 raise
@@ -1720,8 +1740,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                 if not os.path.exists(vpy_path):
                     return
                 try:
-                    with open(vpy_path, 'r', encoding='utf-8') as fp:
-                        script = fp.read()
+                    script = demux_vpy if demux_vpy is not None else Path(vpy_path).read_text(encoding='utf-8')
                 except Exception:
                     print_exc_terminal()
                     return
@@ -1762,7 +1781,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                         return (nl, nl != line)
                     return (line, False)
 
-                updated = materialized_vpy
+                updated = materialized_vpy or demux_vpy is not None
                 new_lines = []
                 processing_values = {
                     'denoise_strength': float(vpy_denoise_strength),
@@ -1909,7 +1928,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                         source_info = MediaInfoTrackMappingMixin._mkvmerge_identify_json(source_media)
                     video = next(t for t in source_info['tracks'] if t['type'] == 'video')
                     props = video['properties']
-                    if props.get('stereo_mode') in (13, 14) and props.get('codec_id') == 'V_MPEG4/ISO/AVC':
+                    if is_mvc_video(props):
                         mvc_work = tempfile.TemporaryDirectory(prefix='.mvc-', dir=output_folder)
                         view_source = extract_mvc_track(source_media, video, mvc_work.name, cancel_event)
                         right = props['stereo_mode'] == 14
@@ -1926,8 +1945,6 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     stereo_mode = 1 if stereo_layout == 'sbs' else 3
             script.write_text(filtered, encoding='utf-8', newline='\r\n')
 
-            vspipe_exe = tool_path("VSPIPE_PATH")
-            vspipe_env = get_vspipe_environment(vspipe_exe, tool_path("PLUGIN_PATH"))
             vspipe_env['BLURAYSUB_VPY_SOURCE'] = os.path.normpath(vpy_video_source)
             # Metadata probing does not render final subtitles and needs no timecodes.
             vspipe_env.pop('BLURAYSUB_VPY_TIMECODES', None)
@@ -1967,6 +1984,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                 crop_plan=crop_plan,
                 source_probe=source_probe,
                 hdr_to_sdr=hdr_to_sdr,
+                cancel_event=cancel_event,
             )
             if sdr_source is not None and sdr_source.is_hdr and (
                     expected_final_video_metadata is None
@@ -2016,17 +2034,22 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     else:
                         encode_dovi_plan = replace(encode_dovi_plan, rpu_path=adjusted_rpu)
             failure_stage = 'Video timestamp preparation'
-            expected_output_frames = vpy_timeline[0] if vpy_timeline else None
-            if expected_output_frames is None:
-                expected_output_frames = probe_vapoursynth_frame_count(
-                    vpy_path, str(vspipe_exe), vspipe_env,
+            if vpy_timeline:
+                expected_output_frames = vpy_timeline[0]
+                output_rate = Fraction(*vpy_timeline[1:]) if disc_media is not None else None
+            else:
+                expected_output_frames, output_rate = probe_vapoursynth_timing(
+                    vpy_path, str(vspipe_exe), vspipe_env, cancel_event=cancel_event,
                 )
             if disc_media is not None:
                 # Elementary streams have no Matroska timecodes. Use the exact VPy
                 # frame rate, including fractional rates, without cumulative rounding.
-                rate = (Fraction(*vpy_timeline[1:]) if vpy_timeline else Fraction(disc_media.fps))
-                first = next(t.pieces[0] for t in disc_media.tracks if t.kind == 'video')
-                origin = round((first.timeline_start + disc_media.shift) * 1_000_000_000 / PTS_HZ)
+                if not output_rate and not disc_media.fps:
+                    raise ValueError(translate_text('Cannot determine the video frame rate: {path}').format(path=source_media))
+                rate = output_rate or Fraction(disc_media.fps)
+                video = next(t for t in disc_media.tracks if t.kind == 'video')
+                origin = round((video.pieces[0].timeline_start + disc_media.shift) * 1_000_000_000 / PTS_HZ)
+                origin += video.delay_ms * 1_000_000
                 output_timeline = VideoTimeline(tuple(
                     origin + round(frame * 1_000_000_000 * rate.denominator / rate.numerator)
                     for frame in range(expected_output_frames + 1)

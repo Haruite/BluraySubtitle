@@ -3305,8 +3305,10 @@ build_vs_plugins() {
     "$plugins_dir/libbestsource.so" -- "$build_dir" "$plugins_dir" "${vs_plugin_tags[bestsource]}" "${vs_plugin_sources[bestsource]}"
   cached_linux_build eedi3m install_vs_eedi3m files "$vapoursynth_cache_abi ${vs_plugin_tags[eedi3m]}" \
     "$plugins_dir/eedi3m.so" -- "$build_dir" "$plugins_dir"
+  local mvc_recipe
+  mvc_recipe="$(/usr/bin/python3 -B "$SETUP_ROOT/tools/vapoursynth_mvc.py" --recipe)" || return $?
   cached_linux_build mvc install_vs_mvc files \
-    "$vapoursynth_cache_abi ${vs_plugin_sources[edge264]} $(sha256sum < "$SETUP_ROOT/tools/vapoursynth_mvc.py")" \
+    "$vapoursynth_cache_abi ${vs_plugin_sources[edge264]} $mvc_recipe" \
     "$plugins_dir/libvsmvc.so" "$plugins_dir/licenses/mvc/LICENSE" "$plugins_dir/licenses/mvc/LICENSE_BSD.txt" \
     "$plugins_dir/licenses/mvc/decoder" -- "$build_dir" "$plugins_dir"
   cached_linux_build znedi3 install_vs_znedi3 files "$vapoursynth_cache_abi ${vs_plugin_tags[znedi3]} ${vs_plugin_digests[znedi3]}" \

@@ -30,8 +30,9 @@ from src.exports.utils import (
     run_command,
 )
 from src.runtime import TaskCancelled
-from src.runtime.matroska_input import ContainerEdits
 from src.runtime.encode_source import SourceColorMetadata, matroska_static_hdr_arguments
+from src.runtime.matroska_input import ContainerEdits, first_packet_ns
+from src.runtime.video_timeline import VideoTimeline, track_delay_ms
 
 
 @dataclass(frozen=True)
@@ -239,7 +240,7 @@ def pgs_compression_args(compress: bool, track_id: int = 0) -> list[str]:
     return ['--compression', f"{track_id}:{'zlib' if compress else 'none'}"]
 
 
-def _identify_tracks(media_path: str) -> list[dict[str, object]]:
+def _identify_tracks(media_path: str, *, metadata: dict | None = None) -> list[dict[str, object]]:
     mkvmerge = tool_path("MKV_MERGE_PATH")
     if not mkvmerge:
         raise FileNotFoundError(translate_text('mkvmerge not found'))
@@ -255,7 +256,10 @@ def _identify_tracks(media_path: str) -> list[dict[str, object]]:
             translate_text('Could not identify media tracks: {path}').format(path=media_path)
         )
     try:
-        tracks = json.loads(result.stdout or '{}').get('tracks') or []
+        info = json.loads(result.stdout or '{}')
+        tracks = info.get('tracks') or []
+        if metadata is not None:
+            metadata.update(info)
     except Exception as error:
         raise RuntimeError(
             translate_text('Could not identify media tracks: {path}').format(path=media_path)
@@ -1195,6 +1199,13 @@ def _analyze_audio_track(
     return (float(volume_match[1]) if volume_match else 0.0, fingerprint_match[1].lower() if fingerprint_match else '')
 
 
+def _minimum_timestamp_ns(properties: dict) -> int:
+    try:
+        return int(properties.get('minimum_timestamp') or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _selected_audio_after_cleanup(
         ffmpeg: str,
         source_path: str,
@@ -1203,6 +1214,7 @@ def _selected_audio_after_cleanup(
         language_by_track: dict[int, str],
         extracted_audio_by_track: dict[int, tuple[_ExtractedAudioRun, ...]],
         settings: AudioEncodingSettings = AudioEncodingSettings(),
+        *, delays_ms: dict[int, int] | None = None,
 ) -> list[int]:
     """Remove silent and timeline-identical duplicates in source order."""
     kept_audio: list[int] = []
@@ -1268,9 +1280,18 @@ def _selected_audio_after_cleanup(
             codec_family = 'dts'
         else:
             codec_family = codec_id or codec_name
+        # A continuous track omitted from the gap sidecar has no explicit run clock.
+        # Compare the actual output time without changing the PCM extraction windows.
+        offset = (delays_ms or {}).get(track_id, 0) / 1000
+        if extracted_runs[0].timeline_duration_seconds is None:
+            if properties.get('minimum_timestamp') is None:
+                # Identical samples alone cannot prove that these tracks play at the same time.
+                kept_audio.append(track_id)
+                continue
+            offset += _minimum_timestamp_ns(properties) / 1e9
         timeline_fingerprint = tuple(
             (
-                round(extracted_run.timeline_start_seconds, 6),
+                round(extracted_run.timeline_start_seconds + offset, 6),
                 round(float(extracted_run.timeline_duration_seconds or 0.0), 6),
                 fingerprint,
             )
@@ -1405,7 +1426,8 @@ def mux_with_audio_conversion(
         )
 
     report_progress('Inspecting media tracks')
-    tracks = _identify_tracks(source_path)
+    source_info = {}
+    tracks = _identify_tracks(source_path, metadata=source_info)
     track_by_id = {int(track['id']): track for track in tracks if 'id' in track}
     source_video = [int(track['id']) for track in tracks if track.get('type') == 'video']
     if encoded_video_file:
@@ -1432,6 +1454,36 @@ def mux_with_audio_conversion(
                 path=source_path
             )
         )
+    names = {int(tid): name for tid, name in container_edits.track_names}
+    targets = {int(tid): ms for tid, ms in container_edits.track_delays_ms}
+    reference_id = container_edits.reference_video_id
+    if (names.keys() | targets.keys()) - track_by_id.keys() or (
+            reference_id is not None and reference_id not in source_video):
+        raise ValueError(translate_text('Source changed. Reload the folder: {path}').format(path=source_path))
+
+    def original_start(tid):
+        props = track_by_id[tid]['properties']
+        if props.get('minimum_timestamp') is None:
+            selector = f'a:{source_audio.index(tid)}' if tid in source_audio else f'V:{source_video.index(tid)}'
+            start = first_packet_ns(source_path, selector)
+            if start is None:
+                raise ValueError(translate_text('Cannot determine the start of track {track}: {path}').format(
+                    track=tid, path=source_path))
+            props['minimum_timestamp'] = start
+        return _minimum_timestamp_ns(props)
+
+    # Read the reference from the input even if the video is not being encoded.
+    # Preserve its absolute PTS. Only move tracks whose relative delay was edited.
+    if reference_id is None and source_video:
+        reference_id = source_video[0]
+    selected_video = source_video if video_replacements is None else list(video_replacements)
+    delays = {}
+    for tid, target in targets.items():
+        if tid in selected_subtitles:
+            delays[tid] = target
+        elif tid in selected_video or tid in selected_audio:
+            reference = original_start(reference_id) if reference_id is not None else 0
+            delays[tid] = target - track_delay_ms(original_start(tid), reference, 1_000_000)
     codec_by_track = dict(zip(selected_audio, audio_codec_choices))
     language_by_track = {
         int(track_id): str(language).strip()
@@ -1554,7 +1606,7 @@ def mux_with_audio_conversion(
                 report_progress(audio_encoding.cleanup_progress)
                 kept_audio = _selected_audio_after_cleanup(
                     ffmpeg, source_path, audio_tracks, selected_audio, language_by_track,
-                    extracted_audio_by_track, audio_encoding,
+                    extracted_audio_by_track, audio_encoding, delays_ms=delays,
                 )
             conversion_tracks.intersection_update(extracted_audio_by_track)
         for track in audio_tracks:
@@ -1590,12 +1642,31 @@ def mux_with_audio_conversion(
                 if warning_callback:
                     warning_callback(message)
 
+        # mkvmerge drops packets before zero. Shift the common origin only when a
+        # selected track would cross it, keeping chapters and external cues aligned.
+        selected_ids = set(selected_video) | set(kept_audio) | set(selected_subtitles)
+        origin_ms = 0
+        for tid, delta in delays.items():
+            if delta >= 0 or tid not in selected_ids:
+                continue
+            props = track_by_id[tid].get('properties') or {}
+            start = round(_minimum_timestamp_ns(props) / 1e6)
+            if tid in replacement_by_track and replacement_by_track[tid][2] is not None:
+                start = replacement_by_track[tid][2]
+            elif props.get('minimum_timestamp') is None:
+                selector = f's:{source_subtitles.index(tid)}'
+                start = (first_packet_ns(source_path, selector) or 0) // 1_000_000
+            origin_ms = max(origin_ms, -start - delta)
+
         input_arguments: list[str] = []
-        if container_edits.chapters is not None:
+        chapters = container_edits.chapters
+        if origin_ms and (source_info.get('chapters') if chapters is None else chapters.strip()):
+            input_arguments.extend(['--chapter-sync', str(origin_ms)])
+        if chapters is not None:
             input_arguments.append('--no-chapters')
-            if container_edits.chapters.strip():
-                edited = Path(work_folder) / 'chapters.txt'
-                edited.write_text(container_edits.chapters, encoding='utf-8-sig')
+            if chapters.strip():
+                edited = Path(work_folder) / 'chapters.xml'
+                edited.write_text(chapters, encoding='utf-8-sig')
                 input_arguments += ['--chapters', str(edited)]
         if video_replacements is not None:
             input_arguments.append('-D')
@@ -1616,6 +1687,14 @@ def mux_with_audio_conversion(
         for track_id, language in language_by_track.items():
             if track_id in track_by_id:
                 input_arguments.extend(['--language', f'{track_id}:{language}'])
+        copied = [*source_audio_to_keep, *selected_subtitles]
+        if video_replacements is None:
+            copied.extend(source_video)
+        for tid in copied:
+            if tid in names:
+                input_arguments.extend(['--track-name', f'{tid}:{names[tid]}'])
+            if shift := origin_ms + delays.get(tid, 0):
+                input_arguments.extend(['--sync', f'{tid}:{shift}'])
         input_arguments.append(source_path)
 
         next_input_index = 1
@@ -1629,8 +1708,8 @@ def mux_with_audio_conversion(
             properties = track.get('properties') if isinstance(track.get('properties'), dict) else {}
             language = language_by_track.get(track_id) or str(properties.get('language') or 'und')
             input_arguments.extend(['--language', f'0:{language}'])
-            track_name = str(properties.get('track_name') or '')
-            if track_name:
+            track_name = names.get(track_id, str(properties.get('track_name') or ''))
+            if track_name or track_id in names:
                 input_arguments.extend(['--track-name', f'0:{track_name}'])
             input_arguments.extend([
                 '--default-track-flag',
@@ -1638,15 +1717,9 @@ def mux_with_audio_conversion(
                 '--forced-display-flag',
                 f'0:{"yes" if properties.get("forced_track") else "no"}',
             ])
-            if timeline_delay_ms is None:
-                try:
-                    delay_ms = int(round(
-                        int(properties.get('minimum_timestamp') or 0) / 1_000_000
-                    ))
-                except Exception:
-                    delay_ms = 0
-            else:
-                delay_ms = timeline_delay_ms
+            delay_ms = (round(_minimum_timestamp_ns(properties) / 1e6)
+                        if timeline_delay_ms is None else timeline_delay_ms)
+            delay_ms += origin_ms + delays.get(track_id, 0)
             if delay_ms:
                 input_arguments.extend(['--sync', f'0:{delay_ms}'])
             input_arguments.append(replacement_path)
@@ -1664,8 +1737,8 @@ def mux_with_audio_conversion(
             video_language = language_by_track.get(video_id) or str(
                 video_properties.get('language_ietf') or video_properties.get('language') or 'und')
             input_arguments.extend(['--language', f'0:{video_language}'])
-            video_name = str(video_properties.get('track_name') or '')
-            if video_name:
+            video_name = names.get(video_id, str(video_properties.get('track_name') or ''))
+            if video_name or video_id in names:
                 input_arguments.extend(['--track-name', f'0:{video_name}'])
             input_arguments.extend([
                 '--default-track-flag',
@@ -1673,24 +1746,27 @@ def mux_with_audio_conversion(
                 '--forced-display-flag',
                 f'0:{"yes" if video_properties.get("forced_track") else "no"}',
             ])
+            shift_ms = origin_ms + delays.get(video_id, 0)
             if not encoded_video_file:
-                # Each staged MKV already has the correct HDR flags and absolute timestamps.
+                # Staged MKVs already carry the original absolute timestamps.
+                if shift_ms:
+                    input_arguments.extend(['--sync', f'0:{shift_ms}'])
                 input_arguments.extend(['-A', '-S', '-M', '--no-chapters', '--no-global-tags', encoded_path])
                 continue
-            try:
-                video_delay_ms = int(round(
-                    int(video_properties.get('minimum_timestamp') or 0)
-                    / 1_000_000
-                ))
-            except (TypeError, ValueError):
-                video_delay_ms = 0
             if stereo_mode:
                 input_arguments.extend(['--stereo-mode', f'0:{stereo_mode}'])
-            if video_delay_ms and not video_timestamps_file:
-                input_arguments.extend(['--sync', f'0:{video_delay_ms}'])
             if video_timestamps_file:
-                # These are absolute source timestamps, including the video delay.
+                # External timestamps take precedence over --sync. Change the
+                # absolute frame starts and end boundary once, retaining VFR.
+                if shift_ms:
+                    timeline = VideoTimeline.read(video_timestamps_file)
+                    video_timestamps_file = os.path.join(work_folder, 'shifted.timestamps.txt')
+                    timeline.write_prefix(video_timestamps_file, len(timeline.timestamps_ns) - 1, shift_ms=shift_ms)
                 input_arguments.extend(['--timestamps', f'0:{video_timestamps_file}'])
+            else:
+                shift_ms += round(_minimum_timestamp_ns(video_properties) / 1e6)
+                if shift_ms:
+                    input_arguments.extend(['--sync', f'0:{shift_ms}'])
             input_arguments.extend(matroska_static_hdr_arguments(encoded_video_hdr))
             if encoded_video_bt709:
                 # Some hardware and custom encoders omit the VPy color properties in the bitstream.
@@ -1708,6 +1784,8 @@ def mux_with_audio_conversion(
             external_subtitle_input = next_input_index
             if external_subtitle_path.lower().endswith('.sup'):
                 input_arguments.extend(pgs_compression_args(compress_pgs))
+            if origin_ms:
+                input_arguments.extend(['--sync', f'0:{origin_ms}'])
             input_arguments.extend(['--language', f'0:{subtitle_language or "und"}', external_subtitle_path])
 
         track_order: list[str] = []
@@ -1769,7 +1847,11 @@ def mux_with_audio_conversion(
             )
 
         container_edits.apply_attachments(temporary_output)
-        output_tracks = _identify_tracks(temporary_output)
+        output_info = {}
+        output_tracks = _identify_tracks(temporary_output, metadata=output_info)
+        container_edits.verify_attachments(temporary_output, output_info.get('attachments', []))
+        if chapters is not None and bool(chapters) != bool(output_info.get('chapters')):
+            raise RuntimeError(translate_text('The output chapters do not match the requested changes.'))
         if (len(output_tracks) != len(track_order)
                 or stereo_mode and not any(t.get('type') == 'video' and t['properties'].get('stereo_mode') == stereo_mode
                                            for t in output_tracks)
@@ -1784,6 +1866,12 @@ def mux_with_audio_conversion(
                 translate_text('Final audio track verification failed: {path}').format(path=output_path)
             )
 
+        if names:
+            ordered_ids = [int(t['id']) for t in tracks if int(t['id']) in selected_ids
+                           or t.get('type') not in ('video', 'audio', 'subtitles')]
+            for tid, output_track in zip(ordered_ids, output_tracks):
+                if tid in names and ((output_track.get('properties') or {}).get('track_name') or '') != names[tid]:
+                    raise RuntimeError(translate_text('Final track verification failed: {path}').format(path=output_path))
         for output_track, expected_language in zip(output_tracks, expected_languages):
             if not expected_language:
                 continue

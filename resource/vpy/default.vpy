@@ -194,15 +194,20 @@ def _dering_luma(clip, strength):
         clip, core.std.Merge(source_y, ringed_y, weight=strength)
     )
 
-if os.path.splitext(a)[1].lower() in (".264", ".h264", ".avc", ".265", ".h265", ".hevc", ".vc1", ".m2v", ".mpv", ".mvc"):
-    # Elementary streams have no container timestamps. Keep the index with the task's demux files.
-    src8 = core.bs.VideoSource(a, cachemode=4, cachepath=a)
+if os.path.splitext(a)[1].lower() in (".264", ".h264", ".avc", ".265", ".h265", ".hevc", ".vc1", ".m1v", ".m2v", ".mpv", ".mvc", ".av1", ".ivf"):
+    # A loose track can live on read-only media. Keep the index in the job's scratch directory.
+    _index = os.environ.get("BLURAYSUB_BS_CACHE")
+    src8 = core.bs.VideoSource(a, cachemode=4, cachepath=_index) if _index else core.bs.VideoSource(a, cachemode=0)
 else:
     _source_key = hashlib.sha1(
         os.path.normcase(os.path.abspath(a)).encode("utf-8")
     ).hexdigest()
     _lwi = os.path.join(tempfile.gettempdir(), "bluraysub_lwlibav_" + _source_key + ".lwi")
     src8 = core.lsmas.LWLibavSource(a, cache=1, cachefile=_lwi)
+_fps = os.environ.get("BLURAYSUB_DEMUX_FPS")
+if _fps:
+    _num, _, _den = _fps.partition("/")
+    src8 = core.std.AssumeFPS(src8, fpsnum=int(_num), fpsden=int(_den or 1))
 if int(src8.get_frame(0).props.get("_FieldBased", 0)) != 0:
     raise ValueError("The default VPy supports progressive video only; deinterlace the source first.")
 src16 = core.fmtc.bitdepth(src8, bits=16)
