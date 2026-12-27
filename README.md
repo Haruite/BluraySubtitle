@@ -30,6 +30,7 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 - Light mode follows the desktop accent color. Dark and Colorful have their own palettes. Opacity is adjustable on supported desktops.
 - Set default table heights and the number of playlist rows per disc in **Settings → Interface**. Drag the handle below a table to resize it, or double-click the handle to restore its default.
 - Open **Documentation** to browse the README, wiki and development guides. Click **Translate** to translate the current page.
+- In **Settings → Filenames → Disc text translation**, choose which titles and track names to translate or convert Japanese to romaji.
 - Set the default output parent folders for Blu-ray Remux, Encode and Blu-ray DIY under **Settings → General**.
 - Open **Tools** to check for updates or create launch shortcuts.
 - Interactive controls and editable cells have a highlighted border. Hover over an editable cell for a tooltip. Double-click a read-only cell for a message that its contents can only be copied.

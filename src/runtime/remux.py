@@ -53,14 +53,14 @@ def movie_batch_names(volumes: dict[int, tuple[Title, str]]) -> DiscBatchNames:
 def movie_output_names(
         disc_rows: list[tuple[int, str, str]], title: Callable[[str, str], Title],
         formats: FilenamePreferences = FilenamePreferences(), *, captions: dict[str, str] | None = None,
-        media=None,
+        media=None, batch: DiscBatchNames | None = None,
 ) -> list[tuple[str, str]]:
     """Use the same volume and alternate-cut numbering in the GUI and batch jobs."""
     counts = Counter(index for index, _, _ in disc_rows)
     sequence = Counter()
     sources = {index: (folder, playlist) for index, folder, playlist in disc_rows}
     volumes = {i: (title(folder, playlist), folder) for i, (folder, playlist) in sources.items()}
-    batch = movie_batch_names(volumes)
+    batch = batch or movie_batch_names(volumes)
     names = []
     for index, _, playlist in disc_rows:
         sequence[index] += 1

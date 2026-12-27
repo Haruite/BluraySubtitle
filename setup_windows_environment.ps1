@@ -174,6 +174,7 @@ $script:ToolPaths = [ordered]@{
     Msys2Root = "C:\msys64"
     Msys2Bash = "C:\msys64\usr\bin\bash.exe"
 }
+$script:CutletDependencies = @("jaconv", "mojimoji", "fugashi")
 $script:PythonPackages = @(
     [pscustomobject]@{ Distribution = "pip"; Import = "import pip" },
     [pscustomobject]@{ Distribution = "setuptools"; Import = "import setuptools" },
@@ -1324,7 +1325,7 @@ function Get-LatestPythonPackageVersion {
         "--json",
         "--disable-pip-version-check"
     )
-    if ($Distribution -ne "opencc") { $arguments += "--only-binary=:all:" }
+    if ($Distribution -notin @("opencc", "fugashi", "mojimoji")) { $arguments += "--only-binary=:all:" }
     if ($script:ProxyAddress -ne "DIRECT") {
         $arguments += @("--proxy", $script:ProxyAddress)
     }
@@ -2338,8 +2339,9 @@ function Test-PythonDependencies {
 }
 
 function Get-PythonDependenciesVersion {
-    foreach ($package in $script:PythonPackages) {
-        $distribution = [string]$package.Distribution
+    param([string[]]$Distributions = $script:PythonPackages.Distribution)
+
+    foreach ($distribution in $Distributions) {
         $installedVersion = Get-PythonPackageVersion $distribution
         if (-not $installedVersion) {
             return ""
@@ -5205,6 +5207,33 @@ function Register-StageTwoComponents {
         -Verify { Test-PythonPackageImport "from opencc import OpenCC; OpenCC('s2twp'); OpenCC('s2hkp')" } `
         -BuildToolchain "msvc"
 
+    Register-SetupComponent `
+        -Name "cutlet" `
+        -EnglishName "Cutlet" `
+        -ChineseName "Cutlet" `
+        -GetInstalledVersion {
+            if (Get-PythonDependenciesVersion -Distributions $script:CutletDependencies) {
+                Get-PythonPackageVersion "cutlet"
+            }
+        } `
+        -GetAvailableVersion { Get-LatestPythonPackageVersion "cutlet" } `
+        -Install {
+            param($Version)
+            $arguments = @("-B", (Join-Path $script:SetupDirectory "tools\install_cutlet.py"), "--cutlet", $Version)
+            foreach ($package in $script:CutletDependencies) {
+                $arguments += @("--$package", (Get-LatestPythonPackageVersion $package))
+            }
+            if ($script:BuildCacheRoot) {
+                $arguments += @("--wheel-cache", (Join-Path $script:BuildCacheRoot "cutlet.zip"))
+            }
+            if ($script:ProxyAddress -ne "DIRECT") {
+                $arguments += @("--proxy", $script:ProxyAddress)
+            }
+            Invoke-SetupBuildCommand -DisplayName "Cutlet" -FilePath (Get-ActivePythonExecutable) -Arguments $arguments
+        } `
+        -Verify { Test-PythonPackageImport "from cutlet import Cutlet; from cutlet.cutlet import load_exceptions; load_exceptions()" } `
+        -BuildToolchain "msvc"
+
     if (-not $script:IsArm64) {
         Register-SetupComponent `
             -Name "nasm" `
@@ -5806,7 +5835,7 @@ function Invoke-WindowsSetup {
     Register-StageFourComponents
     if ($CompatibilityWorkDirectory) {
         Initialize-ConfiguredToolPaths
-        foreach ($name in @("python", "python-dependencies", "opencc", "mkvtoolnix", "dovi-tool", "hdr10plus-tool")) {
+        foreach ($name in @("python", "python-dependencies", "opencc", "cutlet", "mkvtoolnix", "dovi-tool", "hdr10plus-tool")) {
             $script:RegisteredComponents.Remove($name)
         }
     }

@@ -1938,3 +1938,9 @@ OpenCC converts between Simplified Chinese and three Traditional Chinese variant
 The LibreTranslate runtime now installs on demand in an interpreter- and architecture-specific cache. Windows and Linux packages exclude its native libraries. Intel macOS and FreeBSD builds publish separate archives for components without compatible wheels. The installer verifies downloaded archives and records a cache only after the modules load. Windows x64 package checks covered offline OpenCC conversion, cancellation during engine download and first-use translation of both language files.
 
 The documentation reader and language editor share translation progress, cancellation and download checks. The reader prefers bundled editions and translates prose fragments in memory. Checks on 16 Simplified Chinese pages preserved links, code, images, tables and heading anchors when converting to Taiwan Traditional Chinese. An English wiki page was translated into French with a real model and again offline.
+
+## Blu-ray text translation
+
+Volume titles, menu captions, track labels and chapter names previously went straight from disc analysis to naming templates. The desktop and batch workflows now translate distinct strings before formatting and retain the original evidence for playlist selection. The translation worker and download verification are shared with the language editor. Cutlet reads UniDic Lite from a separate on-demand cache. Both interface languages and guides cover field selection and pronunciation corrections.
+
+Checks covered translation routing, interrupted downloads, the Windows x64 package and both wheel and source installations on Ubuntu. A short remux verified the converted chapter and track names in the resulting MKV.

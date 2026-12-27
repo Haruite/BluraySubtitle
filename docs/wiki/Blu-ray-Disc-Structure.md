@@ -613,6 +613,10 @@ In **Settings → Filenames**, select an output type and edit its two formats si
 
 For main features and SPs, `{work}` is the work title inferred from the volume or release folder. Hover over the volume title to check it. Use `{disc}` for the volume title from the disc or a manual edit, `{folder}` for the source folder or ISO filename without its extension, and `{title}` for a menu or on-screen title.
 
+**Disc text translation** applies to the selected work and volume titles, episode and menu titles, extras, track names, chapters and image titles. Existing templates such as `{work} - {title}` use the converted text. Manual edits take priority. Turn off both conversion options to show the original text again.
+
+**Prefer romaji for Japanese** works on its own or alongside translation. Japanese text uses Cutlet and the UniDic Lite dictionary, which downloads on first use. If a title contains only kanji and detection is incorrect, select Japanese as the source language. For unusual readings, enter one correction per line, for example `鬼滅の刃=Kimetsu no Yaiba`. Longer matches take priority.
+
 For main features and SPs, use `{video}`, `{audio}` and `{subtitle}` for the main video, selected audio and selected subtitles. Use `{media}` to combine the available parts. For example, `{work} [{media}]` can produce `Film [hevc.yuv420.p10.dovi.flacx2+ac3.pgsx2].mkv`. Picture-in-picture video and Dolby Vision enhancement layers do not count separately. Filenames reflect the current selections and planned output codecs. Resolution and frame rate describe the source video.
 
 In **Codecs and parameters**, choose which parameters to include and how to spell them, such as `H.265` for `hevc` or `10bit` for `p10`. Audio and subtitles have separate type separators and count suffixes. Tracks with matching parameters are grouped in order of first appearance. Two FLAC tracks appear as `flacx2` with just the codec selected. Including channels can separate them into `flac.2.0+flac.5.1`. Set the count suffix to `×{count}` for `flac×2` or clear it to list every track.

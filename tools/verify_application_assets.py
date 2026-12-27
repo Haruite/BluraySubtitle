@@ -49,9 +49,14 @@ def verify_application_assets(support: Path) -> None:
     project = Path(__file__).resolve().parents[1]
     python_paths = list((runtime / "python/lib").glob("python*/site-packages")) if support.name == "app" else [runtime]
     for site in python_paths:
-        for package in ("ctranslate2", "sentencepiece", "argostranslate", "sacremoses"):
+        for package in ("ctranslate2", "sentencepiece", "argostranslate", "sacremoses", "unidic", "unidic_lite"):
             if (site / package).exists():
                 raise RuntimeError(f"On-demand translation component found in application package: {package}")
+    if not any((site / "cutlet/exceptions.tsv").is_file() for site in python_paths):
+        raise RuntimeError("Missing Cutlet spelling exceptions")
+    for module in ("fugashi/fugashi", "mojimoji"):
+        if not any(path.suffix in (".pyd", ".so") for site in python_paths for path in site.glob(module + ".*")):
+            raise RuntimeError(f"Missing Cutlet dependency: {module}")
     for profile in (*FROM_SIMPLIFIED.values(), *TO_SIMPLIFIED.values()):
         paths = (site / "opencc/clib/share/opencc" / (profile + ".json") for site in python_paths)
         config = next((path for path in paths if path.is_file()), None)

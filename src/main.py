@@ -96,12 +96,16 @@ def main(*, detached_gui: bool = False) -> None:
                 stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     multiprocessing.freeze_support()
     if arguments == ["--verify-translation-runtime"]:
-        # Exercise the packaged extension and its dictionaries without downloading an engine or model.
+        # Load the native tokenizer and normalization modules without downloading a dictionary.
+        from cutlet.cutlet import load_exceptions, normalize_text
+        from fugashi import Tagger
         from opencc import OpenCC
         from packaging.tags import sys_tags
         from src.core.i18n import CHINESE_FILE
         from src.core.translation import FROM_SIMPLIFIED, TO_SIMPLIFIED
 
+        if not callable(Tagger) or not load_exceptions() or normalize_text(chr(0xff21)) != "A":
+            raise SystemExit("Invalid Cutlet runtime")
         if next(sys_tags(), None) is None:
             raise SystemExit(1)
         sample = Path(CHINESE_FILE).stem

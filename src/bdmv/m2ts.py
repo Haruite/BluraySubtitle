@@ -1475,6 +1475,7 @@ class M2TS:
         debug: bool = False,
         ocr_threshold: float = RemuxPreferences.ocr_confidence_threshold,
         filenames: FilenamePreferences = FilenamePreferences(),
+        translate_title: Optional[Callable[[str], str]] = None,
         check_canceled: Optional[Callable[[], None]] = None,
     ) -> list[str]:
         """
@@ -1593,7 +1594,10 @@ class M2TS:
                     pal = palettes.get(pal_idx)
                     if not pal:
                         continue
-                    title = names.get(page_id, "")[:48]
+                    title = names.get(page_id, "")
+                    if translate_title and title:
+                        title = translate_title(title)
+                    title = title[:48]
                     for state1, state2 in states:
                         if check_canceled:
                             check_canceled()

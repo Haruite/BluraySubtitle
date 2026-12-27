@@ -13,6 +13,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Callable
 
+from src.core.disc_translation import DiscTranslation
 from src.core.filenames import FilenamePreferences, migrate_filename_templates
 from src.core.media_naming import MediaNaming
 from src.core.encode_presets import (
@@ -500,7 +501,12 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
         **{key: _string_value(media, key, default) for key, default in vars(MediaNaming()).items()
            if key != "aliases"},
     )
-    filenames = FilenamePreferences(**templates, media=media_names,
+    translation = _object_section(filename_settings, "translation")
+    disc_translation = DiscTranslation(**{
+        key: (_boolean_value if isinstance(default, bool) else _string_value)(translation, key, default)
+        for key, default in vars(DiscTranslation()).items()
+    })
+    filenames = FilenamePreferences(**templates, media=media_names, translation=disc_translation,
                                     labels={key: _string_value(naming_text, key, "") for key in naming_text})
     filenames.validate()
     paths = _object_section(raw, "paths")

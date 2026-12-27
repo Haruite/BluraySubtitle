@@ -244,7 +244,9 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._bdmv_load_dialog.setLabelText(self.t('Scanning for Blu-ray discs...'))
         self._apply_window_opacity(self._bdmv_load_dialog)
         self._bdmv_load_dialog.cancel_requested.connect(self._cancel_bdmv_load)
-        self._bdmv_load_dialog.finished.connect(self._on_bdmv_progress_finished)
+        # The scan can finish inside Qt's animation timer. Return from that tick
+        # before opening any modal dialog, including translation and error messages.
+        self._bdmv_load_dialog.finished.connect(self._on_bdmv_progress_finished, Qt.ConnectionType.QueuedConnection)
         state_path = os.path.normcase(os.path.abspath(path))
         previous_order = self._table1_bluray_folder_order() if state_path == self._bdmv_source_state_path else []
         for table in (self.table1, self.table2, self.table3):
@@ -460,7 +462,10 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
               and self._bdmv_source_state_path and self.get_selected_function_id() in (3, 4)):
             self.on_subtitle_folder_path_change()
         if not self._close_pending and not self._bdmv_load_pending:
-            self._sync_output_folder()
+            if self._bdmv_source_state_path and self.table1.filenames.translation.active:
+                self._apply_filename_preferences()
+            else:
+                self._sync_output_folder()
         if self.get_selected_function_id() == 4 and not self._bdmv_load_pending:
             self._refresh_encode_vpy_bindings()
 
@@ -476,6 +481,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
 
     def _clear_bdmv_tables(self, *, keep_secondary_table: bool = False) -> None:
         self._bdmv_inventory = {}
+        self.table1.translation_cache.clear()
         self._sp_stream_samples.clear()
         self._update_3d_controls(reset=True)
         with QSignalBlocker(self.table1):
@@ -552,6 +558,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         series = source.override == 'series' or (source.override == 'auto' and disc.profile.kind == 'series')
         notes = playlist_notes(disc, series, self.t, self.table1.ocr_threshold)
         for mpls_n, (mpls_path, chapter, note) in enumerate(notes):
+            note.translations = source.translations
             mpls_file = os.path.basename(mpls_path)
             table_widget.setItem(mpls_n, 0, QTableWidgetItem(mpls_file))
             table_widget.item(mpls_n, 0).setData(Qt.ItemDataRole.UserRole, mpls_path)

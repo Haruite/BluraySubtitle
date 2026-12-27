@@ -19,7 +19,10 @@ from src.core import REMUX_LABELS, ENCODE_LABELS, ENCODE_REMUX_LABELS, CURRENT_U
     MPLS_INFO_LABELS
 from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_ROLE
 from src.runtime.gui_runtime_classes.media_names import DiscMediaNames
-from src.runtime.gui_runtime_classes.disc_table_widget import MenuFilename, menu_output_caption, selected_playlist_paths
+from src.runtime.gui_runtime_classes.disc_table_widget import (
+    MenuFilename, menu_output_caption, selected_playlist_paths, translated_caption,
+)
+from src.runtime.gui_runtime_classes.disc_translation import translate_loaded_discs
 from src.runtime.gui_runtime_classes.sp_table_items import (
     SP_CHAPTER_WINDOW_ROLE, SP_STANDALONE_TRACKS_ROLE, SpHintItem, SpOutputNameItem, SpSelectionItem, output_name as stored_name,
 )
@@ -45,6 +48,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         threshold = self._app_config.remux.ocr_confidence_threshold
         self.table1.ocr_threshold = threshold
         self.table1.filenames = self._app_config.filenames
+        translate_loaded_discs(self)
         for volume in range(self.table1.rowCount()):
             source = self.table1.disc_type(volume)
             if source is not None:
@@ -54,7 +58,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 continue
             for row in range(info.rowCount()):
                 note = info.item(row, MPLS_INFO_LABELS.index('playlist_notes'))
-                if getattr(note, 'titles', ()):
+                if getattr(note, 'titles', ()) or getattr(note, 'sources', ()):
                     note.retranslate(self.t, threshold)
 
         if self.get_selected_function_id() == 5:
@@ -136,6 +140,9 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             if not source_name:
                 row = configuration[row_index]
                 source_name = folder_name(row.get('folder') or '') or str(row.get('disc_output_name') or '')
+            if caption:
+                info = self.table1.playlists(bdmv_index - 1)
+                caption = translated_caption(caption, getattr(info, 'translations', {}))
             title = safe_menu_text(caption.heading) if caption else ''
             fallback, named = batch.main_names(
                 self.table1.filenames, bdmv_index, source_name, os.path.splitext(os.path.basename(playlist))[0], movie,
@@ -233,6 +240,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             'commentary_main': getattr(out_item, 'commentary_main', ''),
             'ocr_threshold': self.table1.ocr_threshold,
             'filenames': self.table1.filenames,
+            'text_language': (getattr(self.table1.disc_type(bi - 1), 'text_language', '')
+                              if bi and self.table1.filenames.translation.active else ''),
             'menu_images': bool(note and (note.menu or note.content == 'Interactive menu')),
             'm2ts_type': type_item.text().strip() if type_item and type_item.text() else '',
             'output_name': stored_name(out_item).strip() if out_item else '',
@@ -800,6 +809,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 is_menu = False
                 source = self.table1.playlists(bdmv_index - 1)
                 note = getattr(source, 'playlist_notes', {}).get(mpls_file)
+                translations = getattr(source, 'translations', {})
                 content = getattr(out_item, 'content', None)
                 label = content.label if content else ''
                 references = content.missing if content else ()
@@ -834,6 +844,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                             label = f'{version} · {label}'
                             part = ' · '.join(filter(None, (output_version, part)))
                         caption = menu_output_caption(self.table1, bdmv_index, mpls_file, first, after)
+                        caption = translated_caption(caption, translations)
                         fallback_title = part
                         menu_title = safe_menu_text(f'{caption.heading} {part}') if caption else part
                     else:
@@ -841,7 +852,9 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                         number = formats.label('Episode {number}', number=variant.number)
                         fallback_title = ' '.join(filter(None, (number, output_version)))
                         caption = menu_output_caption(self.table1, bdmv_index, variant.regular, variant.chapter)
-                        menu_title = (safe_menu_text(f'{caption.episode_label or number} {variant.title} {output_version}')
+                        caption = translated_caption(caption, translations)
+                        title = translations.get(("titles", variant.title), variant.title)
+                        menu_title = (safe_menu_text(f'{caption.episode_label or number} {title} {output_version}')
                                       if caption else fallback_title)
                 elif mpls_file and (linked_name is None or getattr(out_item, 'commentary_main', '')):
                     bounds = getattr(out_item, 'menu_chapters', ())
@@ -851,6 +864,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     else:
                         caption = menu_output_caption(self.table1, bdmv_index, mpls_file, *bounds)
                         if caption:
+                            caption = translated_caption(caption, translations)
                             menu_title = safe_menu_text(caption.heading)
                 elif not mpls_file and m2ts_type == 'igs_menu':
                     parents = sorted(getattr(source, 'subpath_sources', {}).get(clip_name, ()))
@@ -863,7 +877,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     else:
                         label, menu_title = 'IGS menu', formats.label('Menu')
                 if not caption and content and content.title:
-                    caption = MenuTitle.from_ocr('', content.title, content.confidence, content.preview)
+                    title = translations.get(('titles', content.title), content.title)
+                    caption = MenuTitle.from_ocr('', title, content.confidence, content.preview)
                     menu_title = safe_menu_text(caption.heading)
                 if caption:
                     out_item.menu_preview = caption.preview or out_item.menu_preview

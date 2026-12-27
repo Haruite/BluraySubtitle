@@ -3733,6 +3733,7 @@ install_bluray_python_deps() {
   fi
   # Show native compiler progress without enabling verbose pip logs for all dependencies.
   "$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/install_native_opencc.py" || return $?
+  "$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/install_cutlet.py" --wheel-cache "$PIP_CACHE_DIR/cutlet.zip" || return $?
   "$VAPOURSYNTH_PYTHON" -m pip install --upgrade "${pip_extra[@]}" "${python_packages[@]}"
 
   local failed_packages

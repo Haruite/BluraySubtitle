@@ -6,6 +6,7 @@ from itertools import accumulate
 from string import Formatter
 from unicodedata import normalize
 
+from .disc_translation import DiscTranslation
 from .i18n import translate_text
 from .media_naming import MEDIA_FIELDS, MediaNaming
 from .naming_text import NUMBER_FORMATS, default_label, label_example, reserved_basename, text_template
@@ -47,6 +48,7 @@ class FilenamePreferences:
     subtitle_track_untitled: str = ""
     labels: dict[str, str] = field(default_factory=dict, hash=False)
     media: MediaNaming = field(default_factory=MediaNaming)
+    translation: DiscTranslation = DiscTranslation()
 
     @property
     def uses_media_names(self):
@@ -77,6 +79,7 @@ class FilenamePreferences:
 
     def validate(self) -> None:
         self.media.validate()
+        self.translation.validate()
         for key, template in self.labels.items():
             label_example(key, template)
         for key, template in vars(self).items():

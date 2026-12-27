@@ -15,7 +15,8 @@ from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 from tools.build_ass_extension import SOURCES as ASS_EXTENSION_SOURCES
-from tools.macos_build_support import ROOT, copy, copy_licenses, digest, download, message, output
+from tools.install_cutlet import PROJECTS as CUTLET_PROJECTS
+from tools.macos_build_support import ROOT, copy, copy_licenses, digest, download, message, output, recipe_digest
 from tools.macos_macho import inspect_macho
 from tools.opencv_source import prepare_opencv
 
@@ -329,6 +330,29 @@ def resolved_wheels(requirements, platform_tag):
         return sorted(wheels)
 
 
+def cutlet_versions():
+    return {name: pypi(name)["info"]["version"] for name in CUTLET_PROJECTS}
+
+
+def build_cutlet(ctx, site, versions):
+    # Keep the two native builds independent of each other and of spelling data changes.
+    installer = ROOT / "tools/install_cutlet.py"
+    recipe = digest(installer)
+    groups = {"cutlet": ("cutlet", "jaconv"), "mojimoji": ("mojimoji",), "fugashi": ("fugashi",)}
+    for component, projects in groups.items():
+        requirements = {name: versions[name] for name in projects}
+
+        def install(_, stage):
+            build = translation_build(ctx) if sys.platform == "darwin" else ctx
+            options = [option for name, version in requirements.items() for option in (f"--{name}", version)]
+            build.run(sys.executable, "-B", installer, "--target", stage / site, "--only", *projects, *options)
+            if sys.platform == "darwin" and component != "cutlet":
+                verify_translation_extensions(stage / site, ctx.arch)
+
+        ctx.component(component, [requirements, site.as_posix(), recipe], install,
+                      recipe=recipe_digest(install), python_abi=component != "cutlet")
+
+
 def python_releases(arch):
     projects = ("numpy", "soundfile", "pycountry", "pillow", "psutil", "packaging")
     native_requirements = ["opencc==" + pypi("opencc")["info"]["version"]]
@@ -347,6 +371,7 @@ def python_releases(arch):
     return {
         "opencv": opencv_version(),
         "native_requirements": native_requirements,
+        "cutlet": cutlet_versions(),
         "sentencepiece_source": sentencepiece_source,
         "requirements": resolved_wheels(
             [*(f"{p}=={pypi(p)['info']['version']}" for p in projects), crypto, "mcp>=2"], f"macosx_11_0_{arch}"
@@ -390,8 +415,6 @@ def previous_opencv_dependencies(ctx, numpy_digest, cached):
 
 
 def build_python(ctx, versions):
-    from tools.macos_build_support import recipe_digest
-
     ctx.python_requirements = versions["requirements"]
     ctx.component(
         "python",
@@ -403,6 +426,8 @@ def build_python(ctx, versions):
     if native := versions.get("native_requirements"):
         ctx.component("opencc", native, lambda _, stage: install_opencc(ctx, stage, native),
                       recipe=recipe_digest(install_opencc), python_abi=True)
+    if cutlet := versions.get("cutlet"):
+        build_cutlet(ctx, SITE, cutlet)
     if sentencepiece := versions.get("sentencepiece_source"):
         from tools.translation_assets import engine_version, published_digest, published_engine
 

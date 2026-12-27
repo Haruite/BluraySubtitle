@@ -74,7 +74,7 @@ For a source installation, replace `./BluraySubtitle` with the launch command pr
 
 ## Source setup scripts
 
-The setup scripts install the translation dependencies. For a manual source setup, install `opencc` for Chinese conversion and `packaging` for other languages. Use the scripts below on Windows ARM64, Intel Macs and FreeBSD.
+The setup scripts install the translation dependencies. For a manual source setup, install `opencc` for Chinese conversion and `packaging` for other languages. For Japanese romanization, run `python tools/install_cutlet.py`. If a dependency has no compatible wheel, install C and C++ compilers and the Python development headers first. UniDic Lite downloads on first use. Use the scripts below on Windows ARM64, Intel Macs and FreeBSD.
 
 **Windows.** `setup_windows_environment.ps1` supports x64 Windows 10 version 1909 or later, x64 Windows Server 2019 or later with Desktop Experience, and ARM64 Windows 11 or later. Use 64-bit PowerShell. The default is VapourSynth R79. Select Classic with `-VapourSynthRuntime Classic`. On ARM64, Classic uses a separate x64 Python, x64 plugins and x64 VSEdit.
 

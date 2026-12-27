@@ -241,8 +241,9 @@ zsmooth DLL 静态链接单精度 FFTW，并以基础 x86-64 指令集为编译�
 
 ---
 
-## 界面语言转换与翻译
+## 文字转换与翻译
 
+- [Cutlet](https://github.com/polm/cutlet) 和 [jaconv](https://pypi.org/project/jaconv/) 使用 MIT 许可，[Fugashi](https://github.com/polm/fugashi) 与 MeCab 的许可见随附的 `LICENSE` 和 `LICENSE.mecab`。[mojimoji](https://pypi.org/project/mojimoji/) 使用 Apache-2.0 许可。[UniDic Lite](https://pypi.org/project/unidic-lite/) 词典按需下载，缓存中包含 UniDic 的 BSD 许可。
 - [OpenCC](https://github.com/BYVoid/OpenCC) 的中文转换库、配置和词典使用 [Apache-2.0 许可](https://github.com/BYVoid/OpenCC/blob/master/LICENSE)。
 - [Argos 分词器](https://pypi.org/project/argos-translate-lt/)和 [SacreMoses](https://github.com/alvations/sacremoses) 使用 MIT 许可。这些组件随翻译引擎按需下载。引擎缓存内的 `.dist-info` 目录包含版本信息和许可文件。
 - [CTranslate2](https://github.com/OpenNMT/CTranslate2/blob/master/LICENSE) 使用 MIT 许可。Copyright (c) 2018- SYSTRAN. Copyright (c) 2019- The OpenNMT Authors.

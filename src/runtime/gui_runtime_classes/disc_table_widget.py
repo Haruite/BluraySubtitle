@@ -70,6 +70,7 @@ class PlaylistNoteItem(QTableWidgetItem):
         self.audio_roles = audio_roles
         self.track_labels: dict[str, TrackName] = {}
         self.track_edits: dict[str, str] = {}
+        self.translations = {}
         self.commentaries = commentaries
         self.language = language
         self.position = position
@@ -95,11 +96,15 @@ class PlaylistNoteItem(QTableWidgetItem):
     def track_name(self, slot, threshold, formats):
         if slot in self.track_edits:
             return OutputTrackName(self.track_edits[slot], manual=True)
-        return accepted_track_name(self.track_labels.get(slot), self.audio_role(slot, threshold),
+        name = accepted_track_name(self.track_labels.get(slot), self.audio_role(slot, threshold),
                                    self.titles, self.chapter, threshold, formats)
+        if name and name.text and name.text != name.role and ("tracks", name.text) in self.translations:
+            return replace(name, text=self.translations["tracks", name.text])
+        return name
 
     def chapter_names(self, table):
-        names = {number: caption.heading for number, caption in self.captions.items()
+        names = {number: translated_caption(caption, self.translations, "chapters").heading
+                 for number, caption in self.captions.items()
                  if caption.heading and caption.can_name(table.ocr_threshold)}
         return ChapterNames(table.filenames.chapter_title, names, dict(self.edits),
                             table.filenames.chapter_title_untitled, blank_end=self.chapter.blank_end)
@@ -234,7 +239,9 @@ class PlaylistNoteItem(QTableWidgetItem):
         for caption in self.titles:
             if not caption.heading:
                 continue
-            text = caption.heading
+            text = translated_caption(caption, self.translations).heading
+            if text != caption.heading:
+                text = f"{text} · {caption.heading}"
             if not caption.can_name(threshold):
                 text = t('Uncertain OCR · {text}').format(text=text)
             if caption.confidence_percent is not None:
@@ -259,6 +266,8 @@ class PlaylistNoteItem(QTableWidgetItem):
         if getattr(self.chapter, 'backup', ''):
             details.append(t('Read from BACKUP'))
         for source, play in self.sources[:4]:
+            if play:
+                source = self.translations.get(("titles", source), source)
             details.append(f"{source} → {playback_target(play, t)}" if play else source)
         self.setText(label)
         self.setToolTip('<qt><b>' + escape(title) + '</b><br>' + '<br>'.join(map(escape, details)) + '</qt>')
@@ -292,6 +301,13 @@ class MenuFilename:
     @property
     def preview(self):
         return self.caption.preview if self.caption else ''
+
+
+def translated_caption(caption, translations, field="titles"):
+    if not caption or not translations:
+        return caption
+    return replace(caption, text=translations.get((field, caption.text), caption.text),
+                   episode_label=translations.get((field, caption.episode_label), caption.episode_label))
 
 
 def menu_output_caption(table, volume, mpls, start=0, end=0) -> MenuTitle | None:
@@ -395,6 +411,8 @@ class DiscTypeWidget(QWidget):
         super().__init__()
         self.info = info
         self.gui = gui
+        self.translations = info.translations = {}
+        self.text_language = ""
         self.profile = disc.profile
         # Stereoscopic graphics metadata alone does not supply a second video view.
         self.mvc_playlists = frozenset(name for name, playlist in disc.structures.items()
@@ -439,6 +457,13 @@ class DiscTypeWidget(QWidget):
         return work_title(self.title, self.root, kind=kind)
 
     @property
+    def manual_title(self):
+        return bool(self.title_override and not self.title_override.source)
+
+    def display_title(self, text):
+        return text if self.manual_title else self.translations.get(("disc", text), text)
+
+    @property
     def preferred_cover(self):
         title = self.title_override or self.preferred
         return self.metadata.artwork(title, self.gui._app_config.remux.disc_cover_source)
@@ -456,7 +481,7 @@ class DiscTypeWidget(QWidget):
         menu.addAction(self.gui.t('Disc details')).triggered.connect(self._inspect)
 
     def _inspect(self):
-        dialog = DiscInspectionDialog(self.gui, self.disc, self.info.playlist_notes)
+        dialog = DiscInspectionDialog(self.gui, self.disc, self.info.playlist_notes, self.translations)
         dialog.exec()
         dialog.deleteLater()
 
@@ -686,6 +711,8 @@ class DiscTableWidget(RowDragTable):
         super().__init__(parent, self._disc_moved)
         self.ocr_threshold = ocr_threshold
         self.filenames = FilenamePreferences()
+        self.translation_settings = None
+        self.translation_cache = {}
         self.playlist_rows = TablePreferences.playlist_rows
         self._checked_paths: dict[str, bool] = {}
         # Keep only explicit edits while a disc or playlist is temporarily unchecked.
@@ -830,8 +857,8 @@ class DiscTableWidget(RowDragTable):
                 identity = series_identity(source.title, source.root)
             disc = (source.title_override or source.preferred).disc_text if source.metadata else ""
             folders[row + 1] = folder_name(source.root)
-            volumes.append((row + 1, disc, source.kind, identity))
-            works[row + 1] = source.work
+            volumes.append((row + 1, source.display_title(disc), source.kind, identity))
+            works[row + 1] = source.display_title(source.work)
         return DiscBatchNames.from_volumes(volumes, works=works, folders=folders)
 
     def remember_episode_name(self, item: QTableWidgetItem | None) -> None:

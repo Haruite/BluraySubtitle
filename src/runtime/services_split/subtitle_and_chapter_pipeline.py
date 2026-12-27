@@ -12,6 +12,7 @@ from typing import Optional
 from src.bdmv import M2TS
 from src.bdmv.chapter import PTS_HZ
 from src.bdmv.menu_ocr import MenuOCR, gallery_heading
+from src.core.disc_translation import DiscTextBatch
 from src.runtime.chapter_files import (
     ChapterMode, ChapterTarget, chapter_document, check_chapter_outputs, write_chapter_sidecar,
 )
@@ -196,6 +197,18 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
 
         check_canceled()
         entry = job.entry
+        batch = (DiscTextBatch(entry.filenames.translation, Path(entry.translation_directory))
+                 if entry.translation_directory else None)
+        models = {}
+
+        def translated_title(text):
+            if not text or batch is None:
+                return text
+            batch.add(0, "images", text, entry.text_language)
+            if batch.pending:
+                batch.translate(lambda label, done, total: self._progress(text=label), check_canceled, models=models)
+            return batch.results[0].get(("images", text), text)
+
         image_sources = [
             os.path.join(os.path.dirname(job.first_m2ts_path), filename)
             for filename in entry.m2ts_files
@@ -228,6 +241,7 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
                 ).format(source=image_sources[0], output=output_path))
                 M2TS(image_sources[0]).extract_igs_menu_png(
                     output_path, filenames=entry.filenames, ocr_threshold=entry.ocr_threshold,
+                    translate_title=translated_title,
                     check_canceled=check_canceled,
                 )
                 if not any(os.scandir(output_path)):
@@ -252,7 +266,7 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
                                 )
                             )
                         # Decode only once. Never rename over another image with the same printed title.
-                        title = gallery_heading(BytesIO(result.stdout), ocr, entry.ocr_threshold)
+                        title = translated_title(gallery_heading(BytesIO(result.stdout), ocr, entry.ocr_threshold))
                         if entry.menu_images:
                             name = entry.filenames.image_name(index, title, page=index, state="background")
                         else:

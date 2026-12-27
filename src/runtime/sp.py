@@ -7,7 +7,7 @@ import os
 import re
 from typing import Mapping
 
-from src.core.app_config import RemuxPreferences
+from src.core.app_config import RemuxPreferences, app_config_path
 from src.core.filenames import FilenamePreferences
 from src.exports.utils import parse_time_to_seconds
 
@@ -88,6 +88,8 @@ class SpEntry:
     filenames: FilenamePreferences = FilenamePreferences()
     menu_images: bool = False
     angle: int = 1
+    text_language: str = ""
+    translation_directory: str = ""
 
     @classmethod
     def from_mapping(cls, entry: Mapping[str, object]) -> 'SpEntry':
@@ -97,6 +99,7 @@ class SpEntry:
         except (TypeError, ValueError):
             bdmv_index = 0
         raw_m2ts = str(entry.get('m2ts_file') or '')
+        filenames = entry.get('filenames', cls.filenames)
         return cls(
             bdmv_index=bdmv_index,
             bdmv_root=str(entry.get('bdmv_root') or '').strip(),
@@ -114,7 +117,10 @@ class SpEntry:
             angle=int(entry.get('angle', 1)),
             commentary_main=str(entry.get('commentary_main') or ''),
             ocr_threshold=float(entry.get('ocr_threshold', RemuxPreferences.ocr_confidence_threshold)),
-            filenames=entry.get('filenames', cls.filenames),
+            filenames=filenames,
+            text_language=str(entry.get("text_language") or ""),
+            translation_directory=(str(app_config_path().parent / "languages/models")
+                                   if filenames.translation.active and filenames.translation.images else ""),
             menu_images=bool(entry.get('menu_images')),
         )
 

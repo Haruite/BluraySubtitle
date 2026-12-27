@@ -258,7 +258,10 @@ class DiyAuthor(TrackEditor):
                     pass
         table.sync_selection()
         self.gui._resize_table_columns_for_language(table)
-        self.refresh_output()
+        if table.filenames.translation.active:
+            self.gui._apply_filename_preferences()
+        else:
+            self.refresh_output()
 
     def toggle(self, path, checked):
         root, name = str(Path(path).parents[2]), Path(path).stem

@@ -672,7 +672,10 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             self._refresh_sp_play_buttons()
             self._apply_table3_uncheck_rows_covered_by_table2()
             if self._bdmv_load_dialog is None:
-                self._recompute_sp_output_names()
+                if self.table1.filenames.translation.active:
+                    self._apply_filename_preferences()
+                else:
+                    self._recompute_sp_output_names()
         except Exception as error:
             self._sp_scan_error = str(error)
             return

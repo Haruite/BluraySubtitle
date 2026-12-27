@@ -73,7 +73,7 @@ class BluraySubtitleServiceBase:
                 setattr(_fn, "__service_base_stub__", True)
 
     # BEGIN GENERATED MIXIN CONTRACTS
-    def _assign_movie_sp_output_names(self, entries, configuration, formats) -> None:
+    def _assign_movie_sp_output_names(self, entries, configuration, formats, *, batch=None) -> None:
         raise NotImplementedError
 
     @staticmethod

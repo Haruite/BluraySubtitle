@@ -418,10 +418,10 @@ def _item_chapters(lines, marks, chapters, assigned, linked, ocr):
                 yield MenuTitle.from_ocr(name, text, score, line.preview, first + 1, after + 1, number, label)
 
 
-def _printed_chapters(page, buttons, titles, objects, switch, linked=None, *, ocr=None, chapters=None, marks=None):
+def _printed_chapters(page, buttons, titles, objects, switch, linked=None, *, ocr=None, chapters=None, marks=None,
+                      headings=None):
     """Match each heading with its row of chapter buttons, or the single chapter panel."""
     lines = page.get("lines", ())
-    headings = list(episode_headings(lines, ocr=ocr))
     if not lines and not linked and not page.get("source"):
         return
     # A single readable heading does not necessarily describe the entire page.
@@ -429,6 +429,8 @@ def _printed_chapters(page, buttons, titles, objects, switch, linked=None, *, oc
         marks, _ = _page_targets(buttons, titles, objects, switch, chapters)
     if not marks:
         return
+    if headings is None:
+        headings = list(episode_headings(lines, ocr=ocr))
     xs, ys = zip(*[(b["x"], b["y"]) for b, _ in marks])
     single_panel = max(xs) - min(xs) < 160 or max(ys) - min(ys) < 20
     if single_panel and linked and (linked[2] or not headings and not linked[4]):
@@ -963,14 +965,14 @@ def _page_targets(buttons, titles, objects, switch=None, chapters=None):
     return marks, starts if len(set(starts.values())) > 1 else {}
 
 
-def _chapter_buttons(page, marks, chapters, ocr):
+def _chapter_buttons(page, marks, chapters, ocr, headings=None):
     """A set of different mark numbers on one playlist identifies chapter buttons."""
     if not chapters or not page.get("source"):
         return
     targets = {}
     for _, (name, number) in marks:
         targets.setdefault(name, set()).add(number)
-    for button, (name, number) in chapter_label_areas(marks, page):
+    for button, (name, number) in chapter_label_areas(marks, page, headings):
         if len(targets[name]) < 2 or name not in chapters or not 0 <= number < len(chapters[name].timeline.marks):
             continue
         reading = button.get("vertical_caption") or chapter_button_text(button, page, ocr)
@@ -1518,7 +1520,8 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
             choices = []
             buttons = [button for bog in page["bogs"] for button in bog["buttons"]]
             marks, starts = _page_targets(buttons, titles, objects, switch, chapters)
-            chapter_buttons.extend(_chapter_buttons(page, marks, chapters, ocr))
+            headings = list(episode_headings(page.get("lines", ()), ocr=ocr)) if marks and not direct else None
+            chapter_buttons.extend(_chapter_buttons(page, marks, chapters, ocr, headings))
             if direct:
                 continue
             commentaries = {b["id"]: (text, score, preview)
@@ -1527,7 +1530,7 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
             if chapters and (tiles := episode_tiles(buttons, page.get("lines", ()))):
                 grids.extend(_grid_chapters(tiles, chapters))
             for caption in _printed_chapters(page, buttons, titles, objects, switch, linked.get(page["id"]),
-                                             ocr=ocr, chapters=chapters, marks=marks):
+                                             ocr=ocr, chapters=chapters, marks=marks, headings=headings):
                 remember(caption)
             if any(not b["commands"] and b.get("text") for b in buttons):
                 chapter_title = _chapter_page(buttons, titles, objects, page, chapters)

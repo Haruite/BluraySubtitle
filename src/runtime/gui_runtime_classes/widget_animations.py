@@ -170,6 +170,7 @@ def _supports_window_fade(window: QWidget, *, opening: bool = False) -> bool:
     app = QApplication.instance()
     if (
         app.isSavingSession()
+        or (isinstance(window, DialogFade) and not window.fade_enabled)
         or window.windowType() not in (Qt.WindowType.Window, Qt.WindowType.Dialog)
         or window.isMinimized()
         or window.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
@@ -270,6 +271,8 @@ def exec_popup_menu(menu: QMenu, position: QPoint) -> QAction | None:
 
 
 class DialogFade:
+    fade_enabled = True
+
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         prepare_window_surface(self)

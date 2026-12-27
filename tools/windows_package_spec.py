@@ -451,7 +451,7 @@ a = Analysis(
     module_collection_mode={} if compat_root else {"PIL": "py"},
     excludes=[
         *SCRIPTS, "vsutil",
-        "ctranslate2", "argostranslate", "sentencepiece", "sacremoses",
+        "ctranslate2", "argostranslate", "sentencepiece", "sacremoses", "unidic", "unidic_lite",
         "cv2",
         ASS_MODULE,  # The explicit binary above takes precedence over source-run builds.
         "matplotlib",

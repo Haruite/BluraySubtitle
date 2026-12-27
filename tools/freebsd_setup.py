@@ -37,7 +37,8 @@ def runtime_recipe():
              ROOT / "tools/build_ass_extension.py", ROOT / "tools/build_bdj.py", *ASS_EXTENSION_SOURCES,
              ROOT / "tools/vs_placebo_compat.py", ROOT / "tools/menu_opencv.cmake", ROOT / "tools/opencv_source.py",
              ROOT / "tools/vapoursynth_mvc.py", ROOT / "tools/vapoursynth_plugin_releases.py", ROOT / "tools/vapoursynth_plugin_versions.py"]
-    files.extend([ROOT / "tools/translation_assets.py", ROOT / "tools/install_native_opencc.py"])
+    files.extend([ROOT / "tools/translation_assets.py", ROOT / "tools/install_native_opencc.py",
+                  ROOT / "tools/install_cutlet.py"])
     for pattern in ("tools/freebsd_*", "tools/launch_freebsd_*", "tools/mpv/**/*", "legal/freebsd/*", "legal/*.txt",
                     "third_party/mpv_lazy_shaders/**/*", "resource/mpv/*"):
         files.extend(path for path in ROOT.glob(pattern) if path.is_file() and "__pycache__" not in path.parts)

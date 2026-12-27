@@ -22,7 +22,7 @@ from tools.vs_placebo_compat import guard_placebo_context
 from tools.vapoursynth_mvc import mvc_component
 from tools.macos_build_support import Build, copy, copy_licenses, digest, download, fingerprint, message, output, recipe_digest
 from tools.macos_media import autoconf_flags, build_tsmuxer, github
-from tools.macos_python_runtime import build_menu_opencv, opencv_version, pypi
+from tools.macos_python_runtime import build_cutlet, build_menu_opencv, cutlet_versions, opencv_version, pypi
 from tools.mpv.install import UOSC_DIR, UOSC_FONTS
 from tools.mpv.vapoursynth.rife_assets import RIFE_LIBRARY, RIFE_MODEL_DIR
 from tools.translation_assets import engine_version, published_digest, published_engine
@@ -337,6 +337,7 @@ def build_source_tools(ctx, tsmuxer):
         metadata = pypi("VapourSynth")
         mcp_version = pypi("mcp")["info"]["version"]
         opencc = translation_release("opencc")
+        cutlet = cutlet_versions()
         translation = {name: translation_release(name) for name in ("ctranslate2", "argos-translate-lt", "sacremoses")}
         archive, = (asset for asset in metadata["releases"][VAPOURSYNTH_VERSION] if asset["packagetype"] == "sdist")
         releases = filters.result()
@@ -353,6 +354,7 @@ def build_source_tools(ctx, tsmuxer):
                   lambda _, stage: ctx.run(sys.executable, "-B", installer, opencc, "--jobs", ctx.jobs,
                                            "--target", stage / "opencc"),
                   packages=("cmake-core",), python_abi=True)
+    build_cutlet(ctx, Path("cutlet"), cutlet)
     ctx.engine_version = engine_version(ctx, "core", translation)
     ctx.component("translation", translation, lambda work, stage: install_translation(ctx, work, stage, translation),
                   recipe=recipe_digest(build_translation), packages=("cmake-core", "ninja", "openblas"), python_abi=True)

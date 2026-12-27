@@ -33,14 +33,15 @@ def language_names():
 class TranslationWorker(QThread):
     progress = pyqtSignal(str, int, int)
 
-    def __init__(self, request, parent):
+    def __init__(self, request, parent, *, operation=translate_groups):
         super().__init__(parent)
         self.request = request
+        self.operation = operation
         self.result = self.error = None
 
     def run(self):
         try:
-            self.result = translate_groups(self.request, self.progress.emit, self.isInterruptionRequested)
+            self.result = self.operation(self.request, self.progress.emit, self.isInterruptionRequested)
         except TranslationCancelled:
             pass
         except Exception as error:

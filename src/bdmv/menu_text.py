@@ -892,25 +892,61 @@ def _numbered_extra(button, page, number, ocr):
             numbered_preview(heading, title, number))
 
 
-def chapter_label_areas(marks, page):
-    """Exclude text inside a thumbnail when numbered captions line up beneath the images."""
+def _chapter_row_tops(rows, lines, headings):
+    """A row of chapter hit areas can extend upwards through a shared episode heading."""
+    tops = {}
+    for key, buttons in rows.items():
+        if len(buttons) < 2:
+            continue
+        _, y, height = key
+        left = min(b["x"] for b, _ in buttons)
+        right = max(b["x"] + b["size"][0] for b, _ in buttons)
+        bands = list(text_rows([b for b in lines if y <= (b.top + b.bottom) / 2 < y + height
+                                and left <= (b.left + b.right) / 2 < right]))
+        if len(bands) != 2:
+            continue
+        header, labels = bands
+        # Keep multiline titles unless separate chapter jumps share a caption baseline.
+        if len({number for b, number in buttons if button_lines(b, labels)}) < 2:
+            continue
+        if headings is None:
+            headings = list(episode_headings(lines))
+        if not headings:
+            break
+        top = min(b.top for b in labels)
+        if top > max(b.bottom for b in header) and sum(line in header for line, *_ in headings) == 1:
+            tops[key] = top
+    return tops
+
+
+def chapter_label_areas(marks, page, headings=None):
+    """Exclude shared episode headings and text inside numbered chapter thumbnails."""
     anchors = {}
+    rows = {}
+    lines = page.get("lines", ())
     for button, (name, number) in marks:
         w, h = button.get("size", (0, 0))
+        if lines and w and h:
+            rows.setdefault((name, button["y"], h), []).append((button, number))
         if h < 100 or w > 2 * h:
             continue
-        for line in button_lines(button, page.get("lines", ())):
+        for line in button_lines(button, lines):
             offset = line.top - button["y"]
             if (offset > .55 * h and line.left < button["x"] + .2 * w
                     and line.score >= .9 and re.fullmatch(r"[0-9]{1,3}", line.text)
                     and int(line.text) == number + 1):
                 anchors.setdefault((name, h), {})[number] = offset
-    verified = {key: min(rows.values()) - 4 for key, rows in anchors.items()
-                if len(rows) >= 2 and max(rows.values()) - min(rows.values()) <= 8}
+    verified = {key: min(offsets.values()) - 4 for key, offsets in anchors.items()
+                if len(offsets) >= 2 and max(offsets.values()) - min(offsets.values()) <= 8}
+    tops = _chapter_row_tops(rows, lines, headings)
     for button, target in marks:
         w, h = button.get("size", (0, 0))
+        y = button["y"]
+        top = tops.get((target[0], y, h), y)
         if w <= 2 * h and (offset := verified.get((target[0], h))):
-            button = dict(button, y=button["y"] + offset, size=(w, h - offset))
+            top = max(top, y + offset)
+        if top > y:
+            button = dict(button, y=top, size=(w, y + h - top))
         yield button, target
 
 

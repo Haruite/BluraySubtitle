@@ -235,8 +235,9 @@ ZNEDI3 includes the [plugin, GraphEngine, and VSXX licenses](znedi3/).
 
 ---
 
-## Interface language conversion and translation
+## Text conversion and translation
 
+- [Cutlet](https://github.com/polm/cutlet) and [jaconv](https://pypi.org/project/jaconv/) use the MIT license. See the bundled `LICENSE` and `LICENSE.mecab` for [Fugashi](https://github.com/polm/fugashi) and MeCab. [mojimoji](https://pypi.org/project/mojimoji/) uses Apache-2.0. The [UniDic Lite](https://pypi.org/project/unidic-lite/) dictionary downloads on demand and includes the UniDic BSD license in its cache.
 - [OpenCC](https://github.com/BYVoid/OpenCC) provides the Chinese conversion library, profiles and dictionaries under the [Apache-2.0 license](https://github.com/BYVoid/OpenCC/blob/master/LICENSE).
 - [Argos tokenizers](https://pypi.org/project/argos-translate-lt/) and [SacreMoses](https://github.com/alvations/sacremoses) use the MIT license. These components are downloaded on demand. Their `.dist-info` directories in the engine cache contain version and license information.
 - [CTranslate2](https://github.com/OpenNMT/CTranslate2/blob/master/LICENSE) uses the MIT license. Copyright (c) 2018- SYSTRAN. Copyright (c) 2019- The OpenNMT Authors.

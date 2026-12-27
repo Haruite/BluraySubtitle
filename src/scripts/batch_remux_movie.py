@@ -6,7 +6,7 @@ import os
 import struct
 import subprocess
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 # The command line overrides both paths. A configured Remux output overrides the fallback below.
@@ -18,6 +18,8 @@ if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
 from src.core import disc_files, settings
+from src.bdmv.metadata import feature_language
+from src.core.disc_translation import DiscTextBatch
 from src.core.filenames import ChapterNames, safe_menu_text
 from src.core.app_config import AppConfig, app_config_path, load_app_config
 from src.core.i18n import translate_text
@@ -46,6 +48,40 @@ def _progress_cb(value: int | None = None, text: str | None = None) -> None:
     if text:
         prefix = f'[{value}] ' if value is not None else ''
         print(f'{prefix}{text}', flush=True)
+
+
+def _translate_names(settings, batch, language, captions, extras, chapters, tracks):
+    texts = DiscTextBatch(settings, app_config_path().parent / "languages/models")
+    for text in (batch.titles[1], batch.works[1]):
+        texts.add(1, "disc", text, language)
+    for title in captions.values():
+        texts.add(1, "titles", title, language)
+    for entry in extras:
+        if entry["selected"]:
+            texts.add(1, "titles", entry.get("title"), language)
+            entry["text_language"] = language
+    for names in chapters.values():
+        for text in names.values():
+            texts.add(1, "chapters", text, language)
+    for slots in tracks.values():
+        for name in slots.values():
+            if not name.role or name.text != name.role:
+                texts.add(1, "tracks", name.text, language)
+    values = texts.translate(lambda label, done, total: _progress_cb(text=label), lambda: False)[1]
+    for path, title in captions.items():
+        captions[path] = safe_menu_text(values.get(("titles", title), title))
+    for entry in extras:
+        if title := entry.get("title"):
+            entry["title"] = safe_menu_text(values.get(("titles", title), title))
+    for names in chapters.values():
+        for number, text in names.items():
+            names[number] = values.get(("chapters", text), text)
+    for slots in tracks.values():
+        for key, name in slots.items():
+            if ("tracks", name.text) in values:
+                slots[key] = replace(name, text=values["tracks", name.text])
+    return replace(batch, titles={1: values.get(("disc", batch.titles[1]), batch.titles[1])},
+                   works={1: values.get(("disc", batch.works[1]), batch.works[1])})
 
 
 def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_config: AppConfig) -> None:
@@ -162,11 +198,22 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
             else:
                 entry["media"] = app_config.filenames.media.summary(*selected_formats(
                     streams, entry["tracks"], output_formats))
-    if app_config.filenames.uses_media_names:
+    recognized = {}
+    for caption in navigation.chapter_titles:
+        if caption.heading and caption.can_name(remux.ocr_confidence_threshold):
+            recognized.setdefault(caption.playlist, {})[caption.start] = caption.heading
+    title = bs._resolve_disc_title(bdmv_folder, mains[0] if mains else "")
+    batch = movie_batch_names({1: (title, bdmv_folder)})
+    translation = app_config.filenames.translation
+    if translation.active:
+        language = title.language or feature_language(structures.get(Path(p).stem) for p in mains)
+        batch = _translate_names(translation, batch, language,
+                                 captions, extras, recognized, track_names)
+    if app_config.filenames.uses_media_names or translation.active:
         # Attachments are known only after SP selection. Use the cached volume title and selected streams.
         media = {path: app_config.filenames.media.summary(*params) for path, params in main_parameters.items()}
         results = movie_output_names([(1, bdmv_folder, path) for path in mains], bs._resolve_disc_title,
-                                     app_config.filenames, captions=captions, media=media)
+                                     app_config.filenames, captions=captions, media=media, batch=batch)
         names = [name for _, name in results]
         outputs = dict(zip(mains, names, strict=True))
         for conf in configuration.values():
@@ -174,11 +221,7 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
         for entry in extras:
             if main := entry.get("commentary_main"):
                 entry["output_name"] = outputs[targets[main]]
-        bs._assign_movie_sp_output_names(extras, configuration, app_config.filenames)
-    recognized = {}
-    for caption in navigation.chapter_titles:
-        if caption.heading and caption.can_name(remux.ocr_confidence_threshold):
-            recognized.setdefault(caption.playlist, {})[caption.start] = caption.heading
+        bs._assign_movie_sp_output_names(extras, configuration, app_config.filenames, batch=batch)
     chapter_titles = {
         os.path.normcase(os.path.normpath(chapter.file_path)):
             ChapterNames(app_config.filenames.chapter_title, recognized.get(name, {}),
@@ -187,8 +230,6 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
     }
 
     # Keep the library hierarchy, formatting only the destination for this disc.
-    title = bs._resolve_disc_title(bdmv_folder, mains[0] if mains else "")
-    batch = movie_batch_names({1: (title, bdmv_folder)})
     relative = Path(bdmv_folder).relative_to(movie_root)
     parent = Path(output_root) / relative.parent
     request = RemuxRequest(

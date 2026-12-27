@@ -2381,3 +2381,25 @@ Video, audio and subtitles
 Frame rates
 Source resolution
 Source frame rate
+Apply to disc text in previews and output names. Manual edits and the original disc are preserved.
+Chapter titles
+Check romaji correction on line {line}. Use a unique name=reading.
+Checking the UniDic Lite dictionary…
+Converting Japanese to romaji…
+Cutlet is unavailable. {error}
+Cutlet uses the UniDic Lite dictionary. The dictionary and LibreTranslate models download only when needed and are reused offline.
+Disc text translation
+Downloading UniDic Lite · {size:.1f} MiB
+Episode, menu and extra titles
+Gallery and menu image titles
+One name=reading per line. Longer names take priority.
+Prefer romaji for Japanese
+Romaji also works on its own. For kanji-only names, select Japanese if automatic detection is incorrect.
+Romaji corrections
+Text to convert
+Track names
+Translate disc text
+Translating disc text…
+UniDic Lite dictionary verification failed.
+Unsupported disc text language.
+Work and volume titles

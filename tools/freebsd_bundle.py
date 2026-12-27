@@ -155,8 +155,9 @@ def copy_python(ctx, runtime, owners):
     soundfile.write_text(code.replace(search, f"_os.path.join(_os.path.dirname(__file__), {library_path!r})"))
     for directory in (LOCAL / PYTHON_SITE).glob("numpy.libs"):
         shutil.copytree(directory, site / directory.name)
-    shutil.copytree(ctx.prefix / "opencc", site, dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns(*EXCLUDED_PYTHON, "bin"))
+    for component in ("opencc", "cutlet"):
+        shutil.copytree(ctx.prefix / component, site, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns(*EXCLUDED_PYTHON, "bin"))
     shutil.copytree(ctx.prefix / PYTHON_SITE / "vapoursynth", site / "vapoursynth", symlinks=True)
 
 

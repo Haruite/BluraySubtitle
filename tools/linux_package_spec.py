@@ -65,7 +65,7 @@ analysis = Analysis(
     module_collection_mode={"PIL": "py"},
     excludes=[
         *SCRIPTS, "vsutil",
-        "ctranslate2", "argostranslate", "sentencepiece", "sacremoses",
+        "ctranslate2", "argostranslate", "sentencepiece", "sacremoses", "unidic", "unidic_lite",
         "cv2",  # Use the CPU extension, without the wheel's bundled FFmpeg and OpenBLAS.
         ASS_MODULE,  # The explicit binary above takes precedence over source-run builds.
         "PyQt6",  # The launcher selects a filesystem package before the first Qt import.

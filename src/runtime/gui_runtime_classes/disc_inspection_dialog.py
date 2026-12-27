@@ -59,7 +59,7 @@ def playlist_sources(info):
     return result
 
 
-def _summary(disc, t):
+def _summary(disc, t, display):
     nav = disc.navigation
     info = nav.info
     if info.version:
@@ -98,12 +98,12 @@ def _summary(disc, t):
             if code := getattr(info.preferences, key):
                 yield t(label), code
     for entry in info.catalog.labels:
-        values = [entry.name, entry.alternative]
+        values = [display(entry.name, "disc"), display(entry.alternative, "disc")]
         if entry.volume or entry.volumes:
             values.append(t("Volume {number} of {total}").format(number=entry.volume or "—", total=entry.volumes or "—"))
         yield entry.filename, " · ".join(v for v in values if v)
     for name, language, titles in info.catalog.chapters:
-        yield f"META/TN · {name}.mpls · {language}", " / ".join(titles)
+        yield f"META/TN · {name}.mpls · {language}", " / ".join(display(name, "chapters") for name in titles)
     for idx, (channels, samples) in enumerate(info.sounds):
         yield t("Menu sound") + f" {idx + 1}", f"LPCM 48 kHz · {channels} ch · {samples / 48:.1f} ms"
     for path in info.backups:
@@ -177,7 +177,7 @@ def _selection(disc, t):
         yield name, get_time_str(candidate.unique_ticks / 45000), display, " · ".join(dict.fromkeys(reasons))
 
 
-def _titles(info, t):
+def _titles(info, t, display):
     for title in info.titles:
         key = {-1: t("First play"), 0: t("Top menu")}.get(title.number, str(title.number))
         obj = title.target
@@ -188,10 +188,10 @@ def _titles(info, t):
         if title.access & 2:
             flags.append(t("Hidden"))
         target = " → ".join(playback_target(p, t) for p in title.route.plays)
-        yield key, name, title.label, target or (t("Unresolved") if obj is not None else "—"), " · ".join(flags)
+        yield key, name, display(title.label), target or (t("Unresolved") if obj is not None else "—"), " · ".join(flags)
 
 
-def _java(info, t):
+def _java(info, t, display):
     for obj in info.java:
         name = obj.identifier + ".bdjo"
         access = t("All playlists") if obj.access_all else ", ".join(obj.playlists) or "—"
@@ -207,13 +207,13 @@ def _java(info, t):
             key = f"{app.organization:08X}:{app.app_id:04X}"
             yield name, key, " · ".join(v for v in (app.entry, app.base, app.classpath) if v)
             for lang, label in app.names:
-                yield name, lang, label
+                yield name, lang, display(label)
             if app.parameters:
                 yield name, t("Application parameters"), " · ".join(app.parameters)
 
 
 class DiscInspectionDialog(MediaDetailsDialog):
-    def __init__(self, gui, disc, notes=None):
+    def __init__(self, gui, disc, notes=None, translations=None):
         super().__init__(gui)
         t = gui.t
         self.setWindowTitle(t("Disc details") + " · " + Path(disc.source_path).name)
@@ -223,19 +223,24 @@ class DiscInspectionDialog(MediaDetailsDialog):
         self.pages = QTabWidget(self)
         layout.addWidget(self.pages)
         info = disc.navigation.info
-        self._tab(t("Overview"), [t("Field"), t("Value")], _summary(disc, t), 1)
+
+        def display(text, field="titles"):
+            value = translations.get((field, text)) if translations else None
+            return f"{value} · {text}" if value and value != text else text
+
+        self._tab(t("Overview"), [t("Field"), t("Value")], _summary(disc, t, display), 1)
         self._tab(t("Main playlist selection"), ["MPLS", t("Distinct duration"), t("Score (best = 100)"),
                                                   t("Selection evidence")], _selection(disc, t), 3)
         self._tab(t("Navigation checks"), ["MPLS", t("Source"), t("Validation")],
                   ((issue.playlist, issue.location, t(issue.message)) for issue in info.validation), 2)
         self._tab(t("Disc navigation"), [t("Title number"), t("Object"), t("Title"), t("First destination"), t("Access")],
-                  _titles(info, t), 3)
+                  _titles(info, t, display), 3)
         self._tab(t("Menu buttons"), ["MPLS", t("Page"), t("Button"), t("Target"), t("Track")],
                   ((b.playlist, str(b.page), str(b.button), playback_target(b.play, t) if b.play else t("Page") + f" {b.target_page}"
                     if b.target_page is not None else "", b.slot) for b in info.buttons), 3)
-        self._tab("BD-J", ["BDJO", t("Field"), t("Value")], _java(info, t), 2)
+        self._tab("BD-J", ["BDJO", t("Field"), t("Value")], _java(info, t, display), 2)
         self._tab(t("Playlist sources"), ["MPLS", t("Title"), t("Source"), t("Validation")],
-                  ((r.name, r.text, r.source, t(r.reason or "Matched")) for r in info.resources), 2)
+                  ((r.name, display(r.text), r.source, t(r.reason or "Matched")) for r in info.resources), 2)
         self._tab(t("Video metadata"), ["MPLS", t("Details")],
                   ((n, value) for n, p in disc.structures.items() for value in technical_lines(p, t, full=True)), 1)
 

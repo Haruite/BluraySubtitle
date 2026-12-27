@@ -60,10 +60,11 @@ class DiscMetadataCell(QWidget):
                 self.button.setToolTip(t("Choose image"))
         else:
             title = self.source.title_override or self.source.preferred
-            self.button.setAccessibleName(title.text)
-            self.label.setText(title.text)
+            displayed = self.source.display_title(title.text)
+            self.button.setAccessibleName(displayed)
+            self.label.setText(displayed)
             lines = [title.text, title.source or t("Custom title")]
-            if work := self.source.work:
+            if work := self.source.display_title(self.source.work):
                 lines.append(f'{t("Work title")} · {work}')
             lines.extend(f"{item.source} · {item.text}" for item in self.source.metadata.titles
                          if item != title and item.language)
@@ -115,7 +116,10 @@ class DiscMetadataDialog(MediaDetailsDialog):
             current = source.cover_override
         else:
             for title in source.metadata.titles:
-                self.options.addItem(f"{title.source} · {title.text}" if title.language else title.text, title)
+                text = source.translations.get(("disc", title.text), title.text)
+                if text != title.text:
+                    text = f"{text} · {title.text}"
+                self.options.addItem(f"{title.source} · {text}" if title.language else text, title)
             current = source.title_override
             if current and not current.source:
                 self.options.addItem(t("Custom title"), current)

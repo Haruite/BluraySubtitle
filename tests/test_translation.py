@@ -1,8 +1,9 @@
-"""Critical boundaries for offline UI translation and model installation."""
+"""Critical boundaries for offline translation and language data installation."""
 
 from hashlib import sha256
 from importlib.util import find_spec
 from io import BytesIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -10,11 +11,42 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from src.core import translation, translation_download, translation_engine
+from src.core import disc_translation, romaji, translation, translation_download, translation_engine
 from src.core.i18n import LANGUAGE_DIRECTORY, MPV_LANGUAGE_DIRECTORY, Catalogs
 
 
 class TranslationTests(unittest.TestCase):
+    def test_disc_text_routes_japanese_before_translation_and_keeps_fields_separate(self):
+        title = "\u9032\u6483\u306e\u5de8\u4eba"
+        caption = "\u65e5\u672c\u8a9e"
+        settings = disc_translation.DiscTranslation(
+            enabled=True, target="en", romaji=True, tracks=False, readings=title + "=Shingeki no Kyojin")
+        batch = disc_translation.DiscTextBatch(settings, Path("."))
+        batch.add(1, "titles", title + " BD 01")
+        batch.add(1, "chapters", caption, "ja")
+        batch.add(1, "tracks", caption, "ja")
+        batch.add(2, "disc", caption, "ja")
+        batch.add(2, "titles", "Opening", "en")
+        converter = SimpleNamespace(romaji=lambda text, **kw: {caption: "Nihongo"}[text])
+        with patch.object(disc_translation, "romanizer", return_value=converter), \
+                patch.object(translation, "_model", side_effect=AssertionError("unexpected model")):
+            result = batch.translate(lambda *_: None, lambda: False)
+        self.assertEqual(result[1], {("titles", title + " BD 01"): "Shingeki no Kyojin BD 01",
+                                     ("chapters", caption): "Nihongo"})
+        self.assertEqual(result[2], {("disc", caption): "Nihongo"})
+
+    def test_incomplete_dictionary_is_not_published(self):
+        metadata = {"urls": [{"packagetype": "sdist", "yanked": False,
+                              "url": "https://files.pythonhosted.org/unidic.tar.gz",
+                              "digests": {"sha256": "0" * 64}}]}
+        with TemporaryDirectory() as folder, \
+                patch.object(romaji, "urlopen", return_value=BytesIO(json.dumps(metadata).encode())), \
+                patch.object(romaji, "download", side_effect=lambda url, path, *_: path.write_bytes(b"incomplete")):
+            models = Path(folder)
+            with self.assertRaises(ValueError):
+                romaji._install(models, lambda *_: None, lambda: False)
+            self.assertEqual(list(models.iterdir()), [])
+
     def test_bad_digest_or_failed_engine_import_cannot_publish_a_cache(self):
         with TemporaryDirectory() as temporary:
             models = Path(temporary) / "languages/models"

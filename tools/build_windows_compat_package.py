@@ -150,6 +150,8 @@ def prepare_qt(work: Path, python: Path, seven_zip: Path, jobs: int) -> None:
     pip(python, "install", "--only-binary=:all:", "pefile", "PyQt6-sip", "PyInstaller", "setuptools", "Pillow",
         "numpy", "SoundFile", "pycountry", "cryptography==42.0.8", "packaging")
     subprocess.run([python, "-I", PROJECT / "tools/install_native_opencc.py", "--jobs", str(jobs)], check=True)
+    subprocess.run([python, "-I", PROJECT / "tools/install_cutlet.py", "--wheel-cache", work / "cache/cutlet.zip"],
+                   check=True)
     # This PyQt6 series uses the Qt 6.8 ABI. Install its bindings without the stock Qt wheel.
     pip(python, "install", "--only-binary=:all:", "--no-deps", "PyQt6==6.8.1")
     release = github_release("crystalidea/qt6windows7", f"v{WIN7_QT_VERSION}")

@@ -159,10 +159,14 @@ def work_label(title, root):
     return ""
 
 
-def feature_metadata(root, playlist, catalog, *, artwork):
+def feature_language(playlists):
     """Choose the title language from the already parsed primary audio track."""
-    language = next((t.stream.language for item in playlist.items for t in item.tracks
-                     if t.slot == "A1" and t.stream.language not in ("", "und")), "") if playlist else ""
+    return next((t.stream.language for playlist in playlists if playlist for item in playlist.items for t in item.tracks
+                 if t.slot == "A1" and t.stream.language not in ("", "und")), "")
+
+
+def feature_metadata(root, playlist, catalog, *, artwork):
+    language = feature_language((playlist,))
     return read_metadata(root, language, artwork=artwork, catalog=catalog)
 
 

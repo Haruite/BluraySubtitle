@@ -74,7 +74,7 @@ QT_QPA_PLATFORM=wayland ./BluraySubtitle
 
 ## 源码安装脚本
 
-安装脚本已包含翻译依赖。手动配置源码环境时，简繁转换需要 `opencc`，其他语言翻译需要 `packaging`。Windows ARM64、Intel Mac 和 FreeBSD 建议使用下方的安装脚本。
+安装脚本已包含翻译依赖。手动配置源码环境时，简繁转换需要 `opencc`，其他语言翻译需要 `packaging`。日语转罗马音请运行 `python tools/install_cutlet.py`。如果依赖没有适用的预编译包，需先安装 C 和 C++ 编译器及 Python 开发头文件。首次使用时自动下载 UniDic Lite 词典。Windows ARM64、Intel Mac 和 FreeBSD 建议使用下方的安装脚本。
 
 **Windows**　`setup_windows_environment.ps1` 支持 x64 版 Windows 10 1909 及以上、带桌面体验的 x64 Windows Server 2019 及以上，以及 ARM64 版 Windows 11 及以上。请使用 64 位 PowerShell。默认安装 VapourSynth R79，可用 `-VapourSynthRuntime Classic` 选择 Classic。ARM64 的 Classic 使用独立的 x64 Python、插件和 VSEdit。
 

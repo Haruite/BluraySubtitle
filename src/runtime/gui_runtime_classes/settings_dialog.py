@@ -1363,7 +1363,8 @@ class SettingsDialog(AnimatedDialog):
             super().accept()
 
     def _apply_settings(self) -> bool:
-        if self._filename_editor.errors or self._filename_editor.label_errors or self._filename_editor.media.error:
+        if (self._filename_editor.errors or self._filename_editor.label_errors
+                or self._filename_editor.media.error or self._filename_editor.translation.error):
             self._tab_bar.setCurrentIndex(self._filename_tab_index)
             error = self._filename_editor.focus_invalid_format()
             AnimatedMessageBox.warning(self, self.t("Filenames"), error)

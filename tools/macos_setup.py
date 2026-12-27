@@ -150,7 +150,7 @@ def main():
             recorded = plan["sources"] if plan else json.loads(versions_file.read_text())
             python = recorded["python"]
             media = recorded["media"]
-            if (not {"opencv", "native_requirements", "sentencepiece_source"} <= python.keys()
+            if (not {"opencv", "native_requirements", "sentencepiece_source", "cutlet"} <= python.keys()
                     or "ispc" not in recorded or (ctx.arch == "arm64" and "sse2neon" not in media)
                     or not {*PLAYBACK_PLUGIN_NAMESPACES, "mvc", "edge264"} <= recorded["plugins"].keys()):
                 raise ValueError("The saved sources lack required dependencies. Run setup again to resolve a new build plan.")

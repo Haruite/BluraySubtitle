@@ -266,7 +266,7 @@ def _convert_chinese(groups, source, target, progress, cancelled):
     return result
 
 
-def translate_groups(request: TranslationRequest, progress, cancelled):
+def translate_groups(request: TranslationRequest, progress, cancelled, *, models=None):
     """Translate each distinct fragment once per direction, then rebuild the aligned drafts."""
     route = request.route()
     check_cancel(cancelled)
@@ -294,7 +294,13 @@ def translate_groups(request: TranslationRequest, progress, cancelled):
                     (source == "en" and (key[0], "en") in route)]
         if not selected:
             continue
-        engine = _model(request.directory, (source, target), progress, cancelled)
+        # Sequential gallery OCR can reuse a model for the lifetime of a single export.
+        pair = source, target
+        engine = models.get(pair) if models is not None else None
+        if engine is None:
+            engine = _model(request.directory, pair, progress, cancelled)
+            if models is not None:
+                models[pair] = engine
         label = translate_text("Translating {pair}").format(pair=f"{source} → {target}")
         inputs = list(dict.fromkeys(phrases[key] for key in selected))
         outputs = {}

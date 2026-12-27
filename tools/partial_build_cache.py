@@ -18,16 +18,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.actions_cache import write_snapshot_key
 
 
-def component_paths(temp: Path) -> tuple[dict[str, Path], str]:
+def component_paths(temp: Path) -> dict[str, tuple[Path, str]]:
     if os.environ["RUNNER_OS"] == "Linux":
-        return {"linux": Path(os.environ["BLURAY_SETUP_CACHE_DIR"]) / "builds/components"}, "*.tar.xz"
+        cache = Path(os.environ["BLURAY_SETUP_CACHE_DIR"])
+        return {"linux": (cache / "builds/components", "*.tar.xz"), "pip": (cache / "pip", "cutlet.zip")}
     tools = temp / "bluraysubtitle-builds/artifacts"
     if os.environ["RUNNER_ARCH"] == "ARM64":
         tools /= "arm64"
-    paths = {"windows": tools}
+    paths = {"windows": (tools, "*.zip")}
     if os.environ.get("WINDOWS_COMPATIBILITY"):
-        paths["compat"] = temp / "bluraysubtitle-compat/cache"
-    return paths, "*.zip"
+        paths["compat"] = (temp / "bluraysubtitle-compat/cache", "*.zip")
+    return paths
 
 
 def verify_linux_component(path: Path) -> None:
@@ -75,8 +76,8 @@ def verified(path: Path) -> bool:
         return False
 
 
-def archives(paths: dict[str, Path], pattern: str):
-    for group, directory in paths.items():
+def archives(paths: dict[str, tuple[Path, str]]):
+    for group, (directory, pattern) in paths.items():
         for path in directory.glob(pattern):
             if path.is_file() and not path.is_symlink():
                 yield f"{group}/{path.name}", path
@@ -95,14 +96,14 @@ def main() -> None:
     temp = Path(os.environ["RUNNER_TEMP"])
     partial = temp / "bluraysubtitle-partial"
     baseline = temp / "bluraysubtitle-component-baseline.json"
-    paths, pattern = component_paths(temp)
+    paths = component_paths(temp)
     if args.operation == "prepare":
-        original = {name: identity(path) for name, path in archives(paths, pattern)}
+        original = {name: identity(path) for name, path in archives(paths)}
         if partial.is_dir() and not partial.is_symlink():
             with TemporaryDirectory(dir=temp) as work:
                 incoming = Path(work) / "incoming"
                 partial.rename(incoming)
-                for group, destination in paths.items():
+                for group, (destination, pattern) in paths.items():
                     if (incoming / group).is_symlink():
                         continue
                     for archive in (incoming / group).glob(pattern):
@@ -116,7 +117,7 @@ def main() -> None:
 
     original = json.loads(baseline.read_bytes())
     checksums = {}
-    for name, archive in archives(paths, pattern):
+    for name, archive in archives(paths):
         if original.get(name) == identity(archive) or not verified(archive):
             continue
         target = partial / name

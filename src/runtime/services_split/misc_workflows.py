@@ -136,7 +136,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
             }
         return configuration, [name for _, name in names]
 
-    def _assign_movie_sp_output_names(self, entries, configuration, formats) -> None:
+    def _assign_movie_sp_output_names(self, entries, configuration, formats, *, batch=None) -> None:
         main_names = {}
         volumes = {}
         for row in configuration.values():
@@ -146,7 +146,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
             main_names.setdefault(index, os.path.splitext(str(row['output_name']))[0])
         if not volumes and entries:
             volumes[1] = self._resolve_disc_title(self.bdmv_path, ''), self.bdmv_path
-        batch = movie_batch_names(volumes)
+        batch = batch or movie_batch_names(volumes)
         sp_folder = formats.label("SP folder")
         sp_prefix = formats.label("SP prefix")
         selected_by_bdmv: dict[int, list[dict[str, object]]] = {}

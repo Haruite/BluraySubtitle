@@ -69,6 +69,18 @@
     "subtitle_track": "{title}",
     "subtitle_track_untitled": "",
     "labels": {},
+    "translation": {
+      "enabled": false,
+      "romaji": false,
+      "source": "auto",
+      "target": "zh",
+      "disc": true,
+      "titles": true,
+      "tracks": true,
+      "chapters": true,
+      "images": true,
+      "readings": ""
+    },
     "media": {
       "aliases": {},
       "video": "codec chroma depth hdr",

@@ -10,6 +10,7 @@ from src.core.filenames import FilenamePreferences, filename_example, filename_f
 from src.core.naming_text import LABEL_GROUPS, default_label, label_example
 from .custom_table_widget import StyledComboBox
 from .media_naming_editor import MediaNamingEditor
+from .disc_translation_editor import DiscTranslationEditor
 
 
 class FilenameEditor(QWidget):
@@ -97,6 +98,7 @@ class FilenameEditor(QWidget):
         self.selector.addItems(self.kinds.values())
         self.selector.addItem(self.t("Automatic naming text"))
         self.selector.addItem(self.t("Codecs and parameters"))
+        self.selector.addItem(self.t("Disc text translation"))
         self.selector.setSizeAdjustPolicy(QListWidget.SizeAdjustPolicy.AdjustToContents)
         self.selector.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         self.selector.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -139,6 +141,8 @@ class FilenameEditor(QWidget):
             self.pages.addWidget(page)
         self.pages.addWidget(self._labels_page())
         self.pages.addWidget(self.media)
+        self.translation = DiscTranslationEditor(self.t, self)
+        self.pages.addWidget(self.translation)
         self.media.changed.connect(self._refresh_media_previews)
         self.selector.currentRowChanged.connect(self.pages.setCurrentIndex)
         self.selector.setCurrentRow(0)
@@ -358,8 +362,13 @@ class FilenameEditor(QWidget):
             with QSignalBlocker(edit):
                 edit.setText(getattr(preferences, key))
         self.media.set_value(preferences.media)
+        self.translation.set_value(preferences.translation)
 
     def focus_invalid_format(self):
+        if self.translation.error:
+            self.selector.setCurrentRow(len(self.kinds) + 2)
+            self.translation.readings.setFocus()
+            return self.translation.error
         if self.media.error:
             self.selector.setCurrentRow(len(self.kinds) + 1)
             self.media.focus_invalid()
@@ -381,4 +390,5 @@ class FilenameEditor(QWidget):
 
     def preferences(self):
         return FilenamePreferences(labels=dict(self.label_overrides), media=self.media.value,
+                                   translation=self.translation.value(),
                                    **{key: edit.text() for key, edit in self.edits.items()})
