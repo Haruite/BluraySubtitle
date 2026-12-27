@@ -110,12 +110,16 @@ def install_stage(stage: Path, baseline: Path) -> None:
     baseline.write_text(json.dumps(before), encoding="utf-8")
 
 
-def manifest(archive: tarfile.TarFile, key: str, legacy_keys: str = "") -> dict:
+def read_manifest(archive: tarfile.TarFile) -> dict:
     member = archive.next()
     if member is None or member.name != MANIFEST or not member.isfile():
         raise ValueError("The archive has no installation manifest")
     with archive.extractfile(member) as record:
-        data = json.load(record)
+        return json.load(record)
+
+
+def manifest(archive: tarfile.TarFile, key: str, legacy_keys: str = "") -> dict:
+    data = read_manifest(archive)
     if data["recipe"] != key and data["recipe"] not in legacy_keys.split():
         raise ValueError(f"Build recipe has changed for {Path(archive.name).name}")
     return data

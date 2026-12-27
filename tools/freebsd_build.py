@@ -85,12 +85,14 @@ class FreeBSDBuild(Build):
     def conda_inputs(self, packages):
         return {name: self.system_packages.get(name) for name in packages}
 
-    def git_source(self, repo, tag, destination, *, revision="", submodules=(), sparse=()):
+    def git_source(self, repo, tag, destination, *, revision="", submodules=(), sparse=(), keep_git=True):
         identity = fingerprint([repo, tag, revision, submodules, sparse])
+        if not keep_git:
+            identity += "-source"
         cache = self.downloads / "git"
         archive = cache / f"{identity}.tar.gz"
         receipt = cache / f"{identity}.sha256"
-        if archive.is_file() and receipt.is_file() and digest(archive) == receipt.read_text().strip():
+        if archive.is_file() and receipt.is_file() and digest(archive).encode() == receipt.read_bytes().strip():
             try:
                 with tarfile.open(archive) as snapshot:
                     snapshot.extractall(destination, filter="data")
@@ -99,20 +101,28 @@ class FreeBSDBuild(Build):
                 if destination.exists():
                     shutil.rmtree(destination)
 
+        # Git can otherwise repack submodule objects while tar is reading them.
+        git = ("git", "-c", "maintenance.auto=false", "-c", "gc.auto=0")
         options = ("--filter=blob:none", "--sparse") if sparse else ()
-        self.run("git", "clone", "--depth=1", *options, "--branch", tag, repo, destination)
+        self.run(*git, "clone", "--depth=1", *options, "--branch", tag, repo, destination)
         if revision and output("git", "rev-parse", f"refs/tags/{tag}", cwd=destination) != revision:
             raise ValueError(f"The tag {tag} changed while checking out {repo}")
         if sparse:
-            self.run("git", "sparse-checkout", "set", *sparse, cwd=destination)
+            self.run(*git, "sparse-checkout", "set", *sparse, cwd=destination)
         if submodules:
-            self.run("git", "submodule", "update", "--init", "--recursive", "--depth=1", *submodules, cwd=destination)
-        # Preserve Git metadata because libplacebo uses it to identify its build version.
+            self.run(*git, "submodule", "update", "--init", "--recursive", "--depth=1", *submodules, cwd=destination)
+
+        # libplacebo uses Git metadata to identify its build version.
+        def include(entry):
+            if keep_git or Path(entry.name).name != ".git":
+                return entry
+            return None
+
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=cache) as pending:
             staged = Path(pending) / "source.tar.gz"
             with tarfile.open(staged, "w:gz", compresslevel=2) as snapshot:
-                snapshot.add(destination, arcname=".")
+                snapshot.add(destination, arcname=".", filter=include)
             checksum = staged.with_suffix(".sha256")
             checksum.write_text(digest(staged) + "\n")
             staged.replace(archive)
@@ -267,7 +277,7 @@ def build_translation(ctx, work, stage, versions):
     source = work / "ctranslate2"
     build = work / "build"
     ctx.git_source("https://github.com/OpenNMT/CTranslate2.git", "v" + versions["ctranslate2"], source,
-                   submodules=("third_party/spdlog", "third_party/cpu_features"))
+                   submodules=("third_party/spdlog", "third_party/cpu_features"), keep_git=False)
     ctx.cmake(source, build, "-DBUILD_CLI=OFF", "-DWITH_MKL=OFF", "-DWITH_OPENBLAS=ON",
               "-DOPENMP_RUNTIME=NONE", "-DCMAKE_INSTALL_LIBDIR=lib")
     ctx.run("cmake", "--install", build, "--prefix", stage)

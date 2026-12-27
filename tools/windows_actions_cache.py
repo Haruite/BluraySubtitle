@@ -46,16 +46,21 @@ def split_x64_artifacts(tools: Path) -> None:
             archive.replace(standard / archive.name)
 
 
+def verified_manifest(archive: Path) -> dict:
+    with ZipFile(archive) as bundle:
+        manifest = read_manifest(bundle)
+        for name, checksum in manifest["files"].items():
+            with bundle.open(name) as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != checksum:
+                    raise ValueError(f"Invalid cached file {archive.name}/{name}")
+    return manifest
+
+
 def tool_fingerprint(directory: Path) -> str:
     entries = []
     for archive in sorted(directory.glob("*.zip")):
-        with ZipFile(archive) as bundle:
-            manifest = read_manifest(bundle)
-            for name, checksum in manifest["files"].items():
-                with bundle.open(name) as stream:
-                    if hashlib.file_digest(stream, "sha256").hexdigest() != checksum:
-                        raise ValueError(f"Invalid cached file {archive.name}/{name}")
-            entries.append((archive.name, manifest["fingerprint"], manifest["files"]))
+        manifest = verified_manifest(archive)
+        entries.append((archive.name, manifest["fingerprint"], manifest["files"]))
     return hashlib.sha256(json.dumps(entries, sort_keys=True).encode("utf-8")).hexdigest() if entries else ""
 
 

@@ -17,7 +17,12 @@ def main():
     completed = json.loads(os.environ.get("COMPLETED_COMPONENTS") or "{}")
     print(f"Completed native components: {len(completed)}/{len(plan['components'])}", flush=True)
     components = root / "components"
-    prune_component_archives(components, plan["components"])
+    if os.environ.get("BUILD_OUTCOME") == "failure":
+        # Keep restored versions until their replacements have passed package verification.
+        if not completed:
+            return
+    else:
+        prune_component_archives(components, plan["components"])
     ccache = root / "ccache"
     remove_cache_paths((ccache / "tmp",))
     report_cache_sizes(root, ("components", "ccache"))

@@ -22,7 +22,7 @@ def main() -> None:
     components = cache / "components"
 
     compacted = remove_cache_paths(cache / path for path in (
-        "downloads", "packages", "pip/http", "pip/http-v2", "pip/selfcheck", "cargo/registry/cache", "cargo/registry/index",
+        "packages", "pip/http", "pip/selfcheck", "cargo/registry/cache", "cargo/registry/index",
         "cargo/git/db", "go-mod/cache/download", "zig-cache/p", "ccache/tmp",
     ))
     ccache_files = cache.parent / "freebsd-ccache-paths"
@@ -32,10 +32,14 @@ def main() -> None:
         if retain_cache_paths(ccache, retained):
             compacted = True
     if status:
+        # Reuse checked-out sources and pip downloads while a component is still being built.
+        retain_cache_paths(cache / "downloads", (cache / "downloads/git",))
         if (cache.parent / "freebsd-runtime-invalid").is_file():
             remove_cache_paths((runtime,))
         key = f"{prefix}-failed-{generation}"
     else:
+        if remove_cache_paths((cache / "downloads", cache / "pip/http-v2")):
+            compacted = True
         staged = cache / "runtime-next"
         if staged.is_dir():
             remove_cache_paths((runtime,))
@@ -50,7 +54,7 @@ def main() -> None:
         digest = hashlib.sha256(manifest + stamp.read_bytes() + archives.encode("ascii")).hexdigest()
         key = f"{prefix}-{digest}"
 
-    report_cache_sizes(cache, ("runtime", "components", "ccache", "pip/wheels", "go-build", "zig-cache"))
+    report_cache_sizes(cache, ("runtime", "components", "ccache", "downloads/git", "pip", "go-build", "zig-cache"))
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         print(f"key={key}\nexit-code={status}", file=output)
 

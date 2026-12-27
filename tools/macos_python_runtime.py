@@ -1,17 +1,17 @@
 """Build the common interpreter and R79, and install isolated PyQt runtime branches."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
-import urllib.request
 import zlib
 from pathlib import Path
 
 from tools.build_ass_extension import SOURCES as ASS_EXTENSION_SOURCES
-from tools.macos_build_support import ROOT, copy, copy_licenses, digest
+from tools.macos_build_support import ROOT, copy, copy_licenses, digest, output
 from tools.opencv_source import prepare_opencv
 
 PYLIB = Path(f"python/lib/python{sys.version_info.major}.{sys.version_info.minor}")
@@ -19,8 +19,8 @@ SITE = PYLIB / "site-packages"
 
 
 def pypi(project):
-    with urllib.request.urlopen(f"https://pypi.org/pypi/{project}/json", timeout=45) as response:
-        return json.load(response)
+    url = f"https://pypi.org/pypi/{project}/json"
+    return json.loads(output("curl", "-fsSL", "--retry", "4", "--connect-timeout", "20", "--max-time", "60", url))
 
 
 def install_python(ctx, stage):
@@ -48,13 +48,18 @@ def install_python(ctx, stage):
         "--no-deps",
         *ctx.python_requirements,
     )
+    # Isolated pip builds can see the cmake wrapper on PATH but cannot import
+    # its Python module. Give both source builds the wheel's native executable.
+    from cmake import CMAKE_BIN_DIR
+
+    native_path = os.pathsep.join((CMAKE_BIN_DIR, ctx.env["PATH"]))
     if ctx.native_requirements:
         ctx.run(sys.executable, "-m", "pip", "install", "--no-deps", "--no-compile",
-                "--target", stage / SITE, *ctx.native_requirements)
+                "--target", stage / SITE, *ctx.native_requirements, PATH=native_path)
     if ctx.sentencepiece_source:
         # Intel macOS has no upstream wheel. Publish the extension separately from the app.
         ctx.run(sys.executable, "-m", "pip", "install", "--no-deps", "--no-compile",
-                "--target", stage / "translation", ctx.sentencepiece_source)
+                "--target", stage / "translation", ctx.sentencepiece_source, PATH=native_path)
 
 
 def opencv_version():

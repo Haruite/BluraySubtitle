@@ -57,6 +57,22 @@ jobs:
           python @arguments
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Restore only components built on top of this exact successful snapshot.
+      - name: Restore completed components from failed builds
+        id: partial
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: &partial-path ${{ runner.temp }}/bluraysubtitle-partial
+          key: partial-${{ env.PACKAGE_CACHE_PREFIX }}${{ steps.cache.outputs.cache-matched-key || 'empty' }}-lookup
+          restore-keys: &partial-prefix partial-${{ env.PACKAGE_CACHE_PREFIX }}${{ steps.cache.outputs.cache-matched-key || 'empty' }}-
+
+      - name: Apply recovered components
+        id: recovery
+        continue-on-error: true
+        shell: powershell
+        run: python -B tools/partial_build_cache.py prepare
+
       - name: Prepare Windows Build Environment
         id: setup
         shell: powershell
@@ -148,6 +164,24 @@ jobs:
           & $env:BUILD_PYTHON tools/verify_windows_package.py $archive --seven-zip $env:BUILD_SEVEN_ZIP
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Verify components completed before the failure
+        id: partial_snapshot
+        if: ${{ failure() && !cancelled() && github.ref == 'refs/heads/main' && steps.recovery.outcome == 'success' }}
+        continue-on-error: true
+        shell: powershell
+        env:
+          PACKAGE_CACHE_PREFIX: *partial-prefix
+          RESTORED_CACHE_KEY: ${{ steps.partial.outputs.cache-matched-key }}
+        run: python -B tools/partial_build_cache.py snapshot
+
+      - name: Save completed components for the next build
+        if: ${{ failure() && !cancelled() && steps.partial_snapshot.outputs.key != '' && steps.partial_snapshot.outputs.key != steps.partial.outputs.cache-matched-key }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: *partial-path
+          key: ${{ steps.partial_snapshot.outputs.key }}
+
       - name: Prepare Windows Build Cache
         id: snapshot
         if: github.ref == 'refs/heads/main'
@@ -170,15 +204,19 @@ jobs:
           key: ${{ steps.snapshot.outputs.key }}
 
       - name: Prune Superseded Windows Caches
-        if: steps.snapshot.outputs.key != ''
+        if: ${{ !cancelled() && (steps.snapshot.outputs.key != '' || steps.partial_snapshot.outputs.key != '') }}
         continue-on-error: true
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
-          BUILD_PYTHON: ${{ steps.setup.outputs.python }}
           SAVED_CACHE: ${{ steps.snapshot.outputs.key }}
+          PARTIAL_CACHE: ${{ steps.partial_snapshot.outputs.key }}
         run: |
-          & $env:BUILD_PYTHON -B tools/actions_cache.py $env:PACKAGE_CACHE_PREFIX $env:SAVED_CACHE
+          if ($env:PARTIAL_CACHE) {
+            python -B tools/actions_cache.py "partial-$env:PACKAGE_CACHE_PREFIX" $env:PARTIAL_CACHE
+          } else {
+            python -B tools/actions_cache.py $env:PACKAGE_CACHE_PREFIX $env:SAVED_CACHE "partial-$env:PACKAGE_CACHE_PREFIX"
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Compatibility Package

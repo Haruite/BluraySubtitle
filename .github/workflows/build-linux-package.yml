@@ -59,6 +59,21 @@ jobs:
           key: ${{ env.PACKAGE_CACHE_PREFIX }}lookup
           restore-keys: ${{ env.PACKAGE_CACHE_PREFIX }}
 
+      # Restore only components built on top of this exact successful snapshot.
+      - name: Restore completed components from failed builds
+        id: partial
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: &partial-path ${{ runner.temp }}/bluraysubtitle-partial
+          key: partial-${{ env.PACKAGE_CACHE_PREFIX }}${{ steps.cache.outputs.cache-matched-key || 'empty' }}-lookup
+          restore-keys: &partial-prefix partial-${{ env.PACKAGE_CACHE_PREFIX }}${{ steps.cache.outputs.cache-matched-key || 'empty' }}-
+
+      - name: Apply recovered components
+        id: recovery
+        continue-on-error: true
+        run: /usr/bin/python3 -B tools/partial_build_cache.py prepare
+
       - name: Build Linux Package from Cached Tools
         id: cached
         if: steps.cache.outputs.cache-matched-key != ''
@@ -96,6 +111,23 @@ jobs:
           bash tools/build_linux_package.sh
           /usr/bin/python3 -B tools/verify_linux_package.py "dist/$PACKAGE_ARCHIVE"
 
+      - name: Verify components completed before the failure
+        id: partial_snapshot
+        if: ${{ failure() && !cancelled() && github.ref == 'refs/heads/main' && steps.recovery.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          PACKAGE_CACHE_PREFIX: *partial-prefix
+          RESTORED_CACHE_KEY: ${{ steps.partial.outputs.cache-matched-key }}
+        run: /usr/bin/python3 -B tools/partial_build_cache.py snapshot
+
+      - name: Save completed components for the next build
+        if: ${{ failure() && !cancelled() && steps.partial_snapshot.outputs.key != '' && steps.partial_snapshot.outputs.key != steps.partial.outputs.cache-matched-key }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: *partial-path
+          key: ${{ steps.partial_snapshot.outputs.key }}
+
       - name: Prepare Linux Build Cache
         id: snapshot
         if: github.ref == 'refs/heads/main'
@@ -132,13 +164,18 @@ jobs:
           key: ${{ steps.snapshot.outputs.key }}
 
       - name: Prune Superseded Linux Caches
-        if: github.ref == 'refs/heads/main'
+        if: ${{ !cancelled() && (steps.snapshot.outputs.key != '' || steps.partial_snapshot.outputs.key != '') }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          SAVED_CACHE: ${{ steps.snapshot.outputs.key || (steps.cached.outputs.built == 'true' && steps.cache.outputs.cache-matched-key) || '' }}
+          SAVED_CACHE: ${{ steps.snapshot.outputs.key }}
+          PARTIAL_CACHE: ${{ steps.partial_snapshot.outputs.key }}
         run: |
-          /usr/bin/python3 -B tools/actions_cache.py "$PACKAGE_CACHE_PREFIX" "$SAVED_CACHE"
+          if [[ -n "$PARTIAL_CACHE" ]]; then
+            /usr/bin/python3 -B tools/actions_cache.py "partial-$PACKAGE_CACHE_PREFIX" "$PARTIAL_CACHE"
+          else
+            /usr/bin/python3 -B tools/actions_cache.py "$PACKAGE_CACHE_PREFIX" "$SAVED_CACHE" "partial-$PACKAGE_CACHE_PREFIX"
+          fi
 
       - name: Upload Package and Build Information
         if: github.ref == 'refs/heads/main'

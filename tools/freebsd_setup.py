@@ -44,6 +44,16 @@ def runtime_recipe():
     return fingerprint([release, sorted((str(path.relative_to(ROOT)), digest(path)) for path in files)])
 
 
+def cached_engine_valid(runtime: Path) -> bool:
+    # The separately published ZIP is not exercised by the application archive checks.
+    try:
+        record = json.loads((runtime / "translation-native.json").read_bytes())
+        return (isinstance(record, dict) and record.get("component") == "core"
+                and record.get("sha256") == digest(runtime / "native-engine.zip"))
+    except (OSError, ValueError):
+        return False
+
+
 def replace_runtime(staged: Path, destination: Path):
     previous = staged.parent / "previous"
     if os.path.lexists(destination):
@@ -142,14 +152,16 @@ def main():
             if not tsmuxer_matches:
                 raise SystemExit(f"Cached tsMuxer revision {cached_commit or 'unknown'} does not match {tsmuxer[0]}")
             if record.get("recipe") != recipe:
-                raise ValueError("The restored FreeBSD runtime was built with different recipes")
+                raise SystemExit("The cached FreeBSD runtime uses different build recipes.")
+            if not cached_engine_valid(runtime):
+                raise SystemExit("Missing or invalid translation engine in the FreeBSD runtime cache.")
         else:
             ctx = FreeBSDBuild(cache)
             ctx.start_install()
             sources = build_source_tools(ctx, tsmuxer)
             version_key = fingerprint(ctx.system_packages)
             if (not tsmuxer_matches or record.get("recipe") != recipe or record.get("components") != ctx.built
-                    or record.get("ports") != version_key):
+                    or record.get("ports") != version_key or not cached_engine_valid(runtime)):
                 with tempfile.TemporaryDirectory(dir=cache, prefix=".runtime-") as tmp:
                     work = Path(tmp)
                     staged = work / "runtime"

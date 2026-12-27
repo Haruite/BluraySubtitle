@@ -22,6 +22,7 @@ jobs:
       BLURAY_LANG: en
       PACKAGE_CACHE_PREFIX: macos-build-v2-${{ inputs.architecture }}-
       LEGACY_CACHE_PREFIX: macos-build-v1-${{ inputs.architecture }}-
+      PYTHON_CACHE_PREFIX: macos-python-v1-${{ inputs.architecture }}-
       CCACHE_MAXSIZE: 512M
       PACKAGE_ARCHIVE: BluraySubtitle_macos_${{ inputs.architecture }}.zip
     steps:
@@ -46,6 +47,7 @@ jobs:
           PY
           sw_vers
           sysctl -n machdep.cpu.brand_string
+          echo "PYTHON_CACHE_PERIOD=$(date -u +%G-%V)" >> "$GITHUB_ENV"
           echo "BLURAY_MACOS_CACHE_PLAN=$RUNNER_TEMP/macos-cache-plan.json" >> "$GITHUB_ENV"
       - name: Restore macOS Build Cache
         id: cache
@@ -77,6 +79,16 @@ jobs:
             ${{ env.BLURAY_SETUP_CACHE_DIR }}/components/*.tar.sha256
           key: ${{ env.LEGACY_CACHE_PREFIX }}lookup
           restore-keys: ${{ env.LEGACY_CACHE_PREFIX }}
+      # Keep the native cache paths stable so existing component snapshots still match.
+      - name: Restore macOS Python downloads
+        id: python_cache
+        uses: actions/cache/restore@v6
+        with:
+          path: &python-paths |
+            ${{ env.BLURAY_SETUP_CACHE_DIR }}/uv-cache
+            ${{ env.BLURAY_SETUP_CACHE_DIR }}/pip
+          key: ${{ env.PYTHON_CACHE_PREFIX }}${{ env.PYTHON_CACHE_PERIOD }}-${{ hashFiles('setup_macos_environment.sh', 'tools/macos_python_runtime.py') }}
+          restore-keys: ${{ env.PYTHON_CACHE_PREFIX }}
       - name: Resolve current upstream versions and component cache keys
         id: plan
         env:
@@ -104,12 +116,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./setup_macos_environment.sh --mode Build --from-plan "$BLURAY_MACOS_CACHE_PLAN"
+      - name: Save macOS Python downloads
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.plan.outcome == 'success' && steps.python_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: *python-paths
+          key: ${{ steps.python_cache.outputs.cache-primary-key }}
       - name: Prepare macOS Build Cache
         id: snapshot
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') }}
         continue-on-error: true
         env:
           RESTORED_CACHE_KEY: ${{ steps.cache.outputs.cache-matched-key }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
           COMPLETED_COMPONENTS: ${{ toJSON(steps.build.outputs) }}
         run: |
           export CCACHE_DIR="$BLURAY_SETUP_CACHE_DIR/ccache"
@@ -146,13 +166,14 @@ jobs:
           path: *cache-paths
           key: ${{ steps.snapshot.outputs.key }}-retry
       - name: Prune Superseded macOS Caches
-        if: ${{ !cancelled() && steps.snapshot.outputs.key != '' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.snapshot.outputs.key != '' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           SAVED_CACHE: ${{ steps.snapshot.outputs.key }}${{ steps.retry_cache.outcome == 'success' && '-retry' || '' }}
         run: |
           python3 -B tools/actions_cache.py "$PACKAGE_CACHE_PREFIX" "$SAVED_CACHE" "$LEGACY_CACHE_PREFIX"
+          python3 -B tools/actions_cache.py "$PYTHON_CACHE_PREFIX" "${{ steps.python_cache.outputs.cache-primary-key }}"
       - name: Upload package and build record
         if: github.ref == 'refs/heads/main'
         env:

@@ -83,7 +83,7 @@ jobs:
           mem: 8192
           sync: rsync
           disable-cache: true
-          envs: FREEBSD_RELEASE FREEBSD_REFRESH_RUNTIME FREEBSD_CACHE_PERIOD FREEBSD_TSMUXER_COMMIT BLURAY_LANG GITHUB_SHA CCACHE_MAXSIZE
+          envs: FREEBSD_RELEASE FREEBSD_REFRESH_RUNTIME FREEBSD_CACHE_PERIOD FREEBSD_TSMUXER_COMMIT BLURAY_LANG GITHUB_SHA GITHUB_RUN_ID GITHUB_RUN_ATTEMPT CCACHE_MAXSIZE
           run: |
             set -eu
             : "${FREEBSD_TSMUXER_COMMIT:?Missing tsMuxer revision}"
@@ -152,8 +152,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SAVED_CACHE: ${{ steps.snapshot.outputs.key }}
         run: |
-          python3 -B tools/actions_cache.py "$PACKAGE_CACHE_PREFIX" "$SAVED_CACHE" \
-            "freebsd-$FREEBSD_RELEASE-" "apt-pkgs-linux-x64-ubuntu26-"
+          # A failed build can supersede earlier partial work, never a verified runtime.
+          if [[ "$SAVED_CACHE" == *-failed-* ]]; then
+            python3 -B tools/actions_cache.py "${SAVED_CACHE%-failed-*}-failed-" "$SAVED_CACHE"
+          else
+            python3 -B tools/actions_cache.py "$PACKAGE_CACHE_PREFIX" "$SAVED_CACHE" "freebsd-$FREEBSD_RELEASE-"
+          fi
 
       - name: Report FreeBSD Build Failure
         if: ${{ !cancelled() && steps.snapshot.outputs.exit-code != '' && steps.snapshot.outputs.exit-code != '0' }}

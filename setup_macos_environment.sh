@@ -40,7 +40,9 @@ root=$(cd "$(dirname "$0")" && pwd)
 cache=${BLURAY_SETUP_CACHE_DIR:-"$HOME/Library/Caches/BluraySubtitle/macos-$(uname -m)"}
 mkdir -p "$cache"/{bootstrap,downloads}
 export BLURAY_SETUP_CACHE_DIR="$cache"
-export PIP_CACHE_DIR="$cache/pip"
+export PIP_CACHE_DIR="$cache/pip" PIP_RETRIES="${PIP_RETRIES:-5}" PIP_TIMEOUT="${PIP_TIMEOUT:-60}"
+export UV_HTTP_RETRIES="${UV_HTTP_RETRIES:-5}" UV_HTTP_CONNECT_TIMEOUT="${UV_HTTP_CONNECT_TIMEOUT:-30}"
+export UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-60}"
 export UV_CACHE_DIR="$cache/uv-cache" UV_PYTHON_INSTALL_DIR="$cache/interpreters"
 export MAMBA_ROOT_PREFIX="$cache/mamba" CONDA_OVERRIDE_OSX=11.0
 uv="$cache/bootstrap/uv"
@@ -63,9 +65,13 @@ if [[ ! -x "$mamba" ]]; then
 fi
 "$uv" python install 3 --no-bin
 python=$("$uv" python find --managed-python 3)
-"$uv" venv --allow-existing --python "$python" --seed "$cache/build-tools"
-"$uv" pip install --python "$cache/build-tools/bin/python" --upgrade \
-    aqtinstall cmake ninja Cython meson-python packaging pip setuptools wheel
+# uv can install pip with the other build tools without seeding a new venv first.
+"$uv" venv --allow-existing --python "$python" "$cache/build-tools"
+tools=(aqtinstall cmake ninja Cython meson-python packaging pip setuptools wheel)
+if ! "$uv" pip install --python "$cache/build-tools/bin/python" --upgrade "${tools[@]}"; then
+    msg 'Retrying with cached Python build tools.' '正在使用缓存的 Python 构建工具重试。'
+    "$uv" pip install --python "$cache/build-tools/bin/python" --offline "${tools[@]}"
+fi
 deps=(zimg zlib libass freetype libpng expat harfbuzz fribidi fontconfig fftw xxhash gmp libboost-devel fmt pugixml libflac libogg libvorbis dav1d-devel libopus
       libplacebo luajit shaderc libvulkan-headers libvulkan-loader docbook-xsl gettext-tools ruby autoconf automake libtool nasm pkg-config ispc)
 operation=create
