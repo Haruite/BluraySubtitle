@@ -2,16 +2,21 @@
 
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import zlib
+from copy import copy as shallow_copy
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 from tools.build_ass_extension import SOURCES as ASS_EXTENSION_SOURCES
-from tools.macos_build_support import ROOT, copy, copy_licenses, digest, output
+from tools.macos_build_support import ROOT, copy, copy_licenses, digest, download, message, output
+from tools.macos_macho import inspect_macho
 from tools.opencv_source import prepare_opencv
 
 PYLIB = Path(f"python/lib/python{sys.version_info.major}.{sys.version_info.minor}")
@@ -48,18 +53,125 @@ def install_python(ctx, stage):
         "--no-deps",
         *ctx.python_requirements,
     )
-    # Isolated pip builds can see the cmake wrapper on PATH but cannot import
-    # its Python module. Give both source builds the wheel's native executable.
+
+
+def translation_build(ctx):
+    # CMake and the final pip link must both use the SDK, even when the media
+    # toolchain installs a second libc++ in the Conda prefix.
     from cmake import CMAKE_BIN_DIR
 
-    native_path = os.pathsep.join((CMAKE_BIN_DIR, ctx.env["PATH"]))
-    if ctx.native_requirements:
-        ctx.run(sys.executable, "-m", "pip", "install", "--no-deps", "--no-compile",
-                "--target", stage / SITE, *ctx.native_requirements, PATH=native_path)
-    if ctx.sentencepiece_source:
-        # Intel macOS has no upstream wheel. Publish the extension separately from the app.
-        ctx.run(sys.executable, "-m", "pip", "install", "--no-deps", "--no-compile",
-                "--target", stage / "translation", ctx.sentencepiece_source, PATH=native_path)
+    build = shallow_copy(ctx)
+    env = ctx.env.copy()
+    for key in ("CPPFLAGS", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH",
+                "CMAKE_PREFIX_PATH", "CMAKE_LIBRARY_PATH", "CMAKE_INCLUDE_PATH", "PKG_CONFIG_PATH",
+                "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
+        env.pop(key, None)
+    env["PATH"] = os.pathsep.join((CMAKE_BIN_DIR, str(Path(sys.executable).parent),
+                                  "/usr/bin", "/bin", "/usr/sbin", "/sbin"))
+    env["CXXFLAGS"] = ctx.flags + " -stdlib=libc++"
+    env["LDFLAGS"] = shlex.join(["-mmacosx-version-min=11.0", "-Wl,-headerpad_max_install_names",
+                                 "-L" + str(Path(env["SDKROOT"]) / "usr/lib")])
+    build.env = env
+    return build
+
+
+def verify_translation_extensions(site, arch):
+    extensions = list(site.rglob("*.so"))
+    if not extensions:
+        raise ValueError(message("Missing native extension in {path}", path=site))
+    for extension in (*extensions, *site.rglob("*.dylib")):
+        info = inspect_macho(extension, arch)
+        if not info or info.minimum > (11, 0, 0):
+            raise ValueError(message("Expected a macOS 11 {arch} extension at {path}", arch=arch, path=extension))
+        for dependency in (*info.loads, *info.rpaths):
+            if not dependency.startswith(("/usr/lib/", "/System/Library/")):
+                raise ValueError(message("External dependency {dependency} in {path}",
+                                         dependency=dependency, path=extension))
+
+
+def translation_jobs(ctx):
+    jobs = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL") or ctx.jobs
+    if not jobs.isdecimal() or int(jobs) < 1:
+        raise ValueError("CMAKE_BUILD_PARALLEL_LEVEL must be a positive integer")
+    return min(int(ctx.jobs), int(jobs))
+
+
+def install_opencc(ctx, stage, requirements):
+    ctx = translation_build(ctx)
+    jobs = translation_jobs(ctx)
+    print(message("Building {name} with up to {jobs} parallel jobs", name="OpenCC", jobs=jobs), flush=True)
+    # A pip wheel from the old combined Python cache can still link Conda's libc++.
+    # Only a miss in the verified OpenCC component cache reaches this command.
+    ctx.run(sys.executable, "-m", "pip", "install", "--verbose", "--no-deps", "--no-compile", "--no-cache-dir",
+            "--target", stage / SITE, *requirements, CMAKE_GENERATOR="Ninja", CMAKE_BUILD_PARALLEL_LEVEL=str(jobs))
+    verify_translation_extensions(stage / SITE / "opencc", ctx.arch)
+
+
+def sentencepiece_protoc(ctx, work, tag):
+    # protoc is only a build tool. The shipped extension uses the matching
+    # static protobuf-lite built from the sources selected by SentencePiece.
+    version = tag.removeprefix("v")
+    name = f"protoc-{version}-osx-x86_64.zip"
+    try:
+        release = json.loads(output("curl", "-fsSL", "--retry", "2", "--connect-timeout", "15", "--max-time", "45",
+                                    f"https://api.github.com/repos/protocolbuffers/protobuf/releases/tags/{tag}"))
+        checksum = next((item.get("digest") for item in release["assets"] if item["name"] == name), None)
+        if not checksum or not re.fullmatch(r"sha256:[0-9a-f]{64}", checksum):
+            return None
+        url = f"https://github.com/protocolbuffers/protobuf/releases/download/{tag}/{name}"
+        asset = download(url, ctx.downloads, checksum.removeprefix("sha256:"))
+        with ZipFile(asset) as package:
+            executable = Path(package.extract("bin/protoc", work))
+        executable.chmod(0o755)
+        if output(executable, "--version") == f"libprotoc {version}":
+            return executable
+    except (BadZipFile, KeyError, OSError, subprocess.CalledProcessError, ValueError) as error:
+        print(f"{name}: {error}", flush=True)
+    return None
+
+
+def install_sentencepiece(ctx, work, stage, archive):
+    ctx = translation_build(ctx)
+    url, checksum = archive.split("#sha256=")
+    source = ctx.source(url, work / "source", checksum)
+    project = source / "sentencepiece"
+    build = source / "build"
+    # Use the exact dependency tags declared in the verified sdist. Fetching
+    # their archives through the setup downloader avoids unbounded Git clones.
+    cmake = (project / "CMakeLists.txt").read_text(encoding="utf-8")
+    options = []
+    for name in ("abseil-cpp", "protobuf", "flatbuffers"):
+        spec = re.search(r"FetchContent_Declare\(\s*" + re.escape(name)
+                         + r"\s+GIT_REPOSITORY\s+https://github.com/([\w.-]+/[\w.-]+)\.git\s+GIT_TAG\s+([\w.-]+)", cmake)
+        if not spec:
+            raise ValueError(f"Missing SentencePiece dependency revision for {name}")
+        repo, tag = spec.groups()
+        print(message("Preparing SentencePiece dependency {repo} {tag}", repo=repo, tag=tag), flush=True)
+        dependency = ctx.source(f"https://codeload.github.com/{repo}/tar.gz/{tag}", work / name)
+        # setup.py locates Abseil and Protobuf headers in the default FetchContent tree.
+        destination = build / ("third_party" if name == "flatbuffers" else "_deps") / (name + "-src")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        dependency.rename(destination)
+        options.append(f"-DFETCHCONTENT_SOURCE_DIR_{name.upper()}={destination}")
+        if name == "protobuf":
+            if protoc := sentencepiece_protoc(ctx, work, tag):
+                print(message("Using prebuilt protoc {version}", version=tag), flush=True)
+                options.append(f"-DSPM_PROTOC_EXECUTABLE={protoc}")
+            else:
+                print(message("Building {name} {revision}", name="protoc", revision=tag), flush=True)
+
+    # Leave one CPU for the runner on larger machines during heavy C++ builds.
+    workers = min(translation_jobs(ctx), max(2, (os.cpu_count() or 2) - 1))
+    print(message("Building {name} with up to {jobs} parallel jobs", name="SentencePiece", jobs=workers), flush=True)
+    # The training library depends on the core archive. Building just this
+    # target leaves out the standalone tools and lets pip reuse both libraries.
+    ctx.cmake(project, build, "-DSPM_ENABLE_SHARED=OFF", "-DSPM_ENABLE_LITE=OFF",
+              "-DSPM_DISABLE_EMBEDDED_DATA=ON", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+              "-DFETCHCONTENT_FULLY_DISCONNECTED=ON", f"-DCMAKE_JOB_POOLS=compile_pool={workers}",
+              "-DCMAKE_JOB_POOL_COMPILE=compile_pool", *options, target="sentencepiece_train-static")
+    ctx.run(sys.executable, "-m", "pip", "install", "--verbose", "--no-deps", "--no-compile",
+            "--target", stage / "translation", source)
+    verify_translation_extensions(stage / "translation", ctx.arch)
 
 
 def opencv_version():
@@ -281,15 +393,20 @@ def build_python(ctx, versions):
     from tools.macos_build_support import recipe_digest
 
     ctx.python_requirements = versions["requirements"]
-    ctx.native_requirements = versions.get("native_requirements", ())
-    ctx.sentencepiece_source = versions.get("sentencepiece_source")
     ctx.component(
         "python",
-        [sys.version, ctx.python_requirements, ctx.native_requirements, ctx.sentencepiece_source],
+        [sys.version, ctx.python_requirements],
         lambda w, s: install_python(ctx, s),
         scope="python",
         recipe=recipe_digest(install_python),
     )
+    if native := versions.get("native_requirements"):
+        ctx.component("opencc", native, lambda _, stage: install_opencc(ctx, stage, native),
+                      recipe=recipe_digest(install_opencc), python_abi=True)
+    if sentencepiece := versions.get("sentencepiece_source"):
+        ctx.component("sentencepiece", sentencepiece,
+                      lambda work, stage: install_sentencepiece(ctx, work, stage, sentencepiece),
+                      recipe=recipe_digest(install_sentencepiece), python_abi=True)
     # The binding uses Python's ABI and NumPy headers, independent of the other runtime wheels.
     numpy_digest = next((wheel.rpartition("#sha256=")[2] for wheel in ctx.python_requirements
                          if wheel.partition(" @ ")[0].casefold() == "numpy"), None)

@@ -3723,13 +3723,16 @@ __bluray_python_imports_ok() {
 
 install_bluray_python_deps() {
   log "$(msg 'Installing application Python dependencies' '正在安装应用 Python 依赖')"
-  local -a python_packages=(opencc packaging numpy pycountry cryptography soundfile pillow PyQt6 'mcp>=2' setuptools)
+  local -x CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
+  local -a python_packages=(packaging numpy pycountry cryptography soundfile pillow PyQt6 'mcp>=2' setuptools)
   local -a pip_extra=(--only-binary=PyQt6,PyQt6-Qt6,PyQt6-sip)
   if "$package_build"; then
     python_packages+=(PyInstaller PyQt6-Qt6 PyQt6-sip)
   else
     python_packages+=(matplotlib 'opencv-python-headless>=5')
   fi
+  # Show native compiler progress without enabling verbose pip logs for all dependencies.
+  "$VAPOURSYNTH_PYTHON" -B "$SETUP_ROOT/tools/install_native_opencc.py" || return $?
   "$VAPOURSYNTH_PYTHON" -m pip install --upgrade "${pip_extra[@]}" "${python_packages[@]}"
 
   local failed_packages

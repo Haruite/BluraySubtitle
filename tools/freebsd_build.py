@@ -286,8 +286,6 @@ def build_translation(ctx, work, stage, versions):
     ctx.run(*install, "--no-deps", source / "python", "argos-translate-lt==" + versions["argos-translate-lt"],
             CTRANSLATE2_ROOT=str(stage), CMAKE_BUILD_PARALLEL_LEVEL=ctx.jobs)
     ctx.run(*install, "sacremoses==" + versions["sacremoses"], "pyyaml>=5.3,<7")
-    ctx.run(sys.executable, "-B", ROOT / "tools/install_native_opencc.py", versions["opencc"],
-            "--target", stage / "opencc")
     copy_licenses(source, stage / "legal/ctranslate2")
 
 
@@ -318,8 +316,8 @@ def build_source_tools(ctx, tsmuxer):
         filters = pool.submit(resolve_releases, [*names, "edge264"])
         metadata = pypi("VapourSynth")
         mcp_version = pypi("mcp")["info"]["version"]
-        translation = {name: translation_release(name) for name in
-                       ("ctranslate2", "argos-translate-lt", "sacremoses", "opencc")}
+        opencc = translation_release("opencc")
+        translation = {name: translation_release(name) for name in ("ctranslate2", "argos-translate-lt", "sacremoses")}
         archive, = (asset for asset in metadata["releases"][VAPOURSYNTH_VERSION] if asset["packagetype"] == "sdist")
         releases = filters.result()
         releases["rife"] = PluginRelease(*rife.result())
@@ -330,7 +328,12 @@ def build_source_tools(ctx, tsmuxer):
                   recipe=recipe_digest(build_menu_opencv),
                   packages=("cmake-core", "ninja", "py" + PYTHON_VERSION.replace(".", "") + "-numpy"),
                   python_abi=True)
-    ctx.component("translation", [translation, digest(ROOT / "tools/install_native_opencc.py")],
+    installer = ROOT / "tools/install_native_opencc.py"
+    ctx.component("opencc", [opencc, digest(installer)],
+                  lambda _, stage: ctx.run(sys.executable, "-B", installer, opencc, "--jobs", ctx.jobs,
+                                           "--target", stage / "opencc"),
+                  packages=("cmake-core",), python_abi=True)
+    ctx.component("translation", translation,
                   lambda work, stage: build_translation(ctx, work, stage, translation),
                   recipe=recipe_digest(build_translation), packages=("cmake-core", "ninja", "openblas"), python_abi=True)
     ctx.component("mcp", mcp_version, lambda _, stage: install_mcp(ctx, stage, mcp_version),

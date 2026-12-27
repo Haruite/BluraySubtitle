@@ -11,16 +11,10 @@ def verify_engine_site(site: Path, runtime: Path, component: str) -> None:
     # The separate download is outside the regular application binary checks.
     imports = ["from sentencepiece import SentencePieceProcessor"]
     if component == "sentencepiece":
-        from tools.macos_macho import inspect_macho
+        from tools.macos_python_runtime import verify_translation_extensions
 
         python = runtime / "python/bin/python3"
-        for extension in site.rglob("*.so"):
-            info = inspect_macho(extension, "x86_64")
-            if not info or info.minimum > (11, 0, 0):
-                raise ValueError(f"Expected a macOS 11 Intel extension: {extension}")
-            for dependency in info.loads:
-                if not dependency.startswith(("/usr/lib/", "/System/Library/")):
-                    raise ValueError(f"External dependency {dependency} in {extension}")
+        verify_translation_extensions(site, "x86_64")
     else:
         python = runtime / "bin/python3"
         imports.extend(("from ctranslate2 import Translator", "from argostranslate import tokenizer, apply_bpe",

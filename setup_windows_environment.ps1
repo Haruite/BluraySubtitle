@@ -2297,10 +2297,9 @@ function Install-PythonPackage {
     $arguments = @(
         "-m", "pip", "install",
         "--disable-pip-version-check",
-        "--upgrade",
+        "--upgrade", "--only-binary=:all:",
         $Distribution
     )
-    if ($Distribution -ne "opencc") { $arguments += "--only-binary=:all:" }
     if ($ForceReinstall) {
         $arguments += "--force-reinstall"
     }
@@ -5191,15 +5190,15 @@ function Register-StageTwoComponents {
             $previousPath = $env:PATH
             try {
                 $env:PATH = "$(Split-Path -Parent $script:ToolPaths.CMake);$previousPath"
-                if ($script:IsArm64) {
-                    $arguments = @("-B", (Join-Path $script:SetupDirectory "tools\install_native_opencc.py"), $Version)
-                    if ($script:ProxyAddress -ne "DIRECT") {
-                        $arguments += @("--proxy", $script:ProxyAddress)
-                    }
-                    Invoke-SetupCommand -FilePath (Get-ActivePythonExecutable) -Arguments $arguments | Out-Null
-                } else {
-                    Install-PythonPackage "opencc"
+                $arguments = @("-B", (Join-Path $script:SetupDirectory "tools\install_native_opencc.py"),
+                    $Version, "--jobs", [string]$script:BuildJobs)
+                if ($script:IsArm64 -and $script:BuildCacheRoot) {
+                    $arguments += @("--wheel-cache", (Join-Path $script:BuildCacheRoot "opencc.zip"))
                 }
+                if ($script:ProxyAddress -ne "DIRECT") {
+                    $arguments += @("--proxy", $script:ProxyAddress)
+                }
+                Invoke-SetupBuildCommand -DisplayName "OpenCC" -FilePath (Get-ActivePythonExecutable) -Arguments $arguments
             }
             finally { $env:PATH = $previousPath }
         } `

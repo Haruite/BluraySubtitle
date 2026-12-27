@@ -12,7 +12,7 @@ from pathlib import Path
 from tools.build_bdj import build_jars, stage_bdj
 from tools.macos_build_support import ROOT, copy, digest, output, recipe_digest, run
 from tools.macos_macho import inspect_macho
-from tools.macos_python_runtime import PYLIB, SITE
+from tools.macos_python_runtime import PYLIB, SITE, verify_translation_extensions
 from tools.mpv.install import stage_controls
 
 SYSTEM = ("/usr/lib/", "/System/Library/")
@@ -298,6 +298,7 @@ exec "$base/libexec/vsedit" "$@"
     editor.chmod(0o755)
     copy(ctx.prefix / "share/BluraySubtitle.icns", root / "share/BluraySubtitle.icns")
     latest = relocation(ctx, root)
+    verify_translation_extensions(root / SITE / "opencc", ctx.arch)
     macos_notices(ctx, root)
     stage_bdj(root, ctx.downloads, previous or ctx.prefix)
     (root / "legal/sources.json").write_text(json.dumps(ctx.versions, sort_keys=True, indent=2) + "\n")

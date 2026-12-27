@@ -2258,3 +2258,9 @@ View translation
 This page has a bundled translation. No download is needed.
 OpenCC converts this page offline. No model download is needed.
 LibreTranslate translates this page on your computer.
+Building {name} with up to {jobs} parallel jobs
+Preparing SentencePiece dependency {repo} {tag}
+Using prebuilt protoc {version}
+Missing native extension in {path}
+Expected a macOS 11 {arch} extension at {path}
+External dependency {dependency} in {path}

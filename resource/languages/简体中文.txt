@@ -2258,3 +2258,9 @@ LibreTranslate 翻译引擎下载校验失败。
 程序附带该页的译文，可直接查看，无需下载。
 OpenCC 在本机离线转换当前页，无需下载模型。
 LibreTranslate 在本机翻译当前页。
+正在编译 {name}，最多并行执行 {jobs} 个任务
+正在准备 SentencePiece 依赖 {repo} {tag}
+使用预编译的 protoc {version}
+{path} 中缺少原生扩展
+{path} 处的扩展必须支持 macOS 11 和 {arch} 架构
+{path} 包含外部依赖 {dependency}

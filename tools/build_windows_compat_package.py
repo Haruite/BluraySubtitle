@@ -145,11 +145,11 @@ def download_source(url: str, destination: Path) -> None:
         partial.unlink(missing_ok=True)
 
 
-def prepare_qt(work: Path, python: Path, seven_zip: Path) -> None:
+def prepare_qt(work: Path, python: Path, seven_zip: Path, jobs: int) -> None:
     # 42.0.8 is the last cryptography wheel whose Rust extension supports Windows 7.
     pip(python, "install", "--only-binary=:all:", "pefile", "PyQt6-sip", "PyInstaller", "setuptools", "Pillow",
         "numpy", "SoundFile", "pycountry", "cryptography==42.0.8", "packaging")
-    pip(python, "install", "opencc")
+    subprocess.run([python, "-I", PROJECT / "tools/install_native_opencc.py", "--jobs", str(jobs)], check=True)
     # This PyQt6 series uses the Qt 6.8 ABI. Install its bindings without the stock Qt wheel.
     pip(python, "install", "--only-binary=:all:", "--no-deps", "PyQt6==6.8.1")
     release = github_release("crystalidea/qt6windows7", f"v{WIN7_QT_VERSION}")
@@ -566,7 +566,7 @@ def main() -> int:
     if not prepared and args.component not in ("zsmooth", "rust-tools"):
         python = prepare_python(work)
     if args.component in (None, "python-qt") or (args.component == "mkvtoolnix" and not prepared):
-        prepare_qt(work, python, args.seven_zip)
+        prepare_qt(work, python, args.seven_zip, args.jobs)
     try:
         if args.component in (None, "vapoursynth"):
             build_vapoursynth(work, python, args.msys2_root, args.jobs, defer_msys2=args.defer_msys2)
