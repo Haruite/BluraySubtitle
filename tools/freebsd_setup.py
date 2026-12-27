@@ -36,6 +36,7 @@ def runtime_recipe():
              ROOT / "tools/build_ass_extension.py", ROOT / "tools/build_bdj.py", *ASS_EXTENSION_SOURCES,
              ROOT / "tools/vs_placebo_compat.py", ROOT / "tools/menu_opencv.cmake", ROOT / "tools/opencv_source.py",
              ROOT / "tools/vapoursynth_mvc.py", ROOT / "tools/vapoursynth_plugin_releases.py", ROOT / "tools/vapoursynth_plugin_versions.py"]
+    files.extend([ROOT / "tools/translation_assets.py", ROOT / "tools/install_native_opencc.py"])
     for pattern in ("tools/freebsd_*", "tools/launch_freebsd_*", "tools/mpv/**/*", "legal/freebsd/*", "legal/*.txt",
                     "third_party/mpv_lazy_shaders/**/*", "resource/mpv/*"):
         files.extend(path for path in ROOT.glob(pattern) if path.is_file() and "__pycache__" not in path.parts)
@@ -70,7 +71,11 @@ def install_desktop(runtime: Path):
         staged = work / "install"
         staged.mkdir()
         installed = staged / "_internal"
-        shutil.copytree(runtime, installed, symlinks=True)
+        shutil.copytree(runtime, installed, symlinks=True, ignore=shutil.ignore_patterns("native-engine.zip"))
+        metadata = installed / "translation-native.json"
+        record = json.loads(metadata.read_bytes())
+        record["local"] = str((runtime / "native-engine.zip").resolve())
+        metadata.write_text(json.dumps(record) + "\n", encoding="utf-8")
         stage_application(installed, git_commit_record(ROOT))
         launcher = staged / "BluraySubtitle"
         launcher.write_text("#!/bin/sh\n" + f"export BLURAY_FREEBSD_SOURCE={shlex.quote(str(ROOT))}\n"

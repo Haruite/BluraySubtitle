@@ -274,6 +274,15 @@ ZNEDI3 includes the [plugin, GraphEngine, and VSXX licenses](vapoursynth/compone
 
 ---
 
+## Interface language conversion and translation
+
+- [OpenCC](https://github.com/BYVoid/OpenCC) provides the Chinese conversion library, profiles and dictionaries under the [Apache-2.0 license](https://github.com/BYVoid/OpenCC/blob/master/LICENSE).
+- [Argos tokenizers](https://pypi.org/project/argos-translate-lt/) and [SacreMoses](https://github.com/alvations/sacremoses) use the MIT license. These components are downloaded on demand. Their `.dist-info` directories in the engine cache contain version and license information.
+- [CTranslate2](https://github.com/OpenNMT/CTranslate2/blob/master/LICENSE) uses the MIT license. Copyright (c) 2018- SYSTRAN. Copyright (c) 2019- The OpenNMT Authors.
+- [SentencePiece](https://github.com/google/sentencepiece/blob/master/LICENSE) uses the Apache-2.0 license. [Translation models](https://github.com/argosopentech/argospm-index) are downloaded separately on demand.
+
+---
+
 ## PyInstaller runtime
 
 - **Files:** Bootloader and frozen Python runtime in the one-folder bundle.

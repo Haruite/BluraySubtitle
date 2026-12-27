@@ -93,10 +93,17 @@ jobs:
             "python=$($system.python_executable)"
             "seven_zip=$($system.seven_zip_executable)"
           )
+          if (-not $env:WINDOWS_COMPATIBILITY) {
+            $versions = "build/windows-runtime/mpv-$env:PACKAGE_ARCHITECTURE/legal/mpv/versions.json"
+            $version = (Get-Content -LiteralPath $versions -Raw -Encoding UTF8 | ConvertFrom-Json).libbluray
+            $bdj = & $system.python_executable -B tools/build_bdj.py $version --check --directory build/windows-runtime/share/java
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $outputs += "bdj=$bdj"
+          }
           [IO.File]::AppendAllLines($env:GITHUB_OUTPUT, [string[]]$outputs, [Text.UTF8Encoding]::new($false))
 
       - name: Prepare the BD-J compiler
-        if: ${{ !inputs.compatibility }}
+        if: ${{ !inputs.compatibility && steps.setup.outputs.bdj != 'ready' }}
         uses: actions/setup-java@v6
         with:
           distribution: microsoft

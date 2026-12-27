@@ -8,7 +8,9 @@ import sys
 from pathlib import Path
 
 from src.core.bdj_paths import java_archives
+from src.core.i18n import Catalogs, LANGUAGE_DIRECTORY, MPV_LANGUAGE_DIRECTORY
 from src.core.project_documentation import DOCS_DIRECTORY, ENCODE_GUIDES, README_PAGES
+from src.core.translation import FROM_SIMPLIFIED, TO_SIMPLIFIED
 from src.core.vs_scripts import SCRIPTS
 from tools.build_bdj import verify_jars
 from tools.install_menu_ocr import MODELS
@@ -45,6 +47,33 @@ def verify_application_assets(support: Path) -> None:
         if sha256((folder / name).read_bytes()).hexdigest() != record[name]:
             raise RuntimeError(f"Invalid packaged OCR model: {name}")
     project = Path(__file__).resolve().parents[1]
+    python_paths = list((runtime / "python/lib").glob("python*/site-packages")) if support.name == "app" else [runtime]
+    for site in python_paths:
+        for package in ("ctranslate2", "sentencepiece", "argostranslate", "sacremoses"):
+            if (site / package).exists():
+                raise RuntimeError(f"On-demand translation component found in application package: {package}")
+    for profile in (*FROM_SIMPLIFIED.values(), *TO_SIMPLIFIED.values()):
+        paths = (site / "opencc/clib/share/opencc" / (profile + ".json") for site in python_paths)
+        config = next((path for path in paths if path.is_file()), None)
+        if config is None:
+            raise RuntimeError(f"Missing OpenCC conversion profile: {profile}")
+        sections = [json.loads(config.read_bytes())]
+        while sections:
+            section = sections.pop()
+            if isinstance(section, list):
+                sections.extend(section)
+            elif isinstance(section, dict):
+                if section.get("type") == "ocd2" and not (config.parent / section["file"]).is_file():
+                    raise RuntimeError(f"Missing OpenCC dictionary: {section['file']}")
+                sections.extend(section.values())
+    for folder in (LANGUAGE_DIRECTORY, MPV_LANGUAGE_DIRECTORY):
+        languages = Catalogs(support / folder, player=folder == MPV_LANGUAGE_DIRECTORY)
+        if languages.errors or "zh" not in languages.languages:
+            raise RuntimeError(f"Invalid packaged languages in {folder}: {languages.errors or 'missing Simplified Chinese'}")
+    for catalog in (project / LANGUAGE_DIRECTORY).rglob("*.txt"):
+        packaged = support / catalog.relative_to(project)
+        if not packaged.is_file() or packaged.read_bytes() != catalog.read_bytes():
+            raise RuntimeError(f"Missing or outdated packaged language file: {catalog.name}")
     docs = (path.relative_to(project) for path in (project / DOCS_DIRECTORY).rglob("*") if path.is_file())
     for relative in dict.fromkeys((*README_PAGES, *ENCODE_GUIDES.values(), *docs, *_SCRIPTS,
                                    "resource/menu-glyphs.json", "resource/menu-ocr/LICENSE")):

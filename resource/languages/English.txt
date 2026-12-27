@@ -1,0 +1,2260 @@
+Mux track files
+Merge detected Dolby Vision layers
+Conflicting Dolby Vision layer settings for {path}.
+Uses the TrueHD stream. Select the separate AC-3 file to keep the core.
+Export chapters
+The .* placeholder represents the exported track suffixes. You can deselect video in Edit tracks.
+Start Demux
+Start muxing
+Demux completed!
+Demux completed with warnings
+Muxing completed!
+Exporting tracks for {name}
+Muxing {path}
+Track files
+Encode outputs
+Edit output names in the track list above. Video tracks in each group share these settings.
+Keep original audio
+Track folder
+BDMV, PLAYLIST or ISO
+Drop a disc folder, PLAYLIST or ISO here
+Duration difference
+{difference:+.3f} s
+Unmatched
+MKV matching
+Drop MKV files or folders anywhere here. Review the selected main videos and episode numbers.
+Drop subtitle files, folders or ZIP, 7z and RAR archives anywhere here. Different suffixes produce separate files.
+Match automatically
+Remove from list
+{selected} of {total} selected
+Reading files {current}/{total}
+Reading subtitle {current} in archive
+Subtitle suffix
+Suffix for untagged files
+e.g. .cht, .tc, .chs&jpn
+Subtitle suffixes to leave unchecked
+Separate language or version suffixes with commas or spaces. Matching is case-insensitive.
+Unchecked by suffix filter
+Another version selected
+Bonus feature
+Invalid episode number
+Invalid subtitle suffix in row {row}.
+Install bsdtar to open 7z and RAR files.
+Invalid archive member: {name}
+Unpacked subtitles exceed 4 GiB.
+Could not extract {name}.
+Could not read subtitles: {paths}
+Unmatched file in row {row}. Check the main selection and episode number.
+Duplicate subtitle assignment in row {row}.
+Cannot match subtitle to a unique episode: {path}
+Invalid chapter range.
+No usable chapters or chapter beyond the end of {path}.
+MKV and MKA files
+No MKV or MKA files found.
+Cannot determine duration: {path}
+Invalid MKV or MKA track layout: {path}
+The enhancement layer follows its base layer and is not encoded separately.
+Burning in subtitles requires a selected video track: {path}
+Video {track} / {count} · {name}
+Could not isolate video track {track}: {path}
+Source changed. Reload the folder: {path}
+Invalid or duplicate attachment UID: {uid}
+Restore original
+Edited
+Changes apply only to new outputs. Existing nonempty outputs are skipped.
+Add chapter
+Import chapters
+Reading chapters…
+Checking chapters…
+Edition {number}
+Ordered
+Title variant
+Drop chapter XML or OGM text here to import. Leave the end blank for a point chapter.
+This chapter points to another segment.
+Chapter files (*.xml *.txt *.XML *.TXT)
+Select one XML or OGM chapter file.
+Matroska chapters (*.xml)
+Exported to {path}
+Invalid chapter time: {time}. Use HH:MM:SS.mmm.
+The chapter starts outside the file or parent chapter.
+The end must follow the start and stay inside the file or parent chapter.
+Chapter starts must increase within the same level.
+Edition {edition}, chapter {chapter}: {error}
+Description
+Size (bytes)
+Replaced
+Added
+Drop files here to add attachments. Double-click a cell to edit it. A blank UID on a new attachment is assigned during muxing.
+Reading attachments…
+Extract attachment
+Extracting attachment…
+Attachment file changed: {path}
+Invalid attachment name, MIME type or description: {name}
+The output chapters do not match the requested changes.
+Subfolders are preserved. Track, chapter and attachment edits apply only to new outputs.
+Review episode numbers and chapter ranges. The end chapter is excluded.
+Drop a folder or ISO here
+Drop a folder here
+Drop a file here
+Drop a file or folder here
+Drop a subtitle file here
+Drop an audio file here
+Drop a VPy file here
+Select a .py or .vpy file.
+Scanning track folder...
+{count} companion files will be copied.
+Files with the same output name in each folder form one MKV. Other files keep their relative paths.
+Copying {path}
+Choose an output folder outside the track folder.
+Invalid output folder: {path}
+Cannot copy a linked path: {path}
+Select a track folder.
+Clear list
+Delay (ms)
+Video
+Audio
+No supported track files found.
+Missing or empty track file: {path}
+Invalid track metadata: {path}
+Invalid track language: {language}
+Invalid delay in row {row}.
+Select only one chapter file and one cover for {path}.
+Content type
+Invalid SubPath interval for {name}.
+Analyze BD-J menu
+Start analysis
+Stop
+Enter
+Menu
+Enabled
+Disabled
+End still
+Waiting for menu input
+Start runs the disc's Java application in a separate process. Only use trusted discs. The preview shows menu graphics without the background video.
+Installing Eclipse Temurin 17 for BD-J
+Missing JDK download URL or checksum.
+Starting BD-J...
+The BD-J session ended unexpectedly.
+Input rejected · {key}
+Could not load libbluray with BD-J support. Check LIBBLURAY_PATH.
+Java was found, but the matching libbluray BD-J and AWT JARs are missing. Check LIBBLURAY_CP.
+This disc has no BD-J titles.
+Set JAVA_HOME to a Java 17 or 21 installation with desktop support.
+The BD-J application did not start.
+The disc could not be read during menu analysis.
+Navigation checks
+Invalid PlayItem duration
+Missing or unreadable CLPI
+Invalid SubPath reference
+Invalid stream reference
+Invalid PlayItem reference
+Invalid mark reference
+Export PiP and SubPaths
+Use Export PiP and SubPaths in Disc details.
+PiP video
+PiP subtitles
+PiP with linked tracks
+SubPath audio
+SubPath subtitles
+Whole source clip
+Select at least one track or clip.
+Choose an output folder outside the source disc.
+An independent SubPath requires its full clock.
+PiP includes a JSON file with positioning and timing. Independent tracks and whole clips use their full duration.
+Update tsMuxer to a version that supports --subpath-clock.
+Exported {count} outputs to {folder}.
+Angle
+STC ID
+Difference {number}
+Full playlist
+Select a full alternate angle or just its different clips.
+Cannot batch different playlist angles or tracks.
+List separate OVAs and bonus episodes under SP
+Only applies to explicitly labelled extras alongside regular episodes. Manual playlist choices take priority.
+Main playlist selection
+Distinct duration
+Score (best = 100)
+Selection evidence
+Selected on load
+Menu target
+Below 75% of the longest distinct duration
+Highest score
+Menu priority
+Score fallback
+Preferred picture language over {playlist}
+Preferred presentation over {playlist}
+Lossless audio
+{entries} chapters and {links} link marks
+Download the missing VS scripts on the Encode page.
+Download components
+Download failed
+Download VS scripts ({count})
+Download qaac
+Automatically check for VS scripts
+Automatically check for qaac
+Download and verify missing scripts in {path}. vsmlrt requires a separate inference plugin.
+Download qaac64 from GitHub or a mirror and verify its SHA-256 against GitHub. If needed, download and extract CoreAudioToolbox from Apple.
+No verified qaac release was found.
+Set the 7-Zip path before downloading CoreAudioToolbox.
+Could not verify or extract Apple CoreAudioToolbox.
+Checksum mismatch for {name}.
+Invalid download from {host}.
+Compatibility patch failed for {name}.
+Recognize bonus content
+Sample short clips for notices, black screens and still titles. Turn off for faster loading. Menu labels, track selection and still image export remain available.
+Menu identified by disc metadata
+Only one repeated video background with a soundtrack was found for the BD-J menu.
+Likely top menu
+Top menu reached after first playback
+Identification
+Direct playback without a separate menu
+Random top menu
+Mark {number}
+Angle {number}
+Test patterns
+Navigation entries
+Detected main playlists
+Title search
+Restricted operations
+Unresolved
+Subtitle language
+Playback
+Track
+Disc details
+Disc navigation
+Simulated player preferences
+Menu language
+Player country
+Blu-ray region
+Unspecified
+Reload the disc to apply these preferences. Menu language also prefers a matching picture version when the disc identifies one. Audio and subtitle filters are independent.
+Initial video format
+Picture versions
+Volume {number} of {total}
+Menu sound
+Read from BACKUP
+Unreadable control file
+Missing media file
+Interactive
+Direct jump prohibited
+All playlists
+Auto start
+Playlist access
+Application resource
+Application parameters
+Overview
+Field
+Value
+Title number
+Object
+First destination
+Access
+Menu buttons
+Page
+Button
+Target
+Playlist sources
+Validation
+Matched
+Video metadata
+Playlists
+Mastering display · {low}–{high} cd/m²
+PiP · PlayItem {item} · SV{video} · PTS {time} s · Position ({x}, {y}) · Scale code {scale}
+Angle change points · {count}
+3D extents · {count}
+Main feature
+Dub credits
+Missing playlist
+Duration mismatch
+Clip mismatch
+Angle mismatch
+Track mismatch
+Unverified reference
+Invalid metadata
+Menu and metadata
+No audio selected for {path}. Check the filters or confirm a video-only output in Edit tracks.
+All languages
+Also keep the first main audio language
+Alternate episodes and NC versions
+Audio tracks
+Channel layout
+No audio matches the disc filters for {path}.
+Commentary subtitles
+Commentary presentations
+Excluded chapters
+Forced subtitles
+French
+German
+Hearing impaired
+Interviews and behind the scenes
+Italian
+Keep matching audio
+Keep matching subtitles
+Keep only the highest-ranked track per language
+Korean
+Looping video backgrounds
+Main soundtrack
+Minimum duration for unclassified clips
+Mono
+Music and live performances
+Notices and distributor logos
+OVA and bonus episodes
+Other formats
+Other menu extras
+Ranking favors regular subtitles, then hearing-impaired subtitles. Unmarked subtitles are treated as regular.
+Ranking favors the main soundtrack, then lossless and immersive audio, channel count, bit depth, sample rate and bitrate.
+Recognized items follow their category regardless of duration. Matching commentary tracks are added to the movie or episode.
+Regular subtitles
+Russian
+SP categories
+Play-all compilations
+Individual segments
+The main output already includes this language.
+Search by language or ISO code
+Secondary audio
+Secondary subtitles
+Separate program
+Spanish
+Stereo
+Track format
+Track purpose
+Trailers and promos
+Unclassified clips
+Undetermined
+Unknown layout
+Combined program
+Separate programs are available with compatible audio.
+Parameters are compatible within each selected output.
+No matching tracks under the current filters.
+Unclassified clips use the minimum duration in Settings.
+This SP category is disabled in Settings.
+This SP category is enabled in Settings.
+Chapters excluded from the main output.
+Interface
+Disc parsing
+Cover
+Menu recognition and trimming
+Prefer disc metadata
+Folder or ISO filename
+Title source
+Unsupported disc title language · {value}
+Unsupported disc title source · {value}
+Unsupported disc cover source · {value}
+Prefer disc artwork
+Prefer external images
+Disc artwork only
+Cover source
+External images include cover or folder images in the disc folder and images named after the ISO. Per-disc edits take priority.
+Default table heights
+Playlist rows per disc
+Tables shrink to fit after loading discs. Double-click a resize handle to restore the default height.
+Compatibility audio
+Automatic trim
+Choose image
+Cover image unavailable · {path}
+Custom title
+Disc title language
+No cover
+Title and cover
+Trim recognized opening distributor logos
+Automatically filter blank final chapters
+Reload the disc to apply. Remove only the last chapter mark if the chapter is at most 2 seconds long, black or nearly black, and silent. Audio and video stay intact.
+First primary audio language
+English
+Japanese
+Chinese
+Disc title
+Cover image
+Track details
+{count} channels
+Forced subtitle
+Not forced
+Forced status unknown
+Bitrate unknown
+Outside main output
+Parameters agree in the main output. Other clips disable this track.
+Dolby Vision enhancement layer
+Reading stream parameters…
+Stream parameters unavailable
+Each volume needs one subfolder with the matching number of audio files.
+Delayed episodes start with a gap. Continuous playback may report a timestamp jump.
+Extracting external audio
+MPLS {name} · {action} · {details}
+Source offset {source:+.1f} ms · adjusted {total:+.1f} ms
+External audio end minus interval end. Positive values extend past the interval.
+Audio DIY
+Add audio track
+Disc audio track
+External audio track
+Primary audio tracks
+Audio language
+Audio files
+Audio file
+Select audio file
+Match audio folder
+Select audio folder
+Select audio track
+Output track
+End difference
+Audio order
+Reading audio tracks…
+No audio tracks found.
+Listen to disc audio
+Listen
+Listen from
+Beginning
+Middle
+End
+Apply offset to matched rows
+Select the row whose offset you want to copy.
+The selected audio track is unavailable in mpv.
+Positive offsets delay external audio. Press F8 in mpv to switch between disc and external audio.
+Drag to reorder audio on the same timeline. Only 48 kHz AC-3 and DTS core can be added or replaced.
+Matching files for audio rows {rows}
+Found {files} audio files for {rows} rows. Match them individually or choose a matching folder.
+No primary audio on this timeline.
+Deletion renumbers later audio slots. Other playlists keep any shared data.
+Subtitle edits {pg} · Audio edits {audio}
+Multichannel
+The audio slot is missing or changes format between clips.
+Only in-mux primary audio can be edited.
+This PID carries the program clock.
+This BD-J menu links audio tracks to multiple playlist versions. Audio is read-only.
+The disc restricts primary audio selection.
+Audio editing requires unique, single-angle clips.
+The primary audio count changes between clips.
+This audio slot cannot be edited safely.
+No free primary audio slot or PID.
+Keep at least one primary audio track.
+Invalid primary audio order or track count.
+Secondary audio references the primary audio table.
+Inconsistent primary audio slot.
+Insufficient transport capacity for the selected tracks in {clip}.
+Use a three-letter audio language code.
+No audio file covers clip {clip}.
+Multiple audio files overlap clip {clip}. Use one file for the playlist.
+No audio frames in clip {clip}.
+Missing STC
+Playlists to write
+Clips to check
+Select an AC-3, DTS, MKV or MKA file.
+Select a 48 kHz AC-3 or DTS core track.
+Audio is outside the playback interval.
+All episodes of an audio track must use the same codec and channel layout.
+Expected 48 kHz AC-3 or big-endian DTS core frames.
+Truncated audio frame or changing channel layout.
+External track has discontinuous timestamps or incomplete frames.
+{file} · {frames} audio frames · clip offset {shift} ms · trimmed {bytes} bytes
+Update tsMuxeR to use the software playback profile.
+Disc {number}
+Blu-ray player compatibility
+Choose a scalable TextST font in Blu-ray DIY settings.
+Disable only for software playback. The transport rate may exceed Blu-ray player limits.
+Play disc in mpv
+Double-click the disc path to play the disc in mpv.
+Software playback · transport ceiling 256 Mbit/s
+The selected font is embedded in AUXDATA. Choose a font covering your subtitles.
+Invalid playlist or subtitle language
+Invalid TextST subpath
+Invalid PGS PID
+Unknown PG slot
+Inconsistent PGS replacement
+Inconsistent PG slot
+Invalid output subtitle entry
+Invalid output TextST subpath
+Unexpected playlist changes
+The ASS animation step must be between 1 and 12 frames.
+Invalid {segment} in SUP.
+Video clock discontinuity. Use PGS for this playlist.
+TextST requires a continuous video clock.
+1 keeps every frame. A larger interval reduces the bitrate of consecutive animated frames.
+ASS animation step (frames)
+Add subtitle
+Blu-ray DIY completed: {path}
+Rendering PGS with {jobs} workers
+Disc failed
+Blu-ray DIY finished. {completed} discs completed, {failed} failed.
+Canceled. Any completed discs have been kept.
+By episode
+By playlist
+Chapter boundaries and adjusted times determine where each episode subtitle starts and ends.
+Choose a new destination folder.
+Choose a new folder outside the source disc under an existing directory.
+Clip verification failed: {path}
+Copying unchanged disc files
+DIY output parent folder
+DIY preflight failed. Check the source report.
+Disc episodes
+Extra ASS font folder
+Found {files} subtitle files for {rows} rows. Match them individually or choose a matching folder.
+Only identical video timelines can share an assignment.
+Incomplete SUP display set.
+Incomplete SUP graphics object.
+Input changed during DIY: {path}
+Insufficient subtitle bandwidth in {clip}. For animated ASS, increase the animation step in DIY settings.
+Invalid SRT dialogue in {path}.
+Invalid TextST presentation time.
+Invalid or overlapping episode intervals in {name}.
+Match subtitle folder
+Missing SUP window or palette.
+Missing or incompatible subtitle file: {path}
+New disc folder
+Enter a new folder or drop its parent here
+No subtitles within the assigned interval: {path}
+No unused disc file number remains.
+PGS writing for multi-angle or repeated clips is unavailable.
+Prefer TextST for SRT subtitles
+Subtitle tracks
+Source PG
+Output PG
+Format
+Keep
+Remove
+Action
+New track
+Delete on output
+Remove playlist reference only
+Subtitle files
+Add to all timelines
+Copy as new track
+Copy the selected file assignments to a new track.
+Drag a row or its number to reorder subtitles on the same timeline. Select a new or replaced track to match files.
+Subtitle order
+MPLS {name} · Subtitle order · {order}
+codec type
+codec name
+Invalid subtitle order.
+Linked BD-J playlists must use the same subtitle order.
+Matching files for subtitle rows {rows}
+{count} files
+No subtitles on this timeline.
+No changes. This disc will be omitted.
+Only SRT as TextST can be added to this timeline.
+TextST requires SRT files.
+The PG slot is missing or changes format between clips.
+Multiple slots use this PID.
+TextST requires an isolated clip on the last SubPath.
+Only in-mux PGS and isolated TextST can be edited.
+Also used by MPLS {names}
+Not present in every selected playlist on this timeline.
+Each original subtitle can be replaced or deleted only once.
+Only one TextST track per playlist is supported. Use PGS for other tracks.
+Select all linked BD-J playlists together.
+Unexpected BD-J subtitle table.
+The BD-J subtitle table has no entry for {language}.
+Rebuild the BD-J subtitle table and sign the output application
+Linked BD-J playlists share subtitles. Each version ends at its own OUT time.
+Deletion renumbers later PG slots. Other playlists keep any shared data.
+Choose SRT files to replace TextST.
+Install cryptography to rebuild the BD-J subtitle table.
+SUP canvas must match {width}x{height}.
+SUP presentation times are out of order.
+Select parent folder
+Enter the full output path or drop a parent folder here
+Select the playlists to use in both DIY pages.
+Subtitle DIY
+TextST dialogue exceeds the PES size limit.
+TextST font
+TextST needs between 1 and 65535 presentations.
+TextST uses an independent clip. Select a font in DIY settings. Player support varies.
+The output disc failed structural verification.
+This subtitle slot cannot be edited safely.
+Unsupported character in the source or output path.
+Unsupported disc entry: {path}
+Use a three-letter subtitle language code.
+Verifying output playlists and tracks
+Video format changes within the playlist.
+{path} · {count} subtitle events clipped to the selected range.
+Episode
+Playlist interval
+Subtitle file
+Offset (ms)
+No dialogue
+Preview
+Shared clips have existing issues in other playlists
+New slot
+CLPI extension cannot be relocated
+Same timeline
+Clip references
+M2TS and CLPI
+References include alternate angles and SubPaths. Unreferenced files may be menu resources.
+Reserved PIDs
+Unreferenced
+Blu-ray DIY
+Disc preflight
+Start Blu-ray DIY
+Run DIY preflight
+Reload disc
+BDMV folder
+ISO image
+Reordered
+Reused deep check
+Version without pop-up menu
+Each disc gets a new folder containing the selected output and diy-report.txt.
+Building Blu-ray ISO
+Checking external track
+Checking the ISO file tree
+Comparing source and output
+Conflicting edits kept separate. Match the assignments before merging.
+Copy comparison
+Deep check
+Disc size
+Estimated peak space {need:.1f} MiB exceeds {free:.1f} MiB available.
+External audio failed decoding.
+File sizes, controls and media boundaries verified
+ISO verification failed for {path}.
+Invalid SUP bitmap or run length.
+Invalid SUP window, bitmap position or crop.
+Missing SUP palette entries.
+Invalid disc output mode.
+No verified output for this volume.
+Output comparison
+Output format
+Reused checks {count}
+Review {count} menu selections in Preflight.
+Unchanged
+Updated
+Verified
+View output comparison
+Written track
+tsMuxeR changed during preflight. Check the disc again.
+Menu selection may change
+Menu mapping unknown. Verify playback.
+Use player controls for new tracks
+External track check failed
+Audio ends early
+SUP frame rate differs from video
+Estimated peak space and final size
+Source and output
+Last verified output for this volume. Hover over a cell to see its full value.
+Category
+Output
+Audio ends {seconds:.3f} s early. Its original duration will be preserved.
+Verified source clips
+Muxed clips
+Subtitle events outside the assigned interval
+Verified external track
+Independent
+Edit this playlist separately from others on the same timeline.
+Target playlists
+Check the playlists to inspect. Identical timelines share edits unless you check Independent. Preflight reads each clip once.
+Duration
+PlayItems
+Clips
+Shared
+Hidden PIDs
+Size
+Features
+Structure
+Times use the source clock. UO combines playlist and PlayItem restrictions. PI numbering starts at zero.
+Uses
+Other MPLS
+Angles
+Stream mapping
+STN numbers follow playlist order. PMT comes from the M2TS on each row, including menu SubPaths.
+Preflight
+Selected scope
+Blockers, warnings and review items appear before passed clips. Double-click a row to locate it.
+PMT and CLPI match
+tsMuxeR deep check
+{count} streams · {size}
+Source findings
+Entire disc
+These findings predate the proposed change. Double-click a finding to locate it.
+Level
+Clip
+Finding
+Details
+Select a BDMV folder or an ISO image.
+Running DIY preflight
+Canceled.
+No BDMV directory found.
+Select a BDMV folder, a parent directory or an ISO image.
+{format} · {titles} titles · {objects} MovieObjects · {lists} MPLS · {clips} M2TS · {info} CLPI · {changes} BACKUP differences · {total} source findings
+Audio change
+PG on/off
+PG change
+Angle change
+PMT unavailable
+Clip {percent:.1f}%
+Verifying written clip
+Reusing DIY deep check · {root} · {count} clips
+Hidden
+Blocker
+Review
+{lists} checked · {count} main clips ({size}) · {extra} other clips · Full copy estimate {total} before adding tracks
+{mode} · Blockers {errors} · Warnings {warnings} · For review {notes} · {related} other playlists share clips · Reused checks {reused} · Clips to mux {mux}
+Original track retained for other playlists
+Output track shared with other playlists
+PMT read for {read}/{count} clips
+Deep check · {verified}/{count} clips verified
+Disc loaded · {root} · PMT read for {read}/{count} referenced clips
+Deep check and initial PMT disagree
+DIY deep check · {root} · MPLS {lists} · {count} clips
+Verified {clip} in {seconds:.1f} s
+DIY finished · {verified}/{count} clips verified · Blockers {errors} · Warnings {warnings} · For review {notes}
+Report copied.
+Multi-angle
+PiP
+DV
+SubPath
+Partial STN
+Repeated clips
+Still
+PG UO
+Missing BD-J object
+Expected one ATC, STC and program
+Empty playlist
+Mark outside PlayItem
+MPLS cannot be reproduced byte for byte
+PlayItem outside CLPI time range
+STN PID absent from CLPI
+STN and CLPI codecs differ
+Missing navigation file
+Only present in BACKUP
+Cannot read disc metadata
+Truncated secondary stream reference list
+Invalid MPLS SubPlayItem
+Invalid MPLS subclip name
+BACKUP differs
+Missing BACKUP copy
+Cannot read BACKUP
+Missing M2TS
+M2TS size or CLPI packet count mismatch
+No readable playlists
+Check at least one available playlist.
+The disc is no longer available. Reload the folder.
+No free audio PID in clip {clip}.
+No free PGS PID in clip {clip}.
+Unreadable playlists prevent a complete PID check
+Writing interleaved 3D views is unsupported
+Cannot resolve MVC view
+SSIF size differs from the combined views
+BD-J menu behavior requires playback verification
+Other playlists reference the selected clips
+Additional timeline handling required
+UO mask restricts subtitle controls
+Repeated clips must reuse the same subtitle data
+Preserve the Dolby Vision layer and SubPath
+Preserve tracks hidden by this STN
+Trim subtitles to PlayItem windows
+Appending would give different PG numbers
+No free primary PG slot
+tsMuxeR warning
+Disc contents changed. Reload the folder before checking again.
+Transport check failed
+Cannot confirm PMT streams
+PMT and CLPI disagree
+Requested PID already in use
+No free PGS PID.
+Video encoding device
+Video encoding devices
+Enable GPU encoding
+Video codec
+Default
+Encoder parameters
+Follow encoding device parameters
+Per-video encoder parameters require {params} in the CPU encoder command.
+Encoder command placeholders belong in the command template.
+Encoder parameters (overridden)
+AI encode assistant
+The AI encode assistant is unavailable on Windows 7.
+Usage guide
+Documentation
+Project documentation
+Document pages
+Back
+Forward
+Wiki
+Development
+Refactoring
+Testing
+Use a project-relative documentation path.
+The link points outside the project documentation.
+Select a Markdown documentation page.
+Assistant results
+AI for this video
+Design VPy and encoder parameters
+Check main playlists and episodes
+Recommend encoder settings
+Requirements profile
+Use without a profile
+New profile
+Edit profile
+Manage requirements profiles
+Encode requirements
+For example, preserve the original resolution and fine detail.
+A requirements profile named {name} already exists.
+Delete requirements profile {name}?
+Could not read requirements profiles. {error}
+AI client
+VPy templates
+VPy template
+Batch VPy template
+Keep the current VPy script
+Built-in VPy template
+Built-in VPy processing
+Previous default VPy
+New VPy template
+Import VPy template
+Edit template
+New
+Import
+Read-only
+Set as default
+{name} (default)
+VPy script
+Name
+Delete the VPy template {name}?
+Enter a VPy template name.
+A VPy template named {name} already exists.
+Unknown user VPy template.
+Invalid VPy template file: {name}
+A VPy template needs one top-level a assignment for the source path.
+Select a video row for the VPy script.
+This video has no current VPy script.
+The current VPy changed. Read it again before applying.
+The source VPy changed while previewing. The edited copy is at {path}.
+Invalid VPy for {name}: {error}
+No connected MCP clients
+Connect the BluraySubtitle MCP server in your AI client to show it here.
+This client is connected through MCP. Start or continue its conversation in the client.
+Conversation
+Conversation actions
+Start conversation
+Continue conversation
+Link conversation
+Unlink conversation
+Conversation ID or ChatGPT local chat link
+Start a conversation or link one from your AI client.
+Message the AI client
+Send with Ctrl+Enter
+You
+AI
+Send
+Stop reply
+Conversation status
+Stopping...
+AI is replying...
+AI reply finished.
+AI reply failed.
+AI reply stopped.
+Encode proposal
+Reading the conversation...
+Conversation loaded.
+Could not read the conversation.
+Conversation loading cancelled.
+Conversation unlinked.
+Could not unlink the conversation. {error}
+The conversation binding changed. Review the current conversation.
+Waiting for the AI reply...
+Load video sources in Encode to start an AI conversation.
+Another BluraySubtitle window is using this conversation.
+Enter a valid conversation ID or a ChatGPT local chat link.
+The AI client returned a different conversation ID.
+The AI client did not return a conversation ID.
+The AI client did not answer in time.
+The AI client exited with code {code}. {details}
+The AI client closed the connection before replying.
+The AI response did not complete.
+This AI client cannot read a saved conversation.
+The saved Claude Code conversation could not be found.
+This client resumes conversations started here. It cannot import their history.
+Restart the selected Codex MCP bridge to identify its executable.
+Install OpenCode or make its opencode CLI available on PATH.
+VS Code can open a chat. Continuing and reading Copilot conversations requires the GitHub Copilot CLI.
+Install DeepSeek Harness or make its dsh CLI available on PATH.
+Install the Cursor Agent CLI to start and continue Cursor conversations here.
+Install and sign in to Claude Code to send messages from this window.
+Copy starter prompt
+Use the BluraySubtitle MCP tool get_encode_context. Follow the selected workflow, requirements profile and current Encode settings. Use only the current settings and my request when no profile is selected.
+Starter prompt copied. Paste it into your AI client chat.
+Install Codex CLI and make the codex command available on PATH.
+Codex CLI requires its executable or its npm installation with Node.js.
+Install the MCP bridge dependencies in a Python environment. See Usage guide.
+Copy MCP configuration
+Checking the MCP Python environment...
+MCP configuration copied.
+Open comparison folder
+Render VPy comparison
+View the sampled frames, comparison images and report files.
+Run a proposed complete VPy script on sampled frames for review.
+Write the reviewed VPy and encoder parameters to the current Encode settings.
+Unnamed MCP client
+MCP configuration directory: {path}
+The Encode MCP session has closed.
+Invalid Encode requirements file.
+Reopen the AI encode assistant for the current source.
+This video is no longer selected for encoding.
+Enter a name and requirements.
+The Encode settings changed. Read the active session again.
+Unknown comparison job.
+This action is unavailable in the active Encode session.
+Load a Blu-ray source to check playlists and episodes.
+Main MPLS file not selected
+Episode {row} has no selected main playlist.
+Episode {row} has an invalid chapter range.
+Episode {row} overlaps another episode.
+Selected chapters in {playlist} are outside all episodes: {chapters}
+A frame comparison is already running.
+The Encode plan has no changes.
+Change parameters only for this video’s selected device.
+VPy does not expose the filter value: {name}
+Invalid VPy filter strength: {name}
+VapourSynth frame sampling failed.
+Provide up to four frame numbers for a single video.
+Video source unavailable for {name}.
+No selected video is available for sampling.
+Rendering sampled video frames...
+Frame comparison is ready.
+Frame comparison cancelled.
+Frame comparison failed.
+Wait for the current Encode task to finish.
+Encode plan applied to the visible controls.
+Encoder command
+Chroma sampling
+Output resolution
+Original resolution
+Follow batch setting
+Custom resolution
+Maximum width
+Maximum height
+Allow upscaling
+Load a video source to set a custom resolution.
+Reading source resolution…
+Could not read source resolution: {error}
+FFprobe returned invalid video dimensions.
+Fit the picture within the selected width and height while keeping its aspect ratio.
+Invalid output resolution.
+Output resolution requires a constant-size VapourSynth clip.
+Output resolution is too small for the video aspect ratio and chroma sampling.
+Could not determine the resized VapourSynth output: {path}
+Output resolution for {name}: {width}×{height}
+Encoded video resolution mismatch: expected {expected}, got {actual}. Check {path}.
+HDR10+ processing windows cannot be verified for the resized picture.
+HDR10+ metadata will not be retained because the VapourSynth picture geometry cannot be mapped to the source: {path}
+Dolby Vision metadata will not be retained because the VapourSynth picture geometry cannot be mapped to the source: {path}
+Checking formats...
+No compatible format
+Unsupported chroma sampling: {chroma}
+Select a verified chroma format for {device} in row {row}.
+Edit the CPU encoder command. {params} inserts the encoder parameters at launch. The command reads Y4M from standard input. Use {output.h264}, {output.hevc}, or {output.ivf} for the temporary video. {metadata} adds automatic options for built-in encoders. Tool path placeholders use the configured paths.
+The command contains a null character.
+Windows could not parse the command.
+Invalid encoder command. {error}
+Invalid encoder parameters. {error}
+Enter an encoder command.
+Use exactly one of {output.h264}, {output.hevc}, or {output.ivf} as the output placeholder.
+The encoder command can contain only one {metadata} placeholder.
+The encoder command can contain only one {params} placeholder.
+Cannot use the encoder executable at {path}.
+The {metadata} placeholder requires the matching built-in encoder.
+The encoder command must output one {codec} video at {depth}-bit {chroma} in {format} format. Check {path}.
+Parameter preview
+Preset parameters
+Detect GPUs
+Detecting GPUs...
+Copy report
+GPU detection report
+GPU detection is unavailable on this platform.
+System: {system} ({machine}), Python {python}
+Probe failed: {error}
+Windows ARM64 uses NVIDIA GPUs for encoding.
+FFmpeg hardware encoders: {encoders}
+FFmpeg HDR input options: {options}
+Adapter: {device}, interface {interface}, index or path {adapter}
+System default
+FFmpeg does not include the adapter encoder: {backend}
+Media Foundation uses the system-selected encoder. A vendor encoder is already available.
+AMF uses the driver-selected adapter on Linux. Found {count} AMD adapters.
+GPU capability query tool is missing. Run setup to install it: {path}
+GPU capability query failed: {error}
+Driver encoding modes: {modes}
+Trial encode: {codec}, {depth}-bit yuv420, {preset}
+Unexpected encoder output: {stream}
+Passed
+Available GPU devices: {count}
+{device}: {formats}
+{feature} cannot be preserved with {encoder} at {depth}-bit {chroma}. Encoding will continue: {path}
+Source HDR metadata will not be retained because the VapourSynth output changed color primaries or transfer characteristics: {path}
+HDR10+ metadata will not be retained because the VapourSynth output changed color primaries or transfer characteristics: {path}
+Dolby Vision metadata could not be prepared. Encoding will continue: {path}. Error report: {report}
+Dolby Vision metadata could not be verified in the encoded video. Encoding will continue: {path}. Error report: {report}
+Assign each video to a device. Different devices can encode at the same time.
+Select a video encoding device in row {row}
+Unsupported video encoding mode in row {row}
+Video encoding parameters in row {row}: {detail}
+Invalid hardware encoder parameters: {detail}
+GPU encode settings must be an array
+GPU encode settings must contain objects
+GPU encode settings require unique device identifiers
+GPU encode presets must contain objects
+GPU encode presets require a codec, bit depth, and name
+Unsupported hardware encoder option or missing value: {option}
+FFV1 encoding on macOS requires -async_depth 1.
+Hardware encoder did not produce the selected codec, bit depth and chroma sampling: {path}
+Window
+License
+Source
+Version
+Available in Applications at {path}.
+Add to Applications
+Quit BluraySubtitle, then use Finder to move the app to /Applications. Reopen it from there.
+Then choose Add desktop shortcut again.
+Finish or cancel the running task before updating.
+The macOS update package is incomplete or incompatible.
+The app is running from a read-only location.
+Your account cannot write to the application folder.
+Quit BluraySubtitle. In Finder, move the app to a writable Applications folder such as /Applications or ~/Applications. Reopen the app from there and try the update again.
+Direct updates require the packaged macOS application.
+Server macOS Intel package
+Server macOS Apple silicon package
+Building {name} {revision}
+Restoring {name} {revision}
+Invalid component cache {path}.
+Missing cached component {name}.
+Start the source application with {launcher}
+Verified archive {path}
+R79, API 3/4 filters, 10-bit HEVC, AVC, AV1, AAC, FLAC and subtitle remux passed.
+Server Linux x64 package
+Server Linux ARM64 package
+Server FreeBSD x64 package
+Direct updates require the packaged FreeBSD program.
+The FreeBSD update package is incomplete or has an unexpected layout.
+Direct updates require the packaged Linux program.
+The Linux update package is incomplete or has an unexpected layout.
+The update source did not provide a verified package for this platform.
+VapourSynth's x64 Python runtime is missing. Run Windows setup.
+Skipping {name} because no {architecture} Vulkan device is available.
+L-SMASH Works will use CPU decoding when no {architecture} Vulkan device is available.
+Could not start playback for {path}. {error}
+Playback for {path} failed with exit code {code}.
+Subtitle file count ({subtitle_count}) exceeds the main output row count ({row_count}).
+Video timestamp extraction
+Video timestamp preparation
+Reading video timestamps: {name}
+Invalid video timestamps: {path}
+Video timestamps cover {source_frames} frames, but VPy outputs {output_frames}
+Video timestamp extraction failed: {path}. {error}
+No video track found: {path}
+Could not determine the VPy output frame count: {path}
+Drag to adjust table height
+Sources and playlists
+Check the discs to process. Drag the row numbers or disc paths to set episode order. Review regenerated outputs after changing the selection or order.
+Moved {disc} to row {row}.
+Main outputs
+One row per main output. Adjust chapter ranges, output names and optional subtitles.
+Bonus features (SP)
+Automatically select bonus features (SP)
+Turn this off to load discs with the SP table unchecked in Blu-ray Remux and Blu-ray Encode.
+Automatic SP selection is turned off in Settings.
+Select the bonus features to output, then review their names and tracks. Encode also offers VPy editing and preview.
+Deselect all
+Restore default selection
+Checked by default
+Unchecked by default
+Unavailable for selection
+Select this item first.
+Matches a complete main playlist. Additional tracks are handled in the main remux.
+Matches one episode with no additional audio or subtitle tracks found.
+Its duration is close to the main movie.
+Its timeline is already covered by the main movie.
+Its timeline and selected tracks are already covered by a main output.
+No usable duration was found for this standalone M2TS.
+This standalone M2TS is too small for duration-based selection.
+The size of this standalone M2TS could not be read.
+The playlist file is missing.
+The playlist has no readable tracks.
+No source M2TS file was found.
+The M2TS file has no readable tracks.
+The M2TS file contains only private or other tracks.
+The M2TS file has an unsupported mix of non-video tracks.
+Missing source clips
+Copyright notice
+Rating notice
+Legal notice
+Playback notice
+Distributor logo
+Distributor logo and copyright notice
+Black screen
+First play
+Interactive menu
+Still image
+Image gallery
+Script gallery
+Pop-up menu
+IGS menu
+Audio only
+Subtitles only
+Audio with subtitles
+Video only
+Short clip
+Video clip
+An identical playlist is already listed.
+Subtitle alignment
+As in Remux, the end chapter is excluded. Subtitles merge in start time order within each playlist.
+Select ISO
+ISO size {size} · {info}
+BDMV folder or ISO
+Cannot load libudfread from {path}. {error}
+Cannot open UDF image {path}
+Incomplete ISO read for {path}
+Invalid ISO directory entry in {path}
+Preserve subtitle timing across all angles
+{method} stream check
+Warning
+Incomplete final PMT repeat
+Incomplete PAT at end of clip
+Incomplete or changed PMT at end of clip
+tsMuxeR stopped at the final program table. Update tsMuxeR and repeat the deep check.
+No Blu-ray playlists found in {path}
+Skipped unreadable disc · {reason}
+Skipped unreadable discs ({count}). See the log for details.
+path
+Disc path
+Disc type
+size
+info
+sub duration
+tracks
+bdmv index
+Chapter no.
+start at chapter
+end at chapter
+offset
+duration
+sub path
+ep duration
+m2ts file
+m2ts detail
+sub language
+track number
+track type
+Logical track
+Track name
+Main video. Other audio and video delays are relative to this track.
+Delay relative to the main video. Negative values play earlier. Clear to restore the original timing.
+Start time from the beginning of the file. Clear to restore the original timing.
+Move all subtitle cues together. Zero keeps their original display times.
+Delays in output order: {values} ms. Enter one value for all outputs, or clear to restore each original delay.
+Cannot determine the start of track {track}: {path}
+Track UID
+Original start time
+SP output in row {row} cannot store track delays: {path}
+Menu stream command
+Numbered menu button
+Menu track order
+Menu text table
+Commentary switch
+Commentary playlist button
+Unconfirmed commentary shortcut
+Matching episode with alternate audio
+Audio description playlist
+Only matching episode ranges receive this name.
+Check the menu image before entering a name.
+Review name
+Track names cannot contain control characters.
+Final track name verification failed: {path}
+Status
+;\s
+Main video #{number}
+Main audio #{number}
+Subtitle #{number}
+Interactive graphics #{number}
+Secondary audio #{number}
+Secondary video #{number}
+Secondary subtitle #{number}
+Dolby Vision video #{number}
+Track #{number}
+Complete
+Missing in some clips
+PID changes
+Language changes: {languages}
+Incompatible parameters
+Unsupported by tsMuxer
+Unsupported in Matroska
+Interactive graphics cannot be muxed as a Matroska subtitle track.
+PlayItem {items}: missing
+PlayItem {items}: PID {pid}, language {language}
+audio convert
+This logical track cannot be selected because its MPLS parameters change between playlist clips: {fields}
+unknown parameters
+channels
+vpy path
+edit vpy
+mpls file
+Top menu
+Audio description
+Likely audio commentary
+Matches the video and chapter marks of {source}.mpls PlayItem {item} with a different audio track in the same language.
+Identified from the disc audio menu.
+All clips and audio PIDs match the audio description in {source}.mpls.
+English text
+French text
+Spanish text
+Japanese text
+Chinese text
+German text
+Italian text
+Russian text
+Polish text
+Disc order {number}
+Episode numbering follows disc order.
+Identical to {playlist}
+No pop-up menu · Same as {playlist}
+Clean opening
+Clean ending
+Recap
+Promotional video
+Music video
+Menu title
+Episode titles · {count}
+Menu OCR unavailable. Using graphic labels and navigation only. {error}
+Uncertain OCR · {text}
+OCR confidence threshold
+Use menu text at or above this confidence for filenames and chapter titles. Applying the setting preserves manual edits and menu previews.
+Audio commentary
+The selected commentary tracks are added to the matching movie.
+No unique movie timeline matches this commentary. It is exported separately.
+SP row {row} does not match the movie timeline or output: {path}
+Episode {number}
+Credits on
+Alternate menu version
+Episode {number} · Credits on
+Episode {number} · NC version
+Episode {number} from chapter {chapter} · {regular}.mpls ({original}.m2ts) → {alternate}.mpls ({replacement}.m2ts)
+Credits are on by default. The other clips are shared.
+Only the alternate episode is included. Shared clips are excluded.
+Only episode {number} ({clip}.m2ts) differs from {partner}.mpls. Selected chapters go to SP. Separate ranges create separate files.
+Selected chapters from the alternate playlist.
+Chapters {first}–{last}
+Chapters {first}–{last} · {title}
+Same timeline as {playlist}
+On-screen text · {language}
+Detailed playlist structure unavailable.
+Multi-angle · Maximum angles {angles} · PlayItems {items}
+Angle clips · {clips}
+Picture-in-picture (PiP) · Secondary video {video} · Audio {audio} · Subtitles {subs}
+Disc playback restrictions (UO) · {count}/{total} PlayItems · {controls}
+PlayItems {items} · Clips {clips} · Chapters {chapters} · Marks {marks}
+Interactive graphics {count}
+SubPaths {count}
+Audio languages · {languages}
+Subtitle languages · {languages}
+Matching timelines · {playlists}
+Audio tracks {audio} · Subtitles {subtitles}
+First primary audio track · {track}
+Language tags vary by PlayItem · {slots}
+PlayItems {items} · Marks {marks}
+main
+file
+index
+start
+end
+text
+output name
+SP row {row} has an invalid Blu-ray disc index
+SP row {row} has no matching Blu-ray directory
+SP source does not exist in row {row}: {path}
+SP row {row} has no source file
+SP row {row} has no captured track selection
+Encode row {row} has no captured track selection
+SP output is outside the selected output folder: {path}
+SP row {row} does not match a planned episode output: {path}
+Track languages cannot be applied to SP output in row {row}: {path}
+Encode SP row has no task configuration
+SP processing failed in row {row}: {path}
+Extracting IGS menu: {source} -> {output}
+SP row {row} has an invalid image output path: {path}
+SP row {row} has an invalid chapter range
+Dolby Vision option is unavailable
+FLAC audio conversion option is unavailable
+Unsupported lossless audio codec: {codec}
+Batch Remux Blu-ray movie discs.
+Movie library, disc root, BDMV folder or ISO image
+Output root (defaults to the Remux output in config.json)
+Folder paths cannot be empty.
+Cannot start batch Remux. {error}
+No BDMV/PLAYLIST found under {path}.
+Remux failed for {path}. {error}
+Batch Remux finished. {completed} completed, {failed} failed.
+Remux {path} completed: BDMV size {bd_size} GiB, remux size {remux_size} GiB, reduced size {reduced_size:.3f} GiB.
+Third-party notices
+Third-party notices were not found in this bundle.
+Could not read third-party notices:
+Settings
+Tools
+Fonts
+Interface font
+Table font
+Log output font
+Text editor font
+System default font
+Follow interface font
+Default editor font
+Exit
+Show main window
+Minimize to the system tray when closing the main window
+General
+Advanced
+External tools
+Restore defaults
+Startup function page
+Default disc type
+UI language
+Theme
+UI font size
+UI scale
+Follow system
+Scale the entire interface relative to the system scale. Takes effect after restarting the app.
+Restart the app now to apply the new UI scale? Restarting closes the currently open content.
+A task is running. The new UI scale will take effect on the next launch.
+Restart now
+Later
+Window opacity
+Window opacity requires macOS, Windows, Wayland or a composited X11 session.
+Application updates
+Current version: {version}
+Commit hash: {hash}
+Commit time: {time}
+Check for updates
+Check for updates at startup
+Update now
+Checking for updates...
+Could not check for updates: {error}
+Current build
+GitHub Release
+Server Windows x64 package
+Server Windows ARM64 package
+GitHub did not return a valid release version.
+Latest Release version is {version}. Your version is up to date.
+Version {version} is available.
+The server did not return valid package commit information.
+Your current commit is unknown. A server package is available.
+The server package matches your current commit.
+A newer server package is available.
+The server package is from an older commit.
+The server package has a different commit with the same commit time.
+Update from GitHub
+Update from server
+The program will close and reopen automatically after the update.
+Direct updates require the packaged Windows program.
+Direct updates require a supported packaged edition.
+Could not start the update. {error}
+Update BluraySubtitle
+Could not update the program.
+An update is already running for this installation.
+These processes are using program files. Close the listed applications and retry the update.
+{name} (PID {pid})
+MCP bridge
+The Windows update package is incomplete or has an unexpected layout.
+No MKVToolNix source archive with a SHA-256 checksum found
+The downloaded package failed SHA-256 verification.
+7-Zip could not extract the update package using {path}.
+The updated program could not start.
+The updater found an unexpected program or update path.
+The update finished, but some previous files could not be removed.
+Update files are in {path}.
+Launch shortcuts
+Add desktop shortcut
+Add to application menu
+Shortcut created at {path}.
+Could not create the shortcut. {error}
+Creating the shortcut timed out.
+This desktop does not provide a shortcut directory.
+Desktop shortcuts are unavailable on this platform.
+Leave a tool path empty for automatic discovery.
+Could not save the shortcut icon at {path}.
+Could not activate the running program.
+Could not start local instance detection. {error}
+Remux default parent folder
+Encode default parent folder
+Audio encoding
+FLAC compression level
+FFmpeg FLAC compression level
+AAC encoder
+FFmpeg native AAC (9.1+)
+AAC bitrate
+AAC bitrate must be from 0 to 1024 kbps
+Unknown AAC encoder: {encoder}
+qaac is available only on Windows.
+qaac could not load Apple CoreAudioToolbox. Check {path} or run Windows desktop setup.
+Native AAC requires FFmpeg 9.1 or later with the aac encoder enabled. Check {path}.
+Opus bitrate
+ seconds
+Auto
+Higher FFmpeg FLAC compression levels can significantly increase Remux time.
+AAC / Opus duration-loss fallback threshold
+Allow partially missing non-video tracks
+Matroska muxing
+Compress PGS subtitles with zlib
+Remux and Encode can mux PGS subtitles faster without compression. Compression reduces file size.
+Auto selects 80 kbps for mono AAC, 160 for stereo, 384 for 5.1 and 512 for 7.1. Opus uses 128 kbps for mono or stereo and 256 kbps for multichannel audio. A manual bitrate applies to the entire track.
+Default encode settings
+Custom encode presets
+Preset name
+Custom encode preset parameters
+Add
+New Preset
+Custom encode preset name cannot be empty.
+Custom encode preset name conflicts with a built-in preset: {name}
+Duplicate custom encode preset for {encoder}: {name}
+Default lossless audio target
+Default subtitle packaging
+Enable getnative by default
+Maximum source height for getnative
+No limit
+Skip automatic getnative when the source height before cropping or scaling exceeds this value. Set it to 0 for no limit.
+Automatically crop detected black borders by default
+Output comparison images by default
+Convert HDR to SDR by default
+Check corrupted frames by default
+Frame check luma PSNR threshold
+Frame check chroma PSNR threshold
+Frames below this luma PSNR threshold are suspicious; raising it increases sensitivity.
+Frames below this chroma PSNR threshold on U or V are suspicious; raising it increases sensitivity.
+Default VPy denoise strength
+Default VPy dehalo strength
+Default VPy dering strength
+Default VPy deband strength
+Default VPy anti-aliasing strength
+Default VPy denoise strength; 0 disables it. Lower values preserve more grain and texture.
+Default VPy dehalo starts disabled. For visible sharpening halos, start around 0.15-0.25.
+Default VPy dering starts disabled. For visible ringing, start around 0.15-0.25.
+Default VPy deband blend; 0 disables it, 0.5 is the moderate default, and 1 applies the full adaptively masked result.
+Default VPy anti-aliasing blend; 0 disables it, 0.5 is the moderate default, and 1 applies the full limited EEDI2 result.
+Convert lossless audio to FLAC by default
+Convert DTS:X and TrueHD Atmos to FLAC during Remux
+Converting DTS:X or TrueHD Atmos to FLAC permanently removes immersive object metadata and keeps only decoded channels.
+Save .audio-gaps.json during Remux
+Save a Blu-ray error log
+The primary control file is missing or unreadable.
+The selected track is still missing after retry.
+Playlist and clip clocks differ
+The same playlist track has incompatible declarations across PlayItems
+Playlist and PMT stream types conflict
+The PMT does not list this PID
+No PMT was found for this clip
+The video index could not be rebuilt
+Damaged transport data
+Audio lost during extraction
+Audio frame repair
+Audio frame anomalies
+FFmpeg decoder diagnostic
+Audio decoding failed
+Create disc-errors-*.log only for errors. Save it in the Remux or Encode output folder or beside the DIY destination. Checking selected audio tracks that would otherwise be copied takes extra time.
+Blu-ray error log saved to {path}
+Checking selected audio tracks by decoding
+{source} ({track}) ended early in {clip}. The last {seconds:.3f} seconds were left unpadded.
+Enable this if you plan to encode the Remux output later so Encode can reuse the audio gap information.
+Tool name
+Configured path
+Resolved path
+Browse
+Select tool path
+Relative paths are based on the directory containing {path}.
+Check tool paths
+Edit the path directly or use Browse.
+not configured
+All configured tool paths were found.
+The following tools could not be found or used: {tools}
+Invalid path for {tool}.
+The path {path} for {tool} is missing or unusable.
+Invalid setup tool path for {tool} in {path}
+Could not read setup tool paths from {path}. {error}
+Edit config.json to change any paths. Press Enter when ready to continue.
+Tool paths were not confirmed.
+Could not load application settings: {error}
+Could not save application settings: {error}
+Could not load the ASS acceleration extension. Using the Python implementation. {error}
+Language
+Mode
+Light
+Dark
+Colorful
+Opacity
+Function
+Auto-detect
+Auto · Movie
+Auto · Series
+Bonus disc
+Filenames
+Series main
+Series main (mixed)
+Movie main
+Movie main (mixed)
+Series SP
+Movie SP
+Series SP (mixed)
+Movie SP (mixed)
+Chapter title naming
+Invalid chapter title format: {template}
+With menu title
+Without menu title
+Gallery images
+Menu images
+{index} starts at 1 in each file or image folder. Use {index:02d} for two digits. {title} inserts recognized text. Manual chapter titles take priority.
+Menu images also support {page}, {state} and {pid} (hexadecimal IGS PID). Keep {index} to distinguish images with the same title.
+Restore filename defaults
+Invalid filename format: {template}
+Enter filenames without a folder or extension. {disc} is the disc title, {vol} its number, {mpls} the playlist and {title} the menu title. Main outputs support {name} for the suggested name, {index} for the number on the disc and {ep} for the episode (e.g. {ep:02d}). For SPs, {main} is the movie filename or disc title, {sp} the suggested SP name and {number} the SP number. Mixed input means multiple series, multiple movies or both.
+Series mode
+Movie mode
+Approx. episode length (minutes):
+Auto-detect uses the disc menu and chapter structure. Enter minutes, such as 11.2, to override it.
+Choose Auto-detect or enter a positive episode length in minutes.
+edit tracks
+view tracks
+Edit chapters
+Edit attachments
+Select all tracks
+Automatically trim extra content
+Adjust time
+Chapter timing
+Create external chapter file
+Edit file, keep existing chapters
+Edit file, replace existing chapters
+Select a chapter output mode.
+Writing chapter files
+Saved {count} external chapter files next to the MKVs.
+External chapter format
+PotPlayer reads PBF bookmarks. With the supplied script, mpv and mpv-lazy load PBF, FFmetadata or Matroska XML.
+Use the new chapters by default and keep existing editions.
+Undo last chapter edit
+Restore chapters in the last batch edited in place.
+Restoring chapters
+Checking chapter changes
+Cannot safely plan chapter changes for {path}.
+Incomplete MKV write: {path}
+This undo record has no range checksums. Restore it with the version that created it.
+Original chapters restored.
+No chapter changes to undo.
+No chapter backup path is available.
+Could not read chapters from {path}.
+Invalid Matroska chapter document.
+The MKV has changed. Chapter editing stopped: {path}
+Only chapter marks and M2TS boundaries are available without video.
+Click a chapter on the timeline to select it. Drag the marker, click a frame or use the arrows to adjust its start.
+Adjust chapter timing
+Reset chapter
+Original {time}
+Previous frame
+Next frame
+Click a frame to select it. Drag or scroll to step through frames.
+Keep the marker between adjacent chapters.
+Cannot decode frame timestamps.
+No video frames near this time.
+Invalid chapter times for {path}.
+Omit {count} trailing chapters
+Playlist timeline
+Ch. {number}
+Allow all IDR frames
+Allow all keyframes
+Start · first included frame
+End · last included frame
+Previous snap point
+Next snap point
+Return to cut
+Drag to browse frames. Double-click to return to the cut.
+Drag either handle or enter a playlist time. Scroll to zoom. Double-click for the full range.
+Video is cut without re-encoding. Chapters are treated as IDR frames. Non-IDR cuts can lose nearby frames.
+Reset range
+Duration {time}
+{count} frame points
+Searching frames… {percent}%
+Could not preview {file}
+No video in {file}
+Cannot read the indexed picture in {file}
+No video access points in {file}
+Adjusted
+Invalid or overlapping time range in row {row}
+Mux Dolby Vision
+MGVC
+Only the AVC base layer is used. The MGVC enhancement data is omitted from the output.
+Preserve native 3D (MVC)
+3D output
+Side by side
+Top and bottom
+Applies to MVC sources only. Each eye keeps the selected resolution. The left eye comes first.
+Cannot match the MVC dependent view to the AVC video in {path}.
+Missing AVC parameter sets for the 3D video.
+3D encoding requires a VPy source call using the input variable a.
+The mvc-source VapourSynth plugin is required for 3D encoding. Run setup again.
+The MVC decoder did not return the expected stereo picture pairs.
+MVC playback failed for {path}: {error}
+Pairing MVC views: {percent}%
+Convert lossless audio to FLAC
+m2ts type
+filename
+MIME type
+UID
+Select all
+extract
+Merge Subtitles
+Add Chapters To MKV
+Blu-ray Remux
+Blu-ray Encode
+Blu-ray
+Subtitles
+Select the BDMV folder
+Select the remux folder
+Select folder
+Large icons
+Folder path
+Location:
+File name:
+File type:
+All files (*)
+Path does not exist: {path}
+Select a folder: {path}
+Select the subtitle folder
+Select the subtitle folder (optional)
+Complete Blu-ray Folder
+Output Folder
+Select
+OK
+Cancel
+Save
+Apply
+Close
+Minimize window
+Maximize window
+Restore window
+Copy
+Copy Info
+Double-click to edit.
+Click to edit the encoder parameters.
+Edit the VPy script with the default associated application.
+Preview the VPy script with VSEdit.
+Read-only cell. You can copy its value.
+Open
+Add Attachment
+Replace
+Delete
+Select attachment file
+mkvmerge not found
+Attachment update failed, please check
+Generate Subtitles
+Add Chapters
+Start Remux
+Start Encode
+Encode
+Subtitle Packaging:
+External
+Softsub
+Hardsub
+Very Fast
+Fast
+Lossless audio compression
+Auto-crop black borders
+Automatic black-border detection can be wrong; verify the encoded picture.
+Output comparison images
+Convert HDR to SDR
+HDR to SDR conversion requires a constant-format video clip.
+The encoder wrote HDR signaling for the requested SDR output: {path}
+The encoded video color tags do not match the BT.709 SDR output: {path}
+The VapourSynth output could not be verified as SDR: {path}
+Converting HDR to SDR: {name}
+This Dolby Vision source requires a decoder that exposes RPU data and a Vulkan-enabled vs-placebo filter for SDR conversion.
+Check corrupted frames
+Skipped automatic getnative for {width}×{height}. Source height exceeds the {limit} px limit.
+Could not probe source resolution for getnative; automatic analysis was skipped: {error}
+Detect the native resolution of a video file.
+Path to the input video file
+Video file not found: {path}
+After encoding, rerun the VPy and check the output frame by frame; this significantly increases processing time.
+Denoise
+Dehalo
+Dering
+Deband
+Anti-aliasing
+Balanced
+High Quality
+Very High Quality
+Extreme
+Encoder tool
+Output bit depth
+8-bit
+10-bit
+12-bit
+Use getnative for native resolution
+Could not determine a shared comparison frame for: {path}
+Comparison image output is invalid: {path}
+Could not probe video dimensions and duration: {path}
+Automatic black-border analysis
+Analyzing black borders: {name}
+Automatic black-border analysis failed: {path}
+Automatic black-border analysis returned no valid frames: {path}
+Automatic black-border analysis returned an invalid crop: {path}
+Could not find a safe VPy crop insertion point: {path}
+The VPy already contains a manual crop; automatic cropping cannot also be applied: {path}
+VPy automatic crop block is incomplete: {path}
+Automatic cropping cannot be combined with a manually supplied Dolby Vision RPU: {path}
+Detected crop for {name}: left {left}, right {right}, top {top}, bottom {bottom}; {width}x{height}, {samples} time points
+No removable black borders were detected for {name} ({samples} time points)
+Could not create comparison image: {path}. {error}
+unknown error
+Comparison images saved: {path}
+Comparison images could not be created for {name}: {error}
+Generating comparison images: {name}
+Comparison frame scan {current}/{total}: {name}; {frames} frames, {fps:.1f} fps
+Comparison frame scan {current}/{total}: {name}; {percent:.1f}%, {frames} frames, {fps:.1f} fps, ETA {eta}
+Frame check report already exists: {path}
+Checking encoded frames: {name}
+Frame check progress: {name}; {frames} frames, {fps:.1f} fps
+Frame check progress: {name}; {percent:.1f}%, {frames} frames, {fps:.1f} fps, ETA {eta}
+Frame check passed: {path}
+Frame check found potential corrupted frames in {name}. Report: {report}
+Frame check did not complete for {name}. Report: {report}
+Frame check could not be completed for {name}: {error}
+Preparing
+Canceling...
+Waiting for SP track scan
+SP track scan failed; refresh the source before starting the task
+Done
+Reading Subtitles
+Reading MKV
+Generating Subtitles
+Loading Subtitles
+Writing Chapters
+Completing Blu-ray folder layout
+Writing Subtitle File {current}/{total}
+Merging {current}/{total}
+Muxing
+Editing
+Blu-ray remux completed!
+Blu-ray remux completed with warnings
+Blu-ray encode completed!
+Subtitle generation completed!
+Chapters added to MKV successfully
+Folder path is empty
+Open Folder Failed
+Output folder is not selected
+Output folder does not exist
+Main MPLS is not selected
+Subtitle file is not selected
+Select subtitle file
+Clear this episode’s subtitle
+Use the subtitle matched from the folder
+Prompt
+(click to cancel)
+Select M2TS File
+Multiple M2TS files detected, choose one for preview:
+Multiple subtitle files detected, choose one for preview:
+Select VPy File
+Select Output Folder
+VPy path is empty
+Failed to launch vsedit
+Encode command:
+src_heights cannot be empty.
+Audio extraction command: {command}
+Audio analysis command: {command}
+Inspecting media tracks
+Decoding selected audio tracks to Wave64
+Detect and remove silent audio tracks
+Detect and remove duplicate audio tracks
+Analyzing silent audio tracks
+Analyzing duplicate audio tracks
+Analyzing silent and duplicate audio
+Converting audio track {track} to {codec}
+Muxing final Matroska output
+{operation}: {name}
+Audio analysis failed for track {track}: {path}
+Silent audio track {track} was removed ({level:.1f} dB): {path}
+Duplicate audio track {track} was removed; keeping track {kept}: {path}
+Task configuration is empty
+Failed to build the task from the current GUI configuration
+Selected main playlist does not exist: {path}
+Selected main playlist is duplicated: {path}
+Selected main playlist has no task rows: {path}
+Task row references an unselected main playlist: {path}
+Main playlist task rows have inconsistent disc indexes: {path}
+Task configuration contains an invalid row
+The number of episode output names ({name_count}) must match the task row count ({row_count})
+The number of subtitle languages ({language_count}) must match the task row count ({row_count})
+Episode output name is empty in row {row}
+Invalid episode output name in row {row}: {name}
+MKV file is not selected
+MKV file does not exist: {path}
+Subtitle file does not exist: {path}
+Unsupported subtitle format: {path}
+Hardsub supports only ASS/SSA/SRT: {path}
+Failed to load subtitle file: {path}
+Could not map all selected subtitle files to the selected main playlists
+Subtitle formats cannot be mixed within one merged output
+Output file already exists: {path}
+Existing resumable output is invalid: {path}
+Skipping existing output: {path}
+Duplicate output path: {path}
+mkvpropedit failed for: {path}
+mkvmerge failed for: {path}
+[BluraySubtitle] Add-chapters worker: finished successfully.
+[BluraySubtitle] Add-chapters worker: canceled.
+Unsupported subtitle content
+Encode source does not exist in row {row}
+SP source does not exist in row {row}
+Invalid task configuration in row {row}
+End chapter must be greater than start chapter in row {row}
+Unsupported encode input mode: {mode}
+Invalid encode setting: {name}={value}
+Encode source folder does not exist: {path}
+Encode output folder cannot be inside the source folder: {path}
+Encode task has no main rows
+Encode main row has no task configuration
+Encode main rows contain duplicate task configuration keys
+VPy file does not exist in row {row}: {path}
+Invalid encode output name in row {row}: {name}
+Encode output is outside the selected output folder: {path}
+The selected SVT-AV1 encoder does not advertise 12-bit support: {path}
+Task configuration does not match the visible encode rows
+Encode output is missing: {path}
+VPy file does not exist: {path}
+Failed to set the VPy video source: {path}
+Encode pipeline failed with exit code {code}: {path}
+Encoded video output is missing: {path}
+Actual encode source detection
+Automatic encoder metadata parameter generation
+Actual encode source does not exist: {path}
+Actual encode source: {name} (stream {stream}, codec {codec}); output: {output}
+Actual encode source detection failed; encoding will continue: {path}. Error report: {report}
+Automatic encoder metadata parameter generation failed; encoding will continue: {path}. Error report: {report}
+Automatic encoder metadata parameters for {name} ({encoder}): {parameters}
+Analyzing video source metadata: {name}
+Analyzing VapourSynth output metadata: {name}
+Planning automatic encoder metadata parameters: {name}
+Encoding video: {name}
+Encoding video: {name} ({current}/{total} frames)
+Verifying final video metadata: {name}
+Preparing episode {current}/{total}: {name}
+Preparing SP {current}/{total}: {name}
+Extracting main title {current}/{total}: {name}
+Extracting SP {current}/{total}: {name}
+Main title {current}/{total} · {name}
+SP {current}/{total} · {name}
+Processing tracks
+Saving track
+FFprobe exited with code {code}
+FFprobe returned invalid JSON: {error}
+FFprobe did not return a video stream
+VapourSynth output probe exited with code {code}
+VapourSynth output probe returned invalid data: {error}
+VapourSynth output probe returned no frame properties
+VapourSynth output frame properties are inconsistent
+HDR10+ metadata preparation
+HDR10+ metadata will not be retained; encoding will continue: {path}. Error report: {report}
+hdr10plus_tool exited with code {code}
+HDR10+ metadata was retained: {path}
+hdr10plus_tool returned invalid JSON at {path}: {error}
+HDR10+ JSON contains no frame metadata: {path}
+HDR10+ timeline could not be verified; metadata was retained: {path}
+HDR10+ timeline does not match the VapourSynth output; metadata was retained: {path}
+HDR10+ encoded output verification
+HDR10+ metadata was not written to the encoded output; encoding will continue: {path}. Error report: {report}
+hdr10plus_tool did not find HDR10+ metadata in the encoded output
+hdr10plus_tool did not create the injected HEVC output: {path}
+Final video metadata mismatch for {field}: expected {expected}, got {actual} ({path})
+Final HDR metadata verification
+Final HDR metadata verification failed; the output was retained: {path}. Error report: {report}
+HDR metadata automation failed; encoding continued.
+Stage: {stage}
+Source: {path}
+Error: {error}
+unknown
+unavailable
+Encode completed with warnings
+Encode completed with errors
+Blu-ray encode completed with errors
+Encode batch completed with errors.
+Completed rows: {count}
+Completed with warnings: {count}
+Failed rows: {count}
+Error reports:
+Warnings and errors:
+Encode row failed; later rows continued.
+Row type: {row_type}
+Planned output: {path}
+Preserved artifacts:
+None
+Main row
+SP row
+Encode row execution
+Actual encode source and metadata planning
+Dolby Vision preparation
+VapourSynth preparation
+Video encoding
+Dolby Vision RPU injection
+Dolby Vision RPU verification
+Final Matroska mux
+Encode row failed; later rows will continue: {path}. Error report: {report}
+Failed to write Encode row error report: {error}
+Encode cancellation preserved artifacts: {paths}
+Encode batch did not return a result
+Copying companion files
+Copying external subtitles
+[BluraySubtitle] getnative frame-screen round\s
+[BluraySubtitle] getnative capacity:\s
+available_memory=
+sample_budget=
+parallel_samples=
+candidates=
+, selected=
+[BluraySubtitle] getnative round\s
+evaluating\s
+ new samples\s
+(valid_so_far=
+[BluraySubtitle] getnative sample begin\s
+[BluraySubtitle] getnative - multiprocessing unavailable, fallback to single process\s
+[BluraySubtitle] getnative sample failed:\s
+(stage=
+, error=
+[BluraySubtitle] getnative traceback for\s
+[BluraySubtitle] getnative sample:\s
+score=
+range=
+loader=
+curve_valid=
+edge_hit=
+dec_ratio=
+[BluraySubtitle] getnative sample rejected by curve-shape:\s
+[BluraySubtitle] getnative sample skipped (uniform frame):\s
+decreasing_ratio=
+[BluraySubtitle] getnative round complete:\s
+evaluated_total=
+valid_total=
+minimum_to_stop=
+[BluraySubtitle] getnative kernel {index}/{total}: {image} - {kernel} -> {height:.2f}p score={score:.6f} valid={valid} skipped={skipped} kernel_time={kernel_seconds:.1f}s elapsed={elapsed_seconds:.1f}s eta={eta_seconds:.1f}s
+[BluraySubtitle] getnative final curve: {image} - {kernel} -> {height:.2f}p score={score:.6f} valid={valid} elapsed={elapsed_seconds:.1f}s
+[BluraySubtitle] getnative - start analyzing\s
+[BluraySubtitle] getnative -\s
+Getnative analyzing:\s
+score>=
+no confident native resolution
+Chapters
+Edit Subtitle
+view chapters
+Title
+Title image
+Start time
+End time
+Export all chapter files
+Export
+Export scope
+File format
+All playlists on checked discs
+Current main and SP outputs
+Use output filenames and adjusted times. Empty chapters are skipped.
+Use playlist numbers and original times. Multiple discs get separate folders. Empty chapters are skipped.
+Output filename is empty
+Invalid chapter file path: {path}
+No chapters to export.
+Exporting chapters...
+Exported {count} chapter files to {folder}.
+M2TS timing
+view timing
+MPLS play items
+M2TS file
+INTime (45 kHz)
+OUTTime (45 kHz)
+MPLS timeline start
+MPLS timeline end
+ends at file end
+Yes
+No
+play
+preview
+edit
+tsMuxer cannot extract this Blu-ray stream type.
+Audio decoding failed for {path}.
+Extracting {count} playlist ranges from {path}
+Invalid tsMuxer extraction report for {path}.
+Damaged packets in {source} ({track}).
+Recovered {track} from {clip} PID 0x{pid:04X} despite its absence from the PMT.
+PlayItem {item}, {track}, {clip} PID 0x{pid:04X} requires {expected}, but {table} lists {actual}.
+PlayItem {item}, {track}, {clip} PID 0x{pid:04X} is absent from the PMT and has no usable packets.
+Audio repair for {source} ({track}): {repaired} repaired, {recovered} recovered, {padded} padded with silence, {unfilled} unfilled.
+Invalid subtitle file: {path}
+Leaving a gap for {clip} PID {pid}. {error}
+Could not remove temporary disc directory {path}. {error}
+Missing clip information for {path}.
+No data for PID {pid}.
+Selected tracks are unavailable in {path}. {tracks}
+TextST styles differ in {source} ({track}). The merged subtitle track uses the first style.
+Unable to extract {clip} PID {pid}. {error}
+Retry failed audio or subtitle parts by PlayItem. Leave gaps where extraction still fails. A completely missing track or any missing video stops the task.
+No track selection was captured for {path}.
+Use the tsMuxer executable from Haruite/tsMuxer.
+Invalid audio timeline for track {track}: {path}
+Audio timeline mux failed for track {track}
+Audio timeline mux command: {command}
+Standalone audio output cannot preserve playlist gaps: {path}
+Sparse 32-bit FLAC timelines are not supported by FFmpeg
+Extraction shortfall for {source} ({track}): up to {loss:.3f} seconds per interval.
+Decoded audio track {track} is up to {loss:.3f} seconds short before conversion: {path}
+FLAC mismatch on track {track}, interval {index}. Expected {before}, got {after} (samples per channel, Hz, channels). Keeping the original: {path}
+Audio track {track} is {loss:.3f} seconds shorter than the decoded PCM. Keeping the original because the threshold is {threshold:.3f} seconds: {path}
+Converted audio track {track} is {loss:.3f} seconds shorter than the decoded PCM: {path}
+No common FLAC block size preserves all audio gaps.
+Sparse FLAC timeline encoding failed
+Loading...
+Scanning for Blu-ray discs...
+Disc {current}/{total}
+Opening disc
+Reading playlists
+Checking M2TS and CLPI files
+Checking blank final chapters
+Reading disc menus and navigation
+Identifying main playlists and episodes
+Identifying audio tracks
+Identifying audio and subtitle tracks
+Comparing playlist versions
+Calculating disc size
+Checking opening and closing clips
+Reading M2TS timestamps
+Preparing playlist details
+Checking standalone M2TS files
+Updating SP output names
+Scanning bonus feature tracks...
+Applying chapter selection...
+Regenerating configuration...
+Refreshing SP table...
+Updating table rows...
+Error
+[BluraySubtitle] --- traceback (copy from terminal) ---
+Could not start the GUI in a separate process. {error}
+View Log
+Save log to file
+Suppress mpv playback output
+MPLS player
+Single video player
+System association
+Unsupported player · {value}
+System association opens the whole MPLS file without range, angle or external subtitle options. Files inside ISO images use mpv.
+Applies to individual MKV, MKA and M2TS files. Files inside ISO images use mpv.
+Log line limit
+Log window theme
+Background images
+Blur strength
+Main window background image
+Main background image opacity
+Main background image blur strength
+Log window background image
+Log background image opacity
+Log background image blur strength
+Blur strength ranges from 0 to 40. Set it to 0 to keep the background image sharp.
+Select background image
+Image files
+Could not read background image {path}. {error}
+Follow main window
+Find in log
+Cc
+Ignore case
+Previous match
+Next match
+Wrap lines
+Auto-scroll to end
+No matches
+Could not save the log file. {error}
+[BluraySubtitle] Blu-ray folder layout completed.
+[BluraySubtitle] Remux worker: canceled.
+[BluraySubtitle] Remux worker: finished successfully.
+[BluraySubtitle] Remux worker: finished with warnings.
+[BluraySubtitle] Encode worker: canceled.
+[BluraySubtitle] Encode worker: finished successfully.
+[BluraySubtitle] Encode worker: completed with row errors.
+[BluraySubtitle] Encode worker: finished with warnings.
+[BluraySubtitle] Merge worker: finished successfully.
+[BluraySubtitle] Merge worker: canceled.
+[BluraySubtitle] Error (printed to terminal for copy/paste):
+[BluraySubtitle] Error dialog: select text with mouse or use Copy.
+Audio codec choices do not match selected tracks in row {row}
+Audio codec choices do not match selected tracks: {path}
+Audio command: {command}
+Audio conversion failed for track {track}: {path}
+Audio extraction failed for track {track}: {path}
+Could not identify media tracks: {path}
+Dolby Vision command: {command}
+Dolby Vision identification failed; treating the source as FEL: {path} ({error})
+Missing or mixed Dolby Vision profile summary
+dovi_tool exited with code {code}
+Encoding completed from the base layer. The source has FEL or an unrecognized enhancement layer; this tool workflow did not use its image residuals: {path}
+Dolby Vision metadata will not be retained because the VapourSynth output changed color primaries or transfer characteristics: {path}
+Dolby Vision output must be an HEVC stream: {path}
+Dolby Vision: preparing {name}
+Dolby Vision: injecting RPU into {name}
+dovi_tool did not export Dolby Vision L5 metadata: {path}
+Dolby Vision L5 metadata is invalid: {path}
+dovi_tool did not create cropped Dolby Vision RPU metadata: {path}
+Cropped Dolby Vision RPU verification failed: {path}
+Final audio track verification failed: {path}
+Final track language verification failed: {path}
+Final track verification failed: {path}
+Invalid audio codec choice in row {row}
+Mux command: {command}
+Progress: {percent}%
+tsMuxer command: {command}
+No tracks are selected for output: {path}
+Selected audio track is missing from: {path}
+Selected subtitle track is missing from: {path}
+dovi_tool did not create Dolby Vision RPU metadata: {path}
+dovi_tool did not create the Dolby Vision base layer: {path}
+dovi_tool did not create the combined Dolby Vision stream: {path}
+dovi_tool did not create the injected HEVC output: {path}
+dovi_tool did not find Dolby Vision RPU metadata: {path}
+dovi_tool did not return a Dolby Vision RPU summary: {path}
+Dolby Vision RPU summary mismatch for {field}: expected {expected}, got {actual} ({path})
+dovi_tool executable does not exist
+ffmpeg executable does not exist
+ffprobe executable does not exist
+Could not probe audio duration: {path}
+Audio conversion failed for track {track}; keeping the original: {path} ({error})
+Audio probing failed; skipping audio conversion: {path} ({error})
+Batch audio extraction failed; retrying each track: {path} ({error})
+Audio extraction failed for track {track}; keeping the original: {path} ({error})
+Could not detect audio timeline: {path}
+mkvextract did not create the Dolby Vision video track: {path}
+mkvmerge did not create the Dolby Vision base-layer MKV: {path}
+mkvextract not found
+Attachment extraction failed
+Track extraction failed
+Chapter extraction failed
+[M2TS.get_first_pts] seek={seek} stride={stride} sync offset={offset}
+[M2TS.get_first_pts] first PTS from PID 0x{pid} = {pts}
+M2TS native frame rate: path={path!r} PID=0x{pid} codec={codec!r} fps={fps}
+M2TS ffprobe frame rate: path={path!r} fps={fps}
+[M2TS.extract_igs_menu_png] detected IGS PIDs: {pids}
+[M2TS.extract_igs_menu_png] write {name} ({width}x{height})
+ASS/SSA to BDN XML + PNG (Python + libass)
+Input .ass/.ssa file
+Output BDN XML file
+720p, 1080p, 1440p, 2k, or WxH
+For example: 23.976, 24, 25, or 30000/1001
+Additional font directory for libass
+BDN name title
+BDN language code
+Invalid video format: {value}
+Invalid frame rate: {value}
+Cannot determine the video frame rate: {path}
+Failed to load libass; tried: {paths}
+Worker failed to load subtitle track
+Input file not found: {path}
+No dialogue events found
+Interrupted; workers terminated
+Done: {count} events -> {path} (jobs={jobs}, chunks={chunks})
+Invalid BDN XML: missing Description/Format
+Unsupported Blu-ray frame rate: {fps}
+No events found in BDN XML
+Precomputing graphics payloads with jobs={jobs}
+Invalid BDN event timing at event {event}
+Overlapping BDN events are not supported (event {event})
+BDN events are too close for Blu-ray decoding (event {event})
+Packed {current}/{total} events
+Blu-ray compatibility: events={events} epoch_resets={epoch_resets} erasers={erasers} final_composition={composition}
+ASS/SSA to SUP (embedded ass2bdnxml + bdnxml2sup)
+Input ASS/SSA file
+Output SUP file
+Blu-ray compatibility guard (off/on; on follows Spp2Pgs)
+Print detailed Blu-ray compatibility statistics
+ASS to SUP: input={input} video_format={video_format} fps={fps} bd_compat={bd_compat} jobs={jobs}
+Done: {path}
+Temporary files kept: {path}
+Cannot determine video file path
+Cannot open file:\n{path}
+Cannot open folder:\n{path}
+Failed to open vsedit: {error}
+File does not exist:\n{path}
+File does not exist: {path}
+File path is empty
+Folder does not exist:\n{normalized}
+M2TS file not found
+M2TS file not found:\n{m2ts_path}
+MKV file not found
+MPLS file not found:\n{mpls_path}
+Matching Blu-ray directory not found (bdmv_index={bdmv_index}), cannot locate M2TS file
+Matching Blu-ray directory not found (bdmv_index={bdmv_index}), cannot locate MPLS file
+Open File Failed
+Preview script failed: {error}
+Subtitle file does not exist; playback will continue without subtitles
+Copying source
+VapourSynth component is current: {name} {version}
+Installed VapourSynth plugin cannot be loaded: {name}: {detail}
+VapourSynth plugin meets the required version: {name} {installed} >= {target}
+Updating VapourSynth plugin with new build settings: {name}
+VapourSynth plugin needs installation or update: {name} {installed} -> {target}
+Installing VapourSynth component: {name} {version}
+Release binary is incompatible; trying source: {name}: {detail}
+Building VapourSynth component from source: {name} {version}
+Independent VapourSynth components verified: {count}
+Restored VapourSynth component from the build cache: {name}
+Restored VSEdit from the build cache.
+Restored FFTW from the build cache.
+Another VapourSynth installation is running; waiting.
+Compare and edit languages
+Search by text or line number
+All strings
+Modified strings
+Untranslated strings
+Leave blank to use English.
+Save changes to {path}
+Could not save translations. {error}
+
+{language}, line {line}: keep the original placeholders and do not leave English blank.
+The language file changed on disk. Restart before editing {path}.
+The language folder must be separate from the built-in files.
+Left language
+Right language
+Application interface
+mpv
+Text group
+Leave blank to use the player’s default translation.
+Invalid mpv text in {language} on line {line}. Use a single line and keep the formatting placeholders.
+Add language
+
+Source language
+Target language
+Translate
+
+Choose two different supported languages.
+New language file: {name}.txt
+Models to download: {pairs}
+
+Check the source text in {group} on line {line}.
+Preparing LibreTranslate…
+Cancelling…
+Translation failed. {error}
+Cannot add {language}. Choose a new language.
+Could not load the LibreTranslate model list. {error}
+Unexpected download response from {url}.
+
+The downloaded model has the wrong language pair.
+The LibreTranslate model is incomplete.
+Looking up the model for {pair}…
+No LibreTranslate model is available for {pair}.
+Downloading {pair} · {size:.1f} MiB
+Checking the model for {pair}…
+LibreTranslate is unavailable. {error}
+Translating {pair}
+Language of this file
+All supported languages have already been added.
+Save new languages to {path}
+OpenCC is unavailable. {error}
+Converting Chinese with OpenCC…
+{language} (existing)
+OpenCC converts the interface and mpv offline. No model download is needed.
+Preview conversion
+Conversion replaces the right-hand draft. Saving writes a personal copy only.
+Checking the LibreTranslate engine…
+Downloading LibreTranslate ({step}/{count}) · {name} · {size:.1f} MiB
+Engine to download: LibreTranslate
+Incomplete download.
+LibreTranslate translates text on this computer. The engine and models are downloaded only when needed.
+No compatible LibreTranslate component was found for {name}.
+The LibreTranslate engine download failed verification.
+The engine and models are ready for offline translation.
+Show original
+Translate page
+Source page: {page}
+This translation is ready to view.
+View translation
+This page has a bundled translation. No download is needed.
+OpenCC converts this page offline. No model download is needed.
+LibreTranslate translates this page on your computer.

@@ -262,9 +262,39 @@ def build_hdr10plus(ctx, source, stage):
     copy(source / "target/release/hdr10plus_tool", stage / "bin/hdr10plus_tool")
 
 
+def build_translation(ctx, work, stage, versions):
+    # There is no FreeBSD wheel for CTranslate2. Build its CPU backend with the Ports BLAS.
+    source = work / "ctranslate2"
+    build = work / "build"
+    ctx.git_source("https://github.com/OpenNMT/CTranslate2.git", "v" + versions["ctranslate2"], source,
+                   submodules=("third_party/spdlog", "third_party/cpu_features"))
+    ctx.cmake(source, build, "-DBUILD_CLI=OFF", "-DWITH_MKL=OFF", "-DWITH_OPENBLAS=ON",
+              "-DOPENMP_RUNTIME=NONE", "-DCMAKE_INSTALL_LIBDIR=lib")
+    ctx.run("cmake", "--install", build, "--prefix", stage)
+    install = (sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-compile",
+               "--target", stage / "translation")
+    ctx.run(*install, "--no-deps", source / "python", "argos-translate-lt==" + versions["argos-translate-lt"],
+            CTRANSLATE2_ROOT=str(stage), CMAKE_BUILD_PARALLEL_LEVEL=ctx.jobs)
+    ctx.run(*install, "sacremoses==" + versions["sacremoses"], "pyyaml>=5.3,<7")
+    ctx.run(sys.executable, "-B", ROOT / "tools/install_native_opencc.py", versions["opencc"],
+            "--target", stage / "opencc")
+    copy_licenses(source, stage / "legal/ctranslate2")
+
+
 def install_mcp(ctx, stage, version):
     ctx.run(sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-compile",
             "--target", stage / "mcp", f"mcp=={version}")
+
+
+def translation_release(project):
+    from packaging.specifiers import SpecifierSet
+    from packaging.version import Version
+    from src.core.translation_engine import COMPONENT_REQUIREMENTS
+
+    versions = pypi(project)["releases"]
+    supported = SpecifierSet(COMPONENT_REQUIREMENTS.get(project, ""))
+    return max((version for version in supported.filter(versions, prereleases=False)
+                if any(not file.get("yanked") for file in versions[version])), key=Version)
 
 
 def build_source_tools(ctx, tsmuxer):
@@ -278,6 +308,8 @@ def build_source_tools(ctx, tsmuxer):
         filters = pool.submit(resolve_releases, [*names, "edge264"])
         metadata = pypi("VapourSynth")
         mcp_version = pypi("mcp")["info"]["version"]
+        translation = {name: translation_release(name) for name in
+                       ("ctranslate2", "argos-translate-lt", "sacremoses", "opencc")}
         archive, = (asset for asset in metadata["releases"][VAPOURSYNTH_VERSION] if asset["packagetype"] == "sdist")
         releases = filters.result()
         releases["rife"] = PluginRelease(*rife.result())
@@ -288,6 +320,9 @@ def build_source_tools(ctx, tsmuxer):
                   recipe=recipe_digest(build_menu_opencv),
                   packages=("cmake-core", "ninja", "py" + PYTHON_VERSION.replace(".", "") + "-numpy"),
                   python_abi=True)
+    ctx.component("translation", [translation, digest(ROOT / "tools/install_native_opencc.py")],
+                  lambda work, stage: build_translation(ctx, work, stage, translation),
+                  recipe=recipe_digest(build_translation), packages=("cmake-core", "ninja", "openblas"), python_abi=True)
     ctx.component("mcp", mcp_version, lambda _, stage: install_mcp(ctx, stage, mcp_version),
                   recipe=recipe_digest(install_mcp), packages=("rust",), python_abi=True)
     ctx.component("vapoursynth", [VAPOURSYNTH_VERSION, archive["digests"]["sha256"]],

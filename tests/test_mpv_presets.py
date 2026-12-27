@@ -1,15 +1,52 @@
 """Exercise dependency discovery and upgrades of the editable player configuration."""
 
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
+from src.core.i18n import Catalogs, MPV_LANGUAGE_DIRECTORY
 from src.core.mpv_plugins import PRESETS, RIFE_FILES, available_presets, plugin_filename
-from src.runtime.mpv_menu import prepare_mpv_config
+from src.runtime.mpv_menu import mpv_language_options, prepare_mpv_config
 from tools.mpv.install import playback_files
 
 
 class MpvPresetTests(unittest.TestCase):
+    def test_player_overrides_extend_uosc_without_rewriting_menu_commands(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "player"
+            native = config / "scripts/uosc/intl"
+            native.mkdir(parents=True)
+            (native / "fr.json").write_text(json.dumps({"Chapter %s": "Part %s", "Chapters": "Parts"}))
+            menu = config / "menu.en.conf"
+            original = "&Stop\tstop\thidden=pause\nCustom\tshow-text 'Mine'\n"
+            menu.write_text(original, encoding="utf-8")
+            personal = root / "languages/mpv"
+            personal.mkdir(parents=True)
+            (personal / "French.txt").write_text("", encoding="utf-8")
+            player = Catalogs(Path(__file__).resolve().parents[1] / MPV_LANGUAGE_DIRECTORY, personal, player=True)
+            draft = player.texts["French"].copy()
+            draft[player.line_numbers["&Stop"]] = "End"
+            draft[player.line_numbers["Chapter %s"]] = "Section %s"
+            draft[player.line_numbers["Saved as default settings"]] = "Defaults saved"
+            english = player.texts["en"].copy()
+            english[player.line_numbers["Chapters"]] = "My chapters"
+            player.save({"French": draft, "en": english})
+            with patch("src.runtime.mpv_menu.mpv_catalogs", return_value=player):
+                options, temporary = mpv_language_options("French", config)
+            with temporary:
+                args = dict(item.removeprefix("--script-opts-append=").split("=", 1) for item in options)
+                path, locale = args["uosc-languages"].rsplit(",", 1)
+                self.assertEqual(locale, "fr")
+                self.assertEqual(json.loads(Path(path).read_bytes()), {"Chapter %s": "Section %s"})
+                self.assertEqual(args["bluray_defaults-saved"], "Defaults saved")
+                self.assertEqual(Path(args["select-menu_conf_path"]).read_text(encoding="utf-8"),
+                                 original.replace("&Stop", "End (&S)"))
+            self.assertEqual(menu.read_text(encoding="utf-8"), original)
+            self.assertFalse(Path(path).exists())
+
     def test_missing_model_and_menu_upgrade_preserve_player_customizations(self):
         with TemporaryDirectory() as directory:
             runtime = Path(directory)

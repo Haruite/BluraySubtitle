@@ -241,6 +241,15 @@ zsmooth DLL 静态链接单精度 FFTW，并以基础 x86-64 指令集为编译�
 
 ---
 
+## 界面语言转换与翻译
+
+- [OpenCC](https://github.com/BYVoid/OpenCC) 的中文转换库、配置和词典使用 [Apache-2.0 许可](https://github.com/BYVoid/OpenCC/blob/master/LICENSE)。
+- [Argos 分词器](https://pypi.org/project/argos-translate-lt/)和 [SacreMoses](https://github.com/alvations/sacremoses) 使用 MIT 许可。这些组件随翻译引擎按需下载。引擎缓存内的 `.dist-info` 目录包含版本信息和许可文件。
+- [CTranslate2](https://github.com/OpenNMT/CTranslate2/blob/master/LICENSE) 使用 MIT 许可。Copyright (c) 2018- SYSTRAN. Copyright (c) 2019- The OpenNMT Authors.
+- [SentencePiece](https://github.com/google/sentencepiece/blob/master/LICENSE) 使用 Apache-2.0 许可。[翻译模型](https://github.com/argosopentech/argospm-index)按需单独下载。
+
+---
+
 ## libsndfile
 
 - **文件** `_soundfile_data/libsndfile_{{WINDOWS_ARCHITECTURE}}.dll`，由 SoundFile 加载，用于检测 PCM 位深。

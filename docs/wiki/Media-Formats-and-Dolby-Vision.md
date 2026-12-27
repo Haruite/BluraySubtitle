@@ -259,6 +259,12 @@ For XML, the script prefers the default visible edition and falls back to the fi
 
 For in-place edits, keeping existing chapters makes the new edition the default and retains the original editions separately. Replacement writes only the new chapters. Undo checks file identity, length and the affected byte ranges, then restores just those ranges. The next in-place edit replaces the undo record. Creating sidecars leaves it intact.
 
+## mpv interface language
+
+For playback started from BluraySubtitle, choose **mpv** in [Compare and edit languages](../../README.md#interface-and-settings). The right-click menu, playback controls and script messages share a player language file. Keep `%s` placeholders and menu shortcut markers such as `&S`. Each string occupies a single line.
+
+To translate the file directly, copy `mpv/English.txt` from the built-in language folder to `languages/mpv` beside `config.json`. Use the same filename as the interface translation, such as `Français.txt`. uosc uses its own matching language when available. You can override individual messages. Entries without a translation fall back to English. Existing players keep their current settings until you start a new session.
+
 ## mpv timeline previews
 
 The bundled uosc and thumbfast provide hover previews for ordinary video, BDMV and ISO sources. Disc previews follow the active playlist and pause during interactive menus. MVC previews show one eye. Configurations with an existing thumbnail provider keep it. See [Blu-ray playback and previews](../development/media-pipeline-and-tool-selection.md#blu-ray-playback-and-previews-in-mpv) for differences in track selection between playback and output.

@@ -15,11 +15,20 @@ from PyQt6.QtWidgets import (
 )
 
 from src.core.project_documentation import ProjectDocumentation
+from .document_translation import DocumentTranslationDialog, TranslatedPage
 from .widget_animations import AnimatedDialog, AnimatedMessageBox
 
 
 REPOSITORY_FILES = 'https://github.com/Haruite/BluraySubtitle/blob/main/'
 _ITEM_PATH = Qt.ItemDataRole.UserRole
+
+
+@dataclass
+class _Visit:
+    page: Path
+    fragment: str
+    language: str = ""
+    scroll: int | None = None
 
 
 @dataclass(frozen=True)
@@ -200,7 +209,10 @@ class DocumentationDialog(AnimatedDialog):
         self.documentation = documentation
         self.pages = documentation.index()
         self.items = {}
-        self.history: list[tuple[Path, str, int | None]] = []
+        self.history: list[_Visit] = []
+        self.translations: dict[tuple[Path, str], TranslatedPage] = {}
+        self.current_language = ""
+        self.preferred_language = ""
         self.history_index = -1
         self.current_page: Path | None = None
         self.anchors = {}
@@ -244,6 +256,14 @@ class DocumentationDialog(AnimatedDialog):
         navigation.addWidget(self.forward)
         navigation.addSpacing(6)
         navigation.addLayout(heading, 1)
+        self.original_button = QPushButton(self.translate('Show original'), self.header)
+        self.original_button.clicked.connect(lambda: self._switch_language(""))
+        self.original_button.hide()
+        navigation.addWidget(self.original_button)
+        self.translate_button = QPushButton(self.translate('Translate'), self.header)
+        self.translate_button.setEnabled(False)
+        self.translate_button.clicked.connect(self._translate_page)
+        navigation.addWidget(self.translate_button)
         panels.addWidget(self.header)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, workspace)
@@ -306,30 +326,49 @@ class DocumentationDialog(AnimatedDialog):
         if item is not None and (path := item.data(0, _ITEM_PATH)):
             self.open_page(Path(path))
 
-    def open_page(self, page: Path, fragment: str = '') -> None:
-        if self.history_index >= 0 and self.history[self.history_index][:2] == (page, fragment):
+    def _translate_page(self):
+        preferred = self.preferred_language or getattr(self.parent(), "_language_code", "en")
+        dialog = DocumentTranslationDialog(self, preferred)
+        dialog.setWindowOpacity(self.windowOpacity())
+        if dialog.exec() == AnimatedDialog.DialogCode.Accepted:
+            self.preferred_language = dialog.target.currentData()
+            self._switch_language(self.preferred_language)
+        dialog.deleteLater()
+
+    def _switch_language(self, language):
+        if self.current_language == language:
             return
+        bar = self.reader.verticalScrollBar()
+        fraction = bar.value() / max(1, bar.maximum())
+        self.open_page(self.current_page, language=language)
+        bar.setValue(round(fraction * bar.maximum()))
+
+    def open_page(self, page: Path, fragment: str = '', *, language: str = '') -> None:
+        visit = _Visit(page, fragment, language)
+        if self.history_index >= 0:
+            current = self.history[self.history_index]
+            if (current.page, current.fragment, current.language) == (page, fragment, language):
+                return
         try:
             self._save_scroll()
-            self._display(page, fragment, None)
+            self._display(visit)
         except (OSError, ValueError) as error:
             AnimatedMessageBox.warning(self, self.translate('Project documentation'), str(error))
             return
-        self.history[self.history_index + 1:] = [(page, fragment, None)]
+        self.history[self.history_index + 1:] = [visit]
         self.history_index += 1
         self._update_history_buttons()
 
     def _save_scroll(self):
         if self.history_index >= 0:
-            page, fragment, _ = self.history[self.history_index]
-            self.history[self.history_index] = page, fragment, self.reader.verticalScrollBar().value()
+            self.history[self.history_index].scroll = self.reader.verticalScrollBar().value()
 
     def _move_history(self, step: int):
         position = self.history_index + step
         if 0 <= position < len(self.history):
             try:
                 self._save_scroll()
-                self._display(*self.history[position])
+                self._display(self.history[position])
             except (OSError, ValueError) as error:
                 AnimatedMessageBox.warning(self, self.translate('Project documentation'), str(error))
                 return
@@ -340,21 +379,41 @@ class DocumentationDialog(AnimatedDialog):
         self.back.setEnabled(self.history_index > 0)
         self.forward.setEnabled(self.history_index + 1 < len(self.history))
 
-    def _display(self, page: Path, fragment: str, scroll: int | None):
-        if page != self.current_page:
-            markdown = self.documentation.read(page)
-            path = self.documentation.file(page)
-            self.reader.document().setBaseUrl(QUrl.fromLocalFile(str(path)))
+    def _display(self, visit: _Visit):
+        page, fragment, scroll = visit.page, visit.fragment, visit.scroll
+        translation = self.translations.get((page, visit.language))
+        source = translation.source if translation else page
+        if page != self.current_page or visit.language != self.current_language:
+            markdown = translation.markdown if translation else self.documentation.read(source)
+            path = self.documentation.file(source)
+            document = self.reader.document()
+            document.setBaseUrl(QUrl.fromLocalFile(str(path)))
             self.reader.setMarkdown(markdown)
+            original_anchors = ()
+            if translation and translation.replacements:
+                original_anchors = tuple(_heading_anchors(document))
+                translation.apply(document)
             self.reader.style_page(self.colors)
-            self.anchors = _heading_anchors(self.reader.document())
+            self.anchors = _heading_anchors(document)
+            if original_anchors:
+                # Keep links to the original Markdown headings working after translating their captions.
+                self.anchors.update(zip(original_anchors, list(self.anchors.values())))
             self.current_page = page
-            self.page_title.setText(self.pages[page])
+            self.current_language = visit.language
+            self.original_button.setVisible(bool(translation))
+            self.translate_button.setEnabled(True)
+            title = self.pages[source]
+            if translation:
+                first = document.firstBlock()
+                if first.blockFormat().headingLevel():
+                    title = first.text()
+                title = f'{title} · {translation.language}'
+            self.page_title.setText(title)
             with QSignalBlocker(self.tree):
                 item = self.items[page]
                 self.tree.setCurrentItem(item)
                 self.tree.scrollToItem(item)
-        location = page.as_posix()
+        location = source.as_posix()
         if fragment:
             location += '#' + fragment
         self.location.setText(location)
@@ -380,7 +439,11 @@ class DocumentationDialog(AnimatedDialog):
             except (OSError, ValueError):
                 return
             if page in self.pages:
-                self.open_page(page, fragment)
+                version = self.translations.get((self.current_page, self.current_language))
+                if version and page == version.source and fragment:
+                    self.open_page(self.current_page, fragment, language=self.current_language)
+                else:
+                    self.open_page(page, fragment)
                 return
             # Repository links to scripts and other source files still have a destination in extracted packages.
             url = QUrl(REPOSITORY_FILES).resolved(QUrl(page.as_posix()))

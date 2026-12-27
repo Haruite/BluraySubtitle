@@ -384,6 +384,7 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
             apply_config=apply_config,
             start_update=self._start_program_update,
         )
+        dialog.translations_changed.connect(lambda: self._apply_language(self._language_code))
         dialog.encode_device_controls.set_devices(self.encode_device_controls.devices)
         self.encode_device_controls.devices_changed.connect(dialog.encode_device_controls.set_devices)
         self._apply_window_opacity(dialog)

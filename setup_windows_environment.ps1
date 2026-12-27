@@ -181,6 +181,7 @@ $script:PythonPackages = @(
     [pscustomobject]@{ Distribution = "Cython"; Import = "import Cython" },
     [pscustomobject]@{ Distribution = "numpy"; Import = "import numpy" },
     [pscustomobject]@{ Distribution = "pycountry"; Import = "import pycountry" },
+    [pscustomobject]@{ Distribution = "packaging"; Import = "import packaging.tags" },
     [pscustomobject]@{ Distribution = "cryptography"; Import = "from cryptography.hazmat.primitives.serialization import pkcs7" },
     [pscustomobject]@{ Distribution = "PyQt6"; Import = "from PyQt6 import QtCore" },
     [pscustomobject]@{ Distribution = "mcp"; Import = "from mcp.server import MCPServer" },
@@ -1321,9 +1322,9 @@ function Get-LatestPythonPackageVersion {
     $arguments = @(
         "-m", "pip", "index", "versions", $Distribution,
         "--json",
-        "--only-binary=:all:",
         "--disable-pip-version-check"
     )
+    if ($Distribution -ne "opencc") { $arguments += "--only-binary=:all:" }
     if ($script:ProxyAddress -ne "DIRECT") {
         $arguments += @("--proxy", $script:ProxyAddress)
     }
@@ -2297,9 +2298,9 @@ function Install-PythonPackage {
         "-m", "pip", "install",
         "--disable-pip-version-check",
         "--upgrade",
-        "--only-binary=:all:",
         $Distribution
     )
+    if ($Distribution -ne "opencc") { $arguments += "--only-binary=:all:" }
     if ($ForceReinstall) {
         $arguments += "--force-reinstall"
     }
@@ -5178,6 +5179,33 @@ function Register-StageTwoComponents {
         -Verify { Test-Ninja } `
         -ReuseInstalled:($Mode -eq "Build")
 
+    # OpenCC may require a native build on the newest Python or on ARM64.
+    Register-SetupComponent `
+        -Name "opencc" `
+        -EnglishName "OpenCC" `
+        -ChineseName "OpenCC" `
+        -GetInstalledVersion { Get-PythonPackageVersion "opencc" } `
+        -GetAvailableVersion { Get-LatestPythonPackageVersion "opencc" } `
+        -Install {
+            param($Version)
+            $previousPath = $env:PATH
+            try {
+                $env:PATH = "$(Split-Path -Parent $script:ToolPaths.CMake);$previousPath"
+                if ($script:IsArm64) {
+                    $arguments = @("-B", (Join-Path $script:SetupDirectory "tools\install_native_opencc.py"), $Version)
+                    if ($script:ProxyAddress -ne "DIRECT") {
+                        $arguments += @("--proxy", $script:ProxyAddress)
+                    }
+                    Invoke-SetupCommand -FilePath (Get-ActivePythonExecutable) -Arguments $arguments | Out-Null
+                } else {
+                    Install-PythonPackage "opencc"
+                }
+            }
+            finally { $env:PATH = $previousPath }
+        } `
+        -Verify { Test-PythonPackageImport "from opencc import OpenCC; OpenCC('s2twp'); OpenCC('s2hkp')" } `
+        -BuildToolchain "msvc"
+
     if (-not $script:IsArm64) {
         Register-SetupComponent `
             -Name "nasm" `
@@ -5779,7 +5807,7 @@ function Invoke-WindowsSetup {
     Register-StageFourComponents
     if ($CompatibilityWorkDirectory) {
         Initialize-ConfiguredToolPaths
-        foreach ($name in @("python", "python-dependencies", "mkvtoolnix", "dovi-tool", "hdr10plus-tool")) {
+        foreach ($name in @("python", "python-dependencies", "opencc", "mkvtoolnix", "dovi-tool", "hdr10plus-tool")) {
             $script:RegisteredComponents.Remove($name)
         }
     }

@@ -16,7 +16,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.core.bdj_paths import java_archives, java_home
-from tools.macos_build_support import download
+from tools.libbluray_source import libbluray_source
 
 
 def verify_jars(jars: tuple[Path, Path]) -> None:
@@ -45,8 +45,7 @@ def build_jars(version: str, directory: Path, cache: Path, jdk: Path | None = No
     # Match libbluray's Java SE build.xml, including the AWT boot classes.
     level = "7" if 'JAVA_VERSION="17.' in (jdk / "release").read_text(encoding="utf-8") else "8"
     base = f"libbluray-{version}"
-    url = f"https://code.videolan.org/videolan/libbluray/-/archive/{version}/{base}.tar.gz"
-    archive = download(url, cache)
+    archive, _ = libbluray_source(version, cache)
     javac = jdk / "bin" / ("javac.exe" if sys.platform == "win32" else "javac")
     directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=directory) as tmp:
@@ -90,6 +89,7 @@ def stage_bdj(runtime: Path, cache: Path, previous: Path | None = None) -> tuple
     directory = runtime / "share/java"
     # Desktop setup prepares a fresh runtime before switching over from the installed one.
     if previous and (jars := current_jars(version, previous / "share/java")):
+        print(f"Reusing verified libbluray {version} BD-J and AWT JARs.", flush=True)
         directory.mkdir(parents=True, exist_ok=True)
         for jar in jars:
             shutil.copy2(jar, directory)
@@ -100,10 +100,11 @@ def stage_bdj(runtime: Path, cache: Path, previous: Path | None = None) -> tuple
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version")
-    parser.add_argument("jdk", type=Path)
+    parser.add_argument("jdk", type=Path, nargs="?")
+    parser.add_argument("--directory", type=Path, default=Path.home() / ".bluraysubtitle/bdj")
     parser.add_argument("--check", action="store_true", help="Check both installed BD-J archives without building.")
     args = parser.parse_args()
-    home = Path.home() / ".bluraysubtitle/bdj"
+    home = args.directory
     if args.check:
         print("ready" if current_jars(args.version, home) else "build")
     else:

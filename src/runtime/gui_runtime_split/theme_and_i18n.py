@@ -5,12 +5,12 @@ import sys
 from PyQt6.QtCore import QLibraryInfo, QRectF, Qt, QTimer, QTranslator
 from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPainterPath, QPalette, QPen
 from PyQt6.QtWidgets import QApplication, QLabel, QTabBar, QWidget, QPlainTextEdit, QTextEdit, QLineEdit, QGroupBox, \
-    QComboBox, QDialogButtonBox, QProxyStyle, QStyle, QTableWidget
+    QAbstractButton, QComboBox, QDialogButtonBox, QProxyStyle, QStyle, QTableWidget
 
 from src.core import APP_TITLE
 import src.core.settings as core_settings
-from src.core.i18n import I18N_EN_TO_ZH, I18N_ZH_TO_EN, translate_text
-from src.runtime.gui_runtime_classes.custom_table_widget import editable_table_border_color
+from src.core.i18n import catalogs, translate_text
+from src.runtime.gui_runtime_classes.custom_table_widget import UiLanguageCombo, editable_table_border_color
 from src.runtime.gui_runtime_classes.desktop_appearance import apply_title_bar_theme, desktop_appearance
 from src.runtime.gui_runtime_classes.widget_animations import set_window_opacity, supports_window_opacity
 from .gui_base import BluraySubtitleGuiBase
@@ -595,18 +595,18 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
                 set_window_opacity(target, opacity)
 
     def t(self, text: str) -> str:
-        return translate_text(str(text), getattr(self, '_language_code', None) or core_settings.CURRENT_UI_LANGUAGE)
+        # Build widgets with canonical English first, even if English itself was edited.
+        if self._displayed_messages is None:
+            return str(text)
+        return translate_text(str(text), self._language_code)
 
     def _refresh_language_combo(self):
         if not hasattr(self, 'language_label') or not hasattr(self, 'language_combo'):
             return
-        current_code = self.language_combo.currentData() or 'en'
         self.language_label.setText(self.t('Language'))
         self.language_combo.blockSignals(True)
-        self.language_combo.setItemText(0, 'English')
-        self.language_combo.setItemText(1, translate_text('Simplified Chinese', 'zh'))
-        idx = 0 if current_code == 'en' else 1
-        self.language_combo.setCurrentIndex(idx)
+        self.language_combo.refresh_languages()
+        self.language_combo.setCurrentIndex(self.language_combo.findData(self._language_code))
         self.language_combo.blockSignals(False)
 
     def _refresh_theme_combo(self):
@@ -907,24 +907,39 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
         self._apply_theme(str(mode))
 
     def _translate_widget_texts(self):
-        tooltip_catalog = I18N_ZH_TO_EN if self._language_code == 'en' else I18N_EN_TO_ZH
+        catalog = catalogs()
+        # A save replaces the displayed strings even when the language stays the same.
+        before = self._displayed_messages or catalog.originals['en']
+        after = catalog.messages[self._language_code]
+        previous_rows = {text: row for row, text in enumerate(before) if text}
+        self._displayed_messages = after
+
+        def translated(widget, field, text):
+            # Two labels can have the same translation. Keep each source row
+            # until the application changes that label independently.
+            row = widget.property(field)
+            if row is None or before[row] != text:
+                row = previous_rows.get(text)
+                if row is None:
+                    row = catalog.line_numbers.get(text)
+                if row is None:
+                    return text
+                widget.setProperty(field, row)
+            return after[row]
+
         for widget in self.findChildren(QWidget):
             if widget.property('encodeDeviceName'):
                 continue
             source = widget.property('toolTipSource')
             tooltip = widget.toolTip()
             # Unmarked tooltips can contain file paths. Only translate a complete catalog entry.
-            if source or tooltip in tooltip_catalog:
-                widget.setToolTip(self.t(source or tooltip))
-            if widget.objectName() == 'encodeParametersEdit':
-                widget.setAccessibleName(self.t('Encoder parameters'))
-            if widget.objectName() == 'encodeCommandEdit':
-                widget.setAccessibleName(self.t('Encoder command'))
-            if widget.objectName() == 'mainPlaylistToggle':
-                name = self.t('main')
-                widget.setToolTip(name)
-                widget.setAccessibleName(name)
-            if widget is getattr(self, 'language_combo', None):
+            if source:
+                widget.setToolTip(self.t(source))
+            elif tooltip:
+                widget.setToolTip(translated(widget, 'i18nToolTip', tooltip))
+            if name := widget.accessibleName():
+                widget.setAccessibleName(translated(widget, 'i18nAccessibleName', name))
+            if isinstance(widget, UiLanguageCombo):
                 continue
             if widget is getattr(self, 'theme_combo', None):
                 continue
@@ -932,28 +947,23 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
                 continue
             if widget is getattr(self, 'subtitle_suffix_combo', None):
                 continue
-            if isinstance(widget, QLineEdit) and widget.placeholderText() in tooltip_catalog:
-                widget.setPlaceholderText(self.t(widget.placeholderText()))
+            if isinstance(widget, (QLineEdit, QComboBox)) and widget.placeholderText():
+                widget.setPlaceholderText(translated(widget, 'i18nPlaceholder', widget.placeholderText()))
             if isinstance(widget, (QLineEdit, QPlainTextEdit)):
                 continue
             if isinstance(widget, QGroupBox):
                 title_getter = getattr(widget, 'title', None)
                 title_text = title_getter() if callable(title_getter) else ''
                 if title_text:
-                    widget.setTitle(self.t(title_text))
+                    widget.setTitle(translated(widget, 'i18nTitle', title_text))
             if isinstance(widget, QTabBar):
-                if widget is self.function_tabbar:
-                    widget.setAccessibleName(self.t('Function'))
                 widget.blockSignals(True)
                 try:
                     for i in range(widget.count()):
-                        widget.setTabText(i, self.t(widget.tabText(i)))
+                        widget.setTabText(i, translated(widget, f'i18nTab{i}', widget.tabText(i)))
                 finally:
                     widget.blockSignals(False)
             if isinstance(widget, QComboBox):
-                placeholder = widget.placeholderText()
-                if placeholder in tooltip_catalog:
-                    widget.setPlaceholderText(self.t(placeholder))
                 if widget.property('episodeChoice'):
                     # Assignments share a model rebuilt after the language change.
                     continue
@@ -976,19 +986,14 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
                 try:
                     builtin_count = widget.property('encodePresetBuiltinCount')
                     for i in range(widget.count() if builtin_count is None else builtin_count):
-                        widget.setItemText(i, self.t(widget.itemText(i)))
+                        widget.setItemText(i, translated(widget, f'i18nItem{i}', widget.itemText(i)))
                 finally:
                     widget.blockSignals(False)
-            if hasattr(widget, 'text') and hasattr(widget, 'setText'):
-                try:
-                    txt = widget.text()
-                    if isinstance(txt, str) and txt:
-                        widget.setText(self.t(txt))
-                except Exception:
-                    pass
+            if isinstance(widget, (QLabel, QAbstractButton)) and widget.text():
+                widget.setText(translated(widget, 'i18nText', widget.text()))
 
     def _apply_language(self, language_code: str):
-        code = 'zh' if language_code == 'zh' else 'en'
+        code = language_code if language_code in catalogs().languages else 'en'
         self._language_code = code
         core_settings.CURRENT_UI_LANGUAGE = code
         self._language_updating = True
@@ -1001,7 +1006,7 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
                     self._qt_translator = translator
                 else:
                     translator.deleteLater()
-            elif code == 'en' and self._qt_translator is not None:
+            elif code != 'zh' and self._qt_translator is not None:
                 QApplication.removeTranslator(self._qt_translator)
                 self._qt_translator.deleteLater()
                 self._qt_translator = None

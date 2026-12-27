@@ -12,7 +12,7 @@ from html import escape
 from pathlib import Path
 from typing import Callable
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFontDatabase, QImageReader, QShowEvent
 from PyQt6.QtNetwork import QNetworkReply
 from PyQt6.QtWidgets import (
@@ -65,7 +65,7 @@ from src.core.encode_presets import (
     ENCODE_PRESET_NAMES,
     encode_presets_for_encoder,
 )
-from src.core.i18n import translate_text
+from src.core.i18n import catalogs
 from src.core.tool_paths import (
     ENCODER_PATH_NAMES, MKVTOOLNIX_TOOLS, TOOL_DIRECTORY_NAMES, TOOL_PATH_NAMES,
     bundle_directory, resolve_tool_paths, tool_path_exists, using_tool_paths,
@@ -96,9 +96,10 @@ from src.runtime.program_update import (
 )
 
 from .custom_box import PathEdit
-from .custom_table_widget import PathCellDelegate, SelectionTableWidget, StyledComboBox
+from .custom_table_widget import PathCellDelegate, SelectionTableWidget, StyledComboBox, UiLanguageCombo
 from .encode_devices import EncodeDeviceControls, GpuProbeThread
 from .encode_preset_editor import validate_custom_preset_names
+from .language_editor import LanguageEditor
 from .vpy_template_editor import VpyTemplateEditor
 from .file_dialog import choose_path
 from .disc_filters import DiscFilters
@@ -109,6 +110,8 @@ from .widget_animations import (
 
 
 class SettingsDialog(AnimatedDialog):
+    translations_changed = pyqtSignal()
+
     def __init__(
             self,
             config: AppConfig,
@@ -240,6 +243,20 @@ class SettingsDialog(AnimatedDialog):
         available_height = available.height() - frame_height
         self.resize(self.width(), min(content_height + controls_height, available_height))
 
+    def _edit_languages(self):
+        catalog = catalogs()
+        if not catalog.messages["en"]:
+            AnimatedMessageBox.warning(self, self.t("Compare and edit languages"), catalog.errors[0])
+            return
+        previous = catalog.messages
+        editor = LanguageEditor(self.language_combo.currentData(), self.t, self)
+        set_window_opacity(editor, window_opacity(self))
+        if editor.exec() == AnimatedDialog.DialogCode.Accepted and previous is not catalog.messages:
+            self.language_combo.refresh_languages()
+            self.translations_changed.emit()
+            self.setWindowTitle(self.t("Settings"))
+        editor.deleteLater()
+
     def _build_general_tab(self) -> QWidget:
         tab = QWidget(self)
         form = QFormLayout(tab)
@@ -268,13 +285,13 @@ class SettingsDialog(AnimatedDialog):
         ))
         form.addRow(self.save_disc_error_log_checkbox)
 
-        self.language_combo = StyledComboBox(tab)
-        self.language_combo.addItem("English", "en")
-        self.language_combo.addItem(
-            translate_text("Simplified Chinese", "zh"),
-            "zh",
-        )
-        form.addRow(self.t("UI language"), self.language_combo)
+        language_row = QHBoxLayout()
+        self.language_combo = UiLanguageCombo(tab)
+        language_row.addWidget(self.language_combo, 1)
+        self.edit_languages = QPushButton(self.t("Compare and edit languages"), tab)
+        self.edit_languages.clicked.connect(self._edit_languages)
+        language_row.addWidget(self.edit_languages)
+        form.addRow(self.t("UI language"), language_row)
 
         self.theme_combo = StyledComboBox(tab)
         self.theme_combo.addItem(self.t("Light"), "light")

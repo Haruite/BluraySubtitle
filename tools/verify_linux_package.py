@@ -160,7 +160,8 @@ def verify(bundle: Path, work: Path) -> None:
         "BLURAY_SUBTITLE_CONFIG_DIR": str(work / "config"),
     }
 
-    subprocess.run([bundle / "BluraySubtitle", "--verify-disc-runtime"], cwd=work, env=env, timeout=90, check=True)
+    for check in ("--verify-disc-runtime", "--verify-translation-runtime"):
+        subprocess.run([bundle / "BluraySubtitle", check], cwd=work, env=env, timeout=90, check=True)
     verify_gui_branches(bundle, work, env)
     subprocess.run(
         [native / "python/bin/python3", "-c",

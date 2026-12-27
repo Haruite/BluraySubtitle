@@ -82,6 +82,7 @@ class BluraySubtitleGuiBase(QWidget):
         self._disc_scan_worker = None
         self._input_folder_values = None
         self._language_code = None
+        self._displayed_messages = None
         self._language_updating = None
         self._last_config_inputs = None
         self._last_configuration_34 = None

@@ -26,9 +26,10 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 
 ### Interface and settings
 
-- The interface supports English and Simplified Chinese. Light mode follows the desktop accent color. Dark and Colorful have their own palettes. Opacity is adjustable on supported desktops.
+- In **Settings → General → Compare and edit languages**, add a language or edit translations for the interface and [mpv](docs/wiki/Media-Formats-and-Dolby-Vision.md#mpv-interface-language).
+- Light mode follows the desktop accent color. Dark and Colorful have their own palettes. Opacity is adjustable on supported desktops.
 - Set default table heights and the number of playlist rows per disc in **Settings → Interface**. Drag the handle below a table to resize it, or double-click the handle to restore its default.
-- Open **Documentation** in the toolbar to browse the README, wiki, and development documents. Links between bundled pages open in the same window.
+- Open **Documentation** to browse the README, wiki and development guides. Click **Translate** to translate the current page.
 - Set the default output parent folders for Blu-ray Remux, Encode and Blu-ray DIY under **Settings → General**.
 - Open **Tools** to check for updates or create launch shortcuts.
 - Interactive controls and editable cells have a highlighted border. Hover over an editable cell for a tooltip. Double-click a read-only cell for a message that its contents can only be copied.

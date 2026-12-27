@@ -22,7 +22,7 @@ from src.core.tool_paths import default_mpv_config_directory
 from src.runtime import mpv_environment
 from src.runtime.mpv_menu import (
     FILTER_MENU, LAZY_PROFILES, PLAYBACK_INCLUDES, default_mpv_config, menu_labels, preset_menu, translate_mpv_menu,
-    has_thumbnail_engine, with_mvc_menu,
+    has_thumbnail_engine, script_options, with_mvc_menu,
 )
 from tools.mpv import PLAYER_FILES
 
@@ -199,6 +199,8 @@ def update_main_config(original: str, language: str) -> str:
         del lines[start:end + 1]
     original = "\n".join(lines).rstrip("\n")
     uosc_language = "zh-hans" if language == "zh" else "en"
+    messages = script_options(menu_labels() if language == "zh" else {}, "bluray_defaults", "bluray_vs", "bluray_mvc")
+    script_settings = "".join(f"script-opts-append={json.dumps(entry, ensure_ascii=False)}\n" for entry in messages)
     profile_paths = {f"~~/{LAZY_PROFILES}", f"~~home/{LAZY_PROFILES}"}
     has_profile_include = any(
         key.strip() == "include" and value.strip().strip('"') in profile_paths
@@ -212,6 +214,7 @@ def update_main_config(original: str, language: str) -> str:
         f"script-opts-append=uosc-languages={uosc_language}\n"
         f"script-opts-append=bluray_defaults-language={language}\n"
         f"script-opts-append=bluray_vs-language={language}\n"
+        f"{script_settings}"
         f"{profile_include}"
         f"{PLAYBACK_INCLUDES[1]}\n"
         f"{END}\n"
@@ -382,8 +385,6 @@ def playback_files(destination: Path, plugin_dir: Path, original_menu: str) -> d
     files.update({
         destination / "bluray-vs/rife_assets.py": (ASSETS.parents[1] / "src/core/mpv_plugins.py").read_bytes(),
         destination / "bluray-modules/atomic_write.lua": (ASSETS / "atomic_write.lua").read_bytes(),
-        destination / "scripts/bluray_vs.lua": (ASSETS / "bluray_vs.lua").read_bytes(),
-        destination / "scripts/bluray_defaults.lua": (ASSETS / "bluray_defaults.lua").read_bytes(),
     })
     for relative, source in PLAYER_FILES.items():
         files[destination / relative] = (ASSETS / source).read_bytes()

@@ -78,7 +78,7 @@ def preserve_configuration(plan: dict, runtime: Path, next_runtime: Path) -> Non
     new_config = (next_runtime / relative).resolve()
     if not old_config.is_relative_to(runtime) or not new_config.is_relative_to(next_runtime):
         raise ValueError(plan["invalid_package"])
-    names = ("config.json", "logs", "vpy")
+    names = ("config.json", "logs", "vpy", "languages")
     if not _FREEBSD:
         names += ("src/core/settings.py",)
     for name in names:

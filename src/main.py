@@ -95,6 +95,21 @@ def main(*, detached_gui: bool = False) -> None:
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     multiprocessing.freeze_support()
+    if arguments == ["--verify-translation-runtime"]:
+        # Exercise the packaged extension and its dictionaries without downloading an engine or model.
+        from opencc import OpenCC
+        from packaging.tags import sys_tags
+        from src.core.i18n import CHINESE_FILE
+        from src.core.translation import FROM_SIMPLIFIED, TO_SIMPLIFIED
+
+        if next(sys_tags(), None) is None:
+            raise SystemExit(1)
+        sample = Path(CHINESE_FILE).stem
+        for code, profile in FROM_SIMPLIFIED.items():
+            converted = OpenCC(profile).convert(sample)
+            if converted == sample or OpenCC(TO_SIMPLIFIED[code]).convert(converted) != sample:
+                raise SystemExit(1)
+        return
     if arguments == ["--verify-disc-runtime"]:
         # Run in the shipped interpreter so missing native libraries and frozen
         # imports cannot be masked by the build machine's Python installation.

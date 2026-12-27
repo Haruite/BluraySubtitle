@@ -10,6 +10,9 @@ py-numpy
 py-pillow
 py-sqlite3
 py-pycountry
+py-packaging
+py-sentencepiece
+math/openblas
 py-cryptography
 py-soundfile
 audio/libsndfile

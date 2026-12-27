@@ -2,7 +2,9 @@
 local mp = require('mp')
 local url = os.getenv('BLURAYSUB_MVC_URL')
 if not url then return end
-local options = {language = 'en'}
+local options = {
+    failed = 'MVC decoding failed. Restored 2D.',
+}
 require('mp.options').read_options(options, 'bluray_mvc')
 local titles = {}
 for id in (os.getenv('BLURAYSUB_MVC_TITLES') or ''):gmatch('%d+') do titles[id] = true end
@@ -65,7 +67,7 @@ end
 
 local function fail()
     restore(true)
-    mp.osd_message(options.language == 'zh' and 'MVC 双眼解码失败，已恢复 2D' or 'MVC decoding failed. Restored 2D.')
+    mp.osd_message(options.failed)
 end
 
 local function preroll()

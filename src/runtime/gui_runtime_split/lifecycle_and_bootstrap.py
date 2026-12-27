@@ -27,7 +27,6 @@ from src.core.app_config import (
     FUNCTION_PAGES, app_config_path, application_support_directory, default_app_config, load_app_config,
 )
 from src.runtime.vpy_templates import BUILTIN_VPY_TEMPLATE, VpyTemplateLibrary
-from src.core.i18n import translate_text
 from src.core.project_documentation import ProjectDocumentation, README_PAGES
 from src.core.tool_paths import active_tool_paths, resolve_tool_paths
 from src.core.video_format import OutputResolution
@@ -37,7 +36,9 @@ from src.runtime.application_log import ApplicationLog
 from src.runtime.chapter_files import ChapterMode, SidecarFormat
 from src.runtime.gui_runtime_classes.application_log_dialog import ApplicationLogDialog
 from src.runtime.gui_runtime_classes.custom_box import CustomBox, PathEdit
-from src.runtime.gui_runtime_classes.custom_table_widget import CustomTableWidget, SelectionTableWidget, StyledComboBox
+from src.runtime.gui_runtime_classes.custom_table_widget import (
+    CustomTableWidget, SelectionTableWidget, StyledComboBox, UiLanguageCombo,
+)
 from src.runtime.gui_runtime_classes.disc_table_widget import DiscTableWidget
 from src.runtime.gui_runtime_classes.file_matching import FileMatching
 from src.runtime.gui_runtime_classes.diy_page import DiyPage, DiyTabs
@@ -61,6 +62,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         prepare_window_surface(self)
         self.setObjectName('mainWindow')
         self._application_log = application_log
+        self._displayed_messages = None
         self._log_dialog = None
         self._documentation = ProjectDocumentation(application_support_directory())
         self._documentation_dialog = None
@@ -139,7 +141,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.setMinimumWidth(860)
         self.setMinimumHeight(600)
         self.resize(1120, 900)
-        self._language_code = self._app_config.ui.language
+        # Capture the original labels before applying the saved language to the completed window.
+        self._language_code = 'en'
         self._theme_mode = self._app_config.ui.theme
         core_settings.CURRENT_UI_LANGUAGE = self._language_code
 
@@ -174,10 +177,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         toolbar_layout.setSpacing(9)
         toolbar.addLayout(toolbar_layout)
         self.language_label = QLabel('Language', language_row)
-        self.language_combo = StyledComboBox(language_row)
-        self.language_combo.addItem('English', 'en')
-        self.language_combo.addItem(translate_text('Simplified Chinese', 'zh'), 'zh')
-        self.language_combo.setCurrentIndex(0 if self._language_code == 'en' else 1)
+        self.language_combo = UiLanguageCombo(language_row)
         self.language_combo.currentIndexChanged.connect(lambda _=None: self._on_language_changed())
         toolbar_layout.add_pair(self.language_label, self.language_combo)
         self.theme_label = QLabel('Mode', language_row)

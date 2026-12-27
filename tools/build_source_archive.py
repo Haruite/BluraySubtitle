@@ -6,7 +6,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 import gzip
 from functools import cache
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from http.client import HTTPException
 import io
 import json
@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import time
@@ -24,6 +25,12 @@ from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+
+from tools.libbluray_source import libbluray_source, libbluray_urls, libbluray_version
+
+
 ARCHIVE = "BluraySubtitle_sources.tar.xz"
 PACKAGES = (
     "windows_x64.7z", "windows_x64_compat.7z", "windows_arm64.7z",
@@ -156,7 +163,7 @@ def sources(record: dict) -> dict[str, str]:
         result["uosc"] = github("tomasklaen/uosc", version("uosc").lstrip("v"))
     if "libbluray" in versions:
         ver = version("libbluray")
-        result["libbluray"] = f"https://code.videolan.org/videolan/libbluray/-/archive/{ver}/libbluray-{ver}.tar.gz"
+        result["libbluray"] = libbluray_urls(ver)[0]
     if "glibc" in versions:
         result["glibc"] = f"{GNU_ROOT}glibc/glibc-{version('glibc')}.tar.xz"
     for name, revision in record.get("libraries", {}).items():
@@ -164,7 +171,7 @@ def sources(record: dict) -> dict[str, str]:
         if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", ver):
             raise ValueError(f"Invalid library version: {revision}")
         if name == "libbluray":
-            result[name] = f"https://code.videolan.org/videolan/libbluray/-/archive/{ver}/libbluray-{ver}.tar.gz"
+            result[name] = libbluray_urls(ver)[0]
         elif name == "glib2":
             result[name] = github("GNOME/glib", ver)
         elif name == "fribidi":
@@ -260,6 +267,12 @@ def save_archive(stream, path: Path) -> str:
 
 
 def download(source: str, work: Path) -> tuple[Path, str, str]:
+    if version := libbluray_version(source):
+        archive, url = libbluray_source(version, work)
+        if archive.stat().st_size > MAX_SIZE:
+            raise ValueError("Source archive too large")
+        with archive.open("rb") as stream:
+            return archive, url, file_digest(stream, "sha256").hexdigest()
     path = work / sha256(source.encode()).hexdigest()
     gnu = source.startswith(GNU_ROOT)
     if gnu:
@@ -355,7 +368,9 @@ def previous_sources(previous: dict, records: dict, wanted: list[str], work: Pat
             if not blob or blob[1] != entry.get("sha256") or not isinstance(url, str) or not url.startswith("https://"):
                 continue
             if source.startswith("https://") and source != url:
-                continue
+                version = libbluray_version(source)
+                if not version or url not in libbluray_urls(version)[1:]:
+                    continue
             if source.startswith("freebsd:"):
                 name = source.split("/")[0].removeprefix("freebsd:")
                 if versions.get(name) != old_versions.get(name) and resolve(source) != (url, blob[1]):

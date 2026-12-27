@@ -2,7 +2,16 @@ local mp = require('mp')
 local msg = require('mp.msg')
 local utils = require('mp.utils')
 local write_atomic = dofile(mp.command_native({'expand-path', '~~home/bluray-modules/atomic_write.lua'}))
-local options = {language = 'en'}
+local options = {
+    failed = 'Could not switch VapourSynth preset',
+    invalid = 'Enter a multiplier above 1 and at most 10, with a reduced denominator of at most 100',
+    saved = 'Interpolation multiplier %s saved',
+    unsaved = 'Interpolation multiplier %s applied, but could not be saved',
+    missing = 'VapourSynth preset is missing',
+    enabled = '%s enabled',
+    disabled = 'VapourSynth preset disabled',
+    prompt = 'Interpolation multiplier, e.g. 2.5 or 5/2',
+}
 require('mp.options').read_options(options, 'bluray_vs')
 
 local filter_label = 'bluray-vs'
@@ -81,7 +90,7 @@ local function set_filters(updated)
     local ok, err = mp.set_property_native('vf', updated)
     if not ok then
         msg.error('Could not update VapourSynth preset: ' .. tostring(err))
-        mp.osd_message(options.language == 'zh' and 'VapourSynth 预设切换失败' or 'Could not switch VapourSynth preset')
+        mp.osd_message(options.failed)
     end
     return ok
 end
@@ -112,8 +121,7 @@ end)
 local function set_multiplier(text)
     local value = normalize_multiplier(text)
     if not value then
-        mp.osd_message(options.language == 'zh' and '请输入大于 1 且不超过 10 的倍率，约分后分母不超过 100'
-            or 'Enter a multiplier above 1 and at most 10, with a reduced denominator of at most 100')
+        mp.osd_message(options.invalid)
         return
     end
     local filters = mp.get_property_native('vf', {})
@@ -122,13 +130,8 @@ local function set_multiplier(text)
     preferred_multiplier = value
     set_multiplier_state(value)
     local saved, err = pcall(write_atomic, multiplier_path, value .. '\n')
-    local title = (options.language == 'zh' and '补帧倍率 ' or 'Interpolation multiplier ') .. multiplier_text()
-    if saved then
-        mp.osd_message(title .. (options.language == 'zh' and ' 已保存' or ' saved'))
-    else
-        msg.error(err)
-        mp.osd_message(title .. (options.language == 'zh' and ' 已应用，自动保存失败' or ' applied, but could not be saved'))
-    end
+    if not saved then msg.error(err) end
+    mp.osd_message(string.format(saved and options.saved or options.unsaved, multiplier_text()))
 end
 
 local function toggle(name)
@@ -140,7 +143,7 @@ local function toggle(name)
         local info = file and utils.file_info(file)
         if not info or not info.is_file then
             msg.error('VapourSynth preset is missing: ' .. name)
-            mp.osd_message(options.language == 'zh' and '找不到 VapourSynth 预设' or 'VapourSynth preset is missing')
+            mp.osd_message(options.missing)
             return
         end
         replacement = {
@@ -166,9 +169,9 @@ local function toggle(name)
     if not set_filters(updated) then return end
     if replacement then
         local title = preset_names[name] .. (interpolates[name] and ' ' .. multiplier_text() or '')
-        mp.osd_message(title .. (options.language == 'zh' and ' 已开启' or ' enabled'))
+        mp.osd_message(string.format(options.enabled, title))
     else
-        mp.osd_message(options.language == 'zh' and '已关闭 VapourSynth 预设' or 'VapourSynth preset disabled')
+        mp.osd_message(options.disabled)
     end
 end
 
@@ -177,7 +180,7 @@ mp.register_script_message('off', function() toggle(nil) end)
 mp.register_script_message('multiplier', set_multiplier)
 mp.register_script_message('custom-multiplier', function()
     require('mp.input').get({
-        prompt = options.language == 'zh' and '补帧倍率，例如 2.5 或 5/2' or 'Interpolation multiplier, e.g. 2.5 or 5/2',
+        prompt = options.prompt,
         default_text = multiplier,
         submit = set_multiplier,
     })

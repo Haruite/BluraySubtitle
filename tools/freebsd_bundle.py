@@ -26,8 +26,8 @@ PORT_PROGRAMS = ("ffmpeg", "ffprobe", "mkvmerge", "mkvinfo", "mkvextract", "mkvp
                  "x264", "x265", "SvtAv1EncApp", "flac", "dovi_tool", "xclip")
 SOURCE_PROGRAMS = ("mpv", "tsMuxeR", "vsedit", "hdr10plus_tool", "fdkaac", "vspipe")
 QT_MODULES = ("QtCore", "QtDBus", "QtGui", "QtNetwork", "QtWidgets", "sip")
-PYTHON_MODULES = ("PyQt6", "numpy", "PIL", "olefile", "_sqlite3", "pycountry", "cffi", "_cffi_backend", "pycparser",
-                  "soundfile", "_soundfile", "typing_extensions", "cryptography")
+PYTHON_MODULES = ("PyQt6", "numpy", "PIL", "olefile", "_sqlite3", "pycountry", "packaging", "cffi",
+                  "_cffi_backend", "pycparser", "soundfile", "_soundfile", "typing_extensions", "cryptography")
 EXCLUDED_PYTHON = ("__pycache__", "*.py[co]", ".pkgtemp.*", "tests", "test", "idlelib", "tkinter", "ensurepip")
 # These FreeBSD 14 SONAMEs are no longer supplied by the 15 base system.
 # Match misc/compat14x from Ports, and copy only files reached by the bundle.
@@ -155,6 +155,8 @@ def copy_python(ctx, runtime, owners):
     soundfile.write_text(code.replace(search, f"_os.path.join(_os.path.dirname(__file__), {library_path!r})"))
     for directory in (LOCAL / PYTHON_SITE).glob("numpy.libs"):
         shutil.copytree(directory, site / directory.name)
+    shutil.copytree(ctx.prefix / "opencc", site, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns(*EXCLUDED_PYTHON, "bin"))
     shutil.copytree(ctx.prefix / PYTHON_SITE / "vapoursynth", site / "vapoursynth", symlinks=True)
 
 
@@ -318,6 +320,8 @@ def stage_mpv(ctx, runtime):
 
 
 def stage_runtime(ctx, runtime, sources, recipe):
+    from tools.translation_assets import write_engine_asset
+
     owners = set()
     copy_python(ctx, runtime, owners)
     shutil.copytree(ctx.prefix / "mcp", runtime / "mcp", ignore=shutil.ignore_patterns(*EXCLUDED_PYTHON, "bin"))
@@ -325,12 +329,23 @@ def stage_runtime(ctx, runtime, sources, recipe):
     copy_native(ctx, runtime, owners)
     compatibility = relocate(ctx, runtime, owners)
     shutil.copytree(ctx.prefix / "legal", runtime / "legal")
-    licenses(ctx, runtime, owners, sources, compatibility)
     wrappers = runtime / "bin"
     wrappers.mkdir()
     for name in (*PORT_PROGRAMS, *SOURCE_PROGRAMS, "python3"):
         copy(ROOT / "tools/launch_freebsd_tool.sh", wrappers / name)
         (wrappers / name).chmod(0o755)
+    # FreeBSD has no compatible PyPI builds. Relocate the translation libraries as their own unit.
+    with tempfile.TemporaryDirectory(dir=runtime.parent) as folder:
+        engine = Path(folder)
+        shutil.copytree(ctx.prefix / "translation", engine, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns(*EXCLUDED_PYTHON, "bin"))
+        sp = Path(find_spec("sentencepiece").origin).parent
+        shutil.copytree(sp, engine / "sentencepiece", ignore=shutil.ignore_patterns(*EXCLUDED_PYTHON))
+        for library in (ctx.prefix / "lib").glob("libctranslate2.so*"):
+            copy(library, engine / "lib" / library.name)
+        relocate(ctx, engine, owners)
+        write_engine_asset(engine, runtime / "native-engine.zip", runtime, "core")
+    licenses(ctx, runtime, owners, sources, compatibility)
     stage_mpv(ctx, runtime)
     (runtime / "runtime.json").write_text(json.dumps({"recipe": recipe, "release": ctx.version,
                                                         "tsmuxer_commit": sources["tsmuxer"][0],
@@ -370,7 +385,7 @@ def archive(runtime, destination, verify):
         package = work / "BluraySubtitle"
         package.mkdir()
         target = package / "_internal"
-        shutil.copytree(runtime, target, symlinks=True)
+        shutil.copytree(runtime, target, symlinks=True, ignore=shutil.ignore_patterns("native-engine.zip"))
         stage_application(target, record)
         copy(ROOT / "tools/linux_update.py", target / "tools/linux_update.py")
         launcher = package / "BluraySubtitle"
@@ -393,4 +408,5 @@ def archive(runtime, destination, verify):
         except OSError:
             archive_path.unlink()
             raise
+    copy(runtime / "native-engine.zip", destination / (ARCHIVE + ".engine.zip"))
     return archive_path

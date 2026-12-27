@@ -103,7 +103,8 @@ def verify(bundle: Path, work: Path) -> None:
             raise RuntimeError(f"{program.name} returned {result.returncode}: {result.stdout}{result.stderr}")
         return result.stdout + result.stderr
 
-    run(bundle / f"{package_name}.exe", "--verify-disc-runtime")
+    for check in ("--verify-disc-runtime", "--verify-translation-runtime"):
+        run(bundle / f"{package_name}.exe", check)
     if compatibility:
         if (internal / "mpv.exe").exists():
             raise RuntimeError("The Win7 package must not contain mpv")

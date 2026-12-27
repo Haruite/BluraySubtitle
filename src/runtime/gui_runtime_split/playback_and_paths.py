@@ -23,7 +23,9 @@ from src.runtime.chapter_files import SidecarFormat, chapter_sidecar
 from src.runtime.desktop_integration import supports_desktop_entries
 from src.runtime.mpv_environment import read_desktop_runtime
 from src.runtime.mvc_playback import playback_stream
-from src.runtime.mpv_menu import has_thumbnail_engine, mpv_language_options, playback_loader, prepare_mpv_config
+from src.runtime.mpv_menu import (
+    has_thumbnail_engine, mpv_language_options, playback_loader, player_labels, prepare_mpv_config, script_options,
+)
 from src.runtime.gui_runtime_classes.widget_animations import AnimatedInputDialog, AnimatedMessageBox
 from .gui_base import BluraySubtitleGuiBase
 
@@ -263,7 +265,9 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
         if mvc:
             if loader := playback_loader("bluray_mvc.lua", script_config, runtime):
                 options.append(f"--script={loader}")
-            options.append(f"--script-opts-append=bluray_mvc-language={self._language_code}")
+            options.append("--script-opts-append=bluray_mvc-language=" + ("zh" if self._language_code == "zh" else "en"))
+            options.extend("--script-opts-append=" + entry
+                           for entry in script_options(player_labels(self._language_code), "bluray_mvc"))
             angle = next((int(arg.split("=")[1]) for arg in arguments if arg.startswith("--bluray-angle=")), 1)
             url = streams.enter_context(playback_stream(root if titles else source_path, titles, angle))
             environment.insert("BLURAYSUB_MVC_URL", url)
@@ -285,7 +289,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             process.setProcessChannelMode(QProcess.ProcessChannelMode.ForwardedChannels)
         process.setStandardInputFile(QProcess.nullDevice())
         if menu_directory is not None:
-            process.destroyed.connect(lambda *_: menu_directory.cleanup())
+            streams.callback(menu_directory.cleanup)
 
         def start_failed(error: QProcess.ProcessError) -> None:
             if error != QProcess.ProcessError.FailedToStart:

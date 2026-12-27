@@ -7,5 +7,7 @@ SIDECAR_SCRIPTS = ("bluray_chapters.lua", "bluray_subtitles.lua", "bluray_mvc.lu
 PLAYER_FILES = {
     **{f"scripts/{name}": name for name in SIDECAR_SCRIPTS},
     "scripts/thumbfast.lua": "thumbfast.lua",
+    "scripts/bluray_defaults.lua": "bluray_defaults.lua",
+    "scripts/bluray_vs.lua": "bluray_vs.lua",
     "bluray-modules/LICENSE.thumbfast": "LICENSE.thumbfast",
 }

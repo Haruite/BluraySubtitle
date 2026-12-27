@@ -39,7 +39,8 @@ def verify_runtime(runtime: Path, work: Path):
     run("python3", "-I", "-B", "-c", "import sqlite3; sqlite3.connect(':memory:').close()")
     run("python3", "-I", "-B", "-c", VERIFY_ASS_EXTENSION)
     if (runtime / "app/src/main.py").is_file():
-        run("python3", "-I", "-B", runtime / "app/src/main.py", "--verify-disc-runtime")
+        for check in ("--verify-disc-runtime", "--verify-translation-runtime"):
+            run("python3", "-I", "-B", runtime / "app/src/main.py", check)
     assert "Core R79" in run("vspipe", "--version")
     for tool in ("mkvmerge", "mkvinfo", "mkvextract", "mkvpropedit", "dovi_tool", "hdr10plus_tool", "x264", "mpv"):
         run(tool, "--version")

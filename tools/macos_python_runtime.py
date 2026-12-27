@@ -45,8 +45,16 @@ def install_python(ctx, stage):
         f"macosx_11_0_{ctx.arch}",
         "--target",
         stage / SITE,
+        "--no-deps",
         *ctx.python_requirements,
     )
+    if ctx.native_requirements:
+        ctx.run(sys.executable, "-m", "pip", "install", "--no-deps", "--no-compile",
+                "--target", stage / SITE, *ctx.native_requirements)
+    if ctx.sentencepiece_source:
+        # Intel macOS has no upstream wheel. Publish the extension separately from the app.
+        ctx.run(sys.executable, "-m", "pip", "install", "--no-deps", "--no-compile",
+                "--target", stage / "translation", ctx.sentencepiece_source)
 
 
 def opencv_version():
@@ -205,7 +213,12 @@ def resolved_wheels(requirements, platform_tag):
 
 
 def python_releases(arch):
-    projects = ("numpy", "soundfile", "pycountry", "pillow", "psutil")
+    projects = ("numpy", "soundfile", "pycountry", "pillow", "psutil", "packaging")
+    native_requirements = ["opencc==" + pypi("opencc")["info"]["version"]]
+    sentencepiece_source = None
+    if arch == "x86_64":
+        archive = next(a for a in pypi("sentencepiece")["urls"] if a["packagetype"] == "sdist")
+        sentencepiece_source = archive["url"] + "#sha256=" + archive["digests"]["sha256"]
     # macOS wheels from cryptography 49 onward are arm64-only.
     crypto = "cryptography<49" if arch == "x86_64" else "cryptography"
     archive = next(a for a in pypi("VapourSynth/79")["urls"] if a["packagetype"] == "sdist")
@@ -216,6 +229,8 @@ def python_releases(arch):
     }
     return {
         "opencv": opencv_version(),
+        "native_requirements": native_requirements,
+        "sentencepiece_source": sentencepiece_source,
         "requirements": resolved_wheels(
             [*(f"{p}=={pypi(p)['info']['version']}" for p in projects), crypto, "mcp>=2"], f"macosx_11_0_{arch}"
         ),
@@ -261,9 +276,11 @@ def build_python(ctx, versions):
     from tools.macos_build_support import recipe_digest
 
     ctx.python_requirements = versions["requirements"]
+    ctx.native_requirements = versions.get("native_requirements", ())
+    ctx.sentencepiece_source = versions.get("sentencepiece_source")
     ctx.component(
         "python",
-        [sys.version, ctx.python_requirements],
+        [sys.version, ctx.python_requirements, ctx.native_requirements, ctx.sentencepiece_source],
         lambda w, s: install_python(ctx, s),
         scope="python",
         recipe=recipe_digest(install_python),

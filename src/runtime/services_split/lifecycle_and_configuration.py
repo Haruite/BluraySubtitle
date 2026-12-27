@@ -17,7 +17,7 @@ from src.bdmv.navigation import Navigation, read_navigation
 from src.bdmv.selection import PlaylistCandidate, is_bonus_disc, select_main_playlists
 from .service_base import BluraySubtitleServiceBase
 from .. import TaskCancelled, worker_process_context
-from ...core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS, CURRENT_UI_LANGUAGE
+from ...core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS
 from ...core.i18n import translate_text
 from ...domain import Subtitle
 from ...domain.subtitles import ass_model
@@ -52,7 +52,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
             self.approx_episode_duration_seconds = DEFAULT_APPROX_EPISODE_DURATION_SECONDS
 
     def t(self, text: str) -> str:
-        return translate_text(str(text), getattr(self, '_language_code', CURRENT_UI_LANGUAGE))
+        return translate_text(str(text), getattr(self, '_language_code', None))
 
     def _progress(self, value: Optional[int] = None, text: Optional[str] = None):
         if self.progress_dialog is None:

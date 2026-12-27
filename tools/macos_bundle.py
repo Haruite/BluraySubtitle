@@ -9,7 +9,7 @@ import tempfile
 from collections import deque
 from pathlib import Path
 
-from tools.build_bdj import stage_bdj
+from tools.build_bdj import build_jars, stage_bdj
 from tools.macos_build_support import ROOT, copy, digest, output, recipe_digest, run
 from tools.macos_macho import inspect_macho
 from tools.macos_python_runtime import PYLIB, SITE
@@ -229,10 +229,16 @@ def macos_icon(work, stage):
     run("iconutil", "-c", "icns", "-o", icon, iconset)
 
 
-def build_assets(ctx, mode):
+def build_assets(ctx, mode, libbluray_version):
     ctx.component("app-icon", digest(ROOT / "resource/bluraysubtitle.svg"), macos_icon,
                   recipe=recipe_digest(macos_icon), scope="icon")
     if mode == "Build":
+        # Package builds restore components into a fresh prefix with no previous application.
+        def compile_bdj(work, stage):
+            build_jars(libbluray_version, stage / "share/java", ctx.downloads)
+
+        ctx.component("bdj", libbluray_version, compile_bdj, scope="download",
+                      recipe=recipe_digest(compile_bdj, build_jars))
         source = Path(__file__).with_name("macos_launcher.c")
 
         def compile_launcher(work, stage):
@@ -293,7 +299,7 @@ exec "$base/libexec/vsedit" "$@"
     copy(ctx.prefix / "share/BluraySubtitle.icns", root / "share/BluraySubtitle.icns")
     latest = relocation(ctx, root)
     macos_notices(ctx, root)
-    stage_bdj(root, ctx.downloads, previous)
+    stage_bdj(root, ctx.downloads, previous or ctx.prefix)
     (root / "legal/sources.json").write_text(json.dumps(ctx.versions, sort_keys=True, indent=2) + "\n")
     manifest = {
         "architecture": ctx.arch,
@@ -311,6 +317,10 @@ def application(ctx, app):
     contents = app / "Contents"
     runtime = contents / "Resources/Runtime"
     assemble(ctx, runtime)
+    if ctx.arch == "x86_64":
+        from tools.translation_assets import write_engine_asset
+
+        write_engine_asset(ctx.prefix / "translation", app.parent / "native-engine.zip", runtime, "sentencepiece")
     project = runtime / "app"
     for name in ("src", "resource"):
         shutil.copytree(

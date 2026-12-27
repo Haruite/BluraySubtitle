@@ -246,6 +246,7 @@ datas = [
     (str(app_icon), "resource"),
     (str(log_icon), "resource"),
     (str(PROJECT_ROOT / "resource" / "menu-glyphs.json"), "resource"),
+    (str(required_path(PROJECT_ROOT / "resource/languages", "UI languages")), "resource/languages"),
     (str(required_path(PROJECT_ROOT / "resource/menu-ocr", "OCR models")), "resource/menu-ocr"),
     (str(PROJECT_ROOT / "resource" / "bluraysubtitle_mcp.py"), "resource"),
     (str(PROJECT_ROOT / "resource" / "vpy" / "default.vpy"), "resource/vpy"),
@@ -450,6 +451,7 @@ a = Analysis(
     module_collection_mode={} if compat_root else {"PIL": "py"},
     excludes=[
         *SCRIPTS, "vsutil",
+        "ctranslate2", "argostranslate", "sentencepiece", "sacremoses",
         "cv2",
         ASS_MODULE,  # The explicit binary above takes precedence over source-run builds.
         "matplotlib",
@@ -518,14 +520,13 @@ if sndfile.is_file():
     a.datas.append((license_destination, str(required_path(sndfile_dir / "COPYING", "libsndfile license")), "DATA"))
 
 if not compat_root:
-    for jar in stage_bdj(WORK_PATH, runtime_build / "downloads"):
+    for jar in stage_bdj(WORK_PATH, runtime_build / "downloads", previous=runtime_build):
         a.datas.append((jar.relative_to(WORK_PATH).as_posix(), str(jar), "DATA"))
     # Only files already installed beside mpv.exe can satisfy its imports on Windows.
     at_root = {name.lower() for name, _, _ in (*a.binaries, *a.datas) if len(Path(name).parts) == 1}
     for name, file in mpv_runtime_files(player, media, vapoursynth_dir, libass).items():
         if name.lower() not in at_root:
             a.datas.append((name, str(required_path(file, "mpv runtime")), "DATA"))
-    a.datas.append(("resource/mpv/menu.zh.tsv", str(PROJECT_ROOT / "resource/mpv/menu.zh.tsv"), "DATA"))
 else:
     # The compatibility package uses an external player.
     for script in SIDECAR_SCRIPTS:

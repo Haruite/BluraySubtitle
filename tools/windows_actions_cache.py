@@ -10,10 +10,13 @@ from pathlib import Path
 import sys
 from zipfile import BadZipFile, ZipFile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 from tools.actions_cache import (
     ARCHITECTURES, fingerprint, remove_cache_paths, report_cache_sizes, retain_cache_paths, write_snapshot_key,
 )
+from tools.build_bdj import current_jars
+from tools.libbluray_source import cached_source
 from tools.package_sources import notice_cache
 from tools.windows_build_cache import files_under, publish, read_manifest, restore
 from tools.windows_native_tools import WIN7_QT_SDK_VERSION, WIN7_QT_VERSION, WIN7_SHARED_PLUGINS
@@ -34,7 +37,7 @@ def split_x64_artifacts(tools: Path) -> None:
         else:
             standard_only = (
                 name in {"mkvtoolnix", "mkvtoolnix-qtcore", "vsedit", "dovi-tool", "hdr10plus-tool", "tsmuxer", "opencv",
-                         "mpv", "uosc", "mpv-shaders", "ffmpeg"}
+                         "mpv", "uosc", "mpv-shaders", "ffmpeg", "bdj", "libbluray-source"}
                 or name.startswith(("vs-classic-", "vapoursynth"))
                 or (name.startswith("vs-r79-") and name.removeprefix("vs-r79-") not in WIN7_SHARED_PLUGINS)
             )
@@ -107,6 +110,37 @@ def snapshot_checksums(pip: Path, tools: Path, architecture: str, *, compatibili
     return {family: checksum for family, compute in families if (checksum := compute())}
 
 
+def bdj_cache(operation: str, tools: Path, architecture: str) -> None:
+    """Keep the source reusable when the Java build recipe changes."""
+    runtime = ROOT / "build/windows-runtime"
+    downloads = runtime / "downloads"
+    # At snapshot time the x64 standard artifacts have already been separated from Win7.
+    if operation == "snapshot" and architecture == "X64":
+        tools = tools / "standard"
+    binaries = tools / "bdj.zip"
+    sources = tools / "libbluray-source.zip"
+    recipe = hashlib.sha256((ROOT / "tools/build_bdj.py").read_bytes()).hexdigest()
+    key = f"bdj-jdk17-{recipe}"
+    if operation == "prepare":
+        restore(binaries, key, runtime / "share/java")
+        restore(sources, "libbluray-source-v1", downloads)
+        return
+
+    bundle = ROOT / "dist" / f"BluraySubtitle_windows_{architecture.lower()}" / "_internal"
+    version = json.loads((bundle / "legal/source-index.json").read_bytes())["versions"]["libbluray"]
+    jars = current_jars(version, bundle / "share/java")
+    if not jars:
+        raise ValueError(f"Missing verified libbluray {version} JARs in {bundle}")
+    publish(binaries, key, {jar.name: jar for jar in jars})
+    if cached := cached_source(version, downloads):
+        archive, _ = cached
+        receipt = archive.with_suffix(".sha256")
+        publish(sources, "libbluray-source-v1", {archive.name: archive, receipt.name: receipt})
+    else:
+        # A JAR hit can hide a broken source ZIP until snapshot verification.
+        sources.unlink(missing_ok=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("prepare", "snapshot"))
@@ -125,6 +159,8 @@ def main() -> None:
         # Build helpers read their per-component archives from the same directory on every platform.
         for archive in (tools / "standard").glob("*.zip"):
             archive.replace(tools / archive.name)
+    if not args.compatibility:
+        bdj_cache(args.operation, tools, args.architecture)
     # Keep notice downloads in the existing artifact cache across standard and compatibility builds.
     notices = notice_cache()
     archive = tools / "license-notices.zip"

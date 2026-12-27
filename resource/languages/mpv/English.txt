@@ -1,0 +1,256 @@
+Pla&y
+Pa&use
+&Stop
+Ope&n
+&Clipboard
+&History
+&Watch later
+&Playlist
+&Tracks
+P&layback
+&Display duration
+1 second
+2 seconds
+5 seconds
+10 seconds
+Infinite
+Sp&eed
+Set/clear &A-B loop points
+&Loop file
+L&oop playlist
+Seek &10 seconds forward
+Seek 1&0 seconds backward
+Seek 10 &minutes forward
+Seek 10 m&inutes backward
+&Reload
+&Next file
+&Previous file
+N&ext sub-playlist
+P&revious sub-playlist
+&Shuffle
+&Unshuffle
+&Chapters
+&Editions/Titles
+&Video
+&Track
+&Fill
+&Stretch
+&Unscaled
+&Zoom
+&Aspect ratio
+&Default
+&Center
+Rotate &clockwise
+Rotate c&ounterclockwise
+&Deband
+D&einterlace
+&Screenshot
+Screenshot &without subtitles
+&Audio
+&Devices
+&Channels
+&Auto
+&Stereo
+&Mono
+Increase &volume
+Decrease v&olume
+&Mute
+Increase d&elay
+Decrease de&lay
+&Subtitle
+&Visible
+Increase &delay
+Decrease d&elay
+Scale &up
+Scale d&own
+&Lines
+&Secondary subtitle
+&Window
+&Fullscreen
+&Border
+&Title bar
+&Always on top
+&Window scale
+&Screenshot window
+V&iew
+&Playback statistics
+&File information
+&Key bindings
+&Time OSD
+&Cycle OSC visibility
+&OSC layout
+&Bottom bar
+&Top bar
+&Floating
+B&ox
+&Slimbox
+S&lim bottom bar
+Sl&im top bar
+P&rofiles
+T&ools
+Copy &path
+Copy &subtitle
+Copy &title
+&Hardware decoding
+P&roperties
+&Console
+&Edit config file
+Edit key &bindings
+&Online documentation
+S&upport
+&Quit
+Quit an&d save position
+Apply &Picture Preset
+&Restore Previous Picture Settings
+Apply &Subtitle Style
+Restore Previous Sub&title Settings
+Shaders (&G)
+FSRCNNX Upscaling
+NNEDI3 Upscaling
+Anime4K Restoration
+Anime4K Upscaling
+k7 modernAnime Upscaling
+k7 modernAnime DT Upscaling
+QCOM Scaling and Sharpening
+Adaptive Sharpen
+&Clear All Shaders
+Save as Default Settings
+Reloading current file...
+3D Display Mode
+Side by Side
+Top and Bottom
+Swap Eyes
+VapourSynth Presets
+MVTools Interpolation
+RIFE Vulkan Interpolation
+CCD Chroma Denoise
+BM3D CPU Luma Denoise
+Turn Off VapourSynth Preset
+Interpolation Multiplier
+Custom Multiplier…
+Saved as default settings
+Could not save default settings. See the mpv log.
+MVC decoding failed. Restored 2D.
+Could not switch VapourSynth preset
+Enter a multiplier above 1 and at most 10, with a reduced denominator of at most 100
+Interpolation multiplier %s saved
+Interpolation multiplier %s applied, but could not be saved
+VapourSynth preset is missing
+%s enabled
+VapourSynth preset disabled
+Interpolation multiplier, e.g. 2.5 or 5/2
+%s are empty
+%s channel
+%s channels
+%s to delete
+%s to go up in tree.
+%s to reorder.
+%s to search
+Add to playlist
+Added to playlist
+An error has occurred.
+Aspect ratio
+Audio
+Audio device
+Audio devices
+Audio tracks
+Autoload
+Autoselect device
+Chapter %s
+Chapters
+Check for updates
+Checking for updates
+Close
+Copied to clipboard
+default
+Default
+Default %s
+Delete
+Delete file & Next
+Delete file & Prev
+Delete file & Quit
+Disabled
+Download
+drive
+Drives
+Drop files or URLs to play here
+Edition
+Edition %s
+Editions
+Empty
+enter query
+error
+external
+First
+forced
+foreign parts only
+Fullscreen
+hearing impaired
+invalid response json (see console for details)
+Key bindings
+Last
+Load
+Load audio
+Load subtitles
+Load video
+Loaded audio
+Loaded subtitles
+Loaded video
+Loop file
+Loop playlist
+Menu
+Move down
+Move up
+Navigation
+Next
+Next page
+No file
+no results
+Nothing to copy
+Open changelog
+Open config folder
+Open file
+open file
+Open in browser
+Open in mpv
+parent dir
+Paste path or url to add.
+Paste path or url to open.
+Play/Pause
+Playlist
+playlist or file
+Playlist/Files
+Prev
+Previous
+Previous page
+process exited with code %s (see console for details)
+Quit
+Reload
+Remaining downloads today: %s
+Remove
+Resets in: %s
+Screenshot
+Search online
+search online
+See above for clues.
+See console for details.
+Show in directory
+Shuffle
+Something went wrong.
+Stream quality
+Subtitles
+Subtitles loaded & enabled
+Toggle to disable.
+Track
+Track %s
+type & ctrl+enter to search
+type to search
+unknown error
+uosc has been installed. Restart mpv for it to take effect.
+Up to date
+Update available
+Update uosc
+Updating uosc
+Use as secondary
+Utils
+Video

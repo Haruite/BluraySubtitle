@@ -18,7 +18,7 @@ from src.core.tool_paths import resolve_tool_paths, using_tool_paths
 
 
 def main() -> None:
-    language = 'zh' if os.environ.get('BLURAY_LANG') == 'zh' else 'en'
+    language = os.environ.get('BLURAY_LANG', 'en')
     parser = argparse.ArgumentParser(
         description=translate_text('Detect the native resolution of a video file.', language),
     )

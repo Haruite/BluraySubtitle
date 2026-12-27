@@ -22,7 +22,7 @@ from src.core.encode_presets import (
     encode_presets_for_encoder,
 )
 from src.core.disc_options import DiscSelection, PlayerPreferences, selection_keys
-from src.core.i18n import translate_text
+from src.core.i18n import catalogs, translate_text
 from src.core.tool_paths import MKVTOOLNIX_TOOLS, default_tool_paths, initial_tool_paths, migrate_tool_paths
 from src.core.video_format import CHROMA_FORMATS
 
@@ -524,8 +524,9 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
     encode = _object_section(raw, "encode")
 
     language = _string_value(ui, "language", "en")
-    if language not in ("en", "zh"):
-        raise ValueError(f"Unsupported UI language: {language}")
+    if language not in catalogs().languages:
+        # A user-installed language may be absent after a move or update.
+        language = "en"
     theme = _string_value(ui, "theme", "light")
     if theme not in ("light", "dark", "colorful"):
         raise ValueError(f"Unsupported UI theme: {theme}")

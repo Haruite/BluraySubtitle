@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from functools import cache, lru_cache
+import json
+import re
 import shutil
 import sys
 from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 
 from src.core.app_config import application_support_directory
 from src.core.atomic_text import write_text_atomic
+from src.core.i18n import CHINESE_FILES, mpv_catalogs
 from src.core.mpv_plugins import PRESETS, available_presets
 
 
@@ -33,23 +37,72 @@ def default_mpv_config() -> str:
     return "\n".join(options) + "\n"
 
 
+SCRIPT_TEXT = {
+    "bluray_defaults": {
+        "saved": "Saved as default settings",
+        "failed": "Could not save default settings. See the mpv log.",
+    },
+    "bluray_mvc": {
+        "failed": "MVC decoding failed. Restored 2D.",
+    },
+    "bluray_vs": {
+        "failed": "Could not switch VapourSynth preset",
+        "invalid": "Enter a multiplier above 1 and at most 10, with a reduced denominator of at most 100",
+        "saved": "Interpolation multiplier %s saved",
+        "unsaved": "Interpolation multiplier %s applied, but could not be saved",
+        "missing": "VapourSynth preset is missing",
+        "enabled": "%s enabled",
+        "disabled": "VapourSynth preset disabled",
+        "prompt": "Interpolation multiplier, e.g. 2.5 or 5/2",
+    },
+}
+
+
 def menu_labels() -> dict[str, str]:
-    path = application_support_directory() / "resource/mpv/menu.zh.tsv"
-    return dict(line.split("\t", 1) for line in path.read_text(encoding="utf-8").splitlines())
+    """Use only shipped text when generating or updating installed menu templates."""
+    catalog = mpv_catalogs()
+    chinese = catalog.originals.get("zh", catalog.originals["en"])
+    return {key: chinese[row] or key for key, row in catalog.line_numbers.items()}
 
 
-def translate_mpv_menu(original: str, language: str) -> str:
-    labels = menu_labels()
-    translations = labels if language == "zh" else {value: key for key, value in labels.items()}
+def player_labels(language: str) -> dict[str, str]:
+    catalog = mpv_catalogs()
+    texts = catalog.messages.get(language, catalog.messages["en"])
+    return {key: texts[row] for key, row in catalog.line_numbers.items()}
+
+
+def script_options(labels: dict[str, str], *scripts: str) -> list[str]:
+    return [f"{script}-{option}={labels.get(source, source)}"
+            for script in scripts for option, source in SCRIPT_TEXT[script].items()]
+
+
+def translate_mpv_menu(original: str, language: str, *, labels: dict[str, str] | None = None) -> str:
+    chinese = menu_labels()
+    if labels is None:
+        labels = chinese if language == "zh" else {}
+    sources = {text: key for key, text in chinese.items() if text not in chinese}
     reload = "Reloading current file..."
-    old, new = (reload, labels[reload]) if language == "zh" else (labels[reload], reload)
+    prompt = labels.get(reload, reload).replace("$", "$$")
+    # Translate just the known show-text argument, never substitute into arbitrary commands.
+    prompt_command = "show-text " + json.dumps(prompt, ensure_ascii=False)
     lines = []
     for line in original.splitlines():
         item = line.lstrip()
         title, separator, commands = item.partition("\t")
         indent = line[:len(line) - len(item)]
-        lines.append(indent + translations.get(title, title) + separator + commands.replace(old, new))
-    return "\n".join(lines) + "\n"
+        source = sources.get(title, title)
+        caption = labels.get(source, source)
+        shortcut = re.search(r"&([A-Za-z0-9])", source)
+        if shortcut and caption != source and not re.search(r"&[A-Za-z0-9]", caption):
+            caption += f" (&{shortcut[1].upper()})"
+        if source == "&Reload":
+            for old in (reload, chinese.get(reload, reload)):
+                suffix = f'show-text "{old}"'
+                if commands.endswith(suffix):
+                    commands = commands[:-len(suffix)] + prompt_command
+                    break
+        lines.append(indent + caption + separator + commands)
+    return "\n".join(lines) + ("\n" if original.endswith("\n") else "")
 
 
 def preset_menu(presets, labels):
@@ -125,6 +178,9 @@ def _refresh_menu(text, language, presets):
 
 # LF-normalized digests of the unmodified helpers shipped before multi-platform discovery.
 _LEGACY_DEFAULTS = {
+    "scripts/bluray_defaults.lua": "c7cd8eb506b95f1ceaac9ba07a2a40b55242079fea27dad8a2858b5c48314ff4",
+    "scripts/bluray_mvc.lua": "6a1374f569ba02a8a34f4d4bcd3c649f3db0b1d8f19b54144a376a481b528909",
+    "scripts/bluray_vs.lua": "161b3bc81ac43931de1c58450143f9cd95dc5feb167ee3328cdb8c2054edb3f7",
     "bluray-vs/rife_assets.py": "4b725ed9d2e8670c8f6de6479a210f4280093203a8e3831469f1435266f3aaa9",
     "bluray-vs/filters.py": "635b5f9deab5b80c516dea88aa6efcc4692dd43ffb8fda02b62e98f7a555ef7b",
 }
@@ -197,49 +253,146 @@ def playback_loader(name: str, config: str, runtime: Path | None) -> Path | None
     return next((directory / name for directory in candidates if (directory / name).is_file()), None)
 
 
-def mpv_language_options(language: str, config: Path, *, mvc=False) -> tuple[list[str], TemporaryDirectory[str] | None]:
-    language = "zh" if language == "zh" else "en"
-    filename = f"menu.{language}.conf"
-    generated = None
-    if (config / filename).is_file():
-        menu = str(config / filename)
-    else:
-        directory = application_support_directory() / "resource/mpv"
-        fallback = directory / filename
-        menu = str(fallback) if fallback.is_file() else ""
+@cache
+def _locale_names() -> dict[str, str]:
+    # Setup uses the menu builder without Qt. Only resolve native names when launching the GUI player.
+    from PyQt6.QtCore import QLocale
+
+    names = {}
+    for locale in QLocale.matchingLocales(QLocale.Language.AnyLanguage, QLocale.Script.AnyScript,
+                                         QLocale.Country.AnyCountry):
+        code = locale.name().partition("_")[0].lower()
+        if code == "zh":
+            code = "zh-hant" if locale.script() == QLocale.Script.TraditionalHanScript else "zh-hans"
+        for name in (locale.nativeLanguageName(), QLocale.languageToString(locale.language())):
+            if name:
+                names.setdefault(name.casefold(), code)
+    return names
+
+
+def locale_code(language: str) -> str:
+    tag = language.casefold().replace("_", "-")
+    for code, filename in CHINESE_FILES.items():
+        if tag == Path(filename).stem.replace("（", " (").replace("）", ")") or tag == Path(filename).stem:
+            tag = code
+            break
+    if tag in ("zh", "zh-cn", "zh-sg", "zh-hans", "zh-hans-cn"):
+        return "zh-hans"
+    if tag in ("zt", "zh-hant"):
+        return "zh-hant"
+    if tag in ("zh-tw", "zh-hant-tw"):
+        return "zh-tw"
+    if tag in ("zh-hk", "zh-hant-hk", "zh-mo"):
+        return "zh-hk"
+    if re.fullmatch(r"[a-z]{2,3}(-[a-z0-9]{2,8})*", tag):
+        return tag.partition("-")[0]
+    return _locale_names().get(tag.split(" (", 1)[0], "")
+
+
+@lru_cache(maxsize=8)
+def _uosc_locales(directory: Path) -> dict[str, dict[str, str]]:
+    locales = {}
+    for path in directory.glob("*.json"):
         try:
-            legacy_path = config / "menu.conf"
-            legacy = ""
-            if not (menu and legacy_path.is_symlink() and legacy_path.resolve() == directory / "menu.en.conf"):
-                legacy = legacy_path.read_text(encoding="utf-8-sig")
-            if legacy.strip():
-                generated = TemporaryDirectory(prefix="bluraysubtitle-mpv-")
-                localized = Path(generated.name) / filename
-                localized.write_text(translate_mpv_menu(legacy, language), encoding="utf-8")
-                menu = str(localized)
+            entries = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(entries, dict):
+            locales[path.stem] = {key: text for key, text in entries.items() if isinstance(text, str)}
+    return locales
+
+
+def player_text(language: str, row: int, native: dict[str, str], draft: str | None = None) -> str:
+    """Use a native control label before falling back to the user's edited English."""
+    catalog = mpv_catalogs()
+    source = catalog.originals["en"][row]
+    defaults = catalog.originals.get(language)
+    if draft is None:
+        text = catalog.messages.get(language, catalog.messages["en"])[row]
+        raw = catalog.texts.get(language)
+        if source in native and (raw is None or raw[row] != text):
+            return native[source]
+    else:
+        text = draft
+    if source in native and (not text.strip() or text == source or (defaults and text == defaults[row])):
+        return native[source]
+    return text
+
+
+def uosc_locale(language: str, config: Path) -> tuple[str, dict[str, str], dict[str, str]]:
+    """Return the locale tag, the active uosc dictionary and the per-playback overrides."""
+    root = application_support_directory()
+    for folder in (config, root / "resource/mpv", root / "mpv-defaults"):
+        directory = folder / "scripts/uosc/intl"
+        if directory.is_dir():
+            break
+    locales = _uosc_locales(directory)
+    code = locale_code(language) or "en"
+    name = next((key for key in locales if key.casefold() == code), None)
+    if not name and locales and code != "zh-hans":
+        code = "en"
+    native = locales.get(name, {})
+    # uosc lowercases language tags when opening files, including on case-sensitive systems.
+    overlay = dict(native) if name and not (directory / (code + ".json")).is_file() else {}
+    catalog = mpv_catalogs()
+    for key in set().union(*locales.values()):
+        row = catalog.line_numbers.get(key)
+        if row is None:
+            continue
+        text = player_text(language, row, native)
+        if text != key and text != native.get(key):
+            overlay[key] = text
+    return code, native, overlay
+
+
+def mpv_language_options(language: str, config: Path, *, mvc=False) -> tuple[list[str], TemporaryDirectory[str] | None]:
+    base = "zh" if language == "zh" else "en"
+    filename = f"menu.{base}.conf"
+    labels = player_labels(language)
+    locale, _, overlay = uosc_locale(language, config)
+    assets = application_support_directory() / "resource/mpv"
+    legacy = config / "menu.conf"
+    candidates = [config / filename, legacy, assets / filename]
+    if legacy.is_symlink() and legacy.resolve() == assets / "menu.en.conf":
+        candidates.remove(legacy)
+
+    # uosc splits language options on commas. Use its home alias if the OS temp directory contains one.
+    use_home = bool(overlay) and "," in gettempdir() and config.is_dir()
+    temp_parent = config if use_home else None
+    generated = None
+    menu = None
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            original = path.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError):
-            if generated is not None:
-                generated.cleanup()
-                generated = None
+            continue
+        if not original.strip():
+            continue
+        text = with_mvc_menu(original, base) if mvc else original
+        text = translate_mpv_menu(text, base, labels=labels)
+        menu = path
+        if original != text:
+            generated = TemporaryDirectory(prefix="bluraysubtitle-mpv-", dir=temp_parent)
+            menu = Path(generated.name) / filename
+            menu.write_text(text, encoding="utf-8")
+        break
+
+    if overlay:
+        generated = generated or TemporaryDirectory(prefix="bluraysubtitle-mpv-", dir=temp_parent)
+        path = Path(generated.name) / "uosc.json"
+        path.write_text(json.dumps(overlay, ensure_ascii=False), encoding="utf-8")
+        # uosc loads the first dictionary last, on top of its own language.
+        reference = f"~~home/{path.parent.name}/{path.name}" if use_home else str(path)
+        locale = f"{reference},{locale}"
 
     options = [
-        "--script-opts-append=uosc-languages=" + ("zh-hans" if language == "zh" else "en"),
-        f"--script-opts-append=bluray_defaults-language={language}",
-        f"--script-opts-append=bluray_vs-language={language}",
+        "--script-opts-append=uosc-languages=" + locale,
+        f"--script-opts-append=bluray_defaults-language={base}",
+        f"--script-opts-append=bluray_vs-language={base}",
     ]
-    if mvc and menu:
-        # Older installations may have only a local menu. Preserve all user edits.
-        try:
-            original = Path(menu).read_text(encoding="utf-8-sig")
-            updated = with_mvc_menu(original, language)
-            if updated != original:
-                generated = generated or TemporaryDirectory(prefix="bluraysubtitle-mpv-")
-                localized = Path(generated.name) / filename
-                localized.write_text(updated, encoding="utf-8")
-                menu = str(localized)
-        except (OSError, UnicodeError):
-            pass
+    options.extend("--script-opts-append=" + entry for entry in script_options(labels, "bluray_defaults", "bluray_vs"))
     if menu:
-        # The append operation takes one key/value pair, including commas in a path.
         options.append(f"--script-opts-append=select-menu_conf_path={menu}")
     return options, generated

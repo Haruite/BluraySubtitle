@@ -2,7 +2,10 @@ local mp = require('mp')
 local msg = require('mp.msg')
 local utils = require('mp.utils')
 local write_atomic = dofile(mp.command_native({'expand-path', '~~home/bluray-modules/atomic_write.lua'}))
-local options = {language = 'en'}
+local options = {
+    saved = 'Saved as default settings',
+    failed = 'Could not save default settings. See the mpv log.',
+}
 require('mp.options').read_options(options, 'bluray_defaults')
 
 local settings = {
@@ -96,10 +99,9 @@ mp.register_script_message('save', function()
         msg.info('Saved default settings to ' .. path)
     end)
     if ok then
-        mp.osd_message(options.language == 'zh' and '已保存为默认设置' or 'Saved as default settings')
+        mp.osd_message(options.saved)
     else
         msg.error(err)
-        mp.osd_message(options.language == 'zh' and '默认设置保存失败，请查看 mpv 日志' or
-            'Could not save default settings. See the mpv log.')
+        mp.osd_message(options.failed)
     end
 end)

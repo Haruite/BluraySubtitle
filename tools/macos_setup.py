@@ -66,6 +66,11 @@ def desktop(ctx, target: Path, config_path: Path, configured: dict[str, str]) ->
         work = Path(tmp)
         staged = work / "Runtime"
         assemble(ctx, staged, previous=target)
+        if ctx.arch == "x86_64":
+            from tools.translation_assets import write_engine_asset
+
+            write_engine_asset(ctx.prefix / "translation", ctx.cache / "native-engine.zip", staged, "sentencepiece",
+                               desktop=True)
         launcher = staged / "bin/BluraySubtitle"
         launcher.write_text(
             '#!/bin/sh\nset -eu\nruntime=$(cd "$(dirname "$0")/.." && pwd)\n'
@@ -145,7 +150,8 @@ def main():
             recorded = plan["sources"] if plan else json.loads(versions_file.read_text())
             python = recorded["python"]
             media = recorded["media"]
-            if ("opencv" not in python or "ispc" not in recorded or (ctx.arch == "arm64" and "sse2neon" not in media)
+            if (not {"opencv", "native_requirements", "sentencepiece_source"} <= python.keys()
+                    or "ispc" not in recorded or (ctx.arch == "arm64" and "sse2neon" not in media)
                     or not {*PLAYBACK_PLUGIN_NAMESPACES, "mvc", "edge264"} <= recorded["plugins"].keys()):
                 raise ValueError("The saved sources lack required dependencies. Run setup again to resolve a new build plan.")
             ctx.ispc_version = recorded["ispc"]
@@ -166,7 +172,7 @@ def main():
         build_plugins(ctx, filters, vapoursynth_sdk)
         sources = {"python": python, "media": media, "hdr": ctx.hdr, "ispc": ctx.ispc_version,
                    "plugins": {k: asdict(v) for k, v in filters.items()}}
-        build_assets(ctx, args.mode)
+        build_assets(ctx, args.mode, media["libbluray"][0])
         if args.plan:
             args.plan.write_text(json.dumps({"sources": sources, "components": ctx.built}, sort_keys=True) + "\n")
             return
@@ -188,6 +194,8 @@ def main():
                 for path in (package, record):
                     shutil.copy(path, Path(incoming) / path.name)
                 place = ("/usr/bin/osascript", "-l", "JavaScript", ROOT / "src/runtime/macos_files.js", "place")
+                if ctx.arch == "x86_64":
+                    shutil.copy(Path(temporary) / "native-engine.zip", dest / (package.name + ".engine.zip"))
                 final = dest / package.name
                 run(*place, Path(incoming) / package.name, final)
                 try:

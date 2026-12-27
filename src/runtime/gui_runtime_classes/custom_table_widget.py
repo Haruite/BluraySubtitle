@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
     QStyleOptionComboBox, QStyleOptionViewItem, QStylePainter, QTableWidget, QTableWidgetItem, QToolTip, QWidget,
 )
 
-from src.core.i18n import translate_text
+from src.core.i18n import catalogs, translate_text
 from .widget_animations import exec_popup_menu
 
 
@@ -130,6 +130,19 @@ class StyledComboBox(QComboBox):
         painter.drawComplexControl(control, option)
         painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
         draw_vertical_chevron(painter, arrow_rect, option.palette, enabled=self.isEnabled())
+
+
+class UiLanguageCombo(StyledComboBox):
+    """Keep language names readable regardless of the active translation."""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.refresh_languages()
+
+    def refresh_languages(self):
+        for code, name in catalogs().languages.items():
+            if self.findData(code) < 0:
+                self.addItem(name, code)
 
 
 class TableCellDelegate(QStyledItemDelegate):

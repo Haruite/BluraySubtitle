@@ -28,7 +28,7 @@ Keep both language versions of these standards synchronized, and record confirme
 
 ## 3. Source Language, Comments, and Names
 
-- Python string literals and all code comments and docstrings must use English; the Chinese keys in the `I18N_ZH_TO_EN` translation catalog are the explicit exception.
+- Use English for Python string literals, code comments and docstrings. Language filenames such as `简体中文.txt` retain their native names.
 - Explain important domain rules, non-obvious calculations, ownership boundaries, and intentional exceptions in comments; omit comments that only restate obvious code.
 - Name variables, functions, classes, and fields for the domain values or operations they represent. Conventional short indexes are acceptable in a tight scope.
 
@@ -62,7 +62,8 @@ Keep both language versions of these standards synchronized, and record confirme
 
 ## 7. i18n and User Documentation
 
-- Application-authored user-visible text, including GUI labels, dialogs, progress, and terminal messages, must support English and Simplified Chinese. Add or update entries in `src/core/i18n.py:I18N_ZH_TO_EN` in the same change: Chinese text is the key, and its English source string is the value.
+- Application-authored user-visible text, including GUI labels, dialogs, progress, and terminal messages, must support English and Simplified Chinese. Update `resource/languages/English.txt` and `resource/languages/简体中文.txt` together, with one string per line.
+- Line numbers identify strings across languages. Append new strings at the end of the files on matching lines. To remove a string, clear its line in every language file and leave the blank line in place. Never reuse a cleared line or renumber existing strings.
 - Translate at the presentation boundary through `self.t(...)` or `translate_text(...)`. For dynamic text, translate a stable template before substituting values.
 - Use one ASCII space between adjacent Chinese text and English words, abbreviations, or technical names in user-visible strings.
 - Follow the [project documentation skill](../../.agents/skills/project-docs/SKILL.md). Decide whether to update documents based on their readers, purpose, and actual changes, keeping existing English and Chinese versions synchronized. README content must help users operate the software; link to implementation explanations elsewhere. Add no text for fixes within already documented behavior or changes that only improve implementation details.

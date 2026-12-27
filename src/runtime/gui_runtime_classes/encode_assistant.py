@@ -553,12 +553,14 @@ class EncodeAssistant(QObject):
         self._show_result()
 
     def _read_guide(self, language: str | None = None) -> dict[str, str]:
-        language = language or ('zh' if self.gui._language_code == 'zh' else 'en')
+        language = language or self.gui._language_code
+        if language not in ENCODE_GUIDES:
+            language = 'en'
         guide = ENCODE_GUIDES[language]
         return {'language': language, 'path': guide.as_posix(), 'markdown': self.gui._documentation.read(guide)}
 
     def _show_guide(self):
-        self.gui.open_project_documentation(ENCODE_GUIDES[self.gui._language_code])
+        self.gui.open_project_documentation(ENCODE_GUIDES.get(self.gui._language_code, ENCODE_GUIDES['en']))
 
     def _copy_configuration(self):
         directory = self.directory

@@ -18,6 +18,7 @@ __pycache__/
 /encode-chats/
 /ai-encode-previews/
 /logs/
+/languages/
 /vpy/
 /vpy-templates/
 build/
