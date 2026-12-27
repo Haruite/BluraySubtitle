@@ -974,7 +974,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                         )
                         options = captured_track_options(
                             sp_entry.track_key, row_index + 1, is_sp_row=True,
-                            required=bool(sp_entry.selected and output_name),
+                            required=sp_entry.selected,
                         )
                         video = (sp_entry.selected and not uses_main_output and sp_output_path.lower().endswith('.mkv')
                                  and options['video_tracks'] != ())
@@ -984,7 +984,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                             vpy_path=self.get_sp_vpy_path_from_row(row_index) if video else '',
                             materialized_vpy=video,
                             sp_entry=sp_entry,
-                            selected=bool(sp_entry.selected and output_name),
+                            selected=sp_entry.selected,
                             uses_main_output=uses_main_output,
                             output_resolution=self._encode_row_resolution(self.table3, row_index) if video else None,
                             **captured_video_options(self.table3, row_index, required=video),
@@ -1632,23 +1632,15 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 self._update_exe_button_progress(value=0, text='Waiting for SP track scan')
                 return
             if uses_bdmv_sp and (table3 := getattr(self, 'table3', None)) is not None:
-                missing_track_selection_row = 0
-                track_selection = getattr(self, '_track_selection_config', {}) or {}
-                for row in range(table3.rowCount()):
-                    try:
+                track_selection = self._track_selection_config or {}
+                try:
+                    for row in range(table3.rowCount()):
                         sp_entry = SpEntry.from_mapping(self._table3_get_sp_entry_for_row(row))
-                    except Exception:
-                        missing_track_selection_row = row + 1
-                        break
-                    if sp_entry.selected and sp_entry.output_name and sp_entry.track_key not in track_selection:
-                        missing_track_selection_row = row + 1
-                        break
-                if missing_track_selection_row:
-                    self._show_error_dialog(
-                        self.t('SP row {row} has no captured track selection').format(
-                            row=missing_track_selection_row
-                        )
-                    )
+                        sp_entry.validate_output_name(row + 1)
+                        if sp_entry.selected and sp_entry.track_key not in track_selection:
+                            raise ValueError(self.t('SP row {row} has no captured track selection').format(row=row + 1))
+                except (TypeError, ValueError) as error:
+                    self._show_error_dialog(str(error))
                     return
         if function_id in (1, 2) and self.match_panels[function_id].scan:
             self._show_bottom_message(self.t('Reading MKV' if function_id == 2 else 'Reading Subtitles'))

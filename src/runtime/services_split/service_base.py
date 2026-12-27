@@ -185,7 +185,7 @@ class BluraySubtitleServiceBase:
         raise NotImplementedError
 
     @staticmethod
-    def _selected_pid_slots_for_mpls(mpls_path: str, track_configuration: dict[str, object], *, alternate_mpls_paths: tuple[str, ...]=(), windows: tuple[tuple[int, int], ...]=(), optional_video: bool=False) -> list[dict[str, object]]:
+    def _selected_pid_slots_for_mpls(mpls_path: str, track_configuration: dict[str, object], *, alternate_mpls_paths: tuple[str, ...]=(), windows: tuple[tuple[int, int], ...]=(), optional_video: bool=False, playlist_tracks: tuple[dict[str, object], ...] | None=None) -> list[dict[str, object]]:
         raise NotImplementedError
 
     def _sp_m2ts_detail_for_entry(self, bdmv_index: int, mpls_file: str, m2ts_files: list[str]) -> str:

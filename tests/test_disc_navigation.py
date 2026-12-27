@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unittest
 from zipfile import ZipFile
 
+from src.bdmv.bdj_project import MenuProject, _onq_tracks
 from src.bdmv.chapter import Chapter
 from src.bdmv.clpi import CLPI
 from src.bdmv.control_data import parse_bdjo, playlist_extensions, sound_index
@@ -214,6 +215,51 @@ class NavigationTests(unittest.TestCase):
             self.assertEqual(dict(nav.menu_labels), {"00003": "Clean opening", "00008": "Test patterns"})
             self.assertEqual([r.reason for r in nav.info.resources], ["Duration mismatch", "Clip mismatch", "", "", ""])
             self.assertFalse((bd / "JAR/untrusted.class").exists())
+
+    def test_project_stream_language_is_checked_independently_of_feature_timing(self):
+        def text(value):
+            return struct.pack(">H", len(value)) + value
+
+        # A new Chinese soundtrack replaced the original description without changing the video.
+        project = text(b"FPL_MainFeature") + struct.pack(">HI", 0, 1) + text(b"2D")
+        project += struct.pack(">ffIIHff", 24, 90, 1, 0, 0, 600, 690)
+        project += bytes(8) + struct.pack(">I", 1) + text(b"V1") + bytes(22)
+        project += struct.pack(">I", 1) + text(b"eng_ADES") + struct.pack(">IH", 0, 1) + text(b"eng") + bytes(14)
+        with TemporaryDirectory() as folder:
+            bd = Path(folder) / "BDMV"
+            path = bd / "JAR/00001/bluray_project.bin"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(project)
+            original = playlist("00001")
+            item = original.items[0]
+            actual = replace(item, tracks=(item.tracks[0], replace(item.tracks[1], stream=Stream(0x83, "zho"))))
+            trusted = read_navigation(bd, playlists={"00001": original})
+            self.assertEqual(trusted.info.project.descriptions["00001"], {"A1"})
+            changed = read_navigation(bd, playlists={"00001": replace(original, items=(actual,))})
+            self.assertEqual(changed.feature, "00001")
+            self.assertFalse(changed.info.project.descriptions)
+            self.assertEqual(changed.info.project.conflicts[0][2], "Track mismatch")
+
+    def test_menu_subtitles_follow_physical_tracks_across_slots(self):
+        def version(name, pids):
+            base = playlist(name)
+            subtitles = tuple(Track(f"PG{i}", pid, Stream(0x90, "zho"), ("00001",), None)
+                              for i, pid in enumerate(pids, 1))
+            return replace(base, items=(replace(base.items[0], tracks=base.items[0].tracks + subtitles),))
+
+        pl = {"00001": version("00001", [0x1200, 0x1202, 0x1201]),
+              "00002": version("00002", [0x1201, 0x1202])}
+        tables = {"tblSubtitles_res.qct": {"BUTTON_0": ("Chinese Traditional", 1),
+                                           "BUTTON_1": ("Chinese Simplified", 0)}}
+        project = MenuProject()
+        _onq_tracks(project, {"00001": {"sub": "zho,zho,zho"}, "00002": {"sub": "zho,zho"}}, pl, tables)
+        self.assertNotIn(("00001", "PG1"), project.tracks)
+        self.assertEqual(project.tracks["00001", "PG2"].text, "Chinese Traditional")
+        self.assertEqual(project.tracks["00001", "PG3"].text, "Chinese Simplified")
+        project.reconcile(pl, {"00001": SimpleNamespace(languages=((0x1201, "eng"),))}, (), {})
+        self.assertNotIn(("00001", "PG3"), project.tracks)
+        self.assertNotIn(("00002", "PG1"), project.tracks)
+        self.assertIn(("00001", "PG2"), project.tracks)
 
     def test_menu_references_require_loop_evidence_and_do_not_choose_between_backgrounds(self):
         with TemporaryDirectory() as folder:

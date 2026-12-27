@@ -294,7 +294,9 @@ def bonus_category(note, content, special, kind, *, variant, segment, startup, t
                   'Interactive menu': 'interactive', 'OVA': 'episode', 'Audio commentary': 'commentary',
                   'Alternate menu version': 'variant', 'Separate program': 'program',
                   'Copyright notice': 'notice', 'Playback notice': 'notice', 'Distributor logo': 'notice',
-                  'Dub credits': 'credits', 'Test patterns': 'test'}
+                  'Dub credits': 'credits', 'Test patterns': 'test',
+                  'Main feature segment': 'feature_segment', 'Alternate feature version': 'feature_version',
+                  'Interviews and behind the scenes': 'featurette'}
         if note.content in labels:
             return labels[note.content]
     if note and not note.titles and len(note.chapter.in_out_time) > 1:

@@ -141,8 +141,14 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
         if job.episode_main_mpls_path:
             linked.setdefault(os.path.normcase(os.path.abspath(job.output_path)), []).append(job)
 
+    # The SP scan already removed verified blank end marks. Keep its chapter objects read-only.
+    sp_chapters = {job.source_path: job.entry.source.chapter for job in sp_jobs
+                   if job.entry.source and job.entry.source.chapter}
+
     @cache
     def timeline_for(path, angle=1):
+        if path in sp_chapters:
+            return sp_chapters[path].for_angle(angle).timeline
         return output_timeline(Chapter(path), angle, chapter_titles)
 
     def chapters_for(path, start, end, *, omit_empty=False):

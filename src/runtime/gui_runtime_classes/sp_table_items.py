@@ -22,6 +22,10 @@ class SpSelectionItem(QTableWidgetItem):
         self.disc_root = os.path.normcase(os.path.normpath(disc_root)) if disc_root else ''
         self.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
         self.category = ''
+        self.clip_tracks = None
+        self.track_choices = None
+        self.media_key = ''
+        self.no_tracks = False
         self.playback_source = ''
         self.exclusion = ''
         self.effective_seconds = None
@@ -46,6 +50,19 @@ class SpSelectionItem(QTableWidgetItem):
         if self.data(Qt.ItemDataRole.UserRole) != 'user':
             self.apply_selection(None)
 
+    def update_availability(self, available):
+        """Keep Edit tracks usable while an empty media row is unchecked."""
+        empty = not available
+        if empty == self.no_tracks:
+            return
+        self.no_tracks = empty
+        enabled = Qt.ItemFlag.ItemIsEnabled
+        self.setFlags(self.flags() & ~enabled if empty else self.flags() | enabled)
+        if empty:
+            self.setCheckState(Qt.CheckState.Unchecked)
+        elif self.data(Qt.ItemDataRole.UserRole) != 'user':
+            self.apply_selection(None)
+
     def apply_selection(self, selected: bool | None) -> None:
         self.setData(Qt.ItemDataRole.UserRole, 'auto' if selected is None else 'user')
         checked = self.default_selected if selected is None else selected
@@ -61,7 +78,8 @@ class SpSelectionItem(QTableWidgetItem):
             else:
                 status = translate_text('Unchecked by default')
             category = translate_text(SP_CATEGORIES[self.category]) + ' · ' if self.category else ''
-            return f'{category}{status}\n{translate_text(self.default_reason)}'
+            reason = 'No tracks selected. Choose tracks in Edit tracks.' if self.no_tracks else self.default_reason
+            return f'{category}{status}\n{translate_text(reason)}'
         return super().data(role)
 
 
@@ -86,10 +104,12 @@ class SpHintItem(QTableWidgetItem):
         # tracks, identical timelines, and menu button titles.
         note = self.note if self.note is not None and not sip.isdeleted(self.note) else None
         if note is not None:
-            text = text or note.text()
+            text = text or note.hint
         if text == translate_text('Menu title') and self.caption and self.caption.heading:
             title = self.caption.heading
             text = title if len(title) <= 14 else title[:13] + chr(0x2026)
+        if note is not None:
+            text = note.with_duplicate(text, translate_text)
         if role == Qt.ItemDataRole.DisplayRole:
             return text
         category = translate_text(SP_CATEGORIES[self.category]) if self.category else ''

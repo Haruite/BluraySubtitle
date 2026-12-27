@@ -223,7 +223,9 @@ def _compatible(text, stream):
         return False
     if re.search(r"\bdts", text, re.I) and stream.coding not in (0x82, 0x85, 0x86):
         return False
-    if re.search(r"dolby|atmos", text, re.I) and stream.coding not in (0x81, 0x83, 0x84):
+    if re.search(r"\batmos\b", text, re.I) and stream.coding not in (0x83, 0x84):
+        return False
+    if re.search(r"dolby", text, re.I) and stream.coding not in (0x81, 0x83, 0x84):
         return False
     if stream.audio_format == 3 and re.search(r"[57]\.1", text):
         return False
@@ -250,7 +252,10 @@ def playlist_track_names(bdmv, nav, playlists, mains, roles, ocr):
             by_playlist[target].append((slot, label))
         elif not target and len(primary) == 1:
             by_playlist[primary[0].name].append((slot, label))
-    if len(primary) == 1 and ocr and ocr.enabled and not nav.menu:
+    if (len(primary) == 1 and ocr and ocr.enabled and not nav.menu
+            and primary[0].name not in by_playlist
+            and not any(n == primary[0].name and reason == "Track mismatch"
+                        for n, _, reason, _ in nav.info.project.conflicts)):
         from .bdj_tracks import bdj_track_buttons
         main = primary[0]
         descriptions = {slot for slot, role in roles.get(main.name, {}).items() if role.label == "Audio description"}

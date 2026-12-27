@@ -1,4 +1,6 @@
 """Shared SP probing and playlist measurements for desktop and batch disc jobs."""
+from functools import cache
+from itertools import groupby
 import os
 from pathlib import Path
 import traceback
@@ -14,12 +16,14 @@ from src.runtime.diy import video_timeline
 from .sp_video import scan_pictures
 
 
-def is_mvc_dependent(path: str) -> bool:
-    """Some unreferenced clips have only the MVC view, even when the playlist is missing."""
+def standalone_tracks(path: str):
+    """Keep the PMT used for the MVC check. Only a dependent view is absent from the SP table."""
     from src.runtime.services import BluraySubtitle
 
-    streams = BluraySubtitle._m2ts_track_streams(path)
-    return {s.get('codec_name') for s in streams if s.get('codec_type') == 'video'} == {'mvc'}
+    streams = BluraySubtitle._m2ts_track_streams(path, with_languages=True)
+    if {s.get('codec_name') for s in streams if s.get('codec_type') == 'video'} == {'mvc'}:
+        return None
+    return streams
 
 
 def _sample_streams(service, path, cancel_event):
@@ -79,11 +83,18 @@ def movie_commentary_target(playlist, movies):
     return matches[0] if len(matches) == 1 else ''
 
 
-def has_output_tracks(payload, chosen, category, options, *, select_all=False):
+def sp_track_choices(streams, options, threshold):
+    """Plan from parsed tracks only. An additional sample can refine the audio ranking later."""
+    available = available_track_ids(streams)
+    audio, subtitles = select_tracks(streams, options, threshold)
+    return available, {'video': list(available['video']), 'audio': audio, 'subtitle': subtitles}
+
+
+def has_output_tracks(has_audio, chosen, category, options, *, select_all=False):
     if category == 'commentary' and not select_all and 'commentary' not in options.audio_roles:
         return False
     if not chosen.get('audio') and (category in ('commentary', 'description')
-                                    or options.audio_enabled and payload.get('has_audio')):
+                                    or options.audio_enabled and has_audio):
         return False
     return any(chosen.values())
 
@@ -97,10 +108,16 @@ def clip_durations(stream_dir, items):
     return durations
 
 
-def scan_extras(rows, options, threshold, ocr, cancel_event, *, naming_details=False, samples=None):
+def scan_extras(rows, options, threshold, ocr, cancel_event, *, naming_details=False, samples=None, pictures=None):
     """Yield one result per row in display order, independent of decoder completion order."""
-    tracks = _track_rows(rows, options, threshold, cancel_event, naming_details=naming_details, samples=samples)
-    yield from scan_pictures(tracks, options.recognize_sp_content, ocr, cancel_event)
+    def track_rows():
+        # ISO directory lookups share a single UDF handle on the scan thread.
+        for root, group in groupby(rows, key=lambda row: row.get('disc_root')):
+            with disc_files.session(root):
+                yield from _track_rows(group, options, threshold, cancel_event,
+                                       naming_details=naming_details, samples=samples)
+
+    yield from scan_pictures(track_rows(), options.recognize_sp_content, ocr, cancel_event, pictures=pictures)
 
 
 def _track_rows(rows, options, threshold, cancel_event, *, naming_details=False, samples=None):
@@ -111,6 +128,8 @@ def _track_rows(rows, options, threshold, cancel_event, *, naming_details=False,
             raise TaskCancelled()
 
     # Always apply current track filters. Only visual evidence survives a refresh.
+    has_playlist = cache(disc_files.control_exists)
+    has_clip = cache(disc_files.isfile)
     streams_cache: dict[str, list[dict[str, object]]] = {}
     profile_cache = {} if samples is None else samples
     filter_layout = bool(AUDIO_LAYOUTS.keys() - options.audio_layouts)
@@ -138,6 +157,8 @@ def _track_rows(rows, options, threshold, cancel_event, *, naming_details=False,
         mpls_path = str(r.get('mpls_path') or '').strip()
         if 'mpls_tracks' in r:
             streams_cache[mpls_path] = r['mpls_tracks']
+        elif not mpls_path and m2ts_paths and 'clip_tracks' in r:
+            streams_cache[os.path.normpath(m2ts_paths[0])] = r['clip_tracks']
         sp_key = str(r.get('sp_key') or '').strip()
         force_disabled = bool(r.get('force_disabled') or False)
         content = ExtraContent()
@@ -152,14 +173,14 @@ def _track_rows(rows, options, threshold, cancel_event, *, naming_details=False,
         unavailable_reason = ''
         if not force_disabled:
             if mpls_path:
-                if not disc_files.control_exists(mpls_path):
+                if not has_playlist(mpls_path):
                     unavailable_reason = 'The playlist file is missing.'
-                elif missing := tuple(os.path.basename(p) for p in m2ts_paths if not disc_files.isfile(p)):
+                elif missing := tuple(os.path.basename(p) for p in m2ts_paths if not has_clip(p)):
                     unavailable_reason = 'Missing source clips'
                     content = ExtraContent(unavailable_reason, True, missing=missing)
                 elif not _streams(mpls_path):
                     unavailable_reason = 'The playlist has no readable tracks.'
-            elif not m2ts_paths or not disc_files.isfile(m2ts_paths[0]):
+            elif not m2ts_paths or not has_clip(m2ts_paths[0]):
                 unavailable_reason = 'No source M2TS file was found.'
             elif not _streams(m2ts_paths[0]):
                 unavailable_reason = 'The M2TS file has no readable tracks.'
@@ -190,6 +211,7 @@ def _track_rows(rows, options, threshold, cancel_event, *, naming_details=False,
                     compare_audio = options.best_audio and sum(s['codec_type'] == 'audio' for s in streams) > 1
                     filter_profile = filter_dts and any(s.get('codec_name') == 'dts' for s in streams)
                     need_specs = need_specs or compare_audio or (not mpls_path and (filter_layout or filter_profile))
+                choices = r.get('track_choices')
                 if need_specs and m2ts_paths:
                     sample_path = os.path.normpath(r.get('representative') or m2ts_paths[0])
                     clip = Path(sample_path).stem
@@ -198,9 +220,8 @@ def _track_rows(rows, options, threshold, cancel_event, *, naming_details=False,
                             profile_cache[sample_path] = _sample_streams(BluraySubtitle, sample_path, cancel_event)
                         streams = [dict(s) for s in streams]
                         _stream_parameters(streams, profile_cache[sample_path], clip)
-                available_tracks = available_track_ids(streams)
-                a, s = select_tracks(streams, options, threshold)
-                tracks_payload = {'video': list(available_tracks['video']), 'audio': a, 'subtitle': s}
+                        choices = None
+                available_tracks, tracks_payload = choices or sp_track_choices(streams, options, threshold)
                 if not disabled and (not mpls_path or need_specs):
                     standalone_tracks = streams
             except TaskCancelled:

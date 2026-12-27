@@ -64,6 +64,19 @@ def _summary(disc, t, display):
     info = nav.info
     if info.version:
         yield "BDMV", " · ".join((info.version, *info.flags))
+    if info.provider:
+        yield t("Provider"), display(info.provider, "disc")
+    if info.disc_type:
+        yield t("Disc type") + " · INDX", str(info.disc_type)
+    if info.catalog.organization:
+        yield t("Organization ID"), info.catalog.organization
+    if info.catalog.disc_id:
+        yield t("Disc ID"), info.catalog.disc_id
+    if info.project.credits:
+        yield t("Cast and crew"), " · ".join(display(v, "disc") for v in info.project.credits)
+    if info.project.scenes:
+        yield t("Chapter thumbnails"), " · ".join(
+            f"{name}.mpls × {len(images)}" for name, images in sorted(info.project.scenes.items()))
     if disc.mgvc:
         yield t("MGVC"), t("Only the AVC base layer is used. The MGVC enhancement data is omitted from the output.")
     yield t("Playlists"), str(len(disc.chapters))
@@ -102,6 +115,8 @@ def _summary(disc, t, display):
         if entry.volume or entry.volumes:
             values.append(t("Volume {number} of {total}").format(number=entry.volume or "—", total=entry.volumes or "—"))
         yield entry.filename, " · ".join(v for v in values if v)
+    for field, value in dict.fromkeys(pair for entry in info.catalog.labels for pair in entry.details):
+        yield t(field), display(value, "disc")
     for name, language, titles in info.catalog.chapters:
         yield f"META/TN · {name}.mpls · {language}", " / ".join(display(name, "chapters") for name in titles)
     for idx, (channels, samples) in enumerate(info.sounds):
@@ -210,6 +225,44 @@ def _java(info, t, display):
                 yield name, lang, display(label)
             if app.parameters:
                 yield name, t("Application parameters"), " · ".join(app.parameters)
+    for name, slot, code in info.project.subtitle_hints:
+        yield name + ".mpls", "BD-J · forced_sub", f"{slot} · {code} · " + t("Menu hint only")
+
+
+def _resources(info, t, display):
+    conflicts = {}
+    for name, source, reason, _ in info.project.conflicts:
+        conflicts.setdefault((name, source), set()).add(reason)
+    for item in info.resources:
+        title = display(item.text) if item.caption is None else item.text
+        if item.caption:
+            title = f"{display(item.caption)} · {item.text}"
+        reasons = conflicts.get((item.name, item.source))
+        status = " · ".join(t(r) for r in sorted(reasons)) if reasons else t(item.reason or "Matched")
+        role = t(item.role) if item.role and not item.reason else ""
+        yield item.name, title, role, item.source, status
+
+
+def _video(disc, t):
+    for name, playlist in disc.structures.items():
+        for line in technical_lines(playlist, t, full=True):
+            yield name + ".mpls", line
+    for name, clip in sorted(disc.navigation.info.clip_properties.items()):
+        values = [f"{t('Stream type')} {clip.stream_type}", f"{t('Application type')} {clip.application}"]
+        if clip.recording_rate:
+            values.append(f"{t('Declared recording rate')} {clip.recording_rate * 8 / 1000000:g} Mb/s")
+        for pid, aspect, dynamic, color, hdr_plus in clip.video:
+            attributes = [f"0x{pid:04X}"]
+            if aspect:
+                attributes.append({2: "4:3", 3: "16:9"}.get(aspect, f"{t('Aspect ratio')} {aspect}"))
+            if dynamic is not None:
+                attributes.append({0: "SDR", 1: "HDR10", 2: "Dolby Vision"}.get(dynamic, f"DR {dynamic}"))
+            if hdr_plus:
+                attributes.append("HDR10+")
+            if color:
+                attributes.append({1: "BT.709", 2: "BT.2020"}.get(color, f"CS {color}"))
+            values.append(" ".join(attributes))
+        yield name + ".clpi", " · ".join(values)
 
 
 class DiscInspectionDialog(MediaDetailsDialog):
@@ -218,7 +271,7 @@ class DiscInspectionDialog(MediaDetailsDialog):
         t = gui.t
         self.setWindowTitle(t("Disc details") + " · " + Path(disc.source_path).name)
         area = self.screen().availableGeometry()
-        self.resize(min(680, area.width() - 48), min(480, area.height() - 48))
+        self.resize(min(880, area.width() - 48), min(480, area.height() - 48))
         layout = QVBoxLayout(self)
         self.pages = QTabWidget(self)
         layout.addWidget(self.pages)
@@ -238,11 +291,10 @@ class DiscInspectionDialog(MediaDetailsDialog):
         self._tab(t("Menu buttons"), ["MPLS", t("Page"), t("Button"), t("Target"), t("Track")],
                   ((b.playlist, str(b.page), str(b.button), playback_target(b.play, t) if b.play else t("Page") + f" {b.target_page}"
                     if b.target_page is not None else "", b.slot) for b in info.buttons), 3)
-        self._tab("BD-J", ["BDJO", t("Field"), t("Value")], _java(info, t, display), 2)
-        self._tab(t("Playlist sources"), ["MPLS", t("Title"), t("Source"), t("Validation")],
-                  ((r.name, display(r.text), r.source, t(r.reason or "Matched")) for r in info.resources), 2)
-        self._tab(t("Video metadata"), ["MPLS", t("Details")],
-                  ((n, value) for n, p in disc.structures.items() for value in technical_lines(p, t, full=True)), 1)
+        self._tab("BD-J", [t("Source"), t("Field"), t("Value")], _java(info, t, display), 2)
+        self._tab(t("Playlist sources"), ["MPLS", t("Title"), t("Purpose"), t("Source"), t("Validation")],
+                  _resources(info, t, display), 1)
+        self._tab(t("Video metadata"), [t("Source"), t("Details")], _video(disc, t), 1)
 
         actions = QHBoxLayout()
         actions.addStretch()

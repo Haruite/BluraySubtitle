@@ -8,7 +8,7 @@ import struct
 
 from . import bdj
 from .chapter import Chapter
-from .clpi import CLPI
+from .clpi import CLPI, ClipProperties, read_clip
 from .mpls import MPLS
 from .core import unpack_bytes
 from .control_data import PiP, StaticHDR, extensions as _extensions, playlist_extensions
@@ -40,7 +40,7 @@ class Finding:
         if self.blocking:
             return "Blocker"
         if self.message in (PMT_REPEAT, "tsMuxeR warning", "Audio ends early",
-                            "SUP frame rate differs from video", "Menu selection may change"):
+                            "SUP frame rate differs from video", "Menu selection may change", "Track mismatch"):
             return "Warning"
         return "Review"
 
@@ -134,6 +134,7 @@ class Clip:
     mvc_index: bytes = b""
     text_only: bool = False
     pcr_pid: int = 0
+    properties: ClipProperties | None = None
 
 
 @dataclass
@@ -165,6 +166,7 @@ class Disc:
     incomplete_references: bool = False
     linked_subtitles: tuple[str, ...] = ()
     validation: tuple[NavigationIssue, ...] = ()
+    navigation_files: dict[Path, bytes] = field(default_factory=dict, repr=False)
 
     @property
     def clip_names(self):
@@ -318,8 +320,7 @@ def _clip(disc, name, raw):
         elif (group, kind) != (1, 2):
             disc.findings.append(Finding("CLPI extension cannot be relocated", f"{group}.{kind}",
                                          clip=name, blocking=True))
-    clpi = CLPI()
-    clpi.parse(raw)
+    clpi = read_clip(disc.root / "CLIPINF" / (name + ".clpi"), raw=raw)
     atcs = clpi.data["SequenceInfo"]["ATCSequences"]
     programs = clpi.data["ProgramInfo"]["Programs"]
     if len(atcs) != 1 or len(atcs[0]["STCSequences"]) != 1 or len(programs) != 1:
@@ -338,7 +339,8 @@ def _clip(disc, name, raw):
                 attrs.get("AudioFormat", 0), attrs.get("SampleRate", 0))
     disc.reserved[name].update(streams)
     pcr = next((stc["PCRPID"] for atc in atcs for stc in atc["STCSequences"]), 0)
-    return Clip(streams, windows, clpi.data["NumberOfSourcePackets"], uhd, mvc_index, raw[47] == 6, pcr)
+    return Clip(streams, windows, clpi.data["NumberOfSourcePackets"], uhd, mvc_index, clpi.data["ApplicationType"] == 6,
+                pcr, clpi.properties())
 
 
 def _stereo_paths(data):
@@ -535,13 +537,13 @@ def popup_free_copies(bdmv, playlists, chapters, check_canceled):
     return copies
 
 
-def _playlist(disc, path, raw, backup=""):
+def _playlist(disc, path, raw, backup="", backup_data=None):
     name = path.stem
     if raw[:4] != b"MPLS":
         raise ValueError("MPLS")
     header = MPLSHeader.from_bytes(raw)
     header.backup = backup
-    chapter = Chapter(str(path), header=header)
+    chapter = Chapter(str(path), header=header, backup_data=backup_data)
     playlist = playlist_structure(name, header, chapter)
     items = playlist.items
     if not items:
@@ -632,11 +634,24 @@ def _read_inventory(disc, check_cancel, progress, image):
         is_mpls = path.suffix.lower() == ".mpls"
         is_clpi = path.suffix.lower() == ".clpi"
         location = dict(playlist=name if is_mpls else "", clip=name if is_clpi else "")
+        # The backup comparison and chapter-link repair need the same bytes.
+        backup = files.get(f"BACKUP/{relative}")
+        backup_data = None
+        backup_error = ""
+        message = "BACKUP differs" if backup else "Missing BACKUP copy"
+        if backup and path != backup:
+            try:
+                backup_data = disc_files.read_bytes(backup)
+            except OSError as exc:
+                message = "Cannot read BACKUP"
+                backup_error = str(exc)
         try:
             raw = disc_files.read_bytes(path)
+            if not (is_mpls or is_clpi):
+                disc.navigation_files[path] = raw
             if is_mpls:
                 logical = disc.root / relative
-                playlist, chapter = _playlist(disc, logical, raw, str(path) if path != logical else "")
+                playlist, chapter = _playlist(disc, logical, raw, str(path) if path != logical else "", backup_data)
                 disc.playlists[name] = playlist
                 disc.chapters[name] = chapter
                 disc.features.update(playlist.features & {"3D", "UHD", "HDR10", "HDR10+", "DV"})
@@ -653,16 +668,10 @@ def _read_inventory(disc, check_cancel, progress, image):
                                          **location, blocking=True))
             disc.incomplete_references |= is_mpls
             continue
-        backup = files.get(f"BACKUP/{relative}")
-        if path == backup:
+        if path == backup or raw == backup_data:
             continue
-        try:
-            if backup and raw == disc_files.read_bytes(backup):
-                continue
-            message = "BACKUP differs" if backup else "Missing BACKUP copy"
-        except OSError as exc:
-            message = "Cannot read BACKUP"
-            relative = f"{relative} · {exc}"
+        if backup_error:
+            relative = f"{relative} · {backup_error}"
         disc.backup_changes += 1
         disc.findings.append(Finding(message, relative, **location))
     for playlist in disc.playlists.values():

@@ -4,7 +4,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextvars import copy_context
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import os
 import struct
 import subprocess
@@ -26,6 +26,7 @@ class ClipRequest:
     recognize: bool
     seconds: float
     startup: bool
+    streams: tuple = field(default=(), compare=False, repr=False)
 
     def format_only(self):
         return replace(self, seconds=0, recognize=False, startup=False)
@@ -71,7 +72,7 @@ def _decode(request, cancel):
         if not inspect and not request.still_check:
             return picture
         parser = M2TS(path)
-        streams = tuple(parser.get_tracks_info())
+        streams = request.streams or tuple(parser.get_tracks_info())
         videos = [s for s in streams if s.get("codec_type") == "video"]
         if not videos:
             picture.complete = bool(streams)
@@ -119,18 +120,22 @@ def _requests(row, disabled, payload, recognize):
     if not still and not inspect:
         return ()
     durations = row.get("durations") or {}
+    # A playlist's STN can hide physical tracks. Reuse only an actual clip PMT.
+    streams = tuple(row.get("clip_tracks") or ()) if len(paths) == 1 else ()
     return tuple(ClipRequest(p, still, inspect, durations.get(p, seconds) if inspect else 0,
-                             inspect and bool(row.get("startup")))
+                             inspect and bool(row.get("startup")), streams)
                  for p in sorted(paths, key=lambda p: -durations.get(p, 0)))
 
 
-def scan_pictures(rows, recognize, ocr, cancel):
+def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
     """Keep decoded images bounded. Only the scan thread touches OCR, SQLite and the result order."""
     # Each FFmpeg probe uses two decoder threads. Limit simultaneous reads on large systems.
     workers = min(6, max(1, (os.cpu_count() or 1) // 2))
     pending = deque()
     inflight = {}
-    completed = {}
+    # Rebuilding the table for the same inventory also reuses inconclusive samples.
+    # Only complete results enter the persistent cache. Reloading the source retries the rest.
+    completed = pictures if pictures is not None else {}
 
     def check():
         if cancel.is_set():

@@ -12,6 +12,7 @@ import zlib
 
 from src.core import disc_files
 from src.core.media_language import normalize_track_language
+from .scan_cache import current_scan, jar_entries
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,7 @@ class ResourceTitle:
     source: str
     role: str
     reason: str = ""
+    caption: str | None = None  # Empty for internal identifiers, None for ordinary titles.
 
 
 def label_role(text):
@@ -90,6 +92,11 @@ def _feature_marks(data, start, end):
     pos = data.find(b"\x00\x00\x00\x00\x00\x0aentry-mark", start + 22, end)
     if pos < start + 26:
         return None
+    marks = project_marks(data, pos, end, origin)
+    return FeatureMarks(rate, duration, items, marks) if marks else None
+
+
+def project_marks(data, pos, end, origin):
     count = struct.unpack_from(">I", data, pos - 4)[0]
     if not 0 < count <= 65535 or pos + count * 20 > end:
         return None
@@ -99,13 +106,19 @@ def _feature_marks(data, start, end):
         if number != index or length != 10 or label not in (b"entry-mark", b"link point") or not math.isfinite(stamp):
             return None
         marks.append((1 if label == b"entry-mark" else 2, stamp - origin))
-    return FeatureMarks(rate, duration, items, tuple(marks))
+    return tuple(marks)
+
+
+@lru_cache(maxsize=4)
+def _project_bytes(path, signature):
+    # Chapter repair can request the same project before the menu inventory is built.
+    return disc_files.read_bytes(path)
 
 
 @lru_cache(maxsize=16)
 def _read_features(path, signature):
     """Share parsed metadata across playlists, invalidating it with the file or ISO."""
-    data = disc_files.read_bytes(path)
+    data = _project_bytes(path, signature)
     headers = list(_FEATURE.finditer(data))
     records = []
     for i, header in enumerate(headers):
@@ -120,14 +133,22 @@ def _read_features(path, signature):
 
 def bdj_features(folder, check=None):
     """Read the main, localized and narrative presentations without running BD-J."""
-    for name in disc_files.listdir(folder):
+    scan = current_scan.get()
+    if scan and folder in scan.branches:
+        return scan.branches[folder]
+    records = []
+    for name in jar_entries(folder):
         if check:
             check()
         if len(name) != 5 or not name.isascii() or not name.isdigit():
             continue
         path = folder / name / "bluray_project.bin"
         if disc_files.isfile(path) and disc_files.getsize(path) <= 4 * 1024 * 1024:
-            yield from _read_features(path, disc_files.signature(path))
+            records.extend(_read_features(path, disc_files.signature(path)))
+    result = tuple(records)
+    if scan:
+        scan.branches[folder] = result
+    return result
 
 
 def _binary_menu(source, raw, playlists):
@@ -166,19 +187,21 @@ def _loose_descriptors(folder, check):
             child = path / leaf
             if not disc_files.image_path(child) and child.is_symlink():
                 continue
-            if (leaf.lower().endswith((".xml", ".properties")) or leaf == "bluray_project.bin") and disc_files.isfile(child):
+            if (leaf.lower().endswith((".xml", ".properties")) or
+                    leaf in ("bluray_project.bin", "thumbnails_tm.txt")) and disc_files.isfile(child):
                 yield child
             elif depth < 3 and "." not in leaf and disc_files.isdir(child):
                 pending.append((child, depth + 1))
 
 
-def _resources(folder, references, check):
+def project_files(folder, objects, check):
     """Limit both packed and expanded data. Disc strings are never joined to host paths."""
+    references = {ref + (".jar" if kind == 1 else "") for obj in objects for kind, ref, _ in obj.cache}
     remaining = 32 * 1024 * 1024
     limit = 2 * 1024 * 1024
     if not disc_files.isdir(folder):
         return
-    files = [n for n in disc_files.listdir(folder) if re.fullmatch(r"[0-9]{5}(?:\.jar)?", n, re.I)]
+    files = [n for n in jar_entries(folder) if re.fullmatch(r"[0-9]{5}(?:\.jar)?", n, re.I)]
     for name in sorted(files, key=lambda n: (n not in references, n)):
         if check:
             check()
@@ -186,14 +209,18 @@ def _resources(folder, references, check):
         try:
             if disc_files.isdir(path):
                 for file in _loose_descriptors(path, check):
-                    if 0 < disc_files.getsize(file) <= min(limit, remaining):
-                        raw = disc_files.read_bytes(file)
+                    binary = file.name == "bluray_project.bin"
+                    if 0 < disc_files.getsize(file) <= min(2 * limit if binary else limit, remaining):
+                        raw = _project_bytes(file, disc_files.signature(file)) if binary else disc_files.read_bytes(file)
                         remaining -= len(raw)
                         yield file.relative_to(folder).as_posix(), raw
             elif name.lower().endswith(".jar") and disc_files.getsize(path) <= 32 * 1024 * 1024:
                 with disc_files.open_binary(path) as stream, ZipFile(stream) as jar:
                     for entry in jar.infolist():
-                        if not entry.filename.lower().endswith((".xml", ".properties", "bluray_project.bin")) or entry.flag_bits & 1:
+                        if entry.flag_bits & 1 or not (entry.filename.lower().endswith(
+                                (".xml", ".properties", "bluray_project.bin")) or entry.filename in (
+                                "eng/tblAudio_res.qct", "eng/tblSubtitles_res.qct", "eng/tblMoments_res.qct",
+                                "eng/tblCastCrew_res.qct", "eng/tblMain_res.qct", "common/playlist_warns_res.qct")):
                             continue
                         if not 0 < entry.file_size <= min(limit, remaining):
                             continue
@@ -278,18 +305,14 @@ def _validate(record, playlist, clips, role):
     return ""
 
 
-def playlist_resources(bdmv, objects, playlists, check):
-    references = {ref + (".jar" if kind == 1 else "") for obj in objects for kind, ref, _ in obj.cache}
-    seen, result = set(), []
-    for source, raw in _resources(bdmv / "JAR", references, check):
-        if raw in seen:
+def playlist_resources(files, playlists):
+    """Keep the original properties of validated XML entries for matching button tables."""
+    result = []
+    seen = set()
+    for source, raw in files.items():
+        if not source.lower().endswith((".xml", ".properties")) or raw in seen:
             continue
         seen.add(raw)
-        if source.endswith("bluray_project.bin"):
-            result.extend(_binary_menu(source, raw, playlists))
-            if len(result) >= 4096:
-                return tuple(result[:4096])
-            continue
         try:
             for record, clips in _records(source, raw):
                 number = (record.get("id") or record.get("value") or record.get("number")
@@ -303,7 +326,7 @@ def playlist_resources(bdmv, objects, playlists, check):
                     reason = _validate(record, playlists.get(name), clips, role)
                 except (ValueError, OverflowError):
                     reason = "Invalid metadata"
-                result.append(ResourceTitle(name, text[:256], source, role, reason))
+                result.append((ResourceTitle(name, text[:256], source, role, reason), record))
                 if len(result) >= 4096:
                     return tuple(result)
         except (ValueError, LookupError, ET.ParseError):

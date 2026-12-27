@@ -423,15 +423,15 @@ Right-click a disc path or playlist name and choose **Disc details** to see the 
 
 **Settings → Disc parsing → Disc navigation** sets the simulated player's menu, audio and subtitle languages, country and region for the next scan. An unspecified preference remains unknown. The reader follows HDMV comparisons, register operations, calls, returns and playback commands within a fixed instruction budget. When a condition is unknown, only the results shared by the possible paths are reliable. These preferences do not override track filters.
 
-A disc with a BD-J top menu can still contain HDMV titles. The reader checks both, reads BDJO application entries and looks for playlist descriptions in XML and properties files in JAR resources. It checks references against available playlists, including duration, clip order, angles and stream languages when supplied. **Playlist sources** includes rejected records and the reasons. Identifiers alone cannot validate a project left over from another disc. The scanner never executes Java code, so choices generated only at runtime can remain unresolved.
+A disc with a BD-J top menu can still contain HDMV titles. The reader checks both, reads BDJO application entries and looks for playlist descriptions in supported BD-J projects, menu tables, XML and properties files. It checks references against available playlists, including duration, clip order, angles and stream languages when supplied. **Playlist sources** lists the purpose, original identifier and validation result. Identifiers alone cannot validate a project left over from another disc. The scanner never executes Java code, so choices generated only at runtime can remain unresolved.
 
 A top menu can depend on register assignments made after the opening clip. The reader follows those commands and checks the destination against interactive graphics. Randomized backgrounds appear together under **Random top menu**. Discs that start the program directly can have a pop-up menu without a separate top menu. Chapter panels may use other playlists. On supported layouts the reader also checks vertical titles printed on the background behind transparent buttons.
 
 For BD-J, the reader checks explicit menu references against the playlist structure. Without a verified reference, a unique long video loop with one soundtrack can be marked **Likely top menu**. This identifies the background with limited confidence. The interactive buttons may still require the BD-J application. Repeated BD-J backgrounds follow the **Looping video backgrounds** selection rule.
 
-`META/DL` can provide volume numbers, alternative names and a table of contents. A title name needs an unambiguous playlist destination. Chapter names in `META/TN` are matched by playlist number and visible chapter count. If a supported control file is missing or malformed, the scanner tries its mirror under `BDMV/BACKUP`. This cannot restore missing M2TS files.
+**Overview** lists the provider, organization ID and disc ID when available. `META/DL` can supply volume numbers, alternative names, a table of contents, production credits, content type and declared runtime. A title name needs an unambiguous playlist destination. Chapter names in `META/TN` are matched by playlist number and visible chapter count. If a supported control file is missing or malformed, the scanner tries its mirror under `BDMV/BACKUP`. This cannot restore missing M2TS files.
 
-**Video metadata** lists available mastering luminance, MaxCLL, MaxFALL, chromaticity coordinates and picture-in-picture placement. PiP times use the source presentation clock, which can start above zero. **Edit tracks** also shows available CLPI angle-change points and 3D extent counts for the selected clip.
+**Video metadata** shows each CLPI file’s aspect ratio, dynamic range, color space and declared recording rate when available. MPLS rows list mastering luminance, MaxCLL, MaxFALL, chromaticity coordinates and picture-in-picture placement. PiP times use the source presentation clock, which can start above zero. **Edit tracks** also shows available CLPI angle-change points and 3D extent counts for the selected clip.
 
 ## How the automatic main-playlist estimate works
 
@@ -572,16 +572,20 @@ The task waits for SP scanning, then captures the visible selection, order, sour
 
 | Source condition | Default selection |
 | --- | --- |
-| Recognized bonus episodes, recaps, alternate cuts, clean openings and endings, promos, music and interviews | Selected even when short |
+| Recognized bonus episodes, recaps, alternate episode cuts, clean openings and endings, promos, music and interviews | Selected even when short |
 | Menu video, stills, galleries, audio or subtitle extras | Selected when supported |
 | Menu buttons for a play-all version and matching individual segments | Individual segments selected, compilation unchecked |
-| Dub credits and test patterns identified in disc metadata | Unchecked by default. Enable the corresponding category to include them |
+| Main feature segments, alternate feature versions, dub credits and test patterns verified against disc metadata | Unchecked by default. Enable the corresponding category to include them |
 | Unclassified clips | Selected at 30 seconds or longer by default. Overlapping ranges of the same clip count once |
 | Verified notices, black placeholders, unnamed startup clips, looping backgrounds, interactive menus and IGS images | Unchecked. IGS extraction skips fully black states |
 | Identical playlists and content already covered by the main output | Manual selection |
 | Unreadable or unsupported layout | Disabled |
 
-The SP **Prompt** column shows the available menu title, type or playlist relationship. Hover over it to see playlist details and any available image, including on unchecked rows. Hover over the checkbox in **Select** to see the default state and its reason.
+The SP table uses known categories and duplicate relationships to select extras. Checking a row with only video selected produces a silent video. If no tracks are selected, choose some in **Edit tracks** to enable the row. Demux can also export chapters alone.
+
+The **Prompt** column shows the available menu title, type and playlist relationship. Both the disc and SP tables identify identical MPLS files and show the on-screen text language when known. Playlists with the same timeline can still differ in tracks or chapters. Hover over it to see playlist details and any available image, including on unchecked rows. Hover over the checkbox in **Select** to see the default state and its reason.
+
+Verified menu titles and purposes take priority and skip frame sampling for content recognition. When a submenu’s Play buttons all lead to a single playlist, the reader can use the parent button’s title. Scene thumbnails in the chapter window serve only as previews and supply no chapter names.
 
 When several category buttons jump to different positions in the same gallery, the reader looks above the buttons for a gallery heading to name the folder. During export, it reads the heading at the top of each image separately. The category, caption and issue number can form one title on a single line. Images below the OCR confidence threshold use the template for missing titles.
 
@@ -591,7 +595,7 @@ The scanner reuses frames decoded for still image detection. Up to three clips c
 
 Turning off **Recognize bonus content** skips optional sampling for notices, black screens and still titles. The scanner can still decode a small number of frames to distinguish PNG and gallery exports from videos. Menu OCR and main output trimming have separate controls.
 
-Changing a main output with **Adjust time** or automatic trimming reuses the current SP results. It updates coverage, track compatibility and attachment names while retaining manual SP choices. Changing the main playlist can change the set of extras and trigger a new scan.
+Changing a main output with **Adjust time** or automatic trimming reuses the current SP results. It updates coverage, track compatibility and attachment names while retaining manual SP choices. Changing the main playlist updates the list of extras and reuses available track and picture results for the loaded discs.
 
 Change these categories or turn off automatic selection under **Settings → Disc parsing → Bonus features (SP)**. Changing a filter preserves manual choices. A play-all match requires the same ordered clips, tracks and timing, allowing a gap of up to 0.1 seconds between adjacent song buttons. A matching episode can still contribute new tracks.
 
@@ -645,7 +649,7 @@ A parameter change outside the selected output range does not disqualify an audi
 
 **Track details** initially samples a long clip in the selected range. Switch PlayItems to check differences in PID, language and encoding parameters. The panel shows the source before conversion. A short PGS sample can confirm a forced subtitle object. Its absence leaves the forced status unknown.
 
-An HDMV button can select an audio or subtitle stream directly or select a stream before jumping to another playlist. For supported BD-J layouts, the reader inspects button layouts, text tables and image regions without running the disc application. The menu language may differ from the audio or subtitle language. For example, a menu can distinguish Taiwanese Mandarin and Cantonese even when both tracks are tagged as Chinese 5.1.
+An HDMV button can select an audio or subtitle stream directly or select a stream before jumping to another playlist. For supported BD-J layouts, the reader inspects button layouts, text tables and image regions without running the disc application. The menu language may differ from the audio or subtitle language. Subtitles tagged with the same language may have different scripts, regions or SDH labels. The reader checks menu labels against source clips, PIDs and track declarations. **Navigation checks** shows discrepancies. Conflicting labels are excluded from naming and automatic selection.
 
 In **Settings → Filenames**, set separate formats for Blu-ray video, audio and subtitle track names. For example, use `{language} · {title}` for audio and `{language} {codec}` as the fallback. `{language}` uses the output language. `{codec}` and `{pid}` use the source codec and hexadecimal PID. Use `{output_codec}` for the output codec or `{params}` for the current track’s parameters as configured in **Codecs and parameters**. The latter skips missing values. `{slot}` identifies the playlist slot, such as `A2`. `{role}` can identify confirmed audio description or commentary. Leave a format empty to omit the track name.
 

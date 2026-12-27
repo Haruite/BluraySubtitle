@@ -986,6 +986,50 @@ def read_button_title(button, page, ocr):
     return None
 
 
+def submenu_extras(pages, ocr):
+    """Use the parent title of a single-program Play page with a return link."""
+    vocab = menu_vocabulary()
+    links = {}
+    programs = {}
+    for page in pages:
+        buttons = [b for group in page["bogs"] for b in group["buttons"]]
+        for button in buttons:
+            if "page_link" in button:
+                links.setdefault(button["page_link"], []).append((page, button))
+        choices = [b for b in buttons if b.get("destination")]
+        targets = {b.get("whole_title") for b in choices}
+        if len(targets) != 1 or None in targets or not page.get("source"):
+            continue
+        lines = page.get("lines", ())
+        # Do not infer titles from a chapter jump, a setup page or a Play All button.
+        if not any(line.score >= .92 and re.fullmatch(vocab.get("single_play", "play"), line.text.strip(), re.I)
+                   and abs(line.left - b["x"]) <= 16 and abs(line.top - b["y"]) <= 16
+                   for line in lines for b in choices):
+            continue
+        parents = {b["page_link"] for b in buttons if "page_link" in b}
+        if len(parents) == 1:
+            programs[page["id"]] = parents.pop(), targets.pop(), lines
+
+    for index, (parent, name, lines) in programs.items():
+        entries = links.get(index, ())
+        if len(entries) != 1 or entries[0][0]["id"] != parent:
+            continue
+        if len({target for p, target, _ in programs.values() if p == parent}) < 2:
+            continue
+        page, button = entries[0]
+        text, label, score = button_text(button, page.get("lines", ()))
+        if not text or score < .92 or not page.get("source") or not button.get("size"):
+            continue
+        preview = button_preview(button, page)
+        if score < .99 and (retry := read_button_title(button, page, ocr)) and retry[2] > score:
+            text, label, score, preview = retry
+        matches = {category for category, pattern in vocab.get("bonus_categories", {}).items()
+                   if any(line.score >= .92 and re.search(pattern, line.text, re.I) for line in lines)}
+        if not label and len(matches) == 1:
+            label = {"featurette": "Interviews and behind the scenes", "music": "Music video"}.get(matches.pop(), "")
+        yield name, text, score, preview, label
+
+
 def _colored_caption(button, page, ocr):
     """Separate saturated lettering from a tilted pastel card and its white outline."""
     if not page.get("popup") or not page.get("source") or not button.get("size") or not ocr.enabled:

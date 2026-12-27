@@ -26,6 +26,7 @@ from src.runtime.gui_runtime_classes.disc_translation import translate_loaded_di
 from src.runtime.gui_runtime_classes.sp_table_items import (
     SP_CHAPTER_WINDOW_ROLE, SP_STANDALONE_TRACKS_ROLE, SpHintItem, SpOutputNameItem, SpSelectionItem, output_name as stored_name,
 )
+from src.runtime.chapter_files import chapter_entries
 from src.runtime.services import BluraySubtitle
 from src.exports.utils import parse_time_to_seconds
 from src.runtime.audio_conversion import is_immersive_audio_codec
@@ -230,10 +231,14 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             det_txt = ''
         hint = self.table3.item(row, ENCODE_SP_LABELS.index('playlist_notes'))
         note = getattr(hint, 'note', None)
+        mpls_file = mpls_item.text().strip() if mpls_item else ''
+        m2ts_file = m2ts_item.text().strip() if m2ts_item else ''
+        disc = self._bdmv_inventory.get(os.path.normpath(bdmv_root))
         return {
             'bdmv_index': bi,
-            'mpls_file': mpls_item.text().strip() if mpls_item and mpls_item.text() else '',
-            'm2ts_file': m2ts_item.text().strip() if m2ts_item and m2ts_item.text() else '',
+            'mpls_file': mpls_file,
+            'm2ts_file': m2ts_file,
+            'source': disc.sp_sources.get(mpls_file or m2ts_file) if disc else None,
             'm2ts_file_detail': det_txt,
             'chapter_window': out_item.data(SP_CHAPTER_WINDOW_ROLE) if out_item else None,
             'angle': getattr(out_item, 'angle', 1),
@@ -384,7 +389,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             root = self._get_disc_root_for_bdmv_index(int(bdmv_index))
             disc = inventory.get(root)
             if disc is not None and not mpls_name and all(name in disc.standalone_streams for name in m2ts_files):
-                return ','.join(disc.standalone_streams[name][1] for name in m2ts_files)
+                return ','.join(disc.standalone_streams[name].detail for name in m2ts_files)
         playlist_dir = self._get_playlist_dir_for_bdmv_index(int(bdmv_index))
         if mpls_name and playlist_dir:
             mpls_path = os.path.normpath(os.path.join(playlist_dir, mpls_name))
@@ -723,19 +728,35 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         audio_only_cache: dict[tuple[int, str], bool] = {}
         single_audio_ext_cache: dict[tuple[int, str, str], str] = {}
         single_sub_ext_cache: dict[tuple[int, str, str], str] = {}
+        cfg = self._track_selection_config or {}
+        export_chapters = function_id == 3 and self.demux_radio.isChecked() and self.export_chapters_checkbox.isChecked()
         for bdmv_index, rows in rows_by_vol.items():
             linked_keys: dict[int, tuple[int, str]] = {}
             standalone_count = 0
             for r in rows:
+                it = self.table3.item(r, sel_col)
                 detail_item = self.table3.item(r, detail_col)
                 output = self.table3.item(r, out_col)
                 target = getattr(output, 'commentary_main', '')
                 attachment_key = (bdmv_index, target or (detail_item.text().strip() if detail_item else ''))
-                if ((output is None or output.data(SP_CHAPTER_WINDOW_ROLE) is None)
-                        and attachment_names.get(attachment_key) is not None):
+                window = output.data(SP_CHAPTER_WINDOW_ROLE) if output else None
+                attached = window is None and attachment_names.get(attachment_key) is not None
+                if it and it.media_key and it.media_key in cfg:
+                    available = any(cfg[it.media_key].get(kind) for kind in ('video', 'audio', 'subtitle'))
+                    if not available and export_chapters and not attached:
+                        # A Demux row may export just the authored chapters.
+                        name = self.table3.item(r, mpls_col).text()
+                        note = self.table1.playlists(bdmv_index - 1).playlist_notes.get(name)
+                        if note:
+                            timeline = note.chapter.timeline
+                            start, end = window or (0, timeline.duration)
+                            available = bool(chapter_entries(timeline, start, end, note.chapter_names(self.table1),
+                                                             omit_empty=True))
+                    with QSignalBlocker(self.table3):
+                        it.update_availability(available)
+                if attached:
                     linked_keys[r] = attachment_key
                     continue
-                it = self.table3.item(r, sel_col)
                 if it and it.flags() & Qt.ItemFlag.ItemIsEnabled and it.checkState() == Qt.CheckState.Checked:
                     standalone_count += 1
             digits = max(2, len(str(standalone_count)))
@@ -934,30 +955,20 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 if (not mpls_file) and m2ts_type == 'igs_menu':
                     _set_sp_out(f'{base_with_suffix}')
                     continue
-                # Zero-duration menu rows should use folder name (no extension),
-                # extracted by extract_igs_menu_png.
-                # Keep this robust for both:
-                # 1) direct single m2ts rows
-                # 2) mpls rows that include multiple one-frame m2ts clips
-                if (
-                        ((not mpls_file) and len(m2ts_files_unique) == 1)
-                        or (mpls_file and len(m2ts_files_unique) > 1)
-                ):
-                    try:
-                        d_item = self.table3.item(r, dur_col)
-                        d_sec = parse_time_to_seconds(d_item.text() if d_item else '')
-                    except Exception:
-                        d_sec = 0.0
-                    if d_sec <= 0.0:
-                        _set_sp_out(f'{base_with_suffix}')
-                        continue
-                key = SpEntry.from_mapping(self._table3_get_sp_entry_for_row(r)).track_key
-                cfg = getattr(self, '_track_selection_config', {}) or {}
-                if not (isinstance(cfg, dict) and key in cfg):
-                    # Wait for the scan to determine whether this row is media or a gallery.
+                # Standalone subtitle and audio streams can report zero duration.
+                # Only a verified gallery or IG menu gets a directory instead of a file.
+                key = sel_it.media_key or SpEntry.from_mapping(self._table3_get_sp_entry_for_row(r)).track_key
+                if sel_it.track_choices and key not in cfg:
+                    available, tr = sel_it.track_choices
+                    if self.select_all_tracks_checkbox.isChecked():
+                        tr = available
+                elif key in cfg:
+                    tr = cfg[key]
+                    available = self._available_track_selection_config.get(key)
+                else:
+                    # A row without parsed tracks still needs its worker result.
                     _set_sp_out('')
                     continue
-                tr = cfg.get(key, {}) if isinstance(cfg, dict) else {}
                 if function_id == 3 and self.demux_radio.isChecked():
                     # Keep the shared output identity for matching attached SP tracks.
                     _set_sp_out(f'{base_with_suffix}.mkv')
@@ -965,13 +976,9 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 sel_audio = list(tr.get('audio') or [])
                 sel_sub = list(tr.get('subtitle') or [])
                 if (not sel_audio) and (not sel_sub):
-                    # Video without source audio still has a valid output if subtitles are filtered.
-                    if video_only or tr.get('video') and not self._app_config.disc_selection.audio_enabled:
-                        _set_sp_out(f'{base_with_suffix}.mkv')
-                    else:
-                        _set_sp_out('')
+                    # Filters control the default check. A manually selected video is still an MKV.
+                    _set_sp_out(f'{base_with_suffix}.mkv' if tr.get('video') else '')
                     continue
-                available = getattr(self, '_available_track_selection_config', {}).get(key)
                 is_audio_only = bool(available and available.get('audio') and not available.get('video'))
                 if m2ts_files and available is None:
                     src = os.path.join(self._get_stream_dir_for_bdmv_index(bdmv_index), m2ts_files[0])
@@ -1084,6 +1091,11 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                         continue
                 _set_sp_out(f'{base_with_suffix}.mkv')
 
+        # The scan can add a media type to a duplicate hint after initial sizing.
+        if self._bdmv_load_dialog is not None or self._sp_scan_in_progress:
+            column = labels.index('playlist_notes')
+            self.table3.setColumnWidth(column, max(self.table3.columnWidth(column), self.table3.sizeHintForColumn(column)))
+
     def _cache_available_track_ids(
             self, key: str, streams: list[dict[str, object]],
     ) -> dict[str, list[str]]:
@@ -1116,6 +1128,9 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 select_column = ENCODE_SP_LABELS.index('select')
                 for row in range(self.table3.rowCount()):
                     select_item = self.table3.item(row, select_column)
+                    if isinstance(select_item, SpSelectionItem) and select_item.no_tracks:
+                        visible_keys.add(select_item.media_key)
+                        continue
                     if not (
                             select_item
                             and select_item.flags() & Qt.ItemFlag.ItemIsEnabled

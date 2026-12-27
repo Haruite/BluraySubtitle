@@ -118,6 +118,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._bdmv_table_update_queue = deque()
         self._bdmv_inventory = {}
         self._sp_stream_samples = {}
+        self._sp_picture_results = {}
         self._time_adjustments = {}
         self._disc_scan_worker = None
         self._bdmv_load_timer = QTimer(self)
@@ -294,6 +295,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             radio.toggled.connect(lambda checked: self._apply_remux_mode(switched=True) if checked else None)
         self.export_chapters_checkbox = QCheckBox(self.t('Export chapters'), self.remux_mode_row)
         self.export_chapters_checkbox.setChecked(True)
+        self.export_chapters_checkbox.toggled.connect(lambda _: self._recompute_sp_output_names())
         modes.addWidget(self.export_chapters_checkbox)
         self.preserve_mvc_checkbox = QCheckBox(self.t('Preserve native 3D (MVC)'), self.remux_mode_row)
         self.preserve_mvc_checkbox.setChecked(True)

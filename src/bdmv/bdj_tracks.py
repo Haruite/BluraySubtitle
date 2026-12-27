@@ -12,6 +12,7 @@ import zlib
 from src.core import disc_files
 from .menu_ocr import Line, caption_preview
 from .menu_text import text_rows
+from .scan_cache import jar_entries
 from .track_names import TrackName, _language, commentary
 
 
@@ -250,7 +251,7 @@ def _xml_buttons(folder, classes, main, descriptions, ocr):
 
 
 def _archives(folder, ocr):
-    for name in disc_files.listdir(folder):
+    for name in jar_entries(folder):
         if not re.fullmatch(r"\d{5}\.jar", name, re.I):
             continue
         path = folder / name
@@ -278,7 +279,7 @@ def bdj_track_buttons(bdmv, main, descriptions, ocr):
         return
     # Optional artwork must never make the disc unreadable. Never unpack paths from a JAR.
     try:
-        folders = [folder / name for name in disc_files.listdir(folder)
+        folders = [folder / name for name in jar_entries(folder)
                    if re.fullmatch(r"\d{5}", name) and disc_files.isdir(folder / name)]
         for classes in _archives(folder, ocr):
             entries = list(_java_buttons(classes))

@@ -9,13 +9,13 @@ from src.core import disc_files
 from src.bdmv.auto_selection import bonus_category, compilation_parts, covered_tracks
 from src.bdmv.disc import Playlist, mvc_files, playlist_metadata
 from src.core.disc_options import DiscSelection, sp_default
-from src.runtime.sp_scan import clip_durations, has_output_tracks, is_mvc_dependent, movie_commentary_target, scan_extras
+from src.runtime.sp_scan import clip_durations, has_output_tracks, movie_commentary_target, scan_extras, standalone_tracks
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
 from src.core.app_config import RemuxPreferences
 from src.core.filenames import FilenamePreferences, safe_menu_text
 from src.runtime.remux import movie_batch_names, movie_output_names
-from src.runtime.sp import m2ts_file_detail_segments_contained_in, filter_m2ts_file_detail_by_basenames
+from src.runtime.sp import SpSource, m2ts_file_detail_segments_contained_in, filter_m2ts_file_detail_by_basenames
 from .media_info_and_track_mapping import MediaInfoTrackMappingMixin
 from .service_base import BluraySubtitleServiceBase
 
@@ -44,29 +44,6 @@ def _movie_sp_duration_matches_main(sp_duration_sec: float, main_duration_sec: f
     if main_d < 0:
         return False
     return abs(sp_d - main_d) < _MOVIE_SP_MAIN_DURATION_EPS
-
-
-def _movie_main_duration_by_bdmv_from_mpls_paths(
-        selected_main_by_bdmv: dict[int, list[str]],
-) -> dict[int, float]:
-    out: dict[int, float] = {}
-    for bdmv_index, paths in (selected_main_by_bdmv or {}).items():
-        try:
-            bi = int(bdmv_index)
-        except Exception:
-            continue
-        if bi <= 0 or bi in out:
-            continue
-        for p in paths or []:
-            mp = os.path.normpath(str(p or ''))
-            if not mp or not disc_files.control_exists(mp):
-                continue
-            try:
-                out[bi] = float(Chapter(mp).get_total_time())
-            except Exception:
-                pass
-            break
-    return out
 
 
 class MiscWorkflowsMixin(BluraySubtitleServiceBase):
@@ -204,15 +181,19 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
         if not chapters:
             for filename in disc_files.playlist_names(bd / 'PLAYLIST'):
                 if filename.lower().endswith('.mpls'):
-                    chapter, structure, _ = playlist_metadata(str(bd / 'PLAYLIST' / filename))
+                    chapter, structure, mpls = playlist_metadata(str(bd / 'PLAYLIST' / filename))
                     chapters[Path(filename).stem] = chapter
+                    if mpls is not None and chapter.file_path not in tracks:
+                        tracks[chapter.file_path] = self._mpls_track_streams(chapter.file_path, mpls=mpls)
                     if structure:
                         structures[structure.name] = structure
         mains = {self._resolve_mpls_path_from_conf(row, self.bdmv_path): row for row in configuration.values()}
         movies = {Path(path).name: structures.get(Path(path).stem) for path in mains}
         outputs = {Path(path).name: row['output_name'] for path, row in mains.items()}
-        main_details = [self.m2ts_file_detail_from_mpls_playlist(path) for path in mains]
-        main_duration = _movie_main_duration_by_bdmv_from_mpls_paths({1: list(mains)}).get(1)
+        main_chapters = {path: chapters.get(Path(path).stem) or Chapter(path) for path in mains}
+        main_details = [self.m2ts_file_detail_from_mpls_playlist(path, chapter=chapter)
+                        for path, chapter in main_chapters.items()]
+        main_duration = next((chapter.get_total_time() for chapter in main_chapters.values()), None)
         entries, rows, evidence = [], [], {}
         referenced = mvc_files(structures.values())
         with MenuOCR() as ocr:
@@ -238,7 +219,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                                      labels.get(name), (title,) if title else (), groups.get(name))
                 if note.content == 'Combined program':
                     continue
-                data = disc_files.read_bytes(chapter.backup or path)
+                data = (note.playlist and note.playlist.source_digest) or disc_files.read_bytes(chapter.backup or path)
                 if data in seen:
                     continue
                 seen.add(data)
@@ -252,9 +233,10 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                 seconds = chapter.get_total_time()
                 items = chapter.timeline.items
                 longest = max(items, key=lambda item: item.end - item.start, default=None)
+                streams = tracks[path] if path in tracks else self._mpls_track_streams(path)
                 rows.append(dict(row=len(entries), mpls_path=path, duration=seconds, protected=protected,
                                  m2ts_paths=[str(bd / 'STREAM' / file) for file in files],
-                                 mpls_tracks=tracks[path] if path in tracks else self._mpls_track_streams(path),
+                                 mpls_tracks=streams,
                                  representative=str(bd / 'STREAM' / (longest.stem + '.m2ts')) if longest else '',
                                  startup=not protected and name in navigation.first_play and 0 < seconds <= 60,
                                  durations=clip_durations(bd / 'STREAM', items)))
@@ -263,21 +245,23 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                 entries.append(dict(bdmv_index=1, bdmv_root=self.bdmv_path, mpls_file=Path(path).name,
                                     m2ts_file=','.join(files), m2ts_file_detail=detail, selected=False,
                                     title='' if menu else caption, content_label=note.content, menu_images=menu,
-                                    output_name=''))
+                                    source=SpSource.capture(path, streams, chapter), output_name=''))
 
             if disc_files.isdir(bd / 'STREAM'):
                 for file in sorted(disc_files.listdir(bd / 'STREAM')):
                     if not file.endswith('.m2ts') or file in referenced:
                         continue
                     path = str(bd / 'STREAM' / file)
-                    if is_mvc_dependent(path):
+                    clip_tracks = standalone_tracks(path)
+                    if clip_tracks is None:
                         continue
                     seconds, detail = self._standalone_m2ts_timing(path)
                     if self._movie_sp_covered_by_table2(1, detail, main_details):
                         continue
-                    rows.append(dict(row=len(entries), duration=seconds, m2ts_paths=[path]))
+                    rows.append(dict(row=len(entries), duration=seconds, m2ts_paths=[path], clip_tracks=clip_tracks))
                     entries.append(dict(bdmv_index=1, bdmv_root=self.bdmv_path, mpls_file='', m2ts_file=file,
-                                        m2ts_file_detail=detail, selected=False, output_name=''))
+                                        m2ts_file_detail=detail, selected=False, output_name='',
+                                        source=SpSource.capture(path, clip_tracks)))
 
             for i, disabled, special, payload in scan_extras(
                     rows, options, ocr_threshold, ocr, threading.Event(),
@@ -295,7 +279,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                 chosen = payload['tracks']
                 if not sp_default(category, options, duration)[0]:
                     continue
-                if not special and category != 'igs' and not has_output_tracks(payload, chosen, category, options):
+                if not special and category != 'igs' and not has_output_tracks(payload['has_audio'], chosen, category, options):
                     continue
                 if category == 'commentary':
                     target = movie_commentary_target(note.playlist, movies)

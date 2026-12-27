@@ -10,7 +10,7 @@ from typing import BinaryIO
 
 from src.core import disc_files
 from .chapter import Chapter
-from .clpi import CLPI
+from .clpi import CLPI, read_clip
 from .m2ts import M2TS
 from src.core.i18n import translate_text
 
@@ -31,7 +31,7 @@ def clip_video(playlist: str, stem: str, stc_id: int = 0) -> ClipVideo:
     disc = Path(playlist).parent.parent
     filename = Path("CLIPINF") / f"{stem}.clpi"
     path = disc / filename
-    info = CLPI(path if disc_files.isfile(path) else disc / "BACKUP" / filename)
+    info = read_clip(path)
     first, after = info.packet_range(stc_id)
     programs = info.data["ProgramInfo"]["Programs"]
     program = next((p for p in reversed(programs) if p["SPNProgramSequenceStart"] <= first), programs[0])

@@ -15,7 +15,8 @@ from PyQt6.QtCore import QThread, pyqtSignal
 
 from src.bdmv import Chapter
 from src.bdmv.auto_selection import movie_programs
-from src.runtime.sp_scan import is_mvc_dependent, prepare_tracks
+from src.runtime.sp_scan import prepare_tracks, standalone_tracks
+from src.bdmv.scan_cache import disc_scan
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
 from src.bdmv.disc import Playlist, has_mgvc, mvc_files, playlist_metadata, popup_free_copies
 from src.bdmv.extra_content import EdgeCards, filter_blank_end_chapters, inspect_edges
@@ -31,7 +32,7 @@ from src.core.i18n import translate_text
 from src.exports.utils import get_folder_size
 from src.runtime import TaskCancelled
 from src.runtime.services import BluraySubtitle
-from src.runtime.sp import filter_m2ts_file_detail_by_basenames
+from src.runtime.sp import SpSource, filter_m2ts_file_detail_by_basenames
 
 
 # Short, unreferenced menu streams are excluded from duration-based auto-selection.
@@ -87,9 +88,18 @@ class DiscPlaylists:
 
 
 @dataclass(frozen=True)
+class StandaloneStream:
+    duration: float
+    detail: str
+    reason: str
+    tracks: list[dict[str, object]]
+
+
+@dataclass(frozen=True)
 class DiscInventory:
     playlists: dict[str, PlaylistInventory]
-    standalone_streams: dict[str, tuple[float, str, str]]
+    standalone_streams: dict[str, StandaloneStream]
+    sp_sources: dict[str, SpSource]
 
 
 class DiscScanWorker(QThread):
@@ -140,7 +150,7 @@ class DiscScanWorker(QThread):
                     self.check_canceled()
                     self.progress.emit('Opening disc', index, len(sources), 0, 0)
                     try:
-                        with disc_files.session(root) as image:
+                        with disc_scan(), disc_files.session(root) as image:
                             self._read_disc(service, root, index, len(sources), image, ocr)
                     except DISC_READ_ERRORS as exc:
                         if disc_files.is_image(self.source_folder):
@@ -167,6 +177,7 @@ class DiscScanWorker(QThread):
         chapters: dict[str, Chapter] = {}
         structures = {}
         tracks = {}
+        sp_sources = {}
         try:
             names = disc_files.playlist_names(playlist_dir)
         except FileNotFoundError:
@@ -183,6 +194,8 @@ class DiscScanWorker(QThread):
                 structures[structure.name] = structure
             if self.function_id in (3, 4) and mpls is not None:
                 tracks[playlist_path] = service._mpls_track_streams(playlist_path, mpls=mpls)
+                if source := SpSource.capture(playlist_path, tracks[playlist_path], chapters[playlist_path]):
+                    sp_sources[name] = source
             if number == len(names) or monotonic() >= next_update:
                 stage('Reading playlists', number, len(names))
                 next_update = monotonic() + 0.2
@@ -264,7 +277,10 @@ class DiscScanWorker(QThread):
         if self.function_id in (3, 4):
             stage('Checking standalone M2TS files')
             standalone = self._read_standalone_streams(stream_dir, playlists, mvc_files(structures.values()))
-        self.discs[os.path.normpath(root)] = DiscInventory(playlists, standalone)
+            for name, stream in standalone.items():
+                if source := SpSource.capture(os.path.join(stream_dir, name), stream.tracks):
+                    sp_sources[name] = source
+        self.discs[os.path.normpath(root)] = DiscInventory(playlists, standalone, sp_sources)
 
     def _read_playlists(self, chapters: dict[str, Chapter], tracks, preview_clips) -> dict[str, PlaylistInventory]:
         playlists = {}
@@ -290,7 +306,7 @@ class DiscScanWorker(QThread):
 
     def _read_standalone_streams(
             self, stream_dir: str, playlists: dict[str, PlaylistInventory], referenced: set[str],
-    ) -> dict[str, tuple[float, str, str]]:
+    ) -> dict[str, StandaloneStream]:
         alternate_details = {}
         for playlist in playlists.values():
             self.check_canceled()
@@ -309,7 +325,8 @@ class DiscScanWorker(QThread):
             if not name.endswith('.m2ts') or name in referenced:
                 continue
             path = os.path.join(stream_dir, name)
-            if is_mvc_dependent(path):
+            tracks = standalone_tracks(path)
+            if tracks is None:
                 continue
             duration, detail = BluraySubtitle._standalone_m2ts_timing(path, check_canceled=self.check_canceled)
             try:
@@ -323,5 +340,5 @@ class DiscScanWorker(QThread):
                     duration = 0.0
                 else:
                     reason = 'No usable duration was found for this standalone M2TS.'
-            standalone[name] = (duration, alternate_details.get(name, detail), reason)
+            standalone[name] = StandaloneStream(duration, alternate_details.get(name, detail), reason, tracks)
         return standalone

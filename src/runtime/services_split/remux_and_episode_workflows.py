@@ -17,6 +17,7 @@ from typing import Optional
 
 from src.bdmv.auto_selection import select_tracks
 from src.bdmv.chapter import Chapter
+from src.bdmv.disc import playlist_metadata
 from src.bdmv.metadata import read_metadata
 from src.bdmv.mpls import tracks_for_windows
 from src.core.app_config import RemuxPreferences
@@ -39,7 +40,7 @@ from src.runtime.audio_conversion import (
 from src.runtime.matroska_input import signature
 from src.runtime.output_files import copy_path_atomically, validate_output_directory
 from src.runtime.remux import RemuxMainJob, RemuxRequest, main_windows, mkv_output_name, validate_remux_tools
-from src.runtime.sp import SpEntry, SpJob, media_track_key
+from src.runtime.sp import SpEntry, SpJob, SpSource, media_track_key
 from src.runtime.disc_demux import DiscDemuxer, DiscMedia
 from src.runtime.track_files import check_demux_bases, export_tracks, track_media
 from src.runtime.stream_naming import OutputFormats
@@ -137,8 +138,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
         }
         validate_output_directory(request.output_folder)
         if not request.configuration:
-            if request.selected_mpls or not any(
-                    entry.selected and entry.output_name for entry in request.sp_entries):
+            if request.selected_mpls or not any(entry.selected for entry in request.sp_entries):
                 raise ValueError(translate_text('Task configuration is empty'))
         elif not request.selected_mpls:
             raise ValueError(translate_text('Main MPLS is not selected'))
@@ -354,8 +354,9 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
 
         planned_jobs: list[SpJob] = []
         for entry_index, entry in enumerate(entries, start=1):
-            if not entry.selected or not entry.output_name:
+            if not entry.selected:
                 continue
+            entry.validate_output_name(entry_index)
             if entry.bdmv_index <= 0:
                 raise ValueError(
                     translate_text('SP row {row} has an invalid Blu-ray disc index').format(
@@ -381,10 +382,6 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                             path=source_path,
                         )
                     )
-                first_m2ts_path, _ = _svc_cls()._probe_m2ts_for_remux_source(
-                    source_path
-                )
-                first_m2ts_path = os.path.abspath(first_m2ts_path) if first_m2ts_path else ''
             else:
                 if not entry.m2ts_files:
                     raise ValueError(
@@ -406,6 +403,24 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                         )
                     )
                 source_path = source_paths[0]
+
+            # Reuse track, timing and language data only while the source still matches the scan.
+            if entry.source and not entry.source.matches(source_path):
+                current = None
+                if entry.mpls_file:
+                    chapter, _, mpls = playlist_metadata(source_path)
+                    if mpls is not None:
+                        tracks = _svc_cls()._mpls_track_streams(source_path, mpls=mpls)
+                        current = SpSource.capture(source_path, tracks, chapter)
+                entry = replace(entry, source=current)
+            chapter = entry.source.chapter if entry.source else None
+            if chapter:
+                items = chapter.in_out_time
+                first_m2ts_path = os.path.join(stream_folder, items[0][0] + '.m2ts') if items else ''
+            elif entry.mpls_file:
+                first_m2ts_path, _ = _svc_cls()._probe_m2ts_for_remux_source(source_path)
+                first_m2ts_path = os.path.abspath(first_m2ts_path) if first_m2ts_path else ''
+            else:
                 first_m2ts_path = source_path
             if not first_m2ts_path or not disc_files.isfile(first_m2ts_path):
                 raise FileNotFoundError(
@@ -436,14 +451,15 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 output_path.lower().endswith('.png')
                 or not os.path.splitext(os.path.basename(output_path))[1]
             )
-            streams = []
-            if not entry.mpls_file and not is_image_output:
+            streams = entry.source.tracks if entry.source else ()
+            if not entry.source and not entry.mpls_file and not is_image_output:
                 streams = _svc_cls()._m2ts_track_streams(source_path, with_languages=True)
             if is_image_output:
                 selected_tracks = {}
             elif track_selection_config is None:
-                rows = _svc_cls()._mpls_track_streams(source_path) if entry.mpls_file else streams
-                audio, subtitles = select_tracks(rows, DiscSelection(), RemuxPreferences.ocr_confidence_threshold)
+                if not streams and entry.mpls_file:
+                    streams = _svc_cls()._mpls_track_streams(source_path)
+                audio, subtitles = select_tracks(streams, DiscSelection(), RemuxPreferences.ocr_confidence_threshold)
                 selected_tracks = {'audio': audio, 'subtitle': subtitles}
             elif entry.track_key not in track_selection_config:
                 raise ValueError(
@@ -456,8 +472,9 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
 
             selected_pid_slots: list[dict[str, object]] = []
             if entry.mpls_file and not is_image_output:
+                captured = {'playlist_tracks': streams} if streams else {}
                 selected_pid_slots = _svc_cls()._selected_pid_slots_for_mpls(
-                    source_path, selected_tracks, optional_video=demux or optional_video
+                    source_path, selected_tracks, optional_video=demux or optional_video, **captured
                 )
             elif not is_image_output:
                 for kind in ('video', 'audio', 'subtitle'):
@@ -540,7 +557,9 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     raise ValueError(translate_text(
                         'Track languages cannot be applied to SP output in row {row}: {path}'
                     ).format(row=entry_index, path=output_path))
-            loop = _svc_cls()._detect_sp_looping_mpls(source_path) if entry.mpls_file and not is_image_output else None
+            loop = 0
+            if entry.mpls_file and not is_image_output:
+                loop = chapter.loop_clip_count() if chapter else _svc_cls()._detect_sp_looping_mpls(source_path)
             planned_jobs.append(SpJob(
                 entry_index=entry_index,
                 entry=entry,

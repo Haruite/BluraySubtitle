@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 from src.core import disc_files
 from src.core.disc_options import PlayerPreferences
 from src.bdmv import Chapter, M2TS
+from src.bdmv.scan_cache import disc_scan
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
 from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Disc, Finding, Playlist, disc_roots, popup_free_copies, read_disc
 from src.bdmv.menu_ocr import MenuOCR
@@ -59,6 +60,11 @@ class Volume:
     comparison: Comparison | None = None
 
     def __post_init__(self):
+        for issue in self.navigation.info.validation:
+            if issue.details.get("project"):
+                finding = Finding(issue.message, issue.location, issue.playlist)
+                if finding not in self.disc.findings:
+                    self.disc.findings.append(finding)
         self.disc.menu_references = menu_references(self.navigation)
         self.disc.version_roles = version_roles(self.navigation, self.audio_roles, self.popup_free)
 
@@ -125,7 +131,7 @@ class DiyWorker(QThread):
                         return lambda n, total: progress(n, total, f"{text} · {n}/{total}")
 
                     try:
-                        with disc_files.session(root):
+                        with disc_scan(), disc_files.session(root):
                             disc = read_disc(root, self.check_cancel, progress)
                             if self.filter_blank_end_chapters:
                                 filter_blank_end_chapters(

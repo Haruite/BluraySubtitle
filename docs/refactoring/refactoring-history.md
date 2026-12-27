@@ -1944,3 +1944,9 @@ The documentation reader and language editor share translation progress, cancell
 Volume titles, menu captions, track labels and chapter names previously went straight from disc analysis to naming templates. The desktop and batch workflows now translate distinct strings before formatting and retain the original evidence for playlist selection. The translation worker and download verification are shared with the language editor. Cutlet reads UniDic Lite from a separate on-demand cache. Both interface languages and guides cover field selection and pronunciation corrections.
 
 Checks covered translation routing, interrupted downloads, the Windows x64 package and both wheel and source installations on Ubuntu. A short remux verified the converted chapter and track names in the resulting MKV.
+
+## Disc menus, track labels and bonus content
+
+This change corrects the CLPI aspect ratio, dynamic range, color space and HDR10+ flag for HEVC. Playlist and track readers now share a single BD-J project inventory. Blank-end checks, menu analysis and DIY preflight reuse clip indices and control files during a source load. Naming, translation and automatic selection use menu labels checked against the disc tracks. Disc details now include production credits, identifiers, chapter previews and mismatches. The English and Simplified Chinese interface and wiki describe the new categories and selection rules.
+
+On Windows x64, unclassified entries fell from 571 to 301 across 1,183 bonus rows on 12 movie discs. Checks covered 27 HEVC entries from 21 UHD inputs, 91 chapter thumbnails from four discs and reuse of deep checks for two groups of shared clips. Automated tests cover a replaced soundtrack and physical subtitle mapping across playlists with different slot orders. Content sampling remains available where menu evidence is insufficient. A BD-J menu hint alone cannot establish forced display for a complete subtitle track.

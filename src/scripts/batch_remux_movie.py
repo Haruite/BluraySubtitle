@@ -89,6 +89,7 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
     from src.runtime.remux import RemuxRequest, movie_batch_names, movie_output_names, remux_output_directory
     from src.runtime.stream_naming import OutputFormats, selected_formats
     from src.runtime.services import BluraySubtitle
+    from src.bdmv.scan_cache import disc_scan
     from src.bdmv.audio_roles import playlist_audio_roles
     from src.bdmv.auto_selection import movie_programs, select_tracks
     from src.bdmv.disc import has_mgvc, playlist_metadata
@@ -108,17 +109,17 @@ def remux_one_disc(bdmv_folder: str, movie_root: str, output_root: str, app_conf
             "Only the AVC base layer is used. The MGVC enhancement data is omitted from the output."
         ), flush=True)
     chapters, structures, tracks = {}, {}, {}
-    for filename in disc_files.playlist_names(bd / 'PLAYLIST'):
-        if filename.lower().endswith('.mpls'):
-            path = str(bd / 'PLAYLIST' / filename)
-            chapter, structure, mpls = playlist_metadata(path)
-            tracks[path] = bs._mpls_track_streams(path, mpls=mpls) if mpls is not None else []
-            chapters[Path(filename).stem] = chapter
-            if structure is not None:
-                structures[structure.name] = structure
-    if app_config.remux.filter_blank_end_chapters:
-        filter_blank_end_chapters(chapters, structures, None, lambda: None)
-    with MenuOCR() as ocr:
+    with disc_scan(), MenuOCR() as ocr:
+        for filename in disc_files.playlist_names(bd / 'PLAYLIST'):
+            if filename.lower().endswith('.mpls'):
+                path = str(bd / 'PLAYLIST' / filename)
+                chapter, structure, mpls = playlist_metadata(path)
+                tracks[path] = bs._mpls_track_streams(path, mpls=mpls) if mpls is not None else []
+                chapters[Path(filename).stem] = chapter
+                if structure is not None:
+                    structures[structure.name] = structure
+        if app_config.remux.filter_blank_end_chapters:
+            filter_blank_end_chapters(chapters, structures, None, lambda: None)
         navigation = read_navigation(bd, ocr=ocr, chapters=chapters, playlists=structures, preferences=app_config.player)
         mains = bs.get_default_main_mpls(bdmv_folder, checked=False, movie_mode=True, navigation=navigation,
                                          chapters={c.file_path: c for c in chapters.values()},

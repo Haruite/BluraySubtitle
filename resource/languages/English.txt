@@ -2403,3 +2403,28 @@ Translating disc text…
 UniDic Lite dictionary verification failed.
 Unsupported disc text language.
 Work and volume titles
+Main feature segment
+Alternate feature version
+Provider
+Disc ID
+Organization ID
+Organization
+Producer
+Executive producer
+Performer
+Actor
+Editor
+Title type
+Aspect ratio
+Declared runtime
+Chapter mismatch
+Cast and crew
+Chapter thumbnails
+Menu hint only
+Purpose
+Stream type
+Application type
+Declared recording rate
+BD-J menu
+SP output name is empty in row {row}. Enter a name or deselect the row.
+No tracks selected. Choose tracks in Edit tracks.

@@ -1,10 +1,30 @@
 import os
 import struct
+from dataclasses import dataclass
 from pathlib import Path
 
 from src.core import disc_files
 from .core import InfoDict, unpack_bytes
 from .control_data import extensions
+from .scan_cache import current_scan
+
+
+def read_clip(path, *, raw=None):
+    def parse():
+        if raw is None:
+            return CLPI(path)
+        info = CLPI()
+        info.parse(raw)
+        return info
+
+    scan = current_scan.get()
+    if scan is None:
+        return parse()
+    key = os.path.normcase(os.path.abspath(path))
+    with scan.clip_lock:
+        if key not in scan.clips:
+            scan.clips[key] = parse()
+        return scan.clips[key]
 
 
 def clock_error(start, end, bounds):
@@ -16,6 +36,15 @@ def clock_error(start, end, bounds):
     if start < bounds[0] - 1 or end > bounds[1] + 1:
         return "PlayItem outside CLPI time range"
     return ""
+
+
+@dataclass(frozen=True)
+class ClipProperties:
+    stream_type: int
+    application: int
+    recording_rate: int
+    video: tuple
+    languages: tuple
 
 
 class CLPI:
@@ -35,13 +64,16 @@ class CLPI:
         info["Length"] = ln
         info["StreamCodingType"] = unpack_bytes(block, 1, 1)
         t = info["StreamCodingType"]
-        if t in [0x01, 0x02, 0x1B, 0x20, 0xEA]:
+        if t in (0x01, 0x02, 0x1B, 0x20, 0xEA, 0x24):
             info["VideoFormat"], info["FrameRate"] = divmod(unpack_bytes(block, 2, 1), 16)
-        elif t == 0x24:
-            info["VideoFormat"], info["FrameRate"] = divmod(unpack_bytes(block, 2, 1), 16)
-            info["DynamicRangeType"], info["ColorSpace"] = divmod(unpack_bytes(block, 3, 1), 16)
-            info["CRFlag"] = unpack_bytes(block, 4, 1) >> 7 & 1
-            info["HDRPlusFlag"] = unpack_bytes(block, 4, 1) >> 6 & 1
+            # Unlike STN attributes, CLPI has an aspect/flags byte before the UHD fields.
+            if ln >= 3:
+                info["AspectRatio"] = block[3] >> 4
+                info["OCFlag"] = block[3] >> 1 & 1
+            if t == 0x24 and ln >= 5:
+                info["CRFlag"] = block[3] & 1
+                info["DynamicRangeType"], info["ColorSpace"] = divmod(block[4], 16)
+                info["HDRPlusFlag"] = block[5] >> 7
         elif t in [0x03, 0x04, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0xA1, 0xA2]:
             info["AudioFormat"], info["SampleRate"] = divmod(unpack_bytes(block, 2, 1), 16)
             info["Language"] = block[3:6].decode("utf-8", errors="ignore")
@@ -97,6 +129,9 @@ class CLPI:
             pos = stc_pos
 
         self.data = {
+            "ClipStreamType": data[46],
+            "ApplicationType": data[47],
+            "TSRecordingRate": unpack_bytes(data, 52, 4),
             "NumberOfSourcePackets": unpack_bytes(data, 56, 4),
             "SequenceInfo": sequence_info,
             "ProgramInfo": self.parse_program_info(prog_data),
@@ -145,6 +180,19 @@ class CLPI:
             programs.append(p)
         program_info["Programs"] = programs
         return program_info
+
+    def properties(self):
+        video, languages = [], []
+        for program in self.data["ProgramInfo"]["Programs"]:
+            for entry in program["StreamsInPS"]:
+                attrs = entry["StreamCodingInfo"]
+                if attrs.get("Language") and len(self.data["ProgramInfo"]["Programs"]) == 1:
+                    languages.append((entry["StreamPID"], attrs["Language"]))
+                if "AspectRatio" in attrs:
+                    video.append((entry["StreamPID"], attrs["AspectRatio"], attrs.get("DynamicRangeType"),
+                                  attrs.get("ColorSpace"), attrs.get("HDRPlusFlag", 0)))
+        return ClipProperties(self.data["ClipStreamType"], self.data["ApplicationType"],
+                              self.data["TSRecordingRate"], tuple(dict.fromkeys(video)), tuple(languages))
 
     def clock(self, stc_id: int):
         for atc in self.data["SequenceInfo"]["ATCSequences"]:
@@ -240,7 +288,7 @@ def pid_to_lang_from_clpi_path(clpi_path: str) -> dict[int, str]:
     if not path or not disc_files.control_exists(path):
         return out
     try:
-        clip = CLPI(path, strict=False)
+        clip = read_clip(path)
         programs = (clip.data.get("ProgramInfo") or {}).get("Programs") or []
     except Exception:
         return out

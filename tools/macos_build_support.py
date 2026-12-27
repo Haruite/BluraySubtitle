@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import inspect
 from importlib.metadata import version
+from itertools import product
 import json
 import os
 import platform
@@ -45,6 +46,28 @@ def digest(path: Path):
 
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def _tool_series(release):
+    # Only stable numeric releases share a cache across patch updates.
+    parts = release.split(".")
+    if len(parts) >= 3 and all(part.isdecimal() for part in parts):
+        return ".".join(parts[:2])
+    return release
+
+
+def _legacy_tool_versions(tools):
+    # Old archives only record a hash. Try the installed release first, then
+    # earlier patches of the same series in case setup just upgraded a tool.
+    def releases(value):
+        yield value
+        series = _tool_series(value)
+        if series != value and value.count(".") == 2:
+            for patch in reversed(range(int(value.rsplit(".", 1)[1]))):
+                yield f"{series}.{patch}"
+
+    for values in product(*(releases(value) for value in tools.values())):
+        yield dict(zip(tools, values))
 
 
 def recipe_digest(*functions):
@@ -133,9 +156,14 @@ class Build:
         self.prefix.mkdir(parents=True, exist_ok=True)
         self.components = cache / "components"
         self.components.mkdir(exist_ok=True)
+        self.legacy_tool_recipes = {}
+        self.legacy_archives = {}
         if not planning:
-            current = {f"{name}-{key}.tar.gz" for name, key in (expected or {}).items()}
-            if any(path.name not in current for path in self.components.glob("*.tar.gz")):
+            for path in self.components.glob("*.tar.gz"):
+                name, _, key = path.name.removesuffix(".tar.gz").rpartition("-")
+                if expected is None or expected.get(name) != key:
+                    self.legacy_archives.setdefault(name, set()).add(key)
+            if self.legacy_archives:
                 self.previous_keys = {}
         self.compiler = output("xcrun", "clang", "--version").splitlines()[0]
         self.sdk = output("xcrun", "--sdk", "macosx", "--show-sdk-version")
@@ -280,13 +308,15 @@ class Build:
 
     def component(self, name, revision, build, *, dependencies=(), recipe="", scope="native",
                   packages=(), build_tools=(), python_abi=False, previous_recipe=None, previous_dependencies=None):
-        tool_versions = {p: version(p) for p in build_tools}
+        tools = {p: version(p) for p in build_tools}
+        series = {p: _tool_series(v) for p, v in tools.items()}
+        inputs = self.conda_inputs(packages)
 
-        def component_key(recipe, keys, inputs):
+        def component_key(recipe, keys, inputs, tool_versions):
             return fingerprint([self.arch, self.identities[scope], name, revision, recipe, inputs, tool_versions,
                                 self.python_abi if python_abi else None, keys])
 
-        key = component_key(recipe, [self.built[n] for n in dependencies], self.conda_inputs(packages))
+        key = component_key(recipe, [self.built[n] for n in dependencies], inputs, series)
         if self.expected is not None and self.expected.get(name) != key:
             raise ValueError(f"The build inputs for {name} changed after resolving its cache key")
         if self.planning:
@@ -300,14 +330,34 @@ class Build:
         receipt = artifact.with_suffix(".sha256")
         candidate = artifact
         if self.previous_keys is not None:
+            # Reconstruct a full-version key through the dependency tree. After an
+            # interrupted migration, FLAC may already have its new key while the
+            # MKVToolNix archive still refers to the old one.
+            deps = [self.legacy_tool_recipes[n] for n in dependencies]
+            required = tools.copy()
+            for versions, _ in deps:
+                required.update(versions)
+
+            def full_tool_key(versions):
+                keys = [resolve(versions) for _, resolve in deps]
+                return component_key(recipe, keys, inputs, {p: versions[p] for p in tools})
+
+            self.legacy_tool_recipes[name] = required, full_tool_key
+            if required and name in self.legacy_archives and not artifact.is_file():
+                for versions in _legacy_tool_versions(required):
+                    old_key = full_tool_key(versions)
+                    if old_key in self.legacy_archives[name]:
+                        candidate = archive_path(old_key)
+                        break
+
             # Match the old recipe, full Conda inputs and all transitive component keys.
             old_inputs = self.conda_inputs(packages, include_fonts=True)
             old_recipe = recipe if previous_recipe is None else previous_recipe
 
             def previous_key(keys):
-                return component_key(old_recipe, keys, old_inputs)
+                return component_key(old_recipe, keys, old_inputs, tools)
 
-            present = artifact.is_file()
+            present = candidate.is_file()
             if previous_dependencies is not None:
                 keys = previous_dependencies(lambda deps: present or archive_path(previous_key(deps)).is_file())
             else:

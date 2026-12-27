@@ -10,6 +10,7 @@ SP_CATEGORIES = {
     "commentary": "Commentary presentations", "description": "Audio description", "named": "Other menu extras",
     "menu": "Top menu", "gallery": "Image gallery", "still": "Still image",
     "audio": "Audio only", "subtitle": "Subtitles only", "segment": "Excluded chapters",
+    "feature_segment": "Main feature segment", "feature_version": "Alternate feature version",
     "unknown": "Unclassified clips", "interactive": "Interactive menu", "igs": "IGS menu",
     "credits": "Dub credits", "test": "Test patterns", "part": "Individual segments", "compilation": "Play-all compilations",
     "loop": "Looping video backgrounds", "startup": "First play", "notice": "Notices and distributor logos", "black": "Black screen",
@@ -57,7 +58,8 @@ class PlayerPreferences:
 @dataclass(frozen=True)
 class DiscSelection:
     sp_categories: tuple[str, ...] = tuple(
-        key for key in SP_CATEGORIES if key not in ("credits", "test", "compilation", "interactive", "igs", "loop", "startup", "notice", "black")
+        key for key in SP_CATEGORIES if key not in (
+            "feature_segment", "feature_version", "credits", "test", "compilation", "interactive", "igs", "loop", "startup", "notice", "black")
     )
     minimum_seconds: float = 30.0
     audio_enabled: bool = True

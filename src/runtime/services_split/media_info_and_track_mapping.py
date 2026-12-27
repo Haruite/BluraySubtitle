@@ -843,8 +843,9 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
             alternate_mpls_paths: tuple[str, ...] = (),
             windows: tuple[tuple[int, int], ...] = (),
             optional_video: bool = False,
+            playlist_tracks: tuple[dict[str, object], ...] | None = None,
     ) -> list[dict[str, object]]:
-        """Normalize captured main-MPLS PID selections in ascending PID order."""
+        """Normalize captured MPLS PID selections in ascending PID order."""
         selected_by_type: dict[str, list[str]] = {
             'video': [],
             'audio': [],
@@ -862,7 +863,8 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
 
         mpls_rows: list[dict[str, object]] = []
         for source_path in (mpls_path, *alternate_mpls_paths):
-            source_rows = _svc_cls()._mpls_track_streams(source_path)
+            source_rows = (playlist_tracks if source_path == mpls_path and playlist_tracks is not None
+                           else _svc_cls()._mpls_track_streams(source_path))
             if windows and any(s.get('_mpls_incompatible_fields') for s in source_rows):
                 source_rows = tracks_for_windows(source_rows, Chapter(source_path).timeline, windows)
             for source_row in source_rows:

@@ -36,11 +36,12 @@
   "role_description": "audio descript|descriptive audio|described video|\\bDVS\\b|音声ガイド|解説放送|口述影像|視覚障害",
   "role_sdh": "\\bSDH\\b|hearing impaired|hard of hearing|closed caption|聴覚障害|听障|聽障",
   "role_forced": "\\bforced\\b|signs (?:and|&) songs|強制|强制",
+  "single_play": "play|再生|播放",
   "bonus_categories": {
     "opening": "\\bNCOP\\b|[ノJ]ン(?:クレジット|テロップ).*?(?:OP|オープニング)",
     "ending": "\\bNCED\\b|[ノJ]ン(?:クレジット|テロップ).*?(?:ED|エンディング)",
     "trailer": "(?<![a-z])(?:PV|CM|trailer|teaser|promo)(?![a-z])|ティザー|予告|特報|告知|トレーラー|プロモーション|预告|預告",
-    "featurette": "behind the scenes|making[- ]?of|interview|メイキング|インタビュー|座談会|舞台挨拶|ドキュメンタリー|访谈|花絮",
+    "featurette": "behind[- ]the[- ]scenes|making[- ]?of|featurette|interview|メイキング|インタビュー|座談会|舞台挨拶|ドキュメンタリー|访谈|花絮",
     "music": "\\b(?:MV|music video|concert|live)\\b|ライブ|コンサート|ミュージックビデオ",
     "episode": "\\b(?:OVA|OAD|extra episode)\\b|番外編|未放送|特別編|映像特典アニメ|特别篇|特別篇"
   },

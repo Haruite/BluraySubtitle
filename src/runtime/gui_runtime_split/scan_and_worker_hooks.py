@@ -216,7 +216,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                      'output_name': ''}
             sp_key = SpEntry.from_mapping(entry).track_key
             sel_item = self.table3.item(r, ENCODE_SP_LABELS.index('select'))
-            force_disabled = bool((not sel_item) or (not (sel_item.flags() & Qt.ItemFlag.ItemIsEnabled)))
+            force_disabled = not sel_item or (not sel_item.no_tracks and not sel_item.flags() & Qt.ItemFlag.ItemIsEnabled)
             # Skip truly empty rows to avoid unnecessary scan/progress popup.
             if (not force_disabled) and (not mpls_path) and (not m2ts_paths):
                 continue
@@ -229,14 +229,17 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             # Explicit menu titles, chapter windows and track attachments take
             # precedence over generic video samples and startup heuristics.
             protected = bool(getattr(output, 'variant', None) or hasattr(output, 'menu_chapters')
-                             or hasattr(output, 'angle_part') or
-                             note and (note.menu or note.content or note.titles or note.audio_roles
-                                       or note.audio_description or note.variant))
-            duplicate = bool(note and note.relation and note.relation[0] == 'Identical to {playlist}')
+                             or hasattr(output, 'angle_part') or note and note.has_sp_metadata)
+            duplicate = bool(note and note.identical_to)
             startup = name in getattr(source, 'first_play', ()) and 0 < seconds <= 60
             row = {'row': r, 'm2ts_paths': m2ts_paths, 'mpls_path': mpls_path, 'sp_key': sp_key,
                    'force_disabled': force_disabled, 'duration': seconds, 'protected': protected,
                    'startup': startup and not protected, 'duplicate': duplicate}
+            if sel_item is not None:
+                row['disc_root'] = sel_item.disc_root
+                row['track_choices'] = sel_item.track_choices
+                if not mpls_path and sel_item.clip_tracks is not None:
+                    row['clip_tracks'] = sel_item.clip_tracks
             rows.append(row)
             playlist = self._loaded_playlist(mpls_path) if mpls_path else None
             if playlist is not None:
@@ -272,7 +275,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
         thread = QThread(self)
         worker = SpTableScanWorker(rows, cancel_event, self._app_config.disc_selection, self.table1.ocr_threshold,
                                    naming_details=self.table1.filenames.needs_stream_samples(extras=True),
-                                   samples=self._sp_stream_samples)
+                                   samples=self._sp_stream_samples, pictures=self._sp_picture_results)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.result.connect(self._on_sp_table_scan_result)
@@ -343,6 +346,9 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             flags = sel_item.flags()
             enabled = Qt.ItemFlag.ItemIsEnabled
             sel_item.setFlags(flags & ~enabled if disabled else flags | enabled)
+            sel_item.no_tracks = False
+            sel_item.track_choices = None
+            sel_item.uncovered_default = None
             out_item = self.table3.item(row, out_col)
             if disabled:
                 if selection_default:
@@ -367,8 +373,6 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                     movies = {name: item.playlist for name, item in source.playlist_notes.items()
                               if name in mains and item.chapter.angle == note.chapter.angle}
                     out_item.commentary_main = movie_commentary_target(note.playlist, movies)
-                if payload.get('duplicate'):
-                    sel_item.exclusion = 'An identical playlist is already listed.'
                 sel_item.classify(category, self._app_config.disc_selection, payload['duration'])
             if out_item:
                 out_item.content = payload.get('content') if isinstance(payload, dict) else None
@@ -428,9 +432,10 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                     chosen = available_snapshot if select_all else previous
                     cfg[sp_key] = {kind: list(values) for kind, values in chosen.items() if kind != 'enhancement'}
                     media = not special and m2ts_type != 'igs_menu'
+                    sel_item.media_key = sp_key if media else ''
                     if media and not manual and not sel_item.exclusion:
                         options = self._app_config.disc_selection
-                        if not has_output_tracks(payload, chosen, sel_item.category, options, select_all=select_all):
+                        if not has_output_tracks(payload['has_audio'], chosen, sel_item.category, options, select_all=select_all):
                             sel_item.set_default(False, 'No matching tracks under the current filters.')
                     if sel_item.default_selected and hasattr(out_item, 'commentary_main'):
                         sel_item.default_reason = (

@@ -6,10 +6,11 @@ import struct
 from src.core import disc_files
 from src.core.disc_options import PlayerPreferences
 from .catalog import Catalog, read_catalog
-from .clpi import CLPI, clock_error
+from .clpi import clock_error, read_clip
 from .control_data import JavaObject, extensions, parse_bdjo, sound_index
 from .hdmv import HDMV, Playback, Route
-from .project_resources import ResourceTitle, playlist_resources
+from .project_resources import ResourceTitle
+from .bdj_project import MenuProject, read_project
 
 
 CONTROL_ERRORS = (OSError, ValueError, IndexError, KeyError, struct.error, AssertionError)
@@ -100,9 +101,13 @@ class DiscInfo:
     missing: tuple[str, ...] = ()
     buttons: tuple[MenuAction, ...] = ()
     validation: tuple[NavigationIssue, ...] = ()
+    project: MenuProject = field(default_factory=MenuProject, compare=False, repr=False)
+    clip_properties: dict = field(default_factory=dict, compare=False, repr=False)
+    provider: str = ""
+    disc_type: int = 0
 
 
-def playlist_checks(bdmv, playlists, chapters, check, *, inventory=None, backups=None):
+def playlist_checks(bdmv, playlists, chapters, check, *, inventory=None, backups=None, properties=None):
     """Validate raw references and 45 kHz boundaries once per scan. Report times at 90 kHz."""
     clocks, codecs = {}, {}
     if inventory is not None:
@@ -136,9 +141,11 @@ def playlist_checks(bdmv, playlists, chapters, check, *, inventory=None, backups
                     if check:
                         check()
                     try:
-                        clpi = CLPI(bdmv / "CLIPINF" / (clip + ".clpi"))
+                        clpi = read_clip(bdmv / "CLIPINF" / (clip + ".clpi"))
                         if clpi.backup and backups is not None:
                             backups.append(clpi.backup)
+                        if properties is not None:
+                            properties[clip] = clpi.properties()
                         data = clpi.data
                         programs = data["ProgramInfo"]["Programs"]
                         # A PID can have a different definition in another program.
@@ -206,9 +213,14 @@ def playlist_checks(bdmv, playlists, chapters, check, *, inventory=None, backups
 def navigation_checks(bdmv, info, playlists, chapters, check, *, inventory=None, backups=None):
     """DIY has already checked all playlist references while reserving the physical streams."""
     if inventory is None:
-        yield from playlist_checks(bdmv, playlists, chapters, check, backups=backups)
+        issues = tuple(playlist_checks(bdmv, playlists, chapters, check, backups=backups, properties=info.clip_properties))
     else:
-        yield from inventory.validation
+        info.clip_properties.update((name, clip.properties) for name, clip in inventory.clips.items() if clip.properties)
+        issues = inventory.validation
+    yield from issues
+    info.project.reconcile(playlists, info.clip_properties, issues, inventory.transport if inventory else {})
+    for name, source, reason, detail in info.project.conflicts:
+        yield NavigationIssue(name, f"{source} · {detail}", reason, dict(project=source, detail=detail))
 
     def destinations():
         for title in info.titles:
@@ -246,19 +258,28 @@ def _index(data):
         pos = start + (16 + 12 * n if n <= 0 else 30 + 12 * (n - 1))
         layout.append((n, target, data[pos] >> 4 & 3 if n > 0 else 0, data[pos + 4] >> 6))
     flags = []
+    disc_type = 0
+    provider = ""
+    if len(data) >= 78 and start >= 78:
+        text = data[46:78].rstrip(b"\0 ")
+        if text.isascii() and text.decode().isprintable():
+            provider = re.sub(r"\s*\(Fab\d+\)$", "", text.decode()).strip()
+            if provider == "Provider Name":
+                provider = ""
     if len(data) >= 46 and start >= 46 and data[44] & 32:
         flags.append("3D")
     if extra:
         try:
             for group, kind, block in extensions(data, extra):
                 if (group, kind) == (3, 1) and len(block) >= 8:
+                    disc_type = block[4] >> 4
                     for bit, tag in ((block[4] & 1, "4K"), (block[6] & 3, "HDR"),
                                      (block[6] & 16, "HDR10+"), (block[6] & 4, "Dolby Vision")):
                         if bit:
                             flags.append(tag)
         except CONTROL_ERRORS:
             pass  # Optional UHD flags must not invalidate a usable title table.
-    return layout, data[4:8].decode("ascii", "replace"), data[45] if start >= 46 else 0, tuple(flags)
+    return layout, data[4:8].decode("ascii", "replace"), data[45] if start >= 46 else 0, tuple(flags), provider, disc_type
 
 
 def _quality(playlist):
@@ -276,13 +297,18 @@ def _quality(playlist):
     return max(counts, key=counts.get, default=())
 
 
-def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=None):
+def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=None, ocr=None):
     backups = [chapter.backup for chapter in chapters.values() if getattr(chapter, "backup", "")]
     issues = []
 
     def control(name, parse, default):
         path = bdmv / name
         try:
+            if inventory is not None and path in inventory.navigation_files:
+                try:
+                    return parse(inventory.navigation_files[path])
+                except CONTROL_ERRORS:
+                    pass  # Let read_control try the backup of a damaged primary.
             result, actual = disc_files.read_control(path, parse)
             if actual != path:
                 backups.append(str(actual))
@@ -296,7 +322,7 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
     except CONTROL_ERRORS:
         catalog = Catalog()
         issues.append("META")
-    layout, version, video, flags = control("index.bdmv", _index, ([], "", 0, ()))
+    layout, version, video, flags, provider, disc_type = control("index.bdmv", _index, ([], "", 0, (), "", 0))
     first, *titles = [entry[1] for entry in layout] or [None, None]
     objects = control("MovieObject.bdmv", lambda raw: list(_object_commands(raw, check)), []) if any(
         isinstance(target, int) for target in (first, *titles)) else []
@@ -332,10 +358,10 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
             route = Route(route.plays, uncertain=route.uncertain)
         entries.append(Title(number, target, access, playback, toc.get(number, ""), route))
     try:
-        resources = playlist_resources(bdmv, java.values(), playlists, check)
+        project = read_project(bdmv, java.values(), playlists, chapters, ocr, check)
     except CONTROL_ERRORS:
         issues.append("JAR")
-        resources = ()
+        project = MenuProject()
     quality = {name: _quality(p) for name, p in playlists.items()}
     missing = ()
     streams = bdmv / "STREAM"
@@ -350,5 +376,6 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
                           for item in path for clip, _ in item.clips)
         missing = tuple(sorted(referenced - present))
     info = DiscInfo(catalog, preferences, version, video >> 4, video & 15, flags, tuple(entries),
-                    tuple(java.values()), resources, sounds, tuple(backups), tuple(issues), quality, missing)
+                    tuple(java.values()), tuple(project.resources), sounds, tuple(backups), tuple(issues), quality,
+                    missing, project=project, provider=provider, disc_type=disc_type)
     return info, first, titles, objects, vm

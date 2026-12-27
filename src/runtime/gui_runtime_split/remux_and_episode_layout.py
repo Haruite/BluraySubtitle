@@ -358,6 +358,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             # A small PLAYLIST can finish before the queued source reset even starts.
             self._bdmv_inventory = inventory
             self._sp_stream_samples.clear()
+            self._sp_picture_results.clear()
             self._track_timing_cache.clear()
             # Queued playlist updates use the original row numbers, even if a later stream read failed.
             if skipped_rows and not has_discs:
@@ -483,6 +484,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         self._bdmv_inventory = {}
         self.table1.translation_cache.clear()
         self._sp_stream_samples.clear()
+        self._sp_picture_results.clear()
         self._update_3d_controls(reset=True)
         with QSignalBlocker(self.table1):
             self.table1.setRowCount(0)
@@ -669,8 +671,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 if hasattr(self, 'table3')
                 else []
             )
-            if not configuration and not any(
-                    entry.selected and entry.output_name for entry in sp_entries):
+            if not configuration and not any(entry.selected for entry in sp_entries):
                 raise ValueError(self.t('Task configuration is empty'))
             if len(episode_output_names) != len(configuration):
                 raise ValueError(self.t(

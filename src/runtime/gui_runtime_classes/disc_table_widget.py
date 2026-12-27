@@ -73,6 +73,9 @@ class PlaylistNoteItem(QTableWidgetItem):
         self.translations = {}
         self.commentaries = commentaries
         self.language = language
+        self.picture_language = language
+        self.identical_to = ''
+        self.hint = ''
         self.position = position
         self.content = content
         self.group_kind = ''
@@ -84,6 +87,11 @@ class PlaylistNoteItem(QTableWidgetItem):
         self.items = len(chapter.in_out_time)
         self.marks = len(chapter.raw_marks)
         self.playlist = playlist
+
+    @property
+    def has_sp_metadata(self):
+        """Disc evidence that takes priority over startup and frame-based guesses."""
+        return bool(self.menu or self.content or self.titles or self.audio_roles or self.audio_description or self.variant)
 
     def audio_role(self, slot, threshold):
         role = self.audio_roles.get(slot)
@@ -184,6 +192,12 @@ class PlaylistNoteItem(QTableWidgetItem):
             tags = [f'{slot} ({"/".join(sorted(values))})' for slot, values in changes.items()]
             yield t('Language tags vary by PlayItem · {slots}').format(slots=', '.join(tags))
 
+    def with_duplicate(self, label, t):
+        if not self.identical_to:
+            return label
+        identical = t('Identical to {playlist}').format(playlist=self.identical_to)
+        return f'{label} · {identical}' if label else identical
+
     def retranslate(self, t, threshold):
         features = self.playlist.features if self.playlist else ()
         commentary = next((self.audio_role(slot, threshold) for slot, role in self.audio_roles.items()
@@ -200,14 +214,14 @@ class PlaylistNoteItem(QTableWidgetItem):
             label = t('Audio description')
         elif commentary:
             label = t(commentary.label)
-        elif self.language:
+        elif self.picture_language:
             labels = {
                 'eng': 'English text', 'fra': 'French text', 'spa': 'Spanish text',
                 'jpn': 'Japanese text', 'zho': 'Chinese text', 'deu': 'German text',
                 'ita': 'Italian text', 'rus': 'Russian text', 'pol': 'Polish text',
             }
-            label = (t(labels[self.language]) if self.language in labels else
-                     t('On-screen text · {language}').format(language=self.language.upper()))
+            label = (t(labels[self.picture_language]) if self.picture_language in labels else
+                     t('On-screen text · {language}').format(language=self.picture_language.upper()))
         elif self.content or self.position:
             label = t(self.content) if self.content else ''
         elif any(title.heading and title.playlist == Path(self.filename).stem for title in self.titles):
@@ -225,6 +239,8 @@ class PlaylistNoteItem(QTableWidgetItem):
         if self.position:
             position = t('Disc order {number}').format(number=self.position)
             label = f'{label} · {position}' if label else position
+        self.hint = label
+        label = self.with_duplicate(label, t)
         title = self.filename + (' · ' + label if label else '')
         details = list(self._structure_details(t))
         if self.menu_basis:
@@ -356,24 +372,31 @@ def playlist_notes(disc, series, t, threshold):
         for role in slots.values():
             if role.play_item is not None:
                 commentaries[role.source].append(f'{name}.mpls')
+    # Only identical files can share a picture label. Keep inferred labels out of
+    # navigation ranking and translation hints, even when the copy sorts first.
+    picture_languages = defaultdict(set)
     for playlist in disc.structures.values():
         if playlist.items:
             timelines[video_timeline(playlist)].append(playlist.name)
+            if playlist.source_digest and (language := languages.get(playlist.name)):
+                picture_languages[playlist.source_digest].add(language)
     mains = [path for path in disc.chapters if path in disc.main_playlists]
     main_names = {Path(path).stem for path in mains}
-    relations = {}
+    relations, identical, groups_by_name = {}, {}, {}
     for group in timelines.values():
-        group.sort(key=lambda name: (name in disc.popup_free, name not in main_names))
+        group.sort(key=lambda name: (name in disc.popup_free, name not in main_names, name not in languages, name))
         originals = {}
         for name in group:
+            groups_by_name[name] = group
             digest = disc.structures[name].source_digest
             if digest and digest in originals:
-                relations[name] = 'Identical to {playlist}', originals[digest]
+                identical[name] = originals[digest]
             elif name in disc.popup_free:
                 relations[name] = 'No pop-up menu · Same as {playlist}', disc.popup_free[name]
             elif name != group[0]:
                 relations[name] = 'Same timeline as {playlist}', group[0]
-            originals.setdefault(digest, name)
+            if digest:
+                originals.setdefault(digest, name)
     positions = {}
     if series and mains and (len(mains) > 1 or disc.bonus_episodes):
         sequence = nav.episode_sequence(Path(mains[0]).stem)
@@ -382,7 +405,7 @@ def playlist_notes(disc, series, t, threshold):
     for path, chapter in sorted(disc.chapters.items()):
         name = Path(path).stem
         playlist = disc.structures.get(name)
-        group = timelines[video_timeline(playlist)] if playlist and playlist.items else ()
+        group = groups_by_name.get(name, ())
         # A verified pop-up-free copy retains the media, tracks and chapter boundaries.
         # Other playlists with the same video timeline can have different purposes.
         variant = nav.variant if nav.variant and name in (nav.variant.regular, nav.variant.alternate) else None
@@ -394,6 +417,9 @@ def playlist_notes(disc, series, t, threshold):
                                 content=contents.get(name), titles=menu_titles, relation=relations.get(name), variant=variant,
                                 related=[(n, contents.get(n)) for n in group if n != name],
                                 audio_roles=disc.audio_roles.get(name, {}), commentaries=commentaries[name])
+        item.identical_to = identical.get(name, '')
+        if playlist and (pictures := picture_languages.get(playlist.source_digest)):
+            item.picture_language = next(iter(pictures)) if len(pictures) == 1 else None
         item.sources = sources.get(name, ())
         item.menu_basis = nav.menu_basis if item.menu else ""
         item.random_menu = name in nav.random_menus

@@ -10,7 +10,7 @@ from typing import Optional
 
 from src.core import disc_files
 from src.core.i18n import translate_text
-from .clpi import CLPI
+from .clpi import read_clip
 from .project_resources import bdj_features
 
 
@@ -20,7 +20,7 @@ def clip_file_range(bdmv_dir: str, clip_name: str, stc_id: int = 0) -> tuple[Opt
     file_end: Optional[int] = None
     clpi_path = os.path.join(bdmv_dir, 'CLIPINF', f'{clip_name}.clpi')
     try:
-        clock = CLPI(clpi_path).clock(stc_id)
+        clock = read_clip(clpi_path).clock(stc_id)
         file_start = clock["PresentationStartTime"]
         file_end = clock["PresentationEndTime"]
     except (AttributeError, OSError, IndexError, KeyError, TypeError, ValueError, struct.error):
@@ -136,7 +136,7 @@ class PlaylistTimeline:
 
 
 class Chapter:
-    def __init__(self, file_path: str, *, header=None):
+    def __init__(self, file_path: str, *, header=None, backup_data=None):
         # Reference: https://github.com/lw/BluRay/wiki/PlayItem
         self.in_out_time: list[tuple[str, int, int]] = []
         self.mark_info: dict[int, list[int]] = {}
@@ -162,7 +162,7 @@ class Chapter:
         self.angle = 1
         self.stc_ids = tuple(group[0][1] for group in self.sources)
         self.link_marks = {i for i, (kind, _, _) in enumerate(self.raw_marks) if kind == 2}
-        self.link_marks.update(self._mislabelled_links())
+        self.link_marks.update(self._mislabelled_links(backup_data))
         for i, (kind, ref, pts) in enumerate(self.raw_marks):
             if (kind == 1 and i not in self.link_marks and ref < len(self.in_out_time)
                     and self.in_out_time[ref][1] <= pts <= self.in_out_time[ref][2]):
@@ -181,7 +181,7 @@ class Chapter:
         self.blank_end = interval
         self.__dict__.pop("mark_chapters", None)
 
-    def _mislabelled_links(self) -> set[int]:
+    def _mislabelled_links(self, backup_data) -> set[int]:
         """Keep raw mark indices for navigation. Exclude only corroborated link/entry pairs."""
         if self.backup:
             return set()
@@ -201,7 +201,7 @@ class Chapter:
             if len(projects) != 1 or None in projects:
                 return set()
             project = projects.pop()
-            items, sources, marks = self._timeline_data(disc_files.read_bytes(backup))
+            items, sources, marks = self._timeline_data(backup_data if backup_data is not None else disc_files.read_bytes(backup))
         except (OSError, ValueError, IndexError, struct.error):
             return set()
 
@@ -344,7 +344,7 @@ class Chapter:
         folder = os.path.dirname(os.path.dirname(self.file_path))
         for stem in {name for (name, _, _), stc in zip(self.in_out_time, self.stc_ids) if stc}:
             try:
-                info = CLPI(os.path.join(folder, 'CLIPINF', stem + '.clpi'))
+                info = read_clip(os.path.join(folder, 'CLIPINF', stem + '.clpi'))
                 elapsed = 0
                 for atc in info.data["SequenceInfo"]["ATCSequences"]:
                     for clock in atc["STCSequences"]:

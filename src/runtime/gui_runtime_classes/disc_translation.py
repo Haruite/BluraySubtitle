@@ -38,7 +38,12 @@ def translate_loaded_discs(gui):
             if preferred:
                 batch.add(volume, "disc", preferred.disc_text, hint)
         info = disc.navigation.info
+        for name in (info.provider, *info.project.credits):
+            batch.add(volume, "disc", name, hint)
         for label in info.catalog.labels:
+            for field, value in label.details:
+                if field not in ("Aspect ratio", "Declared runtime"):
+                    batch.add(volume, "disc", value, label.language or hint)
             for name in (label.name, label.alternative):
                 batch.add(volume, "disc", name, label.language or hint)
         for _, language, chapters in info.catalog.chapters:
@@ -47,7 +52,7 @@ def translate_loaded_discs(gui):
         for title in info.titles:
             batch.add(volume, "titles", title.label, hint)
         for resource in info.resources:
-            if not resource.reason:
+            if not resource.reason and resource.caption is None and "_" not in resource.text:
                 batch.add(volume, "titles", resource.text, hint)
         for obj in info.java:
             for app in obj.apps:

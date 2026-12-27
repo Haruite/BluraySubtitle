@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 import re
 from typing import Mapping
 
+from src.bdmv.chapter import Chapter
+from src.bdmv.clpi import clpi_path_from_m2ts_path
+from src.core import disc_files
 from src.core.app_config import RemuxPreferences, app_config_path
 from src.core.filenames import FilenamePreferences
+from src.core.i18n import translate_text
 from src.exports.utils import parse_time_to_seconds
 
 _M2TS_DETAIL_SEGMENT_RE = re.compile(r'^(.+?)\(([^)]+)-([^)]+)\)\s*$')
@@ -69,6 +73,41 @@ def m2ts_file_detail_segments_contained_in(
     return True
 
 
+def _source_signature(path):
+    """An ISO stamp covers all members. Standalone clip languages can also come from CLPI."""
+    stamp = (disc_files.signature(path),)
+    if path.lower().endswith('.m2ts') and not disc_files.image_path(path):
+        clpi = clpi_path_from_m2ts_path(path)
+        stamp += tuple(disc_files.signature(p) if p and disc_files.isfile(p) else None
+                       for p in (clpi, disc_files.backup_path(clpi)))
+    return stamp
+
+
+@dataclass(frozen=True)
+class SpSource:
+    """Parsed media shared by all SP rows for the same playlist or standalone clip."""
+    path: str
+    tracks: tuple[dict[str, object], ...]
+    chapter: Chapter | None
+    signature: tuple[tuple[int, int] | None, ...]
+
+    @classmethod
+    def capture(cls, path, tracks, chapter=None):
+        if not tracks or (chapter and chapter.backup):
+            return None
+        try:
+            path = os.path.abspath(path)
+            return cls(path, tuple(tracks), chapter, _source_signature(path))
+        except OSError:
+            return None
+
+    def matches(self, path):
+        try:
+            return self.path == path and self.signature == _source_signature(path)
+        except OSError:
+            return False
+
+
 @dataclass(frozen=True)
 class SpEntry:
     """One visible SP row captured at task launch."""
@@ -90,6 +129,7 @@ class SpEntry:
     angle: int = 1
     text_language: str = ""
     translation_directory: str = ""
+    source: SpSource | None = field(default=None, compare=False, repr=False)
 
     @classmethod
     def from_mapping(cls, entry: Mapping[str, object]) -> 'SpEntry':
@@ -122,7 +162,14 @@ class SpEntry:
             translation_directory=(str(app_config_path().parent / "languages/models")
                                    if filenames.translation.active and filenames.translation.images else ""),
             menu_images=bool(entry.get('menu_images')),
+            source=entry.get('source') if isinstance(entry.get('source'), SpSource) else None,
         )
+
+    def validate_output_name(self, row: int) -> None:
+        if self.selected and not self.output_name.strip():
+            raise ValueError(translate_text(
+                'SP output name is empty in row {row}. Enter a name or deselect the row.'
+            ).format(row=row))
 
     @property
     def track_key(self) -> str:
@@ -149,7 +196,7 @@ class SpJob:
 
 
 __all__ = [
-    'SpEntry', 'SpJob', 'media_track_key',
+    'SpEntry', 'SpJob', 'SpSource', 'media_track_key',
     'parse_m2ts_file_detail_segments', 'm2ts_file_detail_segments_contained_in',
     'filter_m2ts_file_detail_by_basenames',
 ]

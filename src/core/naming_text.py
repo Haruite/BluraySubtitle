@@ -13,6 +13,7 @@ CONTENT_LABELS = (
     "Clean opening", "Clean ending", "Recap", "Promotional video", "Music video", "OVA",
     "Alternate menu version", "Separate program", "Combined program", "Likely top menu",
     "Copyright notice", "Playback notice", "Distributor logo", "Dub credits", "Test patterns",
+    "Main feature segment", "Alternate feature version",
 )
 MENU_STATES = ("normal_start", "normal_stop", "selected_start", "selected_stop",
                "activated_start", "activated_stop", "background")
