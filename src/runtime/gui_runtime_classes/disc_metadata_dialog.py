@@ -63,6 +63,8 @@ class DiscMetadataCell(QWidget):
             self.button.setAccessibleName(title.text)
             self.label.setText(title.text)
             lines = [title.text, title.source or t("Custom title")]
+            if work := self.source.work:
+                lines.append(f'{t("Work title")} · {work}')
             lines.extend(f"{item.source} · {item.text}" for item in self.source.metadata.titles
                          if item != title and item.language)
             self.button.setToolTip("<br>".join(escape(line) for line in lines))

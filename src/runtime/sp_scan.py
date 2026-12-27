@@ -22,24 +22,52 @@ def is_mvc_dependent(path: str) -> bool:
     return {s.get('codec_name') for s in streams if s.get('codec_type') == 'video'} == {'mvc'}
 
 
-def prepare_tracks(service, stream_dir, tracks, chapters, main_names, roles, names, navigation, cancel_event):
+def _sample_streams(service, path, cancel_event):
+    probe = service._read_media_streams(path, cancel_event=cancel_event, timeout=8)
+    return {(service._stream_service_id(s), s["codec_name"]): s for s in probe
+            if s.get("codec_type") in ("audio", "video") and s.get("codec_name")}
+
+
+def _stream_parameters(rows, samples, clip):
+    audio_parameters(rows, samples, clip)
+    for row in rows:
+        if row.get("codec_type") not in ("video", "audio"):
+            continue
+        row["_sampled_clip"] = clip
+        pid = next((p for stem, p in row.get("_mpls_m2ts_pid_pairs", ()) if stem == clip), row.get("pid"))
+        codec = row.get("codec_name")
+        stream = samples.get((pid, "dts" if codec in ("dts_hd", "dts_hd_ma") else codec))
+        if stream:
+            for key in ("pix_fmt", "width", "height", "color_transfer", "side_data_list", "avg_frame_rate",
+                        "r_frame_rate", "bits_per_raw_sample", "bits_per_sample", "channel_layout"):
+                if stream.get(key):
+                    row[key] = stream[key]
+
+
+def prepare_tracks(service, stream_dir, tracks, chapters, main_names, roles, names, navigation, cancel_event,
+                   *, naming_details=False):
     """Retain authored stream roles and measure the main programs' representative tracks."""
     contents = dict(navigation.menu_labels)
     samples = {}
     for path, rows in tracks.items():
         name = Path(path).stem
         annotate_tracks(rows, roles.get(name, {}), names.get(name, {}), contents.get(name))
-        if name not in main_names or sum(s['codec_type'] == 'audio' for s in rows) < 2:
+        if name not in main_names or (not naming_details and sum(s['codec_type'] == 'audio' for s in rows) < 2):
             continue
         item = max(chapters[name].timeline.items, key=lambda part: part.end - part.start, default=None)
         if not item:
             continue
         if item.stem not in samples:
-            probe = service._read_media_streams(os.path.join(stream_dir, item.stem + '.m2ts'),
-                                                cancel_event=cancel_event, timeout=8)
-            samples[item.stem] = {(service._stream_service_id(s), s['codec_name']): s for s in probe
-                                  if s.get('codec_type') == 'audio' and s.get('codec_name')}
-        audio_parameters(rows, samples[item.stem], item.stem)
+            path = os.path.join(stream_dir, item.stem + '.m2ts')
+            samples[item.stem] = _sample_streams(service, path, cancel_event)
+        _stream_parameters(rows, samples[item.stem], item.stem)
+    # A bonus or alternate playlist can point at the very same clip.
+    for path, rows in tracks.items():
+        name = Path(path).stem
+        if name not in main_names and name in chapters:
+            item = max(chapters[name].timeline.items, key=lambda part: part.end - part.start, default=None)
+            if item and item.stem in samples:
+                _stream_parameters(rows, samples[item.stem], item.stem)
 
 
 def movie_commentary_target(playlist, movies):
@@ -69,13 +97,13 @@ def clip_durations(stream_dir, items):
     return durations
 
 
-def scan_extras(rows, options, threshold, ocr, cancel_event):
+def scan_extras(rows, options, threshold, ocr, cancel_event, *, naming_details=False, samples=None):
     """Yield one result per row in display order, independent of decoder completion order."""
-    tracks = _track_rows(rows, options, threshold, cancel_event)
+    tracks = _track_rows(rows, options, threshold, cancel_event, naming_details=naming_details, samples=samples)
     yield from scan_pictures(tracks, options.recognize_sp_content, ocr, cancel_event)
 
 
-def _track_rows(rows, options, threshold, cancel_event):
+def _track_rows(rows, options, threshold, cancel_event, *, naming_details=False, samples=None):
     from src.runtime.services import BluraySubtitle
 
     def check_canceled():
@@ -84,7 +112,7 @@ def _track_rows(rows, options, threshold, cancel_event):
 
     # Always apply current track filters. Only visual evidence survives a refresh.
     streams_cache: dict[str, list[dict[str, object]]] = {}
-    profile_cache = {}
+    profile_cache = {} if samples is None else samples
     filter_layout = bool(AUDIO_LAYOUTS.keys() - options.audio_layouts)
     filter_dts = 0 < len({"dts", "dts_hd", "dts_hd_ma"}.intersection(options.audio_formats)) < 3
 
@@ -153,29 +181,27 @@ def _track_rows(rows, options, threshold, cancel_event):
                             else 'The M2TS file has an unsupported mix of non-video tracks.'
                         )
                         allow_tracks_when_disabled = True
-                # A single audio track in a video needs no FFprobe pass when its
-                # layout and DTS profile cannot affect selection. Audio exports still need full specs.
+                # The main program may already have supplied the same measurements.
                 need_specs = not mpls_path and classified_type == 'audio_only'
+                if (naming_details and not disabled and not r.get('duplicate')
+                        and (classified_type == 'video' or has_audio)):
+                    need_specs = True
                 if options.audio_enabled and has_audio:
                     compare_audio = options.best_audio and sum(s['codec_type'] == 'audio' for s in streams) > 1
                     filter_profile = filter_dts and any(s.get('codec_name') == 'dts' for s in streams)
                     need_specs = need_specs or compare_audio or (not mpls_path and (filter_layout or filter_profile))
                 if need_specs and m2ts_paths:
-                    sample_path = r.get('representative') or m2ts_paths[0]
-                    if sample_path not in profile_cache:
-                        probe = BluraySubtitle._read_media_streams(sample_path, cancel_event=cancel_event,
-                                                                  timeout=8)
-                        profile_cache[sample_path] = {
-                            (BluraySubtitle._stream_service_id(s), s['codec_name']): s for s in probe
-                            if s.get('codec_type') == 'audio' and s.get('codec_name')
-                        }
-                    streams = [dict(s) for s in streams]
-                    audio_parameters(streams, profile_cache[sample_path],
-                                     os.path.splitext(os.path.basename(sample_path))[0])
+                    sample_path = os.path.normpath(r.get('representative') or m2ts_paths[0])
+                    clip = Path(sample_path).stem
+                    if not any(s.get('_sampled_clip') == clip for s in streams):
+                        if sample_path not in profile_cache:
+                            profile_cache[sample_path] = _sample_streams(BluraySubtitle, sample_path, cancel_event)
+                        streams = [dict(s) for s in streams]
+                        _stream_parameters(streams, profile_cache[sample_path], clip)
                 available_tracks = available_track_ids(streams)
                 a, s = select_tracks(streams, options, threshold)
                 tracks_payload = {'video': list(available_tracks['video']), 'audio': a, 'subtitle': s}
-                if not mpls_path and not disabled and classified_type in ('audio_only', 'subtitle_only'):
+                if not disabled and (not mpls_path or need_specs):
                     standalone_tracks = streams
             except TaskCancelled:
                 raise

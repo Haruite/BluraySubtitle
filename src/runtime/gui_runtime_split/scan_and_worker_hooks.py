@@ -270,7 +270,9 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
         self._sp_scan_progress_dialog = progress_dialog
         self._sp_scan_progress_done = 0
         thread = QThread(self)
-        worker = SpTableScanWorker(rows, cancel_event, self._app_config.disc_selection, self.table1.ocr_threshold)
+        worker = SpTableScanWorker(rows, cancel_event, self._app_config.disc_selection, self.table1.ocr_threshold,
+                                   naming_details=self.table1.filenames.needs_stream_samples(extras=True),
+                                   samples=self._sp_stream_samples)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.result.connect(self._on_sp_table_scan_result)
@@ -459,6 +461,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                     self._update_encode_device_cell(table, row)
             self._resize_table_columns_for_language(table)
         self._refresh_table_descriptions()
+        self._refresh_media_names()
 
     def _encode_row_source_key(self, table: QTableWidget, row: int) -> tuple[str, ...] | None:
         labels = table.property('columnKeys') or ()
@@ -515,6 +518,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             def remember_choice():
                 if combo.encode_source_key is not None and combo.currentData() is not None:
                     self._encode_device_by_source[combo.encode_source_key] = combo.currentData()
+                    self._refresh_media_names()
 
             combo.currentIndexChanged.connect(remember_choice)
         previous = self._encode_device_by_source.get(identity)

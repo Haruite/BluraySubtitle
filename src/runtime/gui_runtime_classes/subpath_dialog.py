@@ -166,7 +166,7 @@ class SubpathDialog(MediaDetailsDialog):
         try:
             with disc_files.session(self.disc.source_path):
                 jobs = plan_exports(self.folder.text().strip(), self.disc.structures[self.playlist.currentData()],
-                                    self.chapter, selected, self.scope.currentData())
+                                    self.chapter, selected, self.scope.currentData(), formats=self.gui._app_config.filenames)
         except (OSError, RuntimeError, KeyError, ValueError, IndexError, struct.error, AssertionError, subprocess.SubprocessError) as error:
             self.gui._show_error_dialog(str(error))
             return

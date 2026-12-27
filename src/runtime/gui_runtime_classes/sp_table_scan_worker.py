@@ -25,12 +25,16 @@ class SpTableScanWorker(QObject):
     canceled = pyqtSignal()
     failed = pyqtSignal(str)
 
-    def __init__(self, rows: list[dict[str, object]], cancel_event: threading.Event, options, threshold):
+    def __init__(self, rows: list[dict[str, object]], cancel_event: threading.Event, options, threshold,
+                 *, naming_details=False, samples=None):
         super().__init__()
         self._context = copy_context()
         self._rows = rows
         self._options = options
         self._threshold = threshold
+        self._naming_details = naming_details
+        # Only the current worker publishes measurements back to this loaded disc set.
+        self.samples = dict(samples or {})
         self._cancel_event = cancel_event
 
     def _check_canceled(self) -> None:
@@ -43,7 +47,8 @@ class SpTableScanWorker(QObject):
     def _scan(self):
         try:
             with MenuOCR(self._check_canceled) as ocr:
-                for result in scan_extras(self._rows, self._options, self._threshold, ocr, self._cancel_event):
+                for result in scan_extras(self._rows, self._options, self._threshold, ocr, self._cancel_event,
+                                          naming_details=self._naming_details, samples=self.samples):
                     self.result.emit(*result)
             self._check_canceled()
             self.finished.emit()

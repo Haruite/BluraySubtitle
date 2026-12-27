@@ -147,13 +147,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 m2ts_files = timeline.m2ts_files(start_pts, end_pts)
 
                 total_rows = len(chapter_bounds) - 1
-                start_tag = f'chapter_{start_chapter}'
-                end_tag = f'chapter_{end_chapter}'
-                if start_row == 0:
-                    start_tag = 'beginning'
-                if end_row == total_rows - 1:
-                    end_tag = 'ending'
-                suffix = f'_{start_tag}_to_{end_tag}'
+                # Keep the bounds so changing naming preferences never needs another SP scan.
+                segment = (start_chapter if start_row else 0, end_chapter if end_row != total_rows - 1 else 0)
 
                 # Add to table3
                 if hasattr(self, 'table3') and self.table3:
@@ -192,7 +187,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     out_item = SpOutputNameItem('')
                     out_item.angle = chapter.angle
                     out_item.menu_chapters = (start_chapter, end_chapter)
-                    out_item.setData(Qt.ItemDataRole.UserRole + 3, suffix)
+                    out_item.setData(Qt.ItemDataRole.UserRole + 3, segment)
                     out_item.setData(SP_CHAPTER_WINDOW_ROLE, (start_pts, end_pts))
                     self.table3.setItem(row, out_col, out_item)
 
@@ -672,6 +667,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             return
         if self._sp_scan_error:
             return
+        self._sp_stream_samples = sender.samples
         try:
             self._refresh_sp_play_buttons()
             self._apply_table3_uncheck_rows_covered_by_table2()
@@ -1217,7 +1213,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         ),
                         'output_text': output_name(out_item).strip() if out_item else '',
                         'special': out_item.data(Qt.ItemDataRole.UserRole + 2) if out_item else '',
-                        'suffix': out_item.data(Qt.ItemDataRole.UserRole + 3) if out_item else '',
+                        'segment': out_item.data(Qt.ItemDataRole.UserRole + 3) if out_item else None,
                         'm2ts_type': type_item.text().strip() if type_item else '',
                     }
 
@@ -1262,7 +1258,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         out_item.setData(SP_CHAPTER_WINDOW_ROLE, out_item.variant.window)
                     out_item.setData(Qt.ItemDataRole.UserRole, self.table1.sp_name_edits.pop(key, None))
                     out_item.setData(Qt.ItemDataRole.UserRole + 2, previous.get('special'))
-                    out_item.setData(Qt.ItemDataRole.UserRole + 3, previous.get('suffix'))
+                    out_item.setData(Qt.ItemDataRole.UserRole + 3, previous.get('segment'))
                     self.table3.setItem(i, out_col, out_item)
                     tracks_col = ENCODE_SP_LABELS.index('tracks')
                     self.table3.setItem(i, tracks_col, None)

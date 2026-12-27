@@ -505,7 +505,7 @@ An episode button can jump to a chapter, start a PlayItem or open a separate pag
 
 Without a complete menu, the reader checks for similar PlayItems joined at chapter marks. In a continuous stream it looks for repeating groups of chapters with similar durations and a recurring opening or ending of about 90 seconds. If the boundaries remain uncertain, it uses the median duration of episodes detected in the selected playlists of the same series, falling back to 24 minutes.
 
-In filenames, `{ep}` uses the menu episode number, including fractional numbers such as `18.5`. If a number is missing, the program uses the series’ numbering offset when it is consistent, or the output order otherwise. Fractional episodes do not advance the regular count.
+In filenames, `{ep}` uses the menu episode number, including fractional numbers such as `18.5`. If a number is missing, the program uses the series’ numbering offset when it is consistent, or the output order otherwise. Fractional episodes do not advance the regular count. With mixed input, numbering continues across volumes of the same series and starts separately for each series.
 
 Enter a duration in minutes to estimate episode boundaries on all pages. The disc determines the episode ranges before external subtitles or MKVs are matched. The program still cuts at chapter marks. You can adjust the chapter range or fine-tune the output time separately.
 
@@ -609,9 +609,21 @@ Change these categories or turn off automatic selection under **Settings → Dis
 
 Other supported container layouts use `.mkv`. Uncovered M2TS discovery distinguishes video, audio-only, subtitle-only, audio-with-subtitle, IGS, private/other, mixed non-video, and unknown layouts before choosing or disabling output.
 
-Standalone SPs are numbered per disc. For one series the default prefix is `BD_Vol_001_` on the first disc. A single movie omits the volume prefix. Mixed input uses the volume title or movie filename. Standalone video, audio and subtitle M2TS files use the clip number in place of the SP number. Rows supplying tracks to a movie or episode use that output's filename.
+In **Settings → Filenames**, select an output type and edit its two formats side by side. Each format lists its own placeholders. Click a placeholder to insert it and preview the result. A missing disc field used by the first format selects the fallback. When the first format uses only guaranteed fields, a usable title selects it. Titles below the OCR confidence threshold count as missing.
 
-Gallery images default to `{index:02d} {title}` or just the number if the title is missing. Menu image names also include the state `{state}`, such as `normal_start`. Menu templates support the page number `{page}` and the hexadecimal IGS stream ID `{pid}`. For separate menu backgrounds, the page number is the image index, the state is `background` and the stream ID is empty.
+For main features and SPs, `{work}` is the work title inferred from the volume or release folder. Hover over the volume title to check it. Use `{disc}` for the volume title from the disc or a manual edit, `{folder}` for the source folder or ISO filename without its extension, and `{title}` for a menu or on-screen title.
+
+For main features and SPs, use `{video}`, `{audio}` and `{subtitle}` for the main video, selected audio and selected subtitles. Use `{media}` to combine the available parts. For example, `{work} [{media}]` can produce `Film [hevc.yuv420.p10.dovi.flacx2+ac3.pgsx2].mkv`. Picture-in-picture video and Dolby Vision enhancement layers do not count separately. Filenames reflect the current selections and planned output codecs. Resolution and frame rate describe the source video.
+
+In **Codecs and parameters**, choose which parameters to include and how to spell them, such as `H.265` for `hevc` or `10bit` for `p10`. Audio and subtitles have separate type separators and count suffixes. Tracks with matching parameters are grouped in order of first appearance. Two FLAC tracks appear as `flacx2` with just the codec selected. Including channels can separate them into `flac.2.0+flac.5.1`. Set the count suffix to `×{count}` for `flac×2` or clear it to list every track.
+
+**Output Folder** sets only the last directory name. It defaults to the input folder name or the ISO filename without its extension. `{task}` expands to Remux, Demux, Mux or Encode. For example, `{work} [{task}]` can produce `Film [Remux]`. Volumes that share a work title can use `{work}`. Only a single disc supplies `{disc}`. Mixed works, inputs without disc metadata or missing fields use the fallback. A manually entered path takes priority.
+
+Movies default to `{work}` and fall back to `{folder}`. Multiple features selected on one disc get suffixes such as `_1` and `_2` in output order. If the format includes `{index}` or `{index:02d}`, it controls numbering. For mixed series, `{work} EP{ep:02d}` numbers each series separately even without episode titles.
+
+Standalone SPs are numbered per disc. For one series the default prefix is `BD_Vol_001_` on the first disc. A single movie omits the volume prefix. Mixed input uses the volume title or movie filename. Standalone video, audio and subtitle M2TS files use the clip number in place of the SP number. For SPs, `{mpls}` requires a playlist. Use `{source}` to allow a clip or SP ID when no playlist exists. Rows supplying tracks to a movie or episode use that output's filename.
+
+Gallery images default to `{index:02d} {title}` or just the number if the title is missing. Menu image names also include the state `{state}`, such as `normal_start`. Menu templates support the page number `{page}` and the hexadecimal IGS stream ID `{pid}`. For separate menu backgrounds, the page number is the image index, the state is `background` and formats requiring `{pid}` use the fallback.
 
 MPLS container outputs replace existing chapters with playlist-generated chapters, removing the tail marker and omitting a lone unnamed zero-time chapter. Edited languages are applied and verified for `.mkv`, `.mka`, and `.mks`, including appended tracks. Raw streams and images cannot store those language settings, so such a configuration is rejected.
 
@@ -630,6 +642,10 @@ A parameter change outside the selected output range does not disqualify an audi
 **Track details** initially samples a long clip in the selected range. Switch PlayItems to check differences in PID, language and encoding parameters. The panel shows the source before conversion. A short PGS sample can confirm a forced subtitle object. Its absence leaves the forced status unknown.
 
 An HDMV button can select an audio or subtitle stream directly or select a stream before jumping to another playlist. For supported BD-J layouts, the reader inspects button layouts, text tables and image regions without running the disc application. The menu language may differ from the audio or subtitle language. For example, a menu can distinguish Taiwanese Mandarin and Cantonese even when both tracks are tagged as Chinese 5.1.
+
+In **Settings → Filenames**, set separate formats for Blu-ray video, audio and subtitle track names. For example, use `{language} · {title}` for audio and `{language} {codec}` as the fallback. `{language}` uses the output language. `{codec}` and `{pid}` use the source codec and hexadecimal PID. Use `{output_codec}` for the output codec or `{params}` for the current track’s parameters as configured in **Codecs and parameters**. The latter skips missing values. `{slot}` identifies the playlist slot, such as `A2`. `{role}` can identify confirmed audio description or commentary. Leave a format empty to omit the track name.
+
+Use **Automatic naming text** to change labels the program adds. For example, change “Audio description” to `AD` or clear “Menu” to omit that label. This affects output names only. Original menu text and track selection stay intact. The button on each row restores its default.
 
 Names follow the source MPLS, STN category and ordinal when tracks from different playlists share an output. If the menu limits a commentary to specific episodes, its automatic name applies only to the corresponding output ranges. A separate commentary playlist can take its audio track name from its menu button.
 

@@ -312,6 +312,16 @@ def _is_lossless_audio_track(
     )
 
 
+def disc_audio_target(codec, profile, target, allow_immersive):
+    """Use the same conversion decision for disc names and actual audio processing."""
+    if not target or not is_lossless_audio_codec("", codec, profile):
+        return ""
+    if not allow_immersive and (is_immersive_audio_codec(codec, profile) or
+                                (not profile and codec in ("truehd", "dts_hd_ma"))):
+        return ""
+    return target
+
+
 def is_immersive_audio_codec(
         codec_name: object,
         profile: object = '',

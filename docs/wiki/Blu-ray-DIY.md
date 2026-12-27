@@ -115,7 +115,7 @@ After matching files, click **Run DIY preflight**. External files and their play
 
 ## Output and playback checks
 
-Choose **Select parent folder** and edit the proposed folder name if needed. Use a new folder outside the source disc. Choose **BDMV folder** or **ISO image** under **Output format**. Folder output keeps BDMV and the original CERTIFICATE directory. The image uses the volume folder name and resides inside that folder. ISO-only output still requires space for a temporary disc tree. Preflight estimates peak usage. Rendering and layer padding affect actual size.
+Set the folder name in **Settings → Filenames → DIY output folder**. The default is `{folder}_DIY`. After choosing **Select parent folder**, you can edit the full path. Use a new folder outside the source disc. Choose **BDMV folder** or **ISO image** under **Output format**. Folder output keeps BDMV and the original CERTIFICATE directory. The image uses the volume folder name and resides inside that folder. ISO-only output still requires space for a temporary disc tree. Preflight estimates peak usage. Rendering and layer padding affect actual size.
 
 Select **View output comparison** or open **Disc preflight → Output comparison** to review playlist digests, slots, languages, codecs, clip PIDs, shared tracks, video hashes, timestamps, backups and sizes. ISO checks compare file sizes, control files and media boundaries. Each volume includes `diy-report.txt` outside BDMV and the image. **Copy comparison** copies the current volume’s report. The separate disc error log is created only when enabled and an error occurs.
 

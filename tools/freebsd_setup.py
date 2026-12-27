@@ -24,6 +24,7 @@ from tools.freebsd_bundle import ARCHIVE, archive, stage_application, stage_runt
 from tools.install_menu_ocr import install_models
 from tools.macos_build_support import digest, fingerprint, message, output
 from tools.macos_media import tsmuxer_source
+from tools.translation_assets import published_digest
 from tools.mpv import install as mpv_config
 from tools.verify_freebsd_package import verify_package, verify_runtime
 
@@ -48,8 +49,14 @@ def cached_engine_valid(runtime: Path) -> bool:
     # The separately published ZIP is not exercised by the application archive checks.
     try:
         record = json.loads((runtime / "translation-native.json").read_bytes())
-        return (isinstance(record, dict) and record.get("component") == "core"
-                and record.get("sha256") == digest(runtime / "native-engine.zip"))
+        if not isinstance(record, dict) or record.get("component") != "core":
+            return False
+        version = record.get("version")
+        if not isinstance(version, str) or len(version) != 64:
+            return False
+        published = published_digest(version)
+        return (record.get("sha256") == digest(runtime / "native-engine.zip")
+                and (not published or published == record["sha256"]))
     except (OSError, ValueError):
         return False
 

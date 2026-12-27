@@ -19,7 +19,7 @@ from src.runtime.sp_scan import is_mvc_dependent, prepare_tracks
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
 from src.bdmv.disc import Playlist, has_mgvc, mvc_files, playlist_metadata, popup_free_copies
 from src.bdmv.extra_content import EdgeCards, filter_blank_end_chapters, inspect_edges
-from src.bdmv.metadata import DiscMetadata, read_metadata
+from src.bdmv.metadata import DiscMetadata, feature_metadata
 from src.bdmv.m2ts import M2TSTiming
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
@@ -100,7 +100,7 @@ class DiscScanWorker(QThread):
     def __init__(self, source_folder: str, function_id: int, mode: str,
                  previous_order: list[str], parent=None, *,
                  episode_seconds: float | None = None, player=PlayerPreferences(), bonus_episodes_as_sp=True,
-                 filter_blank_end_chapters=True):
+                 filter_blank_end_chapters=True, naming_details=False):
         super().__init__(parent)
         self._context = copy_context()
         self.source_folder = source_folder
@@ -110,6 +110,7 @@ class DiscScanWorker(QThread):
         self.player = player
         self.bonus_episodes_as_sp = bonus_episodes_as_sp
         self.filter_blank_end_chapters = filter_blank_end_chapters
+        self.naming_details = naming_details
         self._previous_positions = {path: index for index, path in enumerate(previous_order)}
         self.cancel_event = threading.Event()
         self.discs: dict[str, DiscInventory] = {}
@@ -214,10 +215,7 @@ class DiscScanWorker(QThread):
         def primary_title(path):
             nonlocal metadata
             playlist = structures.get(Path(path).name)
-            language = next((t.stream.language for item in playlist.items for t in item.tracks
-                             if t.slot == 'A1' and t.stream.language not in ('', 'und')), '') if playlist else ''
-            metadata = read_metadata(root, language, artwork=self.function_id in (3, 4),
-                                     catalog=navigation.info.catalog)
+            metadata = feature_metadata(root, playlist, navigation.info.catalog, artwork=self.function_id in (3, 4))
             return metadata.preferred().text
 
         profile, main = plan_disc(primary_title, root, by_name, navigation, candidates,
@@ -240,7 +238,7 @@ class DiscScanWorker(QThread):
         if self.function_id in (3, 4):
             track_names = playlist_track_names(Path(root) / 'BDMV', navigation, structures, main_names, roles, ocr)
             prepare_tracks(service, stream_dir, tracks, by_name, main_names, roles, track_names, navigation,
-                           self.cancel_event)
+                           self.cancel_event, naming_details=self.naming_details)
         stage('Comparing playlist versions')
         popup_free = popup_free_copies(bdmv, structures, by_name, self.check_canceled)
         size = iso_size

@@ -321,7 +321,7 @@ def application(ctx, app):
     if ctx.arch == "x86_64":
         from tools.translation_assets import write_engine_asset
 
-        write_engine_asset(ctx.prefix / "translation", app.parent / "native-engine.zip", runtime, "sentencepiece")
+        write_engine_asset(ctx, ctx.prefix / "translation", app.parent / "native-engine.zip", runtime, "sentencepiece")
     project = runtime / "app"
     for name in ("src", "resource"):
         shutil.copytree(

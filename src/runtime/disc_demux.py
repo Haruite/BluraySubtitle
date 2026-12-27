@@ -147,6 +147,7 @@ class DiscMedia:
     warnings: tuple[str, ...] = ()
     video_clips: tuple[tuple[Clip, int], ...] = ()
     chapter_file: str = ''
+    cover_name: str = 'Cover'
 
     @property
     def video(self) -> str:

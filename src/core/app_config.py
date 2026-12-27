@@ -13,7 +13,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Callable
 
-from src.core.filenames import FilenamePreferences
+from src.core.filenames import FilenamePreferences, migrate_filename_templates
+from src.core.media_naming import MediaNaming
 from src.core.encode_presets import (
     ENCODE_PRESET_NAMES,
     UserEncodePreset,
@@ -488,10 +489,19 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
     tables = _object_section(ui, "tables")
     startup = _object_section(raw, "startup")
     filename_settings = _object_section(raw, "filenames")
-    filenames = FilenamePreferences(**{
-        key: _string_value(filename_settings, key, default)
-        for key, default in vars(FilenamePreferences()).items()
-    })
+    templates = {key: _string_value(filename_settings, key, default)
+                 for key, default in vars(FilenamePreferences()).items() if isinstance(default, str)}
+    migrate_filename_templates(templates, filename_settings)
+    naming_text = _object_section(filename_settings, "labels")
+    media = _object_section(filename_settings, "media")
+    aliases = _object_section(media, "aliases")
+    media_names = MediaNaming(
+        aliases={key: _string_value(aliases, key, "") for key in aliases},
+        **{key: _string_value(media, key, default) for key, default in vars(MediaNaming()).items()
+           if key != "aliases"},
+    )
+    filenames = FilenamePreferences(**templates, media=media_names,
+                                    labels={key: _string_value(naming_text, key, "") for key in naming_text})
     filenames.validate()
     paths = _object_section(raw, "paths")
     tools = migrate_tool_paths(_object_section(raw, "tools"))

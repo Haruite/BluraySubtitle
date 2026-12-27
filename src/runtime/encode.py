@@ -9,7 +9,7 @@ from pathlib import Path
 from src.bdmv.track_names import OutputTrackName
 from src.core import disc_files
 from src.core.app_config import GETNATIVE_HEIGHT_RANGE, EncodePreferences
-from src.core.filenames import ChapterNames
+from src.core.filenames import ChapterNames, FilenamePreferences
 from src.core.i18n import translate_text
 from src.core.tool_paths import ENCODER_PATH_NAMES, require_tool_path, tool_path
 from src.core.video_format import CHROMA_FORMATS, OutputResolution
@@ -126,6 +126,7 @@ class EncodeRequest:
     save_disc_error_log: bool = False
     chapter_titles: dict[str, ChapterNames] | None = None
     track_names: dict[str, dict[str, OutputTrackName]] | None = None
+    track_formats: FilenamePreferences = FilenamePreferences()
     disc_covers: dict[str, str] | None = None
     demux_plan: MuxRequest | None = None
     disc_errors: tuple[dict, ...] = ()

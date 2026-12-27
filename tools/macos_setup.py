@@ -69,7 +69,7 @@ def desktop(ctx, target: Path, config_path: Path, configured: dict[str, str]) ->
         if ctx.arch == "x86_64":
             from tools.translation_assets import write_engine_asset
 
-            write_engine_asset(ctx.prefix / "translation", ctx.cache / "native-engine.zip", staged, "sentencepiece",
+            write_engine_asset(ctx, ctx.prefix / "translation", ctx.cache / "native-engine.zip", staged, "sentencepiece",
                                desktop=True)
         launcher = staged / "bin/BluraySubtitle"
         launcher.write_text(

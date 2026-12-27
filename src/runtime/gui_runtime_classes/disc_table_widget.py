@@ -18,8 +18,10 @@ from src.bdmv.auto_selection import compilation_parts
 from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Playlist, mvc_files
 from src.bdmv.episodes import EpisodePlan
 from src.bdmv.m2ts import M2TS
+from src.bdmv.metadata import folder_name
 from src.bdmv.navigation import MenuTitle
-from src.bdmv.track_names import OutputTrackName, TrackName, playlist_key
+from src.bdmv.selection import series_identity, work_title
+from src.bdmv.track_names import OutputTrackName, TrackName, accepted_track_name, playlist_key
 from src.core import BDMV_LABELS, MPLS_INFO_LABELS
 from src.core import disc_files
 from src.core.app_config import RemuxPreferences, TablePreferences
@@ -90,22 +92,11 @@ class PlaylistNoteItem(QTableWidgetItem):
             return replace(role, label="Audio commentary")
         return role
 
-    def track_name(self, slot, threshold):
+    def track_name(self, slot, threshold, formats):
         if slot in self.track_edits:
-            return OutputTrackName(self.track_edits[slot])
-        label = self.track_labels.get(slot)
-        if not label or not label.accepted(threshold):
-            return None
-        windows = ()
-        if label.episodes:
-            matches = [t for t in self.titles if t.start and t.episode in label.episodes and t.can_name(threshold)]
-            if Counter(t.episode for t in matches) != Counter(label.episodes):
-                return None
-            windows = tuple(self.chapter.timeline.chapter_range(t.start, t.end) for t in matches)
-        text = label.text
-        if label.evidence == "Audio description playlist" and not label.preview:
-            text = translate_text(text)
-        return OutputTrackName(text, windows)
+            return OutputTrackName(self.track_edits[slot], manual=True)
+        return accepted_track_name(self.track_labels.get(slot), self.audio_role(slot, threshold),
+                                   self.titles, self.chapter, threshold, formats)
 
     def chapter_names(self, table):
         names = {number: caption.heading for number, caption in self.captions.items()
@@ -443,6 +434,11 @@ class DiscTypeWidget(QWidget):
         return (self.title_override or self.preferred).text if self.metadata else self.profile.title
 
     @property
+    def work(self):
+        kind = self.profile.kind if self.kind == 'bonus' else self.kind
+        return work_title(self.title, self.root, kind=kind)
+
+    @property
     def preferred_cover(self):
         title = self.title_override or self.preferred
         return self.metadata.artwork(title, self.gui._app_config.remux.disc_cover_source)
@@ -484,7 +480,6 @@ class DiscTypeWidget(QWidget):
         self.gui._apply_episode_mode_to_table2(self.root)
 
     def refresh(self):
-        self.refresh_metadata()
         if self.disc.mgvc:
             self.mgvc_label.setToolTip(self.gui.t(
                 "Only the AVC base layer is used. The MGVC enhancement data is omitted from the output."
@@ -494,11 +489,13 @@ class DiscTypeWidget(QWidget):
         combo.clear()
         if not selected_playlist_paths(self.info, ''):
             self.kind = 'bonus'
+            self.refresh_metadata()
             combo.addItem(self.gui.t('Bonus disc'), 'bonus')
             combo.setEnabled(False)
             return
         detected = 'series' if self.profile.kind == 'series' else 'movie'
         self.kind = detected if self.override == 'auto' else self.override
+        self.refresh_metadata()
         combo.addItem(self.gui.t('Auto · Series' if detected == 'series' else 'Auto · Movie'), 'auto')
         combo.addItem(self.gui.t('Series mode'), 'series')
         combo.addItem(self.gui.t('Movie mode'), 'movie')
@@ -694,6 +691,7 @@ class DiscTableWidget(RowDragTable):
         # Keep only explicit edits while a disc or playlist is temporarily unchecked.
         self.episode_name_edits: dict[tuple[str, int], str] = {}
         self.sp_name_edits: dict[tuple, str] = {}
+        self.clip_track_edits: dict[str, dict[str, str]] = {}
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -760,11 +758,12 @@ class DiscTableWidget(RowDragTable):
                 for note in source.playlist_notes.values()}
 
     def track_names(self) -> dict[str, dict[str, OutputTrackName]]:
-        names = {}
+        names = {path: {key: OutputTrackName(text, manual=True) for key, text in edits.items()}
+                 for path, edits in self.clip_track_edits.items() if edits}
         for path, note in self.track_providers().items():
-            for slot in note.track_labels.keys() | note.track_edits.keys():
-                value = note.track_name(slot, self.ocr_threshold)
-                if value and value.text:
+            for slot in note.track_labels.keys() | note.track_edits.keys() | note.audio_roles.keys():
+                value = note.track_name(slot, self.ocr_threshold, self.filenames)
+                if value is not None:
                     names.setdefault(path, {})[slot] = value
         return names
 
@@ -818,12 +817,22 @@ class DiscTableWidget(RowDragTable):
         return result
 
     def batch_names(self):
-        return DiscBatchNames.from_volumes(
-            (row + 1, source.title, source.kind, source.profile.series)
-            for row in range(self.rowCount())
-            if (source := self.disc_type(row)) is not None
-            and self.item(row, 0).checkState() == Qt.CheckState.Checked
-        )
+        volumes = []
+        works = {}
+        folders = {}
+        for row in range(self.rowCount()):
+            source = self.disc_type(row)
+            if source is None or self.item(row, 0).checkState() != Qt.CheckState.Checked:
+                continue
+            # Switching title language changes the spelling, not the series.
+            identity = source.profile.series
+            if source.title_override and not source.title_override.source:
+                identity = series_identity(source.title, source.root)
+            disc = (source.title_override or source.preferred).disc_text if source.metadata else ""
+            folders[row + 1] = folder_name(source.root)
+            volumes.append((row + 1, disc, source.kind, identity))
+            works[row + 1] = source.work
+        return DiscBatchNames.from_volumes(volumes, works=works, folders=folders)
 
     def remember_episode_name(self, item: QTableWidgetItem | None) -> None:
         key = getattr(item, 'episode_key', None)

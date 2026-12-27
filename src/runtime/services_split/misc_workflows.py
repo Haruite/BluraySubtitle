@@ -13,8 +13,8 @@ from src.runtime.sp_scan import clip_durations, has_output_tracks, is_mvc_depend
 from src.bdmv.menu_ocr import MenuOCR
 from src.bdmv.navigation import Navigation, read_navigation
 from src.core.app_config import RemuxPreferences
-from src.core.filenames import DiscBatchNames, FilenamePreferences, safe_menu_text
-from src.runtime.remux import movie_output_names
+from src.core.filenames import FilenamePreferences, safe_menu_text
+from src.runtime.remux import movie_batch_names, movie_output_names
 from src.runtime.sp import m2ts_file_detail_segments_contained_in, filter_m2ts_file_detail_by_basenames
 from .media_info_and_track_mapping import MediaInfoTrackMappingMixin
 from .service_base import BluraySubtitleServiceBase
@@ -113,6 +113,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
 
     def build_movie_mode_configuration(
         self, selected_mpls: list[tuple[str, str]], formats: FilenamePreferences = FilenamePreferences(),
+        *, captions: dict[str, str] | None = None,
     ) -> tuple[dict[int, dict[str, int | str]], list[str]]:
         """Create one movie row for each selected cut, including titles without chapter marks."""
         indexes = {os.path.normpath(path): i for i, path in enumerate(self.bluray_folders, 1)}
@@ -121,7 +122,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
             folder = os.path.normpath(folder)
             disc_rows.append((indexes.setdefault(folder, len(indexes) + 1), folder, playlist))
         disc_rows.sort(key=lambda row: row[0])
-        names = movie_output_names(disc_rows, self._resolve_disc_output_name, formats)
+        names = movie_output_names(disc_rows, self._resolve_disc_title, formats, captions=captions)
         configuration: dict[int, dict[str, int | str]] = {}
         for row_i, (bdmv_index, folder, playlist) in enumerate(disc_rows):
             configuration[row_i] = {
@@ -140,9 +141,14 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
         volumes = {}
         for row in configuration.values():
             index = int(row['bdmv_index'])
-            volumes[index] = str(row['disc_output_name'])
+            folder = str(row['folder'])
+            volumes[index] = self._resolve_disc_title(folder, str(row['selected_mpls'])), folder
             main_names.setdefault(index, os.path.splitext(str(row['output_name']))[0])
-        batch = DiscBatchNames.from_volumes((i, title, 'movie', '') for i, title in volumes.items())
+        if not volumes and entries:
+            volumes[1] = self._resolve_disc_title(self.bdmv_path, ''), self.bdmv_path
+        batch = movie_batch_names(volumes)
+        sp_folder = formats.label("SP folder")
+        sp_prefix = formats.label("SP prefix")
         selected_by_bdmv: dict[int, list[dict[str, object]]] = {}
         for e in entries:
             if not bool(e.get('selected', True)) or e.get('commentary_main'):
@@ -165,9 +171,13 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                     e['output_name'] = ''
                     e['selected'] = False
                     continue
-                stem = f'SP{sp_no}' if mpls_file else os.path.splitext(os.path.basename(m2ts_files[0]))[0]
+                stem = sp_prefix + sp_no
+                if not mpls_file and not e.get('special') and e.get('m2ts_type') != 'igs_menu':
+                    stem = os.path.splitext(os.path.basename(m2ts_files[0]))[0]
+                caption = e.get('title', '')
+                label = formats.sp_label(e.get('content_label', ''), menu=e.get('menu_images', False))
                 _, name = batch.sp_names(formats, bdmv_index, main_names.get(bdmv_index),
-                                         os.path.splitext(mpls_file)[0] or stem, sp_no, stem, '', e.get('title', ''))
+                                         os.path.splitext(mpls_file)[0], sp_no, stem, label, caption, media=e.get('media'))
                 if e.get('special') == 'single_frame':
                     ext = '.png'
                 elif e.get('special') == 'multi_frame' or e.get('m2ts_type') == 'igs_menu':
@@ -178,7 +188,7 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                     ext = '.mks'
                 else:
                     ext = '.mkv'
-                e['output_name'] = f'SPs/{name}{ext}'
+                e['output_name'] = f'{sp_folder}/{name}{ext}'
 
     def build_movie_mode_sp_entries(
         self, configuration: dict[int, dict[str, int | str]], formats: FilenamePreferences = FilenamePreferences(),
@@ -210,6 +220,11 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                 navigation = read_navigation(bd, ocr=ocr, chapters=chapters, playlists=structures)
             groups = compilation_parts(navigation.groups, structures)
             labels = dict(navigation.menu_labels)
+            menu_parents = {}
+            for name, playlist in structures.items():
+                for _, windows in playlist.subpaths:
+                    for clip, *_ in windows:
+                        menu_parents.setdefault(clip, set()).add(name)
             seen = set()
             for name, chapter in sorted(chapters.items()):
                 files = list(dict.fromkeys(f'{stem}.m2ts' for stem, _, _ in chapter.in_out_time))
@@ -247,7 +262,8 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                 menu = note.menu or note.content == 'Interactive menu'
                 entries.append(dict(bdmv_index=1, bdmv_root=self.bdmv_path, mpls_file=Path(path).name,
                                     m2ts_file=','.join(files), m2ts_file_detail=detail, selected=False,
-                                    title='Menu' if menu else caption, menu_images=menu, output_name=''))
+                                    title='' if menu else caption, content_label=note.content, menu_images=menu,
+                                    output_name=''))
 
             if disc_files.isdir(bd / 'STREAM'):
                 for file in sorted(disc_files.listdir(bd / 'STREAM')):
@@ -263,7 +279,9 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                     entries.append(dict(bdmv_index=1, bdmv_root=self.bdmv_path, mpls_file='', m2ts_file=file,
                                         m2ts_file_detail=detail, selected=False, output_name=''))
 
-            for i, disabled, special, payload in scan_extras(rows, options, ocr_threshold, ocr, threading.Event()):
+            for i, disabled, special, payload in scan_extras(
+                    rows, options, ocr_threshold, ocr, threading.Event(),
+                    naming_details=formats.needs_stream_samples(extras=True)):
                 if disabled:
                     continue
                 entry = entries[i]
@@ -287,6 +305,17 @@ class MiscWorkflowsMixin(BluraySubtitleServiceBase):
                         if covered_tracks((main_tracks or {}).get(target, ()), extra, options, True):
                             continue
                         entry.update(commentary_main=target, output_name=outputs[target])
+                content = payload['content']
+                if not entry.get('title') and content.title and content.confidence * 100 >= ocr_threshold:
+                    entry['title'] = safe_menu_text(content.title)
+                if not entry['mpls_file'] and payload['m2ts_type'] == 'igs_menu':
+                    clip = Path(entry['m2ts_file']).stem
+                    parents = menu_parents.get(clip, ())
+                    entry['content_label'] = ('Top menu' if navigation.menu in parents else
+                                              'Pop-up menu' if parents else 'Menu')
+                if ((formats.uses_media_names or formats.uses_track_parameters)
+                        and not special and payload['m2ts_type'] != 'igs_menu'):
+                    entry['name_streams'] = payload.get('standalone_tracks') or rows[i].get('mpls_tracks', ())
                 entry.update(selected=True, tracks=chosen, special=special, m2ts_type=payload['m2ts_type'])
         self._assign_movie_sp_output_names(entries, configuration, formats)
         return entries

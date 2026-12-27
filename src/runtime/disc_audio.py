@@ -13,7 +13,7 @@ from src.exports.utils import run_command
 from src.runtime.audio_conversion import (
     AudioEncodingSettings, _ExtractedAudioRun, _analyze_audio_track, _extract_selected_audio_tracks,
     _convert_audio_runs, _selected_audio_after_cleanup,
-    is_immersive_audio_codec, is_lossless_audio_codec,
+    disc_audio_target,
 )
 from src.runtime.disc_demux import DiscMedia, Piece, Track
 from src.runtime.disc_errors import DiscErrorLog
@@ -95,12 +95,8 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings 
         properties = {'language': track.language}
         originals.append({'id': i, 'codec': track.codec, 'properties': properties})
         try:
-            codec = track.target or ('flac' if lossless else '')
-            convert = codec and is_lossless_audio_codec('', track.codec, track.profile) and (
-                immersive or not is_immersive_audio_codec(track.codec, track.profile)
-            )
-            if not immersive and not track.profile and track.codec in ('truehd', 'dts_hd_ma'):
-                convert = False
+            codec = disc_audio_target(track.codec, track.profile, track.target or ('flac' if lossless else ''), immersive)
+            convert = bool(codec)
             if not clean and not convert and not error_log:
                 continue
             channels = track.channels

@@ -9,46 +9,66 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from src.bdmv.chapter import PlaylistTimeline
+from src.bdmv.metadata import Title, folder_name
+from src.bdmv.selection import work_title
 from src.bdmv.track_names import OutputTrackName
-from src.core import disc_files
 from src.core.filenames import ChapterNames, DiscBatchNames, FilenamePreferences
+from src.core.naming_text import reserved_basename
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.runtime.audio_conversion import AudioEncodingSettings, validate_audio_cleanup_tools
 from src.runtime.sp import SpEntry
 
 
-def remux_output_directory(output_folder: str, source_root: str) -> str:
-    name = os.path.basename(os.path.normpath(source_root))
-    if disc_files.is_image(source_root):
-        name = os.path.splitext(name)[0]
-    return os.path.join(os.path.normpath(output_folder), name)
+def remux_output_directory(
+        output_folder: str, source_root: str, formats: FilenamePreferences = FilenamePreferences(),
+        *, task: str = "Remux", batch: DiscBatchNames | None = None,
+) -> str:
+    """Suggest one leaf under the chosen parent without looking up the source again."""
+    work, disc = batch.directory_titles() if batch else ("", "")
+    name = formats.directory_name(folder_name(source_root) or task, task, work=work, disc=disc)
+    destination = os.path.join(os.path.normpath(output_folder), name)
+    if os.path.normcase(os.path.abspath(destination)) == os.path.normcase(os.path.abspath(source_root)):
+        destination += "_" + task
+    return destination
 
 
 def mkv_output_name(name: str, row: int) -> str:
     if not name.strip():
         raise ValueError(translate_text('Episode output name is empty in row {row}').format(row=row))
     if (name.rstrip(' .') != name or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
-            or re.fullmatch(r'CON|PRN|AUX|NUL|(?:COM|LPT)[1-9]', name.split('.')[0], re.I)):
+            or reserved_basename(name)):
         raise ValueError(translate_text('Invalid episode output name in row {row}: {name}').format(row=row, name=name))
     return name if name.lower().endswith('.mkv') else name + '.mkv'
 
 
+def movie_batch_names(volumes: dict[int, tuple[Title, str]]) -> DiscBatchNames:
+    return DiscBatchNames.from_volumes(
+        ((i, title.disc_text, "movie", "") for i, (title, _) in volumes.items()),
+        works={i: work_title(title.text, root, kind="movie") for i, (title, root) in volumes.items()},
+        folders={i: folder_name(root) for i, (_, root) in volumes.items()},
+    )
+
+
 def movie_output_names(
-        disc_rows: list[tuple[int, str, str]], title: Callable[[str], str],
-        formats: FilenamePreferences = FilenamePreferences(),
+        disc_rows: list[tuple[int, str, str]], title: Callable[[str, str], Title],
+        formats: FilenamePreferences = FilenamePreferences(), *, captions: dict[str, str] | None = None,
+        media=None,
 ) -> list[tuple[str, str]]:
     """Use the same volume and alternate-cut numbering in the GUI and batch jobs."""
     counts = Counter(index for index, _, _ in disc_rows)
     sequence = Counter()
-    titles = {index: title(playlist) for index, _, playlist in disc_rows}
-    batch = DiscBatchNames.from_volumes((i, name, "movie", "") for i, name in titles.items())
+    sources = {index: (folder, playlist) for index, folder, playlist in disc_rows}
+    volumes = {i: (title(folder, playlist), folder) for i, (folder, playlist) in sources.items()}
+    batch = movie_batch_names(volumes)
     names = []
     for index, _, playlist in disc_rows:
         sequence[index] += 1
         mpls = os.path.splitext(os.path.basename(playlist))[0]
-        name, _ = batch.main_names(formats, index, titles[index], mpls, True, "", sequence[index], counts[index], "")
-        names.append((titles[index], name))
+        caption = captions.get(playlist, "") if captions else ""
+        _, name = batch.main_names(formats, index, batch.folders[index], mpls, True, "",
+                                   sequence[index], counts[index], caption, media=media.get(playlist) if media else None)
+        names.append((volumes[index][0].text, name))
     return names
 
 
@@ -84,6 +104,7 @@ class RemuxRequest:
     save_disc_error_log: bool = False
     chapter_titles: dict[str, ChapterNames] | None = None
     track_names: dict[str, dict[str, OutputTrackName]] | None = None
+    track_formats: FilenamePreferences = FilenamePreferences()
     disc_covers: dict[str, str] | None = None
     demux: bool = False
     export_chapters: bool = False

@@ -71,6 +71,16 @@ jobs:
             freebsd-x64-v1-${{ inputs.release }}-${{ steps.inputs.outputs.period }}-
             freebsd-x64-v1-${{ inputs.release }}-
 
+      - name: Read published LibreTranslate versions
+        if: github.ref == 'refs/heads/main'
+        env:
+          SFTP_HOST: ${{ secrets.SFTP_HOST }}
+          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS }}
+          SFTP_PRIVATE_KEY: ${{ secrets.SFTP_PRIVATE_KEY }}
+        run: |
+          bash tools/publish_website_package.sh "dist/$PACKAGE_ARCHIVE" --engine-index
+          echo 'BLURAY_TRANSLATION_INDEX=build/translation-index.txt' >> "$GITHUB_ENV"
+
       - name: Build and Verify FreeBSD Archive
         uses: vmactions/freebsd-vm@v1
         env:
@@ -83,7 +93,7 @@ jobs:
           mem: 8192
           sync: rsync
           disable-cache: true
-          envs: FREEBSD_RELEASE FREEBSD_REFRESH_RUNTIME FREEBSD_CACHE_PERIOD FREEBSD_TSMUXER_COMMIT BLURAY_LANG GITHUB_SHA GITHUB_RUN_ID GITHUB_RUN_ATTEMPT CCACHE_MAXSIZE
+          envs: BLURAY_TRANSLATION_INDEX FREEBSD_RELEASE FREEBSD_REFRESH_RUNTIME FREEBSD_CACHE_PERIOD FREEBSD_TSMUXER_COMMIT BLURAY_LANG GITHUB_SHA GITHUB_RUN_ID GITHUB_RUN_ATTEMPT CCACHE_MAXSIZE
           run: |
             set -eu
             : "${FREEBSD_TSMUXER_COMMIT:?Missing tsMuxer revision}"

@@ -103,6 +103,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             4: self._app_config.paths.encode_output,
         }
         self._output_folder_values: dict[tuple[str, str], str] = {}
+        self._output_source_parents: dict[tuple[str, str], str] = {}
         self._output_context = None
         self._encode_device_by_source: dict[tuple[str, ...], str] = {}
         self._encode_resolution_by_source: dict[tuple[str, ...], OutputResolution] = {}
@@ -116,6 +117,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._bdmv_table_updates = None
         self._bdmv_table_update_queue = deque()
         self._bdmv_inventory = {}
+        self._sp_stream_samples = {}
         self._time_adjustments = {}
         self._disc_scan_worker = None
         self._bdmv_load_timer = QTimer(self)
@@ -702,6 +704,10 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         )
         self.output_folder_path.setMinimumWidth(200)
         self.output_folder_path.textEdited.connect(self._edit_output_folder)
+        for option in (self.mux_dolby_vision_checkbox, self.remux_flac_checkbox, self.hdr_to_sdr_checkbox):
+            option.toggled.connect(self._refresh_media_names)
+        for combo in (self.encode_tool_combo, self.encode_bit_depth_combo, self.encode_device_controls.cpu_box.chroma):
+            combo.currentIndexChanged.connect(self._refresh_media_names)
         for source in (self.bdmv_folder_path, self.remux_folder_path, self.track_file_panel.folder):
             source.textChanged.connect(lambda _text, field=source: self._sync_output_folder(typing=field.isModified()))
             source.editingFinished.connect(self._sync_output_folder)

@@ -103,6 +103,7 @@ class BluraySubtitleGuiBase(QWidget):
         self._output_context = None
         self._output_folder_values = None
         self._output_parents = None
+        self._output_source_parents = None
         self._window_geometry_restored = None
         self._sp_scan_cancel_event = None
         self._sp_scan_completed = None
@@ -715,6 +716,9 @@ class BluraySubtitleGuiBase(QWidget):
     def _refresh_language_dependent_sizes(self):
         raise NotImplementedError
 
+    def _refresh_media_names(self) -> None:
+        raise NotImplementedError
+
     def _refresh_sp_outputs_after_selection_change(self) -> None:
         raise NotImplementedError
 
@@ -761,9 +765,6 @@ class BluraySubtitleGuiBase(QWidget):
         raise NotImplementedError
 
     def _resize_table_columns_for_language(self, table: QTableWidget):
-        raise NotImplementedError
-
-    def _resolve_output_name_from_mpls(self, mpls_no_ext: str) -> str:
         raise NotImplementedError
 
     def _restore_from_tray(self) -> None:

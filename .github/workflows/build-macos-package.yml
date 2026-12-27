@@ -89,6 +89,16 @@ jobs:
             ${{ env.BLURAY_SETUP_CACHE_DIR }}/pip
           key: ${{ env.PYTHON_CACHE_PREFIX }}${{ env.PYTHON_CACHE_PERIOD }}-${{ hashFiles('setup_macos_environment.sh', 'tools/macos_python_runtime.py') }}
           restore-keys: ${{ env.PYTHON_CACHE_PREFIX }}
+      - name: Read published LibreTranslate versions
+        if: github.ref == 'refs/heads/main' && inputs.architecture == 'x64'
+        env:
+          SFTP_HOST: ${{ secrets.SFTP_HOST }}
+          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS }}
+          SFTP_PRIVATE_KEY: ${{ secrets.SFTP_PRIVATE_KEY }}
+        run: |
+          bash tools/publish_website_package.sh "dist/$PACKAGE_ARCHIVE" --engine-index
+          echo 'BLURAY_TRANSLATION_INDEX=build/translation-index.txt' >> "$GITHUB_ENV"
+
       - name: Resolve current upstream versions and component cache keys
         id: plan
         env:

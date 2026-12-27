@@ -21,6 +21,8 @@ from .i18n import translate_text
 from .translation_download import check_cancel, download
 
 
+ENGINE_URL = "https://sbx.mysmy.top/tools/BluraySubtitle/LibreTranslate"
+
 # Only install the dependencies used by the Argos tokenizer and translation backend.
 COMPONENT_REQUIREMENTS = {"ctranslate2": ">=4,<5", "sentencepiece": ">=0.2,<0.3", "sacremoses": ">=0.0.53,<0.2"}
 
@@ -166,7 +168,7 @@ def _install(root, component, native, progress, cancelled):
                 if local and Path(local).is_file():
                     _unpack(Path(local), digest, stage, files, cancelled)
                     continue
-                url = f"https://sbx.mysmy.top/tools/BluraySubtitle/LibreTranslate-{digest}.zip"
+                url = f"{ENGINE_URL}/{digest}.zip" if native.get("version") else f"{ENGINE_URL}-{digest}.zip"
             else:
                 url, digest = _wheel(project)
             download(url, archive, report, cancelled)

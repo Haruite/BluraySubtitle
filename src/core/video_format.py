@@ -31,6 +31,16 @@ class OutputResolution:
         return self.width != 0
 
 
+def supports_dolby_vision(encoder: str, bit_depth: str, chroma_format: str) -> bool:
+    return encoder in ("x265", "hevc") and bit_depth == "10" and chroma_format == "yuv420"
+
+
+def supports_hdr10plus(encoder: str, bit_depth: str, chroma_format: str) -> bool:
+    return chroma_format == "yuv420" and (
+        encoder == "hevc" and bit_depth == "10" or encoder == "x265" and bit_depth in ("10", "12")
+    )
+
+
 def cpu_chroma_formats(encoder: str) -> tuple[str, ...]:
     return ('yuv420',) if encoder == 'svtav1' else CHROMA_FORMATS
 

@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import Callable
 
 from src.bdmv.chapter import Chapter, PTS_HZ
-from src.bdmv.track_names import playlist_key, slot_id
+from src.bdmv.track_names import formatted_track_name, playlist_key, slot_id
+from src.core.filenames import FilenamePreferences
+from src.core.media_naming import technical_fields
 from src.core import disc_files
 from src.core.i18n import translate_text
 from src.core.media_language import normalize_track_language
@@ -23,6 +25,7 @@ from src.runtime.audio_conversion import (
 from src.runtime.disc_audio import prepare_audio
 from src.runtime.disc_demux import DiscDemuxer, DiscMedia, Piece, Source, Track, disc_delays_ms
 from src.runtime.video_timeline import main_video_track
+from src.runtime.stream_naming import OutputFormats, dv_selected
 from src.runtime.dolby_vision import inspect_dolby_vision, mux_dolby_vision_layers
 from src.runtime.encode_source import matroska_static_hdr_arguments
 from src.runtime.mvc import prepare_stereo
@@ -38,10 +41,12 @@ class DiscJob:
     chapters: ChapterEntries = ()
     cover: str = ''
     image: SpJob | None = None
+    cover_name: str = 'Cover'
+    track_formats: FilenamePreferences = FilenamePreferences()
 
 
 def _sources(path, slots, start, end, choices, languages, *, include_video, first_order=0, track_names=None,
-             angle=1, delays=()):
+             angle=1, delays=(), track_formats=FilenamePreferences(), output_formats=OutputFormats()):
     providers = {}
     targets = dict(delays)
     for order, slot in enumerate(slots, start=first_order):
@@ -49,11 +54,18 @@ def _sources(path, slots, start, end, choices, languages, *, include_video, firs
             continue
         provider = str(slot.get('_mpls_source_path') or path)
         key, pid = str(slot.get('_mpls_selection_key') or slot['index']), str(slot['pid'])
-        title = (track_names or {}).get(playlist_key(provider), {}).get(slot_id(slot))
+        identity = slot_id(slot) or str(slot['index'])
+        title = (track_names or {}).get(playlist_key(provider), {}).get(identity)
+        language = languages.get(key) or languages.get(pid) or slot.get('language') or 'und'
+        details = dict(slot, **title.details) if title and title.details else slot
+        target = choices.get(key, choices.get(pid, ''))
+        dv = dv_selected(slots, slot) if slot['type'] == 'video' else None
+        parameters = output_formats.parameters(details, audio=target or output_formats.audio, dv=dv)
         providers.setdefault(provider, []).append(dict(
-            slot, order=order, target=choices.get(key, choices.get(pid, '')),
-            language=languages.get(key) or languages.get(pid) or slot.get('language') or 'und',
-            track_name=title.for_range(start, end) if title else '',
+            slot, order=order, target=target, _name_evidence=title,
+            language=language,
+            track_name=formatted_track_name(slot, provider, language, title, track_formats,
+                                            window=(start, end), parameters=parameters),
             delay_ms=targets.get(key, targets.get(pid)),
         ))
     return [Source(provider, tuple(rows), start, end, angle if Path(provider) == Path(path) else 1)
@@ -120,7 +132,7 @@ def output_timeline(chapter, angle, chapter_titles):
 
 
 def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles=None, track_names=None,
-                 chapters_only=False) -> dict[str, DiscJob]:
+                 chapters_only=False, track_formats=FilenamePreferences(), output_formats=OutputFormats()) -> dict[str, DiscJob]:
     """Resolve attached tracks before decoding or writing any media."""
     jobs = {}
     main_by_key = {int(row.configuration_key): row for row in main_rows}
@@ -139,6 +151,11 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
 
     def choices(row):
         return dict(zip(map(str, row.audio_tracks), row.audio_codec_choices, strict=True)) if row else {}
+
+    def row_formats(row):
+        if getattr(row, "video_encode", None):
+            return replace(output_formats, video=row.video_encode)
+        return output_formats
 
     def sp_sources(job, first_order=0, main_angle=1):
         row = sp_rows[job.entry_index - 1] if sp_rows else None
@@ -162,6 +179,7 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
         sources = _sources(job.source_path, job.slots, start, end, choices(row), dict(job.track_language_overrides),
                            include_video=not job.episode_main_mpls_path and (row.encodes_video if row else ext == '.mkv'),
                            first_order=first_order, track_names=track_names, angle=job.entry.angle,
+                           track_formats=track_formats, output_formats=row_formats(row),
                            delays=row.container_edits.track_delays_ms if row else ())
         if ext not in MATROSKA_SUFFIXES and any(s['delay_ms'] is not None for source in sources for s in source.slots):
             raise ValueError(translate_text(
@@ -174,8 +192,8 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
             row = main_by_key.get(key)
             sources = _sources(job.mpls_path, job.slots, start, end, choices(row),
                                dict(job.track_language_overrides), include_video=row is None or row.encodes_video,
-                               track_names=track_names, angle=job.angle,
-                               delays=row.container_edits.track_delays_ms if row else ())
+                               track_names=track_names, angle=job.angle, track_formats=track_formats,
+                               output_formats=row_formats(row), delays=row.container_edits.track_delays_ms if row else ())
             # One logical track can have zero, one, or several physical PID relations.
             next_order = len(job.slots)
             for sp in linked.get(os.path.normcase(os.path.abspath(name)), ()):
@@ -183,7 +201,8 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
                 sources.extend(attached)
                 next_order += len(sp.slots)
             output = row.output_path if row else name
-            jobs[output] = DiscJob(tuple(sources), output, chapters_for(job.mpls_path, start, end), job.cover_path)
+            jobs[output] = DiscJob(tuple(sources), output, chapters_for(job.mpls_path, start, end), job.cover_path,
+                                   cover_name=track_formats.label("Cover attachment"), track_formats=track_formats)
 
     for job in sp_jobs:
         if job.episode_main_mpls_path:
@@ -197,7 +216,7 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
         chapters = ()
         if job.entry.mpls_file and (sources or chapters_only):
             chapters = chapters_for(job.source_path, start, end, omit_empty=True)
-        jobs[output] = DiscJob(tuple(sources), output, chapters)
+        jobs[output] = DiscJob(tuple(sources), output, chapters, track_formats=track_formats)
     for job in jobs.values():
         if not job.image and not job.sources and not (chapters_only and job.chapters):
             raise ValueError(translate_text('No tracks are selected for output: {path}').format(path=job.output))
@@ -295,7 +314,7 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
             shutil.copyfileobj(artwork, file)
         cover = str(local_cover)
     media = DiscMedia(tuple(tracks), duration, job.chapters, cover, fps, enhancement,
-                      work_folder=str(work), warnings=tuple(warnings), video_clips=video_clips)
+                      work_folder=str(work), warnings=tuple(warnings), video_clips=video_clips, cover_name=job.cover_name)
     if enhancement and not encode:
         profile, layer = inspect_dolby_vision(enhancement, str(work / 'original.rpu'), check_cancel=reader.service._progress)
         mux_dolby_vision_layers(media.video, enhancement, convert_to_p81=profile == 7 and layer == 'MEL')
@@ -310,6 +329,29 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
                           lossless=lossless and not standalone, immersive=immersive or standalone,
                           cancel_event=reader.cancel, error_log=reader.error_log,
                           progress=report_track_progress if progress_name else reader.service._progress)
+    if job.track_formats.uses_track_parameters:
+        # A failed conversion keeps the original. Only the track metadata may follow that
+        # change here, since the user has already approved the visible output path.
+        by_order = {slot['order']: (source, slot) for source in sources for slot in source.slots
+                    if slot['type'] == 'audio'}
+        updated = []
+        for track in media.tracks:
+            if track.kind == 'audio' and track.order in by_order:
+                source, slot = by_order[track.order]
+                name = slot.get('_name_evidence')
+                details = dict(slot, **name.details) if name and name.details else dict(slot)
+                if track.channels:
+                    details['channels'] = track.channels
+                if track.bits:
+                    details['bits_per_raw_sample'] = track.bits
+                if track.profile:
+                    details['profile'] = track.profile
+                text = formatted_track_name(slot, source.path, track.language, name, job.track_formats,
+                                            window=(source.start, source.end),
+                                            parameters=technical_fields(details, target=track.codec))
+                track = replace(track, name=text)
+            updated.append(track)
+        media = replace(media, tracks=tuple(updated))
     return replace(media, warnings=tuple(f'{Path(job.output).name}: {w}' for w in media.warnings))
 
 
@@ -434,7 +476,7 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
         if media.cover:
             with open(media.cover, 'rb') as file:
                 png = file.read(8) == b'\x89PNG\r\n\x1a\n'
-            args.extend(['--attachment-name', 'Cover.png' if png else 'Cover.jpg',
+            args.extend(['--attachment-name', media.cover_name + ('.png' if png else '.jpg'),
                          '--attachment-mime-type', 'image/png' if png else 'image/jpeg', '--attach-file', media.cover])
         inputs, order, joins = [], [], []
         audio_runs = {}

@@ -3,11 +3,13 @@
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 import os
+from pathlib import Path
 import re
 import struct
 from unicodedata import normalize
 
 from src.core.media_language import normalize_track_language
+from src.core.media_naming import technical_fields
 from .menu_ocr import caption_preview, numbered_preview
 from .menu_text import _read_strip, button_lines, chapter_button_text, menu_vocabulary, text_rows
 from .structures import STNTable
@@ -45,11 +47,74 @@ class OutputTrackName:
     """Only accepted text and applicable playlist intervals cross the worker boundary."""
     text: str
     windows: tuple[tuple[int, int], ...] = ()
+    manual: bool = False
+    role: str = ""
+    details: dict = field(default_factory=dict, compare=False, repr=False)
 
     def for_range(self, start, end):
         if self.windows and not any(begin < end and start < after for begin, after in self.windows):
             return ""
         return self.text
+
+
+def accepted_track_name(label, role, titles, chapter, threshold, formats):
+    """Keep verified menu text separate from role names supplied by the application."""
+    purpose = role.label if role else ""
+    trusted = label and label.accepted(threshold)
+    if trusted and (label.evidence == "Commentary playlist button" or commentary(label.text)):
+        purpose = "Audio commentary"
+    role_text = formats.label(purpose) if purpose in ("Audio description", "Audio commentary") else ""
+    if not trusted:
+        return OutputTrackName("", role=role_text) if role_text else None
+    windows = ()
+    if label.episodes:
+        matches = [t for t in titles if t.start and t.episode in label.episodes and t.can_name(threshold)]
+        if Counter(t.episode for t in matches) != Counter(label.episodes):
+            return None
+        windows = tuple(chapter.timeline.chapter_range(t.start, t.end) for t in matches)
+    text = label.text
+    if label.evidence == "Audio description playlist" and not label.preview:
+        text = formats.label("Audio description")
+        role_text = text
+    return OutputTrackName(text, windows, role=role_text)
+
+
+def capture_parameters(names, path, streams):
+    """Retain only stream facts that the muxer's freshly resolved STN slots do not contain."""
+    for stream in streams:
+        details = {key: stream[key] for key in ("pix_fmt", "bits_per_raw_sample", "bits_per_sample", "width",
+                   "height", "color_transfer", "side_data_list", "avg_frame_rate", "r_frame_rate", "profile",
+                   "channels", "sample_rate", "channel_layout") if stream.get(key)}
+        if not details:
+            continue
+        slots = names.setdefault(playlist_key(path), {})
+        key = slot_id(stream) or str(stream["index"])
+        slots[key] = replace(slots.get(key, OutputTrackName("")), details=details)
+
+
+def formatted_track_name(row, path, language, name, formats, *, window=None, parameters=None):
+    """Use the provider slot and effective output language in both preview and mux planning."""
+    if name and name.manual:
+        return name.text
+    kind = row.get("codec_type") or row.get("type")
+    if kind == "subtitles":
+        kind = "subtitle"
+    if kind not in ("video", "audio", "subtitle") or row.get("_mpls_bucket") == "DVStreamEntries":
+        return ""
+    title = role = ""
+    if name:
+        title = name.for_range(*window) if window else name.text
+        if title or not name.windows:
+            role = name.role
+    logical = slot_id(row)
+    index = int(row.get("_mpls_slot_index", 0) if logical else row.get("index") or 0) + 1
+    source = Path(path)
+    pid = row.get("pid")
+    fields = formats.media.track(kind, parameters or technical_fields(row))
+    return formats.track_name(kind, title=title, role=role, slot=logical, index=index,
+                              language=language or "und", **fields,
+                              pid=f"{int(pid):04x}" if pid is not None else "",
+                              mpls=source.stem if source.suffix.lower() == ".mpls" else "")
 
 
 def commentary(text):

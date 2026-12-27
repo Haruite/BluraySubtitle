@@ -10,6 +10,7 @@ from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS
 from .chapter import Chapter, PTS_HZ, source_ranges
 from .episodes import structural_starts
 from .menu_text import menu_vocabulary
+from .metadata import work_label
 from .navigation import Navigation
 
 
@@ -189,31 +190,56 @@ def _release_folder(root: str) -> Path:
     return folder
 
 
-def series_identity(title: str, root: str = "") -> str:
-    """Strip disc numbering from the grouping key without changing the printed volume name."""
-    text = _volume_text(title)
-    suffix = menu_vocabulary().get("volume_suffix")
-    base = re.sub(suffix, "", text).strip() if suffix else text
-    if base != text:
-        return base or text
+_HALF_WIDTH = {code: code - 0xfee0 for code in range(0xff01, 0xff5f)}
 
-    # A digit attached to the title may be a sequel number. Only remove
-    # it when the enclosing release also gives the same explicit volume.
+
+def work_title(title: str, root: str = "", *, kind: str = "series") -> str:
+    """Keep the original spelling of a work, including season and sequel numbers."""
+    label = work_label(title, root)
+    if not label:
+        return ""
+    if _story_arc(label, root):
+        label = re.split(r"[/\uff0f]", label, maxsplit=1)[0].strip()
+    # Match full-width disc numbers without changing the spelling of the work itself.
+    suffix = menu_vocabulary().get("volume_suffix")
+    match = re.search(suffix, label.translate(_HALF_WIDTH), re.I) if suffix else None
+    base = label
+    if match:
+        base = label[:match.start()]
+        if "-" in base and match[0].lstrip().startswith("- "):
+            base += match[0][:match[0].index("-") + 1]
+    base = re.sub(r"\s*(?:[-\u2013]\s*)?\(?(?:(?:Blu[ -]?ray\s+)?(?:4K\s*)?"
+                  r"(?:Ultra\s*HD|UHD)(?:[ -]*(?:Blu[ -]?ray|BD))?|Blu[ -]?ray(?:\s+BOX)?)\u2122?\)?$",
+                  "", base, flags=re.I).strip()
+    # A number before an explicit volume can be a season, as in "Show 2 Vol.1".
+    if kind == "movie" or (kind != "bonus" and base != label):
+        return base
+
+    text = _volume_text(base)
     if re.search(r"(?<![a-z])(?:season|part|cour|s)\s*\d+$", text):
         if not re.search(r"\d+(?:st|nd|rd|th) season \d+$", text):
-            return text
-    number = re.search(r"(?:(?<=[^\W\d_])(\d{1,3})|\s*\((\d{1,3})\))$", text)
+            return base
+    number = re.search(r"(?:(?<=[^\W\d_])(\d{1,3})|\s*\((\d{1,3})\)|(?<=\d)-(\d{1,3}))$", text)
     if number:
         folder = _release_folder(root)
         for name in (folder.name, folder.parent.name):
-            label = _volume_text(name)
-            volume = re.search(r"(?<![a-z])vol(?:ume)?[ ._-]*(\d{1,3})(?!\d|\s*[-~])", label)
+            release = _volume_text(name)
+            volume = re.search(r"(?<![a-z])vol(?:ume)?[ ._-]*(\d{1,3})(?!\d|\s*[-~])", release)
             if volume:
-                if int(volume[1]) == int(number[1] or number[2]) and text not in label[:volume.start()]:
-                    return text[:number.start()] or text
+                if int(volume[1]) == int(next(g for g in number.groups() if g)) and text not in release[:volume.start()]:
+                    return base[:-len(number[0])].strip() or base
                 break
-        return text
-    return re.sub(r"\s+\d{1,3}$", "", text) or text
+        return base
+    # A release directory can itself confirm a numbered title above the disc folders.
+    short = re.sub(r"\s+\d{1,3}$", "", base)
+    if short != base and text == _volume_text(_release_folder(root).parent.name):
+        return base
+    return short or base
+
+
+def series_identity(title: str, root: str = "") -> str:
+    """Compare works without case or width differences, keeping the displayed spelling separate."""
+    return _volume_text(work_title(title, root) or str(root) or title)
 
 
 def _story_arc(title: str, root: str) -> str:

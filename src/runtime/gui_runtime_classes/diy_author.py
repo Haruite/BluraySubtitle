@@ -17,6 +17,7 @@ from src.core.tool_paths import require_tool_path
 from src.domain.subtitles import SUBTITLE_EXTENSIONS
 from src.runtime.disc_author import RejectedDisc, SubtitleEdit, SubtitlePart, authoring_scope, plan_authoring, plan_batch
 from src.runtime.diy import prepare_preflight, video_groups
+from src.runtime.remux import remux_output_directory
 from .custom_box import PathEdit
 from .custom_table_widget import StyledComboBox
 from .disc_scan_worker import DiscPlaylists
@@ -65,8 +66,8 @@ class DiyAuthor(TrackEditor):
         self.compare_button.clicked.connect(self.page.show_comparison)
         options.addWidget(self.compare_button)
         layout.addLayout(options)
-        self.output = PathEdit(hint="Enter a new folder or drop its parent here",
-                               on_drop=lambda path: self.output.setText(self.default_output(path)))
+        self._output_parent = ""
+        self.output = PathEdit(hint="Enter a new folder or drop its parent here", on_drop=self.refresh_output)
         self.output.textChanged.connect(self.update_button)
         destination = QHBoxLayout()
         destination.addWidget(QLabel(self.t("New disc folder")))
@@ -176,22 +177,34 @@ class DiyAuthor(TrackEditor):
             self.gui.table1.setRowCount(0)
             self.gui.table2.setRowCount(0)
         self.status.clear()
-        self.output.clear()
+        self._output_parent = ""
+        self.output.setText("")
         self.update_button()
 
-    def default_output(self, parent):
-        if not self.page.volumes or not parent:
-            return ""
-        if len(self.page.volumes) == 1:
-            disc = next(iter(self.page.volumes.values())).disc
-            name = disc.image.stem if disc.image else disc.root.parent.name
-        else:
-            name = Path(self.page.folder).name
-        return str(Path(parent) / (name + "_DIY"))
+    def refresh_output(self, parent=None):
+        if parent is not None:
+            self._output_parent = parent
+        elif self.output.isModified():
+            return
+        if not self.attached or not self.page.volumes:
+            return
+        parent = self._output_parent or self.gui._app_config.diy.output
+        destination = ""
+        self.output.setToolTip("")
+        if parent:
+            source = self.page.folder
+            if len(self.page.volumes) == 1:
+                disc = next(iter(self.page.volumes.values())).disc
+                source = str(disc.image or disc.root.parent)
+            try:
+                destination = remux_output_directory(parent, source, self.gui._app_config.filenames,
+                                                     task="DIY", batch=self.gui.table1.batch_names())
+            except ValueError as error:
+                self.output.setToolTip(str(error))
+        self.output.setText(destination)
 
     def apply_defaults(self, old, new):
-        if self.output.text() == self.default_output(old.output):
-            self.output.setText(self.default_output(new.output))
+        self.refresh_output()
         if old.compatible != new.compatible:
             self.compatible.setChecked(new.compatible)
         if old.text_srt != new.text_srt and self.current:
@@ -201,7 +214,7 @@ class DiyAuthor(TrackEditor):
     def select_parent(self):
         path = choose_path(self.footer, self.t("Select parent folder"), str(Path(self.output.text()).parent))
         if path:
-            self.output.setText(self.default_output(path))
+            self.refresh_output(path)
 
     def forget_volume(self, root):
         self.groups = tuple(group for group in self.groups if group[0] != root)
@@ -239,13 +252,13 @@ class DiyAuthor(TrackEditor):
                                        {ch.file_path: ch for ch in volume.chapters.values()},
                                        frozenset(volume.chapters[n].file_path for n in volume.selected),
                                        volume.navigation, volume.disc.playlists, volume.audio_roles, volume.popup_free, volume.profile,
-                                       edge_cards=volume.edge_cards, mgvc="MGVC" in volume.disc.features)
+                                       metadata=volume.metadata, edge_cards=volume.edge_cards,
+                                       mgvc="MGVC" in volume.disc.features)
                 for _ in self.gui._build_disc_row(row, source, 5):
                     pass
         table.sync_selection()
         self.gui._resize_table_columns_for_language(table)
-        if refresh is None:
-            self.output.setText(self.default_output(self.gui._app_config.diy.output))
+        self.refresh_output()
 
     def toggle(self, path, checked):
         root, name = str(Path(path).parents[2]), Path(path).stem

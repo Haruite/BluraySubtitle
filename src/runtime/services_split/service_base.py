@@ -15,6 +15,7 @@ from src.bdmv import Chapter, MPLS
 from src.bdmv.episodes import EpisodePlan
 from src.bdmv.m2ts import M2TSTiming
 from src.bdmv.navigation import Navigation
+from src.bdmv.metadata import Title
 from src.core.app_config import RemuxPreferences
 from src.core.disc_options import DiscSelection
 from src.core.filenames import ChapterNames, FilenamePreferences
@@ -41,7 +42,7 @@ class BluraySubtitleServiceBase:
         """Initialize optionally declared attrs for tooling."""
         if not bool(getattr(type(self), "__init_service_base_attrs__", False)):
             return
-        self._disc_output_name_cache = None
+        self._disc_titles = {}
         self._sp_index_by_bdmv = None
         self._subtitle_cache = None
         self.approx_episode_duration_seconds = None
@@ -169,10 +170,14 @@ class BluraySubtitleServiceBase:
         raise NotImplementedError
 
     @staticmethod
+    def _read_disc_title(bdmv_root: str, selected_mpls_no_ext: str) -> Title:
+        raise NotImplementedError
+
+    @staticmethod
     def _read_media_streams(media_path: str, *, cancel_event: threading.Event | None=None, timeout: float | None=None) -> list[dict[str, object]]:
         raise NotImplementedError
 
-    def _resolve_disc_output_name(self, selected_mpls_no_ext: str) -> str:
+    def _resolve_disc_title(self, folder: str, playlist: str) -> Title:
         raise NotImplementedError
 
     @staticmethod
@@ -201,7 +206,7 @@ class BluraySubtitleServiceBase:
     def add_chapters_to_mkv(self, mkv_targets: tuple[ChapterTarget, ...], mode: ChapterMode, cancel_event: Optional[threading.Event]=None, *, undo_path: str='') -> None:
         raise NotImplementedError
 
-    def build_movie_mode_configuration(self, selected_mpls: list[tuple[str, str]], formats: FilenamePreferences=FilenamePreferences()) -> tuple[dict[int, dict[str, int | str]], list[str]]:
+    def build_movie_mode_configuration(self, selected_mpls: list[tuple[str, str]], formats: FilenamePreferences=FilenamePreferences(), *, captions: dict[str, str] | None=None) -> tuple[dict[int, dict[str, int | str]], list[str]]:
         raise NotImplementedError
 
     def build_movie_mode_sp_entries(self, configuration: dict[int, dict[str, int | str]], formats: FilenamePreferences=FilenamePreferences(), *, navigation: Navigation | None=None, ocr_threshold: float=RemuxPreferences.ocr_confidence_threshold, chapters: dict[str, Chapter] | None=None, options: DiscSelection=DiscSelection(), structures=None, tracks=None, roles=None, main_tracks=None) -> list[dict[str, object]]:
@@ -219,7 +224,7 @@ class BluraySubtitleServiceBase:
     def episodes_remux(self, request: RemuxRequest, cancel_event: Optional[threading.Event]=None) -> None:
         raise NotImplementedError
 
-    def get_default_main_mpls(self, bluray_folder: str, checked: bool, movie_mode: bool=False, *, chapters: dict[str, Chapter] | None=None, check_canceled: Callable[[], None] | None=None, navigation: Navigation | None=None) -> list[str]:
+    def get_default_main_mpls(self, bluray_folder: str, checked: bool, movie_mode: bool=False, *, chapters: dict[str, Chapter] | None=None, check_canceled: Callable[[], None] | None=None, navigation: Navigation | None=None, structures=None, remux: RemuxPreferences=RemuxPreferences()) -> list[str]:
         raise NotImplementedError
 
     @staticmethod
@@ -251,10 +256,6 @@ class BluraySubtitleServiceBase:
 
     @staticmethod
     def playlist_candidates(bluray_folder: str, checked: bool, navigation: Navigation, chapters: dict[str, Chapter] | None, check_canceled: Callable[[], None] | None):
-        raise NotImplementedError
-
-    @staticmethod
-    def resolve_disc_output_title(bdmv_root: str, selected_mpls_no_ext: str) -> str:
         raise NotImplementedError
 
     def t(self, text: str) -> str:

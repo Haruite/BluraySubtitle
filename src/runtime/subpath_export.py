@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 
 from src.bdmv.clpi import CLPI
 from src.bdmv.mpls import MPLS, tracks_for_windows
-from src.bdmv.track_names import slot_id
+from src.bdmv.track_names import OutputTrackName, formatted_track_name, slot_id
+from src.core.filenames import FilenamePreferences
 from src.core import disc_files
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
@@ -167,7 +168,7 @@ def _whole_audio_source(mpls, playlist, item, slots):
     return Source(str(path), (dict(slots[0], _physical_pid=True),))
 
 
-def plan_exports(folder, playlist, chapter, selected, window=None):
+def plan_exports(folder, playlist, chapter, selected, window=None, *, formats=FilenamePreferences()):
     """Use validated playlist IDs for all generated filenames. Do all collision checks up front."""
     if not selected:
         raise ValueError(translate_text("Select at least one track or clip."))
@@ -213,7 +214,9 @@ def plan_exports(folder, playlist, chapter, selected, window=None):
                     raise ValueError(translate_text("Selected tracks are unavailable in {path}. {tracks}").format(
                         path=mpls, tracks=name))
                 kind = row["codec_type"]
-                slots.append(dict(row, type="subtitles" if kind == "subtitle" else kind, track_name=name))
+                title = OutputTrackName(formats.label("SubPath track", slot=name))
+                text = formatted_track_name(row, mpls, row.get("language"), title, formats)
+                slots.append(dict(row, type="subtitles" if kind == "subtitle" else kind, track_name=text))
             source = Source(str(mpls), tuple(slots), *bounds, chapter.angle, item.clock)
             if item.clock is not None and not native_clock:
                 source = _whole_audio_source(mpls, playlist, item, slots)

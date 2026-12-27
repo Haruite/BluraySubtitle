@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import asdict, replace
+from pathlib import Path
 
 from PyQt6.QtCore import QByteArray, QThread, QTimer
 from PyQt6.QtWidgets import QApplication, QComboBox, QDialog, QWidget
@@ -116,9 +117,13 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
             source = os.path.abspath(source)
         key = (task, os.path.normcase(source))
         self._output_context = key
+        self.output_folder_path.setToolTip('')
         if parent:
             self._output_parents[page] = os.path.abspath(parent)
             self._output_folder_values.pop((task, ''), None)
+            if source:
+                self._output_source_parents[key] = self._output_parents[page]
+                self._output_folder_values.pop(key, None)
         elif source and (task, '') in self._output_folder_values:
             # Bind a destination entered first to the complete source, never to a partial keystroke.
             if typing:
@@ -128,18 +133,28 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
         if not parent and key in self._output_folder_values:
             self.output_folder_path.setText(self._output_folder_values[key])
             return
-        base = self._normalize_path_input(self._output_parents[page]) or os.path.dirname(source)
+        # A chosen parent stays bound to its source. Only a typed full path overrides the rule.
+        base = self._normalize_path_input(self._output_source_parents.get(key, self._output_parents[page]))
         destination = os.path.abspath(base) if base else ''
         if source:
-            destination = remux_output_directory(destination, source)
-            if os.path.normcase(destination) == key[1]:
-                # A sibling destination keeps the automatic suggestion outside the input tree.
-                destination += '_' + task
-        if parent and source:
-            self._output_folder_values[key] = destination
+            batch = None
+            if field is self.bdmv_folder_path and self._bdmv_source_state_path == key[1]:
+                batch = self.table1.batch_names()
+                # A direct BDMV/PLAYLIST selection has a disc root above the chosen directory.
+                if self.table1.rowCount() == 1:
+                    disc = self.table1.disc_type(0)
+                    if disc and Path(source).is_relative_to(os.path.abspath(disc.root)):
+                        source = os.path.abspath(disc.root)
+            try:
+                destination = remux_output_directory(
+                    destination or os.path.dirname(source), source, self._app_config.filenames, task=task, batch=batch)
+            except ValueError as error:
+                self.output_folder_path.setToolTip(str(error))
+                destination = ''
         self.output_folder_path.setText(destination)
 
     def _edit_output_folder(self, text: str) -> None:
+        self.output_folder_path.setToolTip('')
         if text or self._output_context[1]:
             self._output_folder_values[self._output_context] = text
         else:
@@ -344,7 +359,9 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
                     or selected.remux.disc_cover_source != previous.remux.disc_cover_source
                     or selected.remux.disc_title_language != previous.remux.disc_title_language
                     or selected.remux.ocr_confidence_threshold != previous.remux.ocr_confidence_threshold
-                    or selected.filenames != previous.filenames):
+                    or selected.filenames != previous.filenames
+                    or (selected.filenames.uses_media_names and selected.remux.convert_immersive_audio_to_flac
+                        != previous.remux.convert_immersive_audio_to_flac)):
                 self._apply_filename_preferences()
             rules_changed = (selected.disc_selection != previous.disc_selection
                              or selected.remux.keep_sp_by_default != previous.remux.keep_sp_by_default

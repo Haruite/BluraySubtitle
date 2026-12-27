@@ -20,11 +20,12 @@ from zipfile import ZipFile
 from tools.lsmash_ffmpeg_compat import adapt_sources
 from tools.vs_placebo_compat import guard_placebo_context
 from tools.vapoursynth_mvc import mvc_component
-from tools.macos_build_support import Build, copy, copy_licenses, digest, download, fingerprint, output, recipe_digest
+from tools.macos_build_support import Build, copy, copy_licenses, digest, download, fingerprint, message, output, recipe_digest
 from tools.macos_media import autoconf_flags, build_tsmuxer, github
 from tools.macos_python_runtime import build_menu_opencv, opencv_version, pypi
 from tools.mpv.install import UOSC_DIR, UOSC_FONTS
 from tools.mpv.vapoursynth.rife_assets import RIFE_LIBRARY, RIFE_MODEL_DIR
+from tools.translation_assets import engine_version, published_digest, published_engine
 from tools.vapoursynth_plugin_releases import LEGACY_SOURCE_KEYS, R79_PLUGIN_NAMESPACES, SOURCES, PluginRelease, prepare_bestsource, resolve_releases
 
 
@@ -289,6 +290,25 @@ def build_translation(ctx, work, stage, versions):
     copy_licenses(source, stage / "legal/ctranslate2")
 
 
+def install_translation(ctx, work, stage, versions):
+    checksum = published_digest(ctx.engine_version)
+    if not checksum:
+        build_translation(ctx, work, stage, versions)
+        return
+    # Restore only the compiled component and pip packages. The runtime
+    # assembler supplies matching Ports libraries and their license notices.
+    site = work / "engine"
+    published_engine(ctx, checksum, site)
+    if not (site / "lib/libctranslate2.so").is_file() or not any((site / "ctranslate2").glob("_ext.*.so")):
+        raise ValueError(message("Invalid component cache {path}.", path=site))
+    shutil.copytree(site, stage / "translation", ignore=shutil.ignore_patterns("lib", "sentencepiece"))
+    for library in (site / "lib").glob("libctranslate2.so*"):
+        copy(library, stage / "lib" / library.name)
+    source = ctx.source("https://codeload.github.com/OpenNMT/CTranslate2/tar.gz/v" + versions["ctranslate2"],
+                        work / "source")
+    copy_licenses(source, stage / "legal/ctranslate2")
+
+
 def install_mcp(ctx, stage, version):
     ctx.run(sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-compile",
             "--target", stage / "mcp", f"mcp=={version}")
@@ -333,8 +353,8 @@ def build_source_tools(ctx, tsmuxer):
                   lambda _, stage: ctx.run(sys.executable, "-B", installer, opencc, "--jobs", ctx.jobs,
                                            "--target", stage / "opencc"),
                   packages=("cmake-core",), python_abi=True)
-    ctx.component("translation", translation,
-                  lambda work, stage: build_translation(ctx, work, stage, translation),
+    ctx.engine_version = engine_version(ctx, "core", translation)
+    ctx.component("translation", translation, lambda work, stage: install_translation(ctx, work, stage, translation),
                   recipe=recipe_digest(build_translation), packages=("cmake-core", "ninja", "openblas"), python_abi=True)
     ctx.component("mcp", mcp_version, lambda _, stage: install_mcp(ctx, stage, mcp_version),
                   recipe=recipe_digest(install_mcp), packages=("rust",), python_abi=True)

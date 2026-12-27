@@ -17,6 +17,7 @@ from src.core import BDMV_LABELS, \
     ENCODE_LABELS, \
     REMUX_LABELS, CURRENT_UI_LANGUAGE, MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
 from src.exports.utils import get_time_str
+from src.runtime.gui_runtime_classes.media_names import disc_track_names
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_scan_worker import DiscPlaylists, DiscScanWorker, PlaylistInventory
 from src.runtime.gui_runtime_classes.disc_table_widget import (
@@ -109,6 +110,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         """Rebuild changed playlists while retaining complete edited ranges on the others."""
         if self.get_selected_function_id() not in (1, 2, 3, 4):
             return
+        self._sync_output_folder()
         inputs = self._collect_config_inputs()
         existing = set(inputs['row_mpls'].values())
         rebuild = {path for folder, path in inputs['selected_mpls']
@@ -142,6 +144,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
     def on_disc_table_changed(self) -> None:
         """Rebuild derived outputs from the visible disc selection and order."""
         if self.get_selected_function_id() == 5:
+            self.diy_page.author.refresh_output()
             self.diy_page._invalidate()
             return
         if getattr(self, '_disc_refresh_active', False):
@@ -251,6 +254,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             player=self._app_config.player, episode_seconds=self._get_approx_episode_duration_seconds(),
             bonus_episodes_as_sp=self._app_config.remux.bonus_episodes_as_sp,
             filter_blank_end_chapters=self._app_config.remux.filter_blank_end_chapters,
+            naming_details=self._app_config.filenames.needs_stream_samples(),
         )
         self._disc_scan_worker = worker
         self._bdmv_load_cancel_event = worker.cancel_event
@@ -301,6 +305,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
             self._set_table_headers(self.table1, BDMV_LABELS)
             self.table1.episode_name_edits.clear()
             self.table1.sp_name_edits.clear()
+            self.table1.clip_track_edits.clear()
             self.table1.setRowCount(0)
             self.table1.setRowCount(len(sources))
             self.table1.horizontalScrollBar().setValue(0)
@@ -350,6 +355,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         def apply_inventory() -> Generator[None, None, None]:
             # A small PLAYLIST can finish before the queued source reset even starts.
             self._bdmv_inventory = inventory
+            self._sp_stream_samples.clear()
             self._track_timing_cache.clear()
             # Queued playlist updates use the original row numbers, even if a later stream read failed.
             if skipped_rows and not has_discs:
@@ -453,6 +459,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         elif (not self._close_pending and self.subtitle_folder_path.text().strip()
               and self._bdmv_source_state_path and self.get_selected_function_id() in (3, 4)):
             self.on_subtitle_folder_path_change()
+        if not self._close_pending and not self._bdmv_load_pending:
+            self._sync_output_folder()
         if self.get_selected_function_id() == 4 and not self._bdmv_load_pending:
             self._refresh_encode_vpy_bindings()
 
@@ -468,6 +476,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
 
     def _clear_bdmv_tables(self, *, keep_secondary_table: bool = False) -> None:
         self._bdmv_inventory = {}
+        self._sp_stream_samples.clear()
         self._update_3d_controls(reset=True)
         with QSignalBlocker(self.table1):
             self.table1.setRowCount(0)
@@ -689,7 +698,8 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 configuration=copy.deepcopy(configuration),
                 selected_mpls=tuple(normalized_selected_mpls),
                 chapter_titles=self.table1.chapter_titles(),
-                track_names=self.table1.track_names(),
+                track_names=disc_track_names(self),
+                track_formats=self.table1.filenames,
                 disc_covers=self.table1.disc_covers(),
                 sp_entries=tuple(sp_entries),
                 episode_output_names=tuple(episode_output_names),

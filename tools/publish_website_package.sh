@@ -6,7 +6,7 @@ record="$archive.txt"
 commit_record=${2:-}
 archive_name=${archive##*/}
 record_name=${record##*/}
-if [[ ! -s "$archive" || ! -s "${commit_record:-$record}" ]]; then
+if [[ "$commit_record" != --engine-index && ( ! -s "$archive" || ! -s "${commit_record:-$record}" ) ]]; then
     echo "::error::Expected a non-empty archive and build record at $archive."
     exit 1
 fi
@@ -23,6 +23,80 @@ trap '
     fi
     rm -rf -- "$publish_temp"
 ' EXIT
+
+agent_environment=$(ssh-agent -a "$publish_temp/agent" -s)
+eval "$agent_environment" >/dev/null
+printf '%s\n' "$SFTP_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+unset SFTP_PRIVATE_KEY
+printf '%s\n' "$SFTP_KNOWN_HOSTS" > "$publish_temp/known_hosts"
+
+remote_dir=${SFTP_REMOTE_DIR:-/usr/share/nginx/html/tools/BluraySubtitle}
+destination="${SFTP_USER:-bluray-deploy}@$SFTP_HOST"
+sftp_options=(
+    -b - -P "${SFTP_PORT:-22}"
+    -o StrictHostKeyChecking=yes
+    -o "UserKnownHostsFile=\"$publish_temp/known_hosts\""
+)
+remote_files=$(printf '@cd "%s"\n@ls -1\n' "$remote_dir" |
+    sftp "${sftp_options[@]}" "$destination" | tr -d '\r')
+
+engine_platform=
+case "$archive_name" in
+    BluraySubtitle_macos_x64.zip) engine_platform=macos-x64 ;;
+    BluraySubtitle_freebsd_x64.tar.xz) engine_platform=freebsd-x64 ;;
+esac
+
+# Read the version index over authenticated SFTP. The compiler and the FreeBSD
+# guest receive only the list of checksums, never the publishing credentials.
+engine_dir="$remote_dir/LibreTranslate"
+engine_index="$publish_temp/versions.txt"
+engine_files=
+if [[ -n "$engine_platform" ]]; then
+    : > "$engine_index"
+    if grep -Fxq LibreTranslate <<< "$remote_files"; then
+        engine_files=$(printf '@cd "%s"\n@ls -1\n' "$engine_dir" |
+            sftp "${sftp_options[@]}" "$destination" | tr -d '\r')
+        if grep -Fxq "$engine_platform.txt" <<< "$engine_files"; then
+            printf '@get "%s/%s.txt" "%s"\n' "$engine_dir" "$engine_platform" "$engine_index" |
+                sftp "${sftp_options[@]}" "$destination"
+        fi
+    else
+        printf '%s\n' "-mkdir \"$engine_dir\"" "cd \"$engine_dir\"" |
+            sftp "${sftp_options[@]}" "$destination"
+    fi
+    # The previous URLs are embedded in released applications. Hard-link the
+    # old files on the server, keeping those URLs without another upload.
+    while IFS= read -r legacy; do
+        [[ "$legacy" =~ ^LibreTranslate-([a-f0-9]{64})\.zip$ ]] || continue
+        name="${BASH_REMATCH[1]}.zip"
+        if ! grep -Fxq "$name" <<< "$engine_files"; then
+            printf 'cd "%s"\n-ln "%s" "LibreTranslate/%s"\nls "LibreTranslate/%s"\n' "$remote_dir" "$legacy" "$name" "$name" |
+                sftp "${sftp_options[@]}" "$destination"
+            engine_files+=$'\n'"$name"
+        fi
+    done <<< "$remote_files"
+fi
+if [[ "$commit_record" == --engine-index ]]; then
+    [[ -n "$engine_platform" ]] || exit 1
+    mkdir -p build
+    # Seed the first lookup from the verified 17ed509 releases. These are
+    # receipts for existing files, independent of upstream version selection.
+    if [[ ! -s "$engine_index" ]]; then
+        case "$engine_platform" in
+            macos-x64)
+                version=2f2deb6ce87c21ac4e46282a45a8094eba0b22f328bb83160f3c0cdfbd8ae815
+                checksum=5ee2bb95894677d0d6990e3e9c385eee0760147d7651ce1420ff30c29eda4047 ;;
+            freebsd-x64)
+                version=218abd3cd753e6218f594e494dee5acbfbb5dd6fd7ceca9f4dba8da81bfca7d8
+                checksum=98c86b1f8b9f22e9e2a30be43cf84d849fb866f6d3ca4fa1e68ebaf44a7cc2ea ;;
+        esac
+        if grep -Fxq "$checksum.zip" <<< "$engine_files"; then
+            printf '%s %s\n' "$version" "$checksum" > "$engine_index"
+        fi
+    fi
+    cp "$engine_index" build/translation-index.txt
+    exit 0
+fi
 
 if command -v sha256sum >/dev/null; then
     digest=$(sha256sum -- "$archive")
@@ -77,11 +151,12 @@ if [[ "$archive_name" != BluraySubtitle_sources.tar.xz ]]; then
     record="$upload_record"
 fi
 
-engine_name=
 if [[ -n "$engine_record" ]]; then
     engine="$archive.engine.zip"
     [[ -s "$engine" ]] || { echo "::error::Missing translation engine"; exit 1; }
-    expected=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["sha256"])' < "$engine_record")
+    identity=$(python3 -c 'import json, sys; r = json.load(sys.stdin); print(r["version"], r["sha256"])' < "$engine_record")
+    read -r version expected <<< "$identity"
+    [[ "$version" =~ ^[a-f0-9]{64}$ && "$expected" =~ ^[a-f0-9]{64}$ ]] || exit 1
     if command -v sha256sum >/dev/null; then
         engine_digest=$(sha256sum -- "$engine")
     else
@@ -91,34 +166,29 @@ if [[ -n "$engine_record" ]]; then
         echo "::error::Translation engine does not match the application package."
         exit 1
     fi
-    engine_name="LibreTranslate-$expected.zip"
-fi
-
-agent_environment=$(ssh-agent -a "$publish_temp/agent" -s)
-eval "$agent_environment" >/dev/null
-printf '%s\n' "$SFTP_PRIVATE_KEY" | tr -d '\r' | ssh-add -
-unset SFTP_PRIVATE_KEY
-printf '%s\n' "$SFTP_KNOWN_HOSTS" > "$publish_temp/known_hosts"
-
-remote_dir=${SFTP_REMOTE_DIR:-/usr/share/nginx/html/tools/BluraySubtitle}
-destination="${SFTP_USER:-bluray-deploy}@$SFTP_HOST"
-sftp_options=(
-    -b - -P "${SFTP_PORT:-22}"
-    -o StrictHostKeyChecking=yes
-    -o "UserKnownHostsFile=\"$publish_temp/known_hosts\""
-)
-remote_files=$(printf '@cd "%s"\n@ls -1\n' "$remote_dir" |
-    sftp "${sftp_options[@]}" "$destination" | tr -d '\r')
-
-# Some targets build native translation libraries for which PyPI has no wheels.
-# The app records their digest, so older releases can still fetch their exact archive.
-if [[ -n "$engine_name" ]] && ! grep -Fxq "$engine_name" <<< "$remote_files"; then
-    {
-        printf 'cd "%s"\n' "$remote_dir"
-        printf 'put "%s" ".%s.part"\n' "$engine" "$engine_name"
-        printf 'chmod 644 ".%s.part"\n' "$engine_name"
-        printf 'rename ".%s.part" "%s"\n' "$engine_name" "$engine_name"
-    } | sftp "${sftp_options[@]}" "$destination"
+    engine_name="$expected.zip"
+    published=$(awk -v key="$version" '$1 == key {print $2}' "$engine_index")
+    if [[ -n "$published" && "$published" != "$expected" ]]; then
+        echo "::error::A different translation archive is already published for this version."
+        exit 1
+    fi
+    if ! grep -Fxq "$engine_name" <<< "$engine_files"; then
+        {
+            printf 'cd "%s"\n' "$engine_dir"
+            printf 'put "%s" ".%s.part"\n' "$engine" "$engine_name"
+            printf 'chmod 644 ".%s.part"\n' "$engine_name"
+            printf 'rename ".%s.part" "%s"\n' "$engine_name" "$engine_name"
+        } | sftp "${sftp_options[@]}" "$destination"
+    fi
+    if [[ -z "$published" ]]; then
+        printf '%s %s\n' "$version" "$expected" >> "$engine_index"
+        {
+            printf 'cd "%s"\n' "$engine_dir"
+            printf 'put "%s" ".%s.txt.part"\n' "$engine_index" "$engine_platform"
+            printf 'chmod 644 ".%s.txt.part"\n' "$engine_platform"
+            printf 'rename ".%s.txt.part" "%s.txt"\n' "$engine_platform" "$engine_platform"
+        } | sftp "${sftp_options[@]}" "$destination"
+    fi
 fi
 
 staged_archive=".$archive_name.part"

@@ -1489,15 +1489,15 @@ Series SP (mixed)
 Movie SP (mixed)
 Chapter title naming
 Invalid chapter title format: {template}
-With menu title
-Without menu title
+
+
 Gallery images
 Menu images
-{index} starts at 1 in each file or image folder. Use {index:02d} for two digits. {title} inserts recognized text. Manual chapter titles take priority.
-Menu images also support {page}, {state} and {pid} (hexadecimal IGS PID). Keep {index} to distinguish images with the same title.
+
+
 Restore filename defaults
 Invalid filename format: {template}
-Enter filenames without a folder or extension. {disc} is the disc title, {vol} its number, {mpls} the playlist and {title} the menu title. Main outputs support {name} for the suggested name, {index} for the number on the disc and {ep} for the episode (e.g. {ep:02d}). For SPs, {main} is the movie filename or disc title, {sp} the suggested SP name and {number} the SP number. Mixed input means multiple series, multiple movies or both.
+
 Series mode
 Movie mode
 Approx. episode length (minutes):
@@ -2264,3 +2264,120 @@ Using prebuilt protoc {version}
 Missing native extension in {path}
 Expected a macOS 11 {arch} extension at {path}
 External dependency {dependency} in {path}
+
+Mixed input includes multiple series or movies. Episodes are numbered separately for each series.
+Disc information available
+Fallback format
+From the disc
+Always available
+Menu or on-screen title
+Recognized chapter title
+Recognized image title
+Main output number on this disc
+Playlist, clip or SP ID
+Chapter number in this file
+Image number in this folder
+Episode number, inferred if missing
+
+Disc number
+
+Playlist ID
+Suggested SP filename
+SP number on this disc
+Movie filename or disc title
+Menu state or background
+Menu page or background number
+IGS PID in hexadecimal
+Backgrounds have no IGS PID. Missing disc fields trigger the fallback. With no disc fields, the title determines the format.
+Use the fallback when the title is unavailable. Manual chapter titles take priority.
+Use the fallback when the title is unavailable. Keep {index} to distinguish images.
+Titles below the OCR confidence threshold count as missing.
+Missing disc fields used in the format trigger the fallback. With no disc fields, the title determines the format.
+Name preview
+Work title
+Multiple features on one disc are numbered automatically unless the format includes {index}.
+Volume title
+DIY output folder
+Task name, e.g. Remux
+Omit paths and file extensions. Click to insert a placeholder. Use {index:02d} for two digits.
+Only the last folder name changes. Use {work} for a single work or {disc} for one disc. Missing fields and mixed works use the fallback. Manually entered paths are preserved.
+
+Invalid folder name format: {template}
+Video track name
+Audio track name
+Subtitle track name
+Automatic naming text
+Playlist track slot, e.g. A2
+Output language code
+Source codec
+Audio description or commentary
+Blu-ray track names use the fallback when a required field is missing. Leave a format empty for no name. Manual edits, including clearing a name, take priority.
+Invalid track name format: {template}
+No track name
+Recognized track name
+Source PID in hexadecimal
+Slot number or clip track number
+Change text added by the program. Disc captions are preserved. Clear a label to omit it. The cover name, SP folder and menu states cannot be empty.
+Tracks and extras
+Programs and bonus features
+Disc notices and credits
+Angles and versions
+Chapter segments
+Menu image states
+SP folder
+SP prefix
+SubPath track
+Credits off
+Segment start
+Segment end
+Chapter boundary
+Segment suffix
+Normal · Start
+Normal · End
+Selected · Start
+Selected · End
+Activated · Start
+Activated · End
+Menu background
+Omitted
+Invalid naming text: {template}
+Cover attachment
+Audio codecs
+Audio count suffix
+Audio parameters
+Audio type separator
+Bit depth
+Channels
+Channels and sample rates
+Chroma and bit depth
+Chroma format
+Codecs and parameters
+Dynamic range
+Dynamic range and immersive audio
+Edit the spelling used in filenames and track names. Clear a field to restore its default.
+
+Immersive audio
+Invalid media naming fields.
+Invalid media label: {label}
+Invalid media naming text: {text}
+Main video parameters
+Only the main video is included. Audio and subtitles with matching parameters are grouped in selection order. Leave a count suffix empty to list each track.
+Output codec
+Parameter separator
+Parameters and counts
+
+Sample rate
+Selected audio formats
+Selected subtitle formats
+Subtitle codecs
+Subtitle count suffix
+Subtitle type separator
+Track parameters
+Use {count} for the number of matching tracks. For example, x{count} produces x2.
+Use {count} in the repeat suffix or leave it empty.
+Video codecs
+Video resolutions
+Video, audio and subtitles
+Frame rates
+Source resolution
+Source frame rate

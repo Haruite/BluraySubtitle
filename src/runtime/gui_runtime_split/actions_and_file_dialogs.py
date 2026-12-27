@@ -48,6 +48,7 @@ from src.runtime.sp import SpEntry, media_track_key
 from src.runtime.chapter_files import ChapterMode, SidecarFormat, chapter_sidecar, check_chapter_outputs
 from src.runtime.gui_runtime_classes.chapter_dialog import ChapterDialog
 from src.runtime.gui_runtime_classes.encode_assistant import EncodeAssistant
+from src.runtime.gui_runtime_classes.media_names import disc_track_names
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_file_rows import episode_numbers
 from src.runtime.gui_runtime_classes.episode_subtitle import EpisodeSubtitleEdit
@@ -1001,7 +1002,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 demux_plan=demux_plan,
                 selected_mpls=selected_mpls,
                 chapter_titles=self.table1.chapter_titles() if input_mode == 'bdmv' else None,
-                track_names=self.table1.track_names() if input_mode == 'bdmv' else None,
+                track_names=disc_track_names(self) if input_mode == 'bdmv' else None,
+                track_formats=self.table1.filenames,
                 disc_covers=self.table1.disc_covers() if input_mode == 'bdmv' else None,
                 movie_mode=input_mode == 'bdmv' and self._is_movie_mode(),
                 mux_dolby_vision=(demux_plan.combine_dv if demux_plan else
@@ -1940,9 +1942,10 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 # Only main videos receive automatic subtitle matches. Bonus videos remain editable.
                 name_col = labels.index('output_name' if self._encode_input_mode == 'demux' else 'filename')
                 names = [self.table2.item(i, name_col).text() for i in range(self.table2.rowCount())]
+                sp_folders = {'sps', self._app_config.filenames.label("SP folder").casefold()}
                 eligible = [i for i, name in enumerate(names) if name.lower().endswith('.mkv')
                             and self.table2.cellWidget(i, sub_col) is not None
-                            and 'sps' not in name.casefold().split(os.sep)[:-1]]
+                            and not sp_folders.intersection(name.casefold().replace('\\', '/').split('/')[:-1])]
                 numbers = [episode_number(names[i]) for i in eligible]
             assigned = [''] * self.table2.rowCount()
             for path, position in zip(paths, match_files(paths, numbers)):

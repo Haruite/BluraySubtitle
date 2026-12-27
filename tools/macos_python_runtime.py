@@ -404,8 +404,18 @@ def build_python(ctx, versions):
         ctx.component("opencc", native, lambda _, stage: install_opencc(ctx, stage, native),
                       recipe=recipe_digest(install_opencc), python_abi=True)
     if sentencepiece := versions.get("sentencepiece_source"):
-        ctx.component("sentencepiece", sentencepiece,
-                      lambda work, stage: install_sentencepiece(ctx, work, stage, sentencepiece),
+        from tools.translation_assets import engine_version, published_digest, published_engine
+
+        ctx.engine_version = engine_version(ctx, "sentencepiece", sentencepiece.split("#sha256=")[-1])
+
+        def build_sentencepiece(work, stage):
+            if checksum := published_digest(ctx.engine_version):
+                published_engine(ctx, checksum, stage / "translation")
+                verify_translation_extensions(stage / "translation", ctx.arch)
+            else:
+                install_sentencepiece(ctx, work, stage, sentencepiece)
+
+        ctx.component("sentencepiece", sentencepiece, build_sentencepiece,
                       recipe=recipe_digest(install_sentencepiece), python_abi=True)
     # The binding uses Python's ABI and NumPy headers, independent of the other runtime wheels.
     numpy_digest = next((wheel.rpartition("#sha256=")[2] for wheel in ctx.python_requirements

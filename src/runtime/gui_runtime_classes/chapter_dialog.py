@@ -11,9 +11,9 @@ from PyQt6.QtWidgets import (
 )
 
 from src.bdmv.chapter import PTS_HZ, clip_file_range
+from src.bdmv.metadata import folder_name
 from src.exports.utils import format_ogm_chapter_timestamp
 from src.runtime.chapter_files import chapter_entries, named_marks, plan_chapter_files, write_chapter_files
-from src.runtime.remux import remux_output_directory
 from .custom_box import PathEdit
 from .custom_table_widget import SelectionTableWidget, StyledComboBox
 from .file_dialog import choose_path
@@ -314,7 +314,11 @@ def export_chapters(gui):
         source = gui.table1.item(0, 0).text()
 
     def chapter_folder():
-        return Path(remux_output_directory(folder.text().strip(), source)) / 'Chapters'
+        name = folder_name(source)
+        if scope.currentData():
+            output = gui._normalize_path_input(gui.output_folder_path.text())
+            name = Path(output).name or name
+        return Path(folder.text().strip()) / name / 'Chapters'
 
     preview = QLabel(dialog)
     preview.setWordWrap(True)

@@ -42,6 +42,7 @@ from src.runtime.remux import RemuxMainJob, RemuxRequest, main_windows, mkv_outp
 from src.runtime.sp import SpEntry, SpJob, media_track_key
 from src.runtime.disc_demux import DiscDemuxer, DiscMedia
 from src.runtime.track_files import check_demux_bases, export_tracks, track_media
+from src.runtime.stream_naming import OutputFormats
 from src.runtime.disc_pipeline import (
     MATROSKA_SUFFIXES, DiscJob, mux_disc, output_timeline, plan_outputs, prepare_disc, selected_sources,
 )
@@ -571,6 +572,10 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
         sp = self._prepare_sp_jobs(request.sp_entries, dst_folder, jobs,
                                    request.track_selection_config, request.track_language_config or {}, demux=request.demux)
         plans = plan_outputs(jobs, sp, chapter_titles=request.chapter_titles, track_names=request.track_names,
+                             track_formats=request.track_formats,
+                             output_formats=OutputFormats(audio="flac" if request.convert_lossless_audio_to_flac else "",
+                                                          immersive=request.convert_immersive_audio_to_flac,
+                                                          keep_dv=request.mux_dolby_vision),
                              chapters_only=request.demux and request.export_chapters)
         validate_remux_tools(request)
         if request.demux:
@@ -1522,7 +1527,10 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             optional_video=True,
         )
         plans = plan_outputs(main_jobs, sp_jobs, main_rows=request.main_rows, sp_rows=request.sp_rows,
-                             chapter_titles=request.chapter_titles, track_names=request.track_names)
+                             chapter_titles=request.chapter_titles, track_names=request.track_names,
+                             track_formats=request.track_formats,
+                             output_formats=OutputFormats(video=request.settings.cpu_encode_choice(),
+                                                          keep_dv=mux_dolby_vision, sdr=request.settings.hdr_to_sdr))
         return self._encode_rows(
             request, list(request.main_rows), list(request.sp_rows), cancel_event, disc_jobs=plans,
         )

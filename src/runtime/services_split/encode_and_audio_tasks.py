@@ -28,7 +28,7 @@ from typing import Callable, Optional
 from ...bdmv.chapter import PTS_HZ
 from src.runtime.matroska_input import ContainerEdits, is_mvc_video
 from ...core.tool_paths import bundle_directory, is_bundled_tool, tool_path
-from ...core.video_format import OutputResolution, yuv_format_matches
+from ...core.video_format import OutputResolution, supports_dolby_vision, supports_hdr10plus, yuv_format_matches
 from .service_base import BluraySubtitleServiceBase
 from .media_info_and_track_mapping import MediaInfoTrackMappingMixin
 from src.runtime.audio_conversion import AudioEncodingSettings, mux_with_audio_conversion
@@ -388,10 +388,7 @@ def _plan_automatic_encoder_metadata(
             'encoding will continue: {path}. Error report: {report}',
             error,
         )
-    hdr10plus_supported = chroma_format == 'yuv420' and (
-        (encoder == 'hevc' and bit_depth == '10') if hardware else
-        (encoder == 'x265' and bit_depth in ('10', '12'))
-    )
+    hdr10plus_supported = supports_hdr10plus(encoder, bit_depth, chroma_format)
     x265_dynamic_options = (
         probe_x265_dynamic_metadata_options(encoder_executable)
         if add_encoder_metadata and encoder == 'x265' and not vpy_color_changed and (
@@ -1656,7 +1653,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
         if not hdr_to_sdr and (enhancement or source_media.lower().endswith('.mkv')) and os.path.isfile(source_media):
             dv_tid = 0 if enhancement else MediaInfoTrackMappingMixin.mkvinfo_dolby_vision_track_id(source_media)
             if dv_tid is not None:
-                if encoder not in ('x265', 'hevc') or bd != '10' or chroma_format != 'yuv420':
+                if not supports_dolby_vision(encoder, bd, chroma_format):
                     name = os.path.basename(enc_exe) if cpu_command is not None else encoder
                     _warn_unsupported_hdr_mode(self, 'Dolby Vision', name, bd, output_file, chroma_format)
                 else:

@@ -20,10 +20,10 @@ from src.bdmv import Chapter, M2TS
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
 from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Disc, Finding, Playlist, disc_roots, popup_free_copies, read_disc
 from src.bdmv.menu_ocr import MenuOCR
+from src.bdmv.metadata import DiscMetadata, feature_metadata
 from src.bdmv.navigation import Navigation, read_navigation
 from src.bdmv.extra_content import EdgeCards, filter_blank_end_chapters, inspect_edges
 from src.bdmv.selection import DiscProfile, PlaylistCandidate, plan_disc
-from src.runtime.services import BluraySubtitle
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.exports.utils import get_time_str
@@ -53,6 +53,7 @@ class Volume:
     popup_free: dict[str, str]
     profile: DiscProfile
     edge_cards: EdgeCards
+    metadata: DiscMetadata | None = None
     independent: set[str] = field(default_factory=set)
     checked: Preflight | None = None
     comparison: Comparison | None = None
@@ -147,9 +148,17 @@ class DiyWorker(QThread):
                                 disc.size_of(i.clip for i in p.items),
                                     ))
                             key = str(disc.root.parent)
+                            metadata = None
+
+                            def primary_title(path):
+                                nonlocal metadata
+                                metadata = feature_metadata(key, disc.playlists.get(Path(path).name),
+                                                            navigation.info.catalog, artwork=False)
+                                return metadata.preferred().text
+
                             profile, mains = plan_disc(
-                                lambda path: BluraySubtitle.resolve_disc_output_title(key, path),
-                                key, chapters, navigation, candidates, self.mode, self.episode_seconds, self.check_cancel,
+                                primary_title, key, chapters, navigation, candidates, self.mode, self.episode_seconds,
+                                self.check_cancel,
                             )
                             stage("Identifying audio tracks")
                             roles = playlist_audio_roles(disc.root, navigation, disc.playlists,
@@ -173,7 +182,8 @@ class DiyWorker(QThread):
                     if selected and selected[0] in disc.linked_subtitles:
                         selected = tuple(n for n in chapters if n in disc.linked_subtitles)
                     chapters = {name: chapters[name] for name in selected} | chapters
-                    self.volumes[key] = Volume(disc, chapters, selected, navigation, roles, popup_free, profile, edge_cards)
+                    self.volumes[key] = Volume(disc, chapters, selected, navigation, roles, popup_free, profile,
+                                               edge_cards, metadata)
                     progress(1, 1, "BDMV")
                     print(translate_text("Disc loaded · {root} · PMT read for {read}/{count} referenced clips").format(
                         root=disc.root, read=len(disc.transport), count=len(disc.references)), flush=True)

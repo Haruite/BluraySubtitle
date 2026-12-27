@@ -12,7 +12,8 @@ from PyQt6.QtCore import QCoreApplication, QThread
 
 from src.core import disc_files
 from src.bdmv import Chapter, MPLS
-from src.bdmv.metadata import read_metadata
+from src.bdmv.metadata import Title, feature_metadata, read_metadata
+from src.core.app_config import RemuxPreferences
 from src.bdmv.navigation import Navigation, read_navigation
 from src.bdmv.selection import PlaylistCandidate, is_bonus_disc, select_main_playlists
 from .service_base import BluraySubtitleServiceBase
@@ -40,6 +41,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         self.progress_dialog = progress_dialog
         self.configuration = {}
         self._subtitle_cache: dict[str, Subtitle] = {}
+        self._disc_titles: dict[str, Title] = {}
         self.movie_mode = bool(movie_mode)
         self.mux_dolby_vision = bool(mux_dolby_vision)
         self.allow_partial_missing_non_video_tracks = False
@@ -154,7 +156,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
     def get_default_main_mpls(
             self, bluray_folder: str, checked: bool, movie_mode: bool = False, *,
             chapters: dict[str, Chapter] | None = None, check_canceled: Callable[[], None] | None = None,
-            navigation: Navigation | None = None,
+            navigation: Navigation | None = None, structures=None, remux: RemuxPreferences = RemuxPreferences(),
     ) -> list[str]:
         """Resolve menu choices first, then score playable titles and possible alternate cuts."""
         if navigation is None:
@@ -162,7 +164,15 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         candidates = self.playlist_candidates(bluray_folder, checked, navigation, chapters, check_canceled)
         episode_seconds = getattr(self, 'approx_episode_duration_seconds', DEFAULT_APPROX_EPISODE_DURATION_SECONDS)
         main = select_main_playlists(candidates, navigation, movie_mode, episode_seconds, check_canceled)
-        if main and is_bonus_disc(self._resolve_disc_output_name(main[0][:-5]), bluray_folder, navigation, main[0]):
+        if structures is not None:
+            playlist = structures.get(Path(main[0]).stem) if main else None
+            metadata = feature_metadata(bluray_folder, playlist, navigation.info.catalog, artwork=False)
+            self._disc_titles[os.path.normpath(bluray_folder)] = metadata.preferred(
+                remux.disc_title_language, remux.disc_title_source)
+            title = metadata.preferred()
+        elif main:
+            title = self._resolve_disc_title(bluray_folder, main[0])
+        if main and is_bonus_disc(title.text, bluray_folder, navigation, main[0]):
             return []
         return main
 
@@ -262,8 +272,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         return mpls_path, meta_folder, stream_dir
 
     @staticmethod
-    def resolve_disc_output_title(bdmv_root: str, selected_mpls_no_ext: str) -> str:
-        """Disc / volume title for remux ``-o`` and table2 ``output_name`` (same rules as ``_resolve_disc_output_name``)."""
+    def _read_disc_title(bdmv_root: str, selected_mpls_no_ext: str) -> Title:
         mpls_path, meta_folder, _stream_dir = LifecycleConfigurationMixin._disc_paths_for_output_title(
             bdmv_root, selected_mpls_no_ext)
         try:
@@ -272,20 +281,15 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         except (OSError, ValueError, KeyError, IndexError, struct.error, AssertionError):
             language = ''
         root = Path(meta_folder).parents[2]
-        return read_metadata(root, language, artwork=False).preferred().text
+        return read_metadata(root, language, artwork=False).preferred()
 
-    def _resolve_disc_output_name(self, selected_mpls_no_ext: str) -> str:
-        cache = getattr(self, '_disc_output_name_cache', None)
-        if cache is None:
-            cache = {}
-            self._disc_output_name_cache = cache
-        if selected_mpls_no_ext in cache:
-            return cache[selected_mpls_no_ext]
-        root = os.path.normpath(str(getattr(self, 'bdmv_path', '') or '')).rstrip(os.sep)
-        out = LifecycleConfigurationMixin.resolve_disc_output_title(root, selected_mpls_no_ext)
-        cache[selected_mpls_no_ext] = out
-        return out
-
+    def _resolve_disc_title(self, folder: str, playlist: str) -> Title:
+        root = os.path.normpath(folder)
+        if not hasattr(self, '_disc_titles'):
+            self._disc_titles = {}
+        if root not in self._disc_titles:
+            self._disc_titles[root] = self._read_disc_title(root, playlist)
+        return self._disc_titles[root]
 
     @staticmethod
     def _configuration_drop_invalid_episode_rows(

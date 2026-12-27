@@ -39,7 +39,6 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from src.core.filenames import FilenamePreferences, filename_example
 from src.core.app_config import (
     FUNCTION_PAGES,
     GETNATIVE_HEIGHT_RANGE,
@@ -102,6 +101,7 @@ from .encode_preset_editor import validate_custom_preset_names
 from .language_editor import LanguageEditor
 from .vpy_template_editor import VpyTemplateEditor
 from .file_dialog import choose_path
+from .filename_editor import FilenameEditor
 from .disc_filters import DiscFilters
 from .spin_box import StyledDoubleSpinBox, StyledSpinBox
 from .widget_animations import (
@@ -163,8 +163,11 @@ class SettingsDialog(AnimatedDialog):
             scroll.setWidgetResizable(True)
             scroll.setWidget(page)
             page.setAutoFillBackground(False)
-            if tabs.addTab(scroll, self.t(name)) == 0:
+            index = tabs.addTab(scroll, self.t(name))
+            if index == 0:
                 self._general_scroll = scroll
+            elif name == "Filenames":
+                self._filename_tab_index = index
         self._tab_bar = tabs.tabBar()
         layout.addWidget(tabs)
         self._add_settings_buttons(layout)
@@ -750,90 +753,8 @@ class SettingsDialog(AnimatedDialog):
         return row, edit
 
     def _build_filenames_tab(self) -> QWidget:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        hint = QLabel(self.t(
-            "Enter filenames without a folder or extension. {disc} is the disc title, {vol} its number, "
-            "{mpls} the playlist and {title} the menu title. Main outputs support {name} for the suggested "
-            "name, {index} for the number on the disc and {ep} for the episode (e.g. {ep:02d}). "
-            "For SPs, {main} is the movie filename or disc title, {sp} the suggested SP name and {number} "
-            "the SP number. Mixed input means multiple series, multiple movies or both."
-        ), tab)
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-        form = QFormLayout()
-        layout.addLayout(form)
-        self.filename_edits = {}
-        previews = {}
-        labels = {
-            "series": self.t("Series main"),
-            "mixed_series": self.t("Series main (mixed)"),
-            "movie": self.t("Movie main"),
-            "mixed_movie": self.t("Movie main (mixed)"),
-            "series_sp": self.t("Series SP"),
-            "movie_sp": self.t("Movie SP"),
-            "mixed_series_sp": self.t("Series SP (mixed)"),
-            "mixed_movie_sp": self.t("Movie SP (mixed)"),
-        }
-
-        def template_fields(key):
-            edit = QLineEdit(tab)
-            self.filename_edits[key] = edit
-            preview = QLabel(tab)
-            preview.setTextFormat(Qt.TextFormat.PlainText)
-            preview.setWordWrap(True)
-            previews[key] = preview
-            return edit, preview
-
-        for key, label in labels.items():
-            edit, preview = template_fields(key)
-            form.addRow(label, edit)
-            form.addRow("", preview)
-
-        grid = QGridLayout()
-        layout.addLayout(grid)
-        for column, heading in enumerate((self.t("With menu title"), self.t("Without menu title")), 1):
-            grid.setColumnStretch(column, 1)
-            grid.addWidget(QLabel(heading, tab), 0, column)
-        for row, (key, label) in enumerate((
-            ("chapter_title", self.t("Chapter title naming")),
-            ("gallery_image", self.t("Gallery images")),
-            ("menu_image", self.t("Menu images")),
-        )):
-            grid.addWidget(QLabel(label, tab), 2 * row + 1, 0)
-            for column, field in enumerate((key, key + "_untitled"), 1):
-                edit, preview = template_fields(field)
-                grid.addWidget(edit, 2 * row + 1, column)
-                grid.addWidget(preview, 2 * row + 2, column)
-
-        for text in (
-            self.t("{index} starts at 1 in each file or image folder. Use {index:02d} for two digits. "
-                   "{title} inserts recognized text. Manual chapter titles take priority."),
-            self.t("Menu images also support {page}, {state} and {pid} (hexadecimal IGS PID). "
-                   "Keep {index} to distinguish images with the same title."),
-        ):
-            hint = QLabel(text, tab)
-            hint.setWordWrap(True)
-            layout.addWidget(hint)
-
-        def update_examples():
-            for key, edit in self.filename_edits.items():
-                try:
-                    previews[key].setText(filename_example(key, edit.text()))
-                except ValueError as error:
-                    previews[key].setText(str(error))
-
-        def reset():
-            for key, value in vars(FilenamePreferences()).items():
-                self.filename_edits[key].setText(value)
-
-        for edit in self.filename_edits.values():
-            edit.textChanged.connect(update_examples)
-        restore = QPushButton(self.t("Restore filename defaults"), tab)
-        restore.clicked.connect(reset)
-        layout.addWidget(restore, alignment=Qt.AlignmentFlag.AlignLeft)
-        layout.addStretch()
-        return tab
+        self._filename_editor = FilenameEditor(self.t, self)
+        return self._filename_editor
 
     def _build_diy_tab(self) -> QWidget:
         tab = QWidget(self)
@@ -1442,8 +1363,12 @@ class SettingsDialog(AnimatedDialog):
             super().accept()
 
     def _apply_settings(self) -> bool:
+        if self._filename_editor.errors or self._filename_editor.label_errors or self._filename_editor.media.error:
+            self._tab_bar.setCurrentIndex(self._filename_tab_index)
+            error = self._filename_editor.focus_invalid_format()
+            AnimatedMessageBox.warning(self, self.t("Filenames"), error)
+            return False
         try:
-            FilenamePreferences(**{k: e.text() for k, e in self.filename_edits.items()}).validate()
             validate_custom_preset_names(
                 self._cpu_preset_editor.custom_presets, lambda _: ENCODE_PRESET_NAMES, self.t,
             )
@@ -1511,8 +1436,7 @@ class SettingsDialog(AnimatedDialog):
         self._refresh_external_tool_detection()
         self._set_combo_data(self.function_page_combo, config.startup.function_page)
         self._set_combo_data(self.episode_mode_combo, config.startup.episode_mode)
-        for key, template in vars(config.filenames).items():
-            self.filename_edits[key].setText(template)
+        self._filename_editor.set_templates(config.filenames)
         self._set_combo_data(self.language_combo, config.ui.language)
         self._set_combo_data(self.theme_combo, config.ui.theme)
         self._set_combo_data(self.ui_scale_combo, config.ui.scale_percent)
@@ -1680,7 +1604,7 @@ class SettingsDialog(AnimatedDialog):
                     role: str(combo.currentData() or "") for role, combo in self.font_family_combos.items()
                 }),
             ),
-            filenames=FilenamePreferences(**{k: e.text() for k, e in self.filename_edits.items()}),
+            filenames=self._filename_editor.preferences(),
             startup=StartupPreferences(
                 function_page=str(self.function_page_combo.currentData()),
                 episode_mode=str(self.episode_mode_combo.currentData()),

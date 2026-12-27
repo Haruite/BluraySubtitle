@@ -344,7 +344,7 @@ def stage_runtime(ctx, runtime, sources, recipe):
         for library in (ctx.prefix / "lib").glob("libctranslate2.so*"):
             copy(library, engine / "lib" / library.name)
         relocate(ctx, engine, owners)
-        write_engine_asset(engine, runtime / "native-engine.zip", runtime, "core")
+        write_engine_asset(ctx, engine, runtime / "native-engine.zip", runtime, "core")
     licenses(ctx, runtime, owners, sources, compatibility)
     stage_mpv(ctx, runtime)
     (runtime / "runtime.json").write_text(json.dumps({"recipe": recipe, "release": ctx.version,
