@@ -16,7 +16,7 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPlainTextEdit, QTextBrowser, QWidget, QHBoxLayout, QPushButton, \
     QApplication, QTableWidgetItem, QTableWidget, QToolButton, QComboBox, \
     QAbstractItemView, QMenu, QRadioButton, QButtonGroup, QCheckBox, \
-    QDoubleSpinBox, QGridLayout, QDialogButtonBox
+    QDoubleSpinBox, QGridLayout, QDialogButtonBox, QGroupBox, QSizePolicy
 
 from src.bdmv import Chapter, chapter_play_item_file_ranges
 from src.bdmv.chapter import PTS_HZ
@@ -44,19 +44,19 @@ from src.runtime.encode_source import probe_svt_av1_bit_depths
 from src.runtime.encode_codex import encode_mcp_supported
 from src.runtime.encode_command import default_cpu_encode_command, format_encoder_command
 from src.runtime.output_files import validate_output_directory
+from src.runtime.remux import RemuxRequest, reserve_remux_outputs
+from src.runtime.track_files import MuxRequest, check_demux_bases
 from src.runtime.sp import SpEntry, media_track_key
 from src.runtime.chapter_files import ChapterMode, SidecarFormat, chapter_sidecar, check_chapter_outputs
 from src.runtime.gui_runtime_classes.chapter_dialog import ChapterDialog
-from src.runtime.gui_runtime_classes.encode_assistant import EncodeAssistant
-from src.runtime.gui_runtime_classes.media_names import disc_track_names
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_file_rows import episode_numbers
 from src.runtime.gui_runtime_classes.episode_subtitle import EpisodeSubtitleEdit
-from src.runtime.gui_runtime_classes.file_dialog import choose_path
+from src.runtime.gui_runtime_classes.file_dialog import choose_disc_input, choose_path
 from src.runtime.gui_runtime_classes.output_resolution_controls import OutputResolutionControls
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
 from src.runtime.gui_runtime_classes.spin_box import StyledDoubleSpinBox
-from src.runtime.gui_runtime_classes.encode_worker import EncodeWorker
+from src.runtime.gui_runtime_classes.media_worker import MediaRequest, MediaWorker, task_label
 from src.runtime.gui_runtime_classes.encode_downloads import EncodeDownloads
 from src.runtime.gui_runtime_classes.encode_devices import EncodeDeviceControls
 from src.runtime.hardware_encode import VideoEncodeChoice
@@ -670,430 +670,281 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         self._apply_window_opacity(subtitle_edit_dialog)
         subtitle_edit_dialog.exec()
 
-    def encode_bluray(self):
-        """Capture the ready Encode GUI state into one request and start its worker.
+    def _capture_encode_request(self, sp_entries: tuple[SpEntry, ...]) -> EncodeRequest:
+        """Capture the current input, including per-row overrides and the displayed command."""
+        output_folder = self._normalize_path_input(self.output_folder_path.text())
+        validate_output_directory(output_folder)
+        encoder, bit_depth = self._current_encode_tool_and_depth()
+        encoder = str(encoder or '').strip().lower()
+        if self.sub_pack_hard_radio.isChecked():
+            subtitle_mode = 'hard'
+        elif self.sub_pack_soft_radio.isChecked():
+            subtitle_mode = 'soft'
+        else:
+            subtitle_mode = 'external'
+        encode_settings = EncodeSettings(
+            stereo_layout='2d' if self.stereo_combo.isHidden() else self.stereo_combo.currentData(),
+            encoder_parameters=self.x265_params_edit.toPlainText().strip(),
+            subtitle_mode=subtitle_mode,
+            encoder=encoder,
+            bit_depth=bit_depth,
+            chroma_format=self.encode_device_controls.cpu_box.chroma.currentData() or 'yuv420',
+            output_resolution=self.encode_resolution_row.selected_resolution(),
+            hdr_to_sdr=self.hdr_to_sdr_checkbox.isChecked(),
+            use_getnative=bool(
+                getattr(self, 'use_getnative_checkbox', None)
+                and self.use_getnative_checkbox.isChecked()
+            ),
+            getnative_max_height=self._app_config.encode.getnative_max_height,
+            default_lossless_audio_codec=self._current_encode_lossless_audio_codec(),
+            auto_crop_black_borders=bool(
+                getattr(self, 'auto_crop_black_borders_checkbox', None)
+                and self.auto_crop_black_borders_checkbox.isChecked()
+            ),
+            output_comparison_images=bool(
+                getattr(self, 'output_comparison_checkbox', None)
+                and self.output_comparison_checkbox.isChecked()
+            ),
+            check_corrupted_frames=bool(
+                getattr(self, 'frame_check_checkbox', None)
+                and self.frame_check_checkbox.isChecked()
+            ),
+            frame_check_luma_psnr_threshold_db=float(
+                self._app_config.encode.frame_check_luma_psnr_threshold_db
+            ),
+            frame_check_chroma_psnr_threshold_db=float(
+                self._app_config.encode.frame_check_chroma_psnr_threshold_db
+            ),
+            vpy_denoise_strength=float(self.vpy_denoise_strength_spin.value()),
+            vpy_dehalo_strength=float(self.vpy_dehalo_strength_spin.value()),
+            vpy_dering_strength=float(self.vpy_dering_strength_spin.value()),
+            vpy_deband_strength=float(self.vpy_deband_strength_spin.value()),
+            vpy_antialiasing_strength=float(
+                self.vpy_antialiasing_strength_spin.value()
+            ),
+            audio_encoding=self._captured_audio_encoding_settings(),
+            cpu_command=self.encode_command_edit.toPlainText(),
+        )
+        device_choices = None
 
-        BDMV input reaches this method only after ``main`` accepts SP readiness.
-        Remux input has no BDMV SP dependency. Neither path may rebuild GUI
-        tables while creating the request.
-        """
-        if (
-                bool(getattr(self, '_close_pending', False))
-                or getattr(self, '_current_cancel_event', None) is not None
-        ):
-            return False
-        try:
-            output_folder = self._normalize_path_input(self.output_folder_path.text())
-            validate_output_directory(output_folder)
-            encoder, bit_depth = self._current_encode_tool_and_depth()
-            encoder = str(encoder or '').strip().lower()
-            if self.sub_pack_hard_radio.isChecked():
-                subtitle_mode = 'hard'
-            elif self.sub_pack_soft_radio.isChecked():
-                subtitle_mode = 'soft'
-            else:
-                subtitle_mode = 'external'
-            encode_settings = EncodeSettings(
-                stereo_layout='2d' if self.stereo_combo.isHidden() else self.stereo_combo.currentData(),
-                encoder_parameters=self.x265_params_edit.toPlainText().strip(),
-                subtitle_mode=subtitle_mode,
-                encoder=encoder,
-                bit_depth=bit_depth,
-                chroma_format=self.encode_device_controls.cpu_box.chroma.currentData() or 'yuv420',
-                output_resolution=self.encode_resolution_row.selected_resolution(),
-                hdr_to_sdr=self.hdr_to_sdr_checkbox.isChecked(),
-                use_getnative=bool(
-                    getattr(self, 'use_getnative_checkbox', None)
-                    and self.use_getnative_checkbox.isChecked()
-                ),
-                getnative_max_height=self._app_config.encode.getnative_max_height,
-                default_lossless_audio_codec=self._current_encode_lossless_audio_codec(),
-                auto_crop_black_borders=bool(
-                    getattr(self, 'auto_crop_black_borders_checkbox', None)
-                    and self.auto_crop_black_borders_checkbox.isChecked()
-                ),
-                output_comparison_images=bool(
-                    getattr(self, 'output_comparison_checkbox', None)
-                    and self.output_comparison_checkbox.isChecked()
-                ),
-                check_corrupted_frames=bool(
-                    getattr(self, 'frame_check_checkbox', None)
-                    and self.frame_check_checkbox.isChecked()
-                ),
-                frame_check_luma_psnr_threshold_db=float(
-                    self._app_config.encode.frame_check_luma_psnr_threshold_db
-                ),
-                frame_check_chroma_psnr_threshold_db=float(
-                    self._app_config.encode.frame_check_chroma_psnr_threshold_db
-                ),
-                vpy_denoise_strength=float(self.vpy_denoise_strength_spin.value()),
-                vpy_dehalo_strength=float(self.vpy_dehalo_strength_spin.value()),
-                vpy_dering_strength=float(self.vpy_dering_strength_spin.value()),
-                vpy_deband_strength=float(self.vpy_deband_strength_spin.value()),
-                vpy_antialiasing_strength=float(
-                    self.vpy_antialiasing_strength_spin.value()
-                ),
-                audio_encoding=self._captured_audio_encoding_settings(),
-                cpu_command=self.encode_command_edit.toPlainText(),
-            )
-            device_choices = None
+        def captured_video_options(
+                table: QTableWidget, row: int, *, required: bool = True,
+        ) -> dict:
+            nonlocal device_choices
+            if not required:
+                return {}
+            if device_choices is None:
+                device_choices = self._current_encode_device_choices(encode_settings.cpu_encode_choice())
+            choice = self._encode_row_video_choice(table, row, device_choices)
+            if choice is None:
+                raise ValueError(self.t('Select a video encoding device in row {row}').format(row=row + 1))
+            if not choice.chroma_format:
+                raise ValueError(self.t(
+                    'Select a verified chroma format for {device} in row {row}.'
+                ).format(device=self.encode_device_controls.device_label(choice.device), row=row + 1))
+            identity = self._encode_parameters_key(table, row, choice)
+            return {
+                'video_encode': choice if self.encode_device_controls.gpu_enabled else None,
+                'encoder_parameters': self._encode_parameters_by_source.get(identity),
+            }
 
-            def captured_video_options(
-                    table: QTableWidget, row: int, *, required: bool = True,
-            ) -> dict:
-                nonlocal device_choices
-                if not required:
-                    return {}
-                if device_choices is None:
-                    device_choices = self._current_encode_device_choices(encode_settings.cpu_encode_choice())
-                choice = self._encode_row_video_choice(table, row, device_choices)
-                if choice is None:
-                    raise ValueError(self.t('Select a video encoding device in row {row}').format(row=row + 1))
-                if not choice.chroma_format:
-                    raise ValueError(self.t(
-                        'Select a verified chroma format for {device} in row {row}.'
-                    ).format(device=self.encode_device_controls.device_label(choice.device), row=row + 1))
-                identity = self._encode_parameters_key(table, row, choice)
-                return {
-                    'video_encode': choice if self.encode_device_controls.gpu_enabled else None,
-                    'encoder_parameters': self._encode_parameters_by_source.get(identity),
-                }
+        track_selection_snapshot = copy.deepcopy(self._track_selection_config)
+        track_language_snapshot = copy.deepcopy(self._track_language_config)
+        audio_codec_snapshot = copy.deepcopy(self._track_lossless_audio_config)
 
-            track_selection_snapshot = copy.deepcopy(
-                getattr(self, '_track_selection_config', {}) or {}
-            )
-            track_language_snapshot = copy.deepcopy(
-                getattr(self, '_track_language_config', {}) or {}
-            )
-            audio_codec_snapshot = copy.deepcopy(
-                getattr(self, '_track_lossless_audio_config', {}) or {}
-            )
+        def captured_track_options(
+                track_key: str,
+                row_number: int,
+                *,
+                required: bool = True,
+                source_mkv: str = '',
+        ) -> dict[str, object]:
+            if required and track_key not in track_selection_snapshot:
+                raise ValueError(self.t('Encode row {row} has no captured track selection').format(row=row_number))
+            selection = track_selection_snapshot.get(track_key) or {}
+            audio_tracks = tuple(str(track_id) for track_id in selection.get('audio') or ())
+            subtitle_tracks = tuple(str(track_id) for track_id in selection.get('subtitle') or ())
+            configured_codecs = audio_codec_snapshot.get(track_key) or {}
+            # The disc demuxer still needs EL slots, but they do not produce separate output videos.
+            layers = self._available_track_selection_config.get(track_key, {}).get('enhancement', ())
+            edits = (self._matroska_edits.get(source_mkv, ContainerEdits()) if source_mkv else
+                     ContainerEdits(track_delays_ms=tuple(self._track_delay_config.get(track_key, {}).items())))
+            return {
+                'container_edits': edits,
+                'video_tracks': (tuple(str(t) for t in selection['video'] if str(t) not in layers)
+                                 if 'video' in selection else None),
+                'audio_tracks': audio_tracks,
+                'subtitle_tracks': subtitle_tracks,
+                'audio_codec_choices': tuple(
+                    str(configured_codecs.get(track_id) or encode_settings.default_lossless_audio_codec)
+                    for track_id in audio_tracks
+                ),
+                'track_language_overrides': tuple(
+                    (str(track_id), str(language))
+                    for track_id, language in (track_language_snapshot.get(track_key) or {}).items()
+                ),
+            }
 
-            def captured_track_options(
-                    track_key: str,
-                    row_number: int,
-                    *,
-                    is_sp_row: bool = False,
-                    required: bool = True,
-                    source_mkv: str = '',
-            ) -> dict[str, object]:
-                if track_key not in track_selection_snapshot:
-                    if required:
-                        message = (
-                            'SP row {row} has no captured track selection'
-                            if is_sp_row
-                            else 'Encode row {row} has no captured track selection'
-                        )
-                        raise ValueError(self.t(message).format(row=row_number))
-                    selection = {}
-                else:
-                    selection = track_selection_snapshot[track_key] or {}
-                audio_tracks = tuple(str(track_id) for track_id in selection.get('audio') or ())
-                subtitle_tracks = tuple(str(track_id) for track_id in selection.get('subtitle') or ())
-                configured_codecs = audio_codec_snapshot.get(track_key) or {}
-                # The disc demuxer still needs EL slots, but they do not produce separate output videos.
-                layers = self._available_track_selection_config.get(track_key, {}).get('enhancement', ())
-                edits = (self._matroska_edits.get(source_mkv, ContainerEdits()) if source_mkv else
-                         ContainerEdits(track_delays_ms=tuple(self._track_delay_config.get(track_key, {}).items())))
-                return {
-                    'container_edits': edits,
-                    'video_tracks': (tuple(str(t) for t in selection['video'] if str(t) not in layers)
-                                     if 'video' in selection else None),
-                    'audio_tracks': audio_tracks,
-                    'subtitle_tracks': subtitle_tracks,
-                    'audio_codec_choices': tuple(
-                        str(configured_codecs.get(track_id) or encode_settings.default_lossless_audio_codec)
-                        for track_id in audio_tracks
-                    ),
-                    'track_language_overrides': tuple(
-                        (str(track_id), str(language))
-                        for track_id, language in (track_language_snapshot.get(track_key) or {}).items()
-                    ),
-                }
-
-            input_mode = getattr(self, '_encode_input_mode', 'bdmv')
-            main_rows: list[EncodeRow] = []
-            sp_rows: list[EncodeRow] = []
-            selected_mpls: tuple[tuple[str, str], ...] = ()
-            demux_plan = None
-            if input_mode == 'demux':
-                panel = self.track_file_panel
-                demux_plan = panel.request(output_folder)
-                source_root = str(panel.source.root)
-                output_folder = str(Path(output_folder).resolve())
-                codecs = panel.audio_codecs(encode_settings.default_lossless_audio_codec)
-                columns = {key: i for i, key in enumerate(self._table2_labels_for_current_mode())}
-                planned = dict(demux_plan.outputs)
-                ordered = []
-                for i in range(self.table2.rowCount()):
-                    target = Path(output_folder) / self.table2.item(i, columns['output_name']).text()
-                    group = planned.pop(target, None)
-                    if not group:
-                        raise ValueError(self.t('Source changed. Reload the folder: {path}').format(path=source_root))
-                    ordered.append((target, group))
-                    source = self._get_remux_source_path_from_table2_row(i)
-                    videos = tuple(str(j) for j, t in enumerate(group) if t.kind == 'video')
-                    if source != next((str(t.path) for t in group if t.kind == 'video'), ''):
-                        raise ValueError(self.t('Source changed. Reload the folder: {path}').format(path=source_root))
-                    audio = tuple(str(j) for j, t in enumerate(group) if t.kind == 'audio')
-                    subtitles = tuple(str(j) for j, t in enumerate(group) if t.kind == 'subtitles')
-                    sub = self.table2.item(i, columns['sub_path'])
-                    lang = self.table2.cellWidget(i, columns['language'])
-                    main_rows.append(EncodeRow(
-                        source_path=source or str(next(t.path for t in group if t.kind in ('audio', 'subtitles'))),
-                        output_path=str(target), video_tracks=videos, source_video_ids=videos,
-                        audio_tracks=audio, subtitle_tracks=subtitles,
-                        audio_codec_choices=tuple(codecs.get(t.path, '') for t in group if t.kind == 'audio'),
-                        vpy_path=self.get_vpy_path_from_row(i) if videos else '', materialized_vpy=bool(videos),
-                        subtitle_path=sub.text().strip() if sub else '',
-                        subtitle_language=str(lang.currentData() or lang.currentText() or '') if lang else '',
-                        output_resolution=self._encode_row_resolution(self.table2, i) if videos else None,
-                        **captured_video_options(self.table2, i, required=bool(videos)),
-                    ))
-                if planned:
+        input_mode = getattr(self, '_encode_input_mode', 'bdmv')
+        main_rows: list[EncodeRow] = []
+        sp_rows: list[EncodeRow] = []
+        selected_mpls = None
+        demux_plan = None
+        if input_mode == 'demux':
+            panel = self.track_file_panel
+            demux_plan = panel.request(output_folder)
+            source_root = str(panel.source.root)
+            output_folder = str(Path(output_folder).resolve())
+            codecs = panel.audio_codecs(encode_settings.default_lossless_audio_codec)
+            columns = {key: i for i, key in enumerate(self._table2_labels_for_current_mode())}
+            planned = dict(demux_plan.outputs)
+            ordered = []
+            for i in range(self.table2.rowCount()):
+                target = Path(output_folder) / self.table2.item(i, columns['output_name']).text()
+                group = planned.pop(target, None)
+                if not group:
                     raise ValueError(self.t('Source changed. Reload the folder: {path}').format(path=source_root))
-                demux_plan = replace(demux_plan, outputs=tuple(ordered))
-            elif input_mode == 'remux':
-                source_root = self._normalize_path_input(
-                    self.remux_folder_path.text() if hasattr(self, 'remux_folder_path') else ''
-                )
-                if not source_root:
-                    raise FileNotFoundError(self.t('Select the remux folder'))
-                source_root = os.path.normpath(source_root)
-                if self._matroska_scan or self._remux_folder_debounce.isActive():
-                    raise ValueError(self.t('Reading MKV'))
-                if self._matroska_error:
-                    raise ValueError(self._matroska_error)
-                columns = {key: i for i, key in enumerate(ENCODE_REMUX_LABELS)}
-                for i in range(self.table2.rowCount()):
-                    path = self._get_remux_source_path_from_table2_row(i)
-                    file = self._matroska_inputs[path]
-                    if signature(path) != file.signature:
-                        raise ValueError(self.t('Source changed. Reload the folder: {path}').format(path=path))
-                    name = self.table2.item(i, columns['output_name']).filename()
-                    if not name.strip() or os.path.basename(name) != name or '/' in name or chr(92) in name:
-                        raise ValueError(self.t('Invalid encode output name in row {row}: {name}').format(
-                            row=i + 1, name=name))
-                    extension = os.path.splitext(path)[1].lower()
-                    if not name.lower().endswith(extension):
-                        name += extension
-                    relative = os.path.relpath(path, source_root)
-                    output_path = os.path.join(output_folder, os.path.dirname(relative), name)
-                    pending = not (os.path.isfile(output_path) and os.path.getsize(output_path) > 0)
-                    options = captured_track_options(
-                        media_track_key('mkv', path), i + 1, required=pending, source_mkv=path)
-                    ids = tuple(s['index'] for s in file.streams if s['codec_type'] == 'video')
-                    layers = tuple((s['enhancement_for'], s['index']) for s in file.streams if 'enhancement_for' in s)
-                    selected = options['video_tracks'] if options['video_tracks'] is not None else ids
-                    layer_ids = {layer for _, layer in layers}
-                    options['video_tracks'] = tuple(track for track in selected if track not in layer_ids)
-                    video = bool(options['video_tracks'])
-                    sub = self.table2.item(i, columns['sub_path'])
-                    lang = self.table2.cellWidget(i, columns['language'])
-                    main_rows.append(EncodeRow(
-                        source_path=path, output_path=output_path, source_signature=file.signature,
-                        vpy_path=self.get_vpy_path_from_row(i) if video else '', materialized_vpy=video,
-                        subtitle_path=sub.text().strip() if sub else '',
-                        subtitle_language=str(lang.currentData() or lang.currentText() or '') if lang else '',
-                        output_resolution=self._encode_row_resolution(self.table2, i) if video else None,
-                        **captured_video_options(self.table2, i, required=pending and video),
-                        source_video_ids=ids,
-                        enhancement_layers=tuple((base, layer) for base, layer in layers if base in selected),
-                        **options,
-                    ))
-            else:
-                source_root = os.path.normpath(self.bdmv_folder_path.text().strip())
-                self._validate_main_audio()
-                selected_mpls = tuple(self.get_selected_mpls_no_ext())
-                configuration = self._configuration_for_service_run() if selected_mpls or self.table2.rowCount() else {}
-                ordered_configuration = [
-                    (int(key), dict(configuration[key]))
-                    for key in sorted(configuration)
-                ]
-                if len(ordered_configuration) != self.table2.rowCount():
-                    raise ValueError(self.t('Task configuration does not match the visible encode rows'))
-                output_names = self._get_episode_output_names_from_table2()
-                subtitle_languages = self._get_episode_subtitle_languages_from_table2()
-                for row_index, (configuration_key, row_configuration) in enumerate(
-                        ordered_configuration):
-                    output_name = output_names[row_index].strip()
-                    if not output_name.lower().endswith('.mkv'):
-                        output_name += '.mkv'
-                    subtitle_item = self.table2.item(row_index, 0)
-                    subtitle_path = (
-                        subtitle_item.text().strip()
-                        if subtitle_item and subtitle_item.text()
-                        else ''
-                    )
-                    configured_mpls = os.path.normpath(
-                        str(row_configuration.get('selected_mpls') or '').strip()
-                    )
-                    if not os.path.isabs(configured_mpls):
-                        configured_root = os.path.normpath(
-                            str(row_configuration.get('folder') or source_root)
-                        )
-                        configured_mpls = os.path.join(
-                            configured_root,
-                            configured_mpls if configured_mpls.lower().startswith('bdmv' + os.sep)
-                            else os.path.join('BDMV', 'PLAYLIST', os.path.basename(configured_mpls)),
-                        )
-                    main_track_key = media_track_key('main', os.path.splitext(configured_mpls)[0] + '.mpls')
-                    options = captured_track_options(main_track_key, row_index + 1)
-                    video = options['video_tracks'] != ()
-                    main_rows.append(EncodeRow(
-                        source_path='',
-                        output_path=os.path.join(output_folder, output_name),
-                        vpy_path=self.get_vpy_path_from_row(row_index) if video else '',
-                        materialized_vpy=video,
-                        subtitle_path=os.path.normpath(subtitle_path) if subtitle_path else '',
-                        subtitle_language=subtitle_languages[row_index],
-                        configuration_key=configuration_key,
-                        configuration=row_configuration,
-                        output_resolution=self._encode_row_resolution(self.table2, row_index) if video else None,
-                        **captured_video_options(self.table2, row_index, required=video),
-                        **options,
-                    ))
-
-                if hasattr(self, 'table3'):
-                    main_output_paths = {
-                        os.path.normcase(os.path.abspath(row.output_path))
-                        for row in main_rows
-                    }
-                    for row_index in range(self.table3.rowCount()):
-                        sp_entry = SpEntry.from_mapping(
-                            self._table3_get_sp_entry_for_row(row_index)
-                        )
-                        output_name = sp_entry.output_name
-                        sp_output_path = (
-                            os.path.normpath(os.path.join(output_folder, output_name))
-                            if output_name
-                            else ''
-                        )
-                        uses_main_output = bool(
-                            sp_output_path and os.path.normcase(os.path.abspath(sp_output_path)) in main_output_paths
-                        )
-                        options = captured_track_options(
-                            sp_entry.track_key, row_index + 1, is_sp_row=True,
-                            required=sp_entry.selected,
-                        )
-                        video = (sp_entry.selected and not uses_main_output and sp_output_path.lower().endswith('.mkv')
-                                 and options['video_tracks'] != ())
-                        sp_rows.append(EncodeRow(
-                            source_path='',
-                            output_path=sp_output_path,
-                            vpy_path=self.get_sp_vpy_path_from_row(row_index) if video else '',
-                            materialized_vpy=video,
-                            sp_entry=sp_entry,
-                            selected=sp_entry.selected,
-                            uses_main_output=uses_main_output,
-                            output_resolution=self._encode_row_resolution(self.table3, row_index) if video else None,
-                            **captured_video_options(self.table3, row_index, required=video),
-                            **options,
-                        ))
-
-            dolby_vision_checkbox = getattr(self, 'mux_dolby_vision_checkbox', None)
-            request = EncodeRequest(
-                input_mode=input_mode,
-                source_root=source_root,
-                output_folder=os.path.normpath(output_folder),
-                main_rows=tuple(main_rows),
-                sp_rows=tuple(sp_rows),
-                settings=encode_settings,
-                demux_plan=demux_plan,
-                selected_mpls=selected_mpls,
-                chapter_titles=self.table1.chapter_titles() if input_mode == 'bdmv' else None,
-                track_names=disc_track_names(self) if input_mode == 'bdmv' else None,
-                track_formats=self.table1.filenames,
-                disc_covers=self.table1.disc_covers() if input_mode == 'bdmv' else None,
-                movie_mode=input_mode == 'bdmv' and self._is_movie_mode(),
-                mux_dolby_vision=(demux_plan.combine_dv if demux_plan else
-                                  dolby_vision_checkbox is None or dolby_vision_checkbox.isChecked()),
-                compress_pgs=self._app_config.remux.compress_pgs,
-                save_disc_error_log=self._app_config.remux.save_disc_error_log,
-                disc_errors=(self.table1.disc_errors() if input_mode == 'bdmv'
-                             and self._app_config.remux.save_disc_error_log else ()),
-                allow_partial_missing_non_video_tracks=(
-                    bool(getattr(
-                        getattr(self._app_config, 'remux', None),
-                        'allow_partial_missing_non_video_tracks',
-                        False,
-                    ))
-                ),
-                track_selection_config=track_selection_snapshot,
-                track_language_config=track_language_snapshot,
-                main_alternate_mpls={
-                    str(main_path): tuple(
-                        os.path.normpath(str(path))
-                        for path in (info.get('mpls_paths') or ())
-                        if str(path).strip()
-                    )
-                    for main_path, info in (
-                        getattr(self, '_whole_main_match_track_info_by_main', {}) or {}
-                    ).items()
-                },
+                ordered.append((target, group))
+                source = self._get_remux_source_path_from_table2_row(i)
+                videos = tuple(str(j) for j, t in enumerate(group) if t.kind == 'video')
+                if source != next((str(t.path) for t in group if t.kind == 'video'), ''):
+                    raise ValueError(self.t('Source changed. Reload the folder: {path}').format(path=source_root))
+                audio = tuple(str(j) for j, t in enumerate(group) if t.kind == 'audio')
+                subtitles = tuple(str(j) for j, t in enumerate(group) if t.kind == 'subtitles')
+                sub = self.table2.item(i, columns['sub_path'])
+                lang = self.table2.cellWidget(i, columns['language'])
+                main_rows.append(EncodeRow(
+                    source_path=source or str(next(t.path for t in group if t.kind in ('audio', 'subtitles'))),
+                    output_path=str(target), video_tracks=videos, source_video_ids=videos,
+                    audio_tracks=audio, subtitle_tracks=subtitles,
+                    audio_codec_choices=tuple(codecs.get(t.path, '') for t in group if t.kind == 'audio'),
+                    vpy_path=self.get_vpy_path_from_row(i) if videos else '', materialized_vpy=bool(videos),
+                    subtitle_path=sub.text().strip() if sub else '',
+                    subtitle_language=str(lang.currentData() or lang.currentText() or '') if lang else '',
+                    output_resolution=self._encode_row_resolution(self.table2, i) if videos else None,
+                    **captured_video_options(self.table2, i, required=bool(videos)),
+                ))
+            if planned:
+                raise ValueError(self.t('Source changed. Reload the folder: {path}').format(path=source_root))
+            demux_plan = replace(demux_plan, outputs=tuple(ordered))
+        elif input_mode == 'remux':
+            source_root = self._normalize_path_input(
+                self.remux_folder_path.text() if hasattr(self, 'remux_folder_path') else ''
             )
-            request = validate_encode_request(request, check_tools=True)
-        except Exception as error:
-            print_tb_string_terminal(traceback.format_exc())
-            self._show_error_dialog(str(error))
-            return
+            if not source_root:
+                raise FileNotFoundError(self.t('Select the remux folder'))
+            source_root = os.path.normpath(source_root)
+            if self._matroska_scan or self._remux_folder_debounce.isActive():
+                raise ValueError(self.t('Reading MKV'))
+            if self._matroska_error:
+                raise ValueError(self._matroska_error)
+            columns = {key: i for i, key in enumerate(ENCODE_REMUX_LABELS)}
+            for i in range(self.table2.rowCount()):
+                path = self._get_remux_source_path_from_table2_row(i)
+                file = self._matroska_inputs[path]
+                if signature(path) != file.signature:
+                    raise ValueError(self.t('Source changed. Reload the folder: {path}').format(path=path))
+                name = self.table2.item(i, columns['output_name']).filename()
+                if not name.strip() or os.path.basename(name) != name or '/' in name or chr(92) in name:
+                    raise ValueError(self.t('Invalid encode output name in row {row}: {name}').format(
+                        row=i + 1, name=name))
+                extension = os.path.splitext(path)[1].lower()
+                if not name.lower().endswith(extension):
+                    name += extension
+                relative = os.path.relpath(path, source_root)
+                output_path = os.path.join(output_folder, os.path.dirname(relative), name)
+                pending = not (os.path.isfile(output_path) and os.path.getsize(output_path) > 0)
+                options = captured_track_options(
+                    media_track_key('mkv', path), i + 1, required=pending, source_mkv=path)
+                ids = tuple(s['index'] for s in file.streams if s['codec_type'] == 'video')
+                layers = tuple((s['enhancement_for'], s['index']) for s in file.streams if 'enhancement_for' in s)
+                selected = options['video_tracks'] if options['video_tracks'] is not None else ids
+                layer_ids = {layer for _, layer in layers}
+                options['video_tracks'] = tuple(track for track in selected if track not in layer_ids)
+                video = bool(options['video_tracks'])
+                sub = self.table2.item(i, columns['sub_path'])
+                lang = self.table2.cellWidget(i, columns['language'])
+                main_rows.append(EncodeRow(
+                    source_path=path, output_path=output_path, source_signature=file.signature,
+                    vpy_path=self.get_vpy_path_from_row(i) if video else '', materialized_vpy=video,
+                    subtitle_path=sub.text().strip() if sub else '',
+                    subtitle_language=str(lang.currentData() or lang.currentText() or '') if lang else '',
+                    output_resolution=self._encode_row_resolution(self.table2, i) if video else None,
+                    **captured_video_options(self.table2, i, required=pending and video),
+                    source_video_ids=ids,
+                    enhancement_layers=tuple((base, layer) for base, layer in layers if base in selected),
+                    **options,
+                ))
+        else:
+            source_root = self._normalize_path_input(self.bdmv_folder_path.text())
+            outputs, selected_mpls = self._capture_main_outputs(sp_entries)
+            for output in outputs:
+                row_index = output.row
+                output_name = output.name.strip()
+                main_track_key = media_track_key('main', str(output.configuration['selected_mpls']) + '.mpls')
+                options = captured_track_options(main_track_key, row_index + 1)
+                video = options['video_tracks'] != ()
+                main_rows.append(EncodeRow(
+                    source_path='',
+                    output_path=os.path.join(output_folder, output_name),
+                    vpy_path=self.get_vpy_path_from_row(row_index) if video else '',
+                    materialized_vpy=video,
+                    subtitle_path=os.path.normpath(output.subtitle) if output.subtitle else '',
+                    subtitle_language=output.language,
+                    configuration_key=row_index,
+                    configuration=output.configuration,
+                    output_resolution=self._encode_row_resolution(self.table2, row_index) if video else None,
+                    **captured_video_options(self.table2, row_index, required=video),
+                    **options,
+                ))
 
-        cancel_event = threading.Event()
-        self._current_cancel_event = cancel_event
-        self._exe_button_default_text = self.exe_button.text()
-        self._update_exe_button_progress(0, 'Preparing')
-        self._encode_thread = QThread(self)
-        self._encode_worker = EncodeWorker(request, cancel_event)
-        self._encode_worker.moveToThread(self._encode_thread)
-        self._encode_thread.started.connect(self._encode_worker.run)
-        self._encode_worker.progress.connect(self._on_exe_button_progress_value)
-        self._encode_worker.label.connect(self._on_exe_button_progress_text)
+            main_output_paths = {
+                os.path.normcase(os.path.abspath(row.output_path))
+                for row in main_rows
+            }
+            for row_index, sp_entry in enumerate(sp_entries):
+                output_name = sp_entry.output_name
+                sp_output_path = (
+                    os.path.normpath(os.path.join(output_folder, output_name))
+                    if output_name
+                    else ''
+                )
+                uses_main_output = bool(
+                    not sp_entry.standalone and sp_output_path
+                    and os.path.normcase(os.path.abspath(sp_output_path)) in main_output_paths
+                )
+                # Selected SP rows have already been validated for both disc workflows.
+                options = captured_track_options(sp_entry.track_key, row_index + 1, required=False)
+                video = (sp_entry.selected and not uses_main_output and sp_output_path.lower().endswith('.mkv')
+                         and options['video_tracks'] != ())
+                sp_rows.append(EncodeRow(
+                    source_path='',
+                    output_path=sp_output_path,
+                    vpy_path=self.get_sp_vpy_path_from_row(row_index) if video else '',
+                    materialized_vpy=video,
+                    sp_entry=sp_entry,
+                    selected=sp_entry.selected,
+                    uses_main_output=uses_main_output,
+                    output_resolution=self._encode_row_resolution(self.table3, row_index) if video else None,
+                    **captured_video_options(self.table3, row_index, required=video),
+                    **options,
+                ))
 
-        if isinstance(self._encode_worker, QObject):
-            for terminal_signal in (
-                    self._encode_worker.finished,
-                    self._encode_worker.finished_with_warnings,
-                    self._encode_worker.finished_with_errors,
-                    self._encode_worker.canceled,
-                    self._encode_worker.failed,
-            ):
-                terminal_signal.connect(self._encode_worker.deleteLater)
-                terminal_signal.connect(self._encode_thread.quit)
-            self._encode_thread.finished.connect(self._encode_thread.deleteLater)
-
-        def cleanup():
-            self._current_cancel_event = None
-            self._reset_exe_button()
-            self._encode_thread = None
-            self._encode_worker = None
-
-        def on_finished():
-            cleanup()
-            self._show_bottom_message('Blu-ray encode completed!')
-
-        def on_finished_with_warnings(message: str):
-            cleanup()
-            self._show_bottom_message('Blu-ray encode completed!')
-            self._show_task_summary(self.t('Encode completed with warnings'), message)
-
-        def on_finished_with_errors(message: str):
-            cleanup()
-            self._show_bottom_message('Blu-ray encode completed with errors')
-            self._show_task_summary(self.t('Encode completed with errors'), message)
-
-        def on_canceled():
-            cleanup()
-
-        def on_failed(message: str):
-            cleanup()
-            self._show_error_dialog(message)
-
-        self._encode_worker.finished.connect(on_finished)
-        self._encode_worker.finished_with_warnings.connect(on_finished_with_warnings)
-        self._encode_worker.finished_with_errors.connect(on_finished_with_errors)
-        self._encode_worker.canceled.connect(on_canceled)
-        self._encode_worker.failed.connect(on_failed)
-        self._encode_thread.start()
+        dolby_vision_checkbox = getattr(self, 'mux_dolby_vision_checkbox', None)
+        return EncodeRequest(
+            input_mode=input_mode,
+            source_root=source_root,
+            output_folder=os.path.normpath(output_folder),
+            main_rows=tuple(main_rows),
+            sp_rows=tuple(sp_rows),
+            settings=encode_settings,
+            demux_plan=demux_plan,
+            mux_dolby_vision=(demux_plan.combine_dv if demux_plan else
+                              dolby_vision_checkbox is None or dolby_vision_checkbox.isChecked()),
+            track_selection_config=track_selection_snapshot,
+            track_language_config=track_language_snapshot,
+            **self._capture_media_options(selected_mpls),
+        )
 
     def generate_subtitle(self, silent_mode: bool = False):
         if (
@@ -1337,7 +1188,12 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 self._encode_setting_updating = False
         self._refresh_cpu_encode_command()
 
-    def init_encode_box(self):
+    def init_encode_box(self) -> None:
+        self.encode_box = QGroupBox(self.t('Encode'), self)
+        self.encode_box.setObjectName('encodeBox')
+        self.encode_box.setProperty('workspaceSection', True)
+        self.encode_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.encode_box.setVisible(False)
         self._reload_encode_preset_parameters()
         # SvtAv1EncApp presets use a different CLI. The encode task supplies
         # the 12-bit profile when needed and normal presets avoid overlay frames.
@@ -1352,7 +1208,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
 
         self.encode_device_controls = EncodeDeviceControls(self.t, self.encode_box)
         layout.addWidget(self.encode_device_controls)
-        self.encode_assistant = EncodeAssistant(self)
         self.encode_assistant_button = QPushButton(self.t('AI encode assistant'), self.encode_box)
         self.encode_assistant_button.setVisible(encode_mcp_supported())
         self.encode_assistant_button.clicked.connect(lambda: self.encode_assistant.open())
@@ -1457,10 +1312,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         self.encode_resolution_row = OutputResolutionControls(
             self.t, self.encode_box, source_for_custom=self._encode_resolution_source_path,
         )
-        for table in (self.table2, self.table3):
-            model = table.model()
-            for changed in (model.dataChanged, model.rowsInserted, model.rowsRemoved, model.modelReset):
-                changed.connect(self.encode_resolution_row.schedule_source_refresh)
         layout.addWidget(self.encode_resolution_row)
         layout.addWidget(audio_row)
 
@@ -1571,10 +1422,10 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         sub_pack_layout.setSpacing(4)
         sub_pack_row.setLayout(sub_pack_layout)
 
-        sub_pack_layout.addWidget(QLabel('Subtitle Packaging:', sub_pack_row))
-        self.sub_pack_external_radio = QRadioButton('External', sub_pack_row)
-        self.sub_pack_soft_radio = QRadioButton('Softsub', sub_pack_row)
-        self.sub_pack_hard_radio = QRadioButton('Hardsub', sub_pack_row)
+        sub_pack_layout.addWidget(QLabel(self.t('Subtitle Packaging:'), sub_pack_row))
+        self.sub_pack_external_radio = QRadioButton(self.t('External'), sub_pack_row)
+        self.sub_pack_soft_radio = QRadioButton(self.t('Softsub'), sub_pack_row)
+        self.sub_pack_hard_radio = QRadioButton(self.t('Hardsub'), sub_pack_row)
         self.sub_pack_external_radio.setChecked(True)
 
         sub_pack_layout.addWidget(self.sub_pack_external_radio)
@@ -1589,8 +1440,105 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         sub_pack_group.addButton(self.sub_pack_hard_radio)
         self._sub_pack_group = sub_pack_group
         self._sub_pack_row = sub_pack_row
+        self.hdr_to_sdr_checkbox.toggled.connect(self._refresh_media_names)
+        for combo in (self.encode_tool_combo, self.encode_bit_depth_combo, self.encode_device_controls.cpu_box.chroma):
+            combo.currentIndexChanged.connect(self._refresh_media_names)
+        def update_subtitle_mode(_button, checked):
+            if checked:
+                self._vpy_binding_timer.start()
+                self._refresh_media_names()
+
+        self._sub_pack_group.buttonToggled.connect(update_subtitle_mode)
 
         self._update_language_combo_enabled_state()
+
+    def _capture_media_requests(self, discs: bool) -> tuple[MediaRequest, ...]:
+        requests = []
+        planned_outputs = set()
+        demux_bases = []
+        count = self.disc_tasks.count() if discs else 1
+        for index in range(count):
+            with self.disc_tasks.capture(index):
+                try:
+                    entries = ()
+                    if discs:
+                        if self._sp_scan_error:
+                            raise ValueError(self.t('SP track scan failed; refresh the source before starting the task'))
+                        entries = tuple(SpEntry.from_mapping(self._table3_get_sp_entry_for_row(row))
+                                        for row in range(self.table3.rowCount()))
+                        for row, entry in enumerate(entries, 1):
+                            entry.validate_output_name(row)
+                            if entry.selected and entry.track_key not in self._track_selection_config:
+                                raise ValueError(self.t('SP row {row} has no captured track selection').format(row=row))
+                    if self.get_selected_function_id() == 3:
+                        request = self._capture_remux_request(entries)
+                        demux_bases.extend(reserve_remux_outputs(request, planned_outputs))
+                    else:
+                        request = validate_encode_request(self._capture_encode_request(entries), check_tools=True,
+                                                          planned_outputs=planned_outputs)
+                    requests.append(request)
+                except Exception as error:
+                    if count == 1:
+                        raise
+                    heading = task_label(index + 1, count, self.bdmv_folder_path.text())
+                    raise ValueError(f'{heading}\n{error}') from error
+        if demux_bases:
+            check_demux_bases(demux_bases, chapters=self.export_chapters_checkbox.isChecked())
+        return tuple(requests)
+
+    def _start_media_worker(self, requests: tuple[MediaRequest, ...]) -> None:
+        first = requests[0]
+        encode = isinstance(first, EncodeRequest)
+        demux = isinstance(first, RemuxRequest) and first.demux
+        worker = MediaWorker(requests, self)
+        if encode:
+            self._encode_thread = worker
+        self._current_cancel_event = worker.cancel_event
+        self._exe_button_default_text = self.exe_button.text()
+        if len(requests) > 1:
+            self.exe_button.task = 1, len(requests), first.source_root if encode else first.bdmv_path
+        self._update_exe_button_progress(0, 'Preparing')
+        controls = self.content_scroll.widget() if len(requests) > 1 else self.remux_mode_row
+        controls.setEnabled(False)
+        worker.progress.connect(self._on_exe_button_progress_value)
+        worker.label.connect(self._on_exe_button_progress_text)
+
+        def on_task(current, total, path):
+            if not worker.cancel_event.is_set():
+                self.exe_button.task = current, total, path
+                self._update_exe_button_progress(0, 'Preparing')
+
+        def on_finished():
+            self._current_cancel_event = None
+            self._encode_thread = None
+            controls.setEnabled(True)
+            self._reset_exe_button()
+            if self._close_pending:
+                return
+            message = '\n\n'.join(worker.messages)
+            if worker.errors:
+                if encode:
+                    self._show_bottom_message('Blu-ray encode completed with errors')
+                    self._show_task_summary(self.t('Encode completed with errors'), message)
+                else:
+                    self._show_error_dialog(message)
+            elif not worker.canceled:
+                if isinstance(first, MuxRequest):
+                    title = 'Muxing completed!'
+                elif encode:
+                    title = 'Blu-ray encode completed!'
+                elif demux:
+                    title = 'Demux completed with warnings' if message else 'Demux completed!'
+                else:
+                    title = 'Blu-ray remux completed with warnings' if message else 'Blu-ray remux completed!'
+                self._show_bottom_message(title)
+                if message:
+                    self._show_task_summary(self.t('Encode completed with warnings' if encode else title), message)
+
+        worker.task_started.connect(on_task)
+        worker.finished.connect(on_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
 
     def main(self):
         """Dispatch Execute without rebuilding the GUI state being executed.
@@ -1615,7 +1563,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             except (OSError, ValueError) as error:
                 self._show_error_dialog(str(error))
                 return
-            self._start_remux_worker(request)
+            self._start_media_worker((request,))
             return
         if getattr(self, '_bdmv_load_pending', False):
             return
@@ -1623,25 +1571,22 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         function_id = self.get_selected_function_id()
         if function_id in (3, 4):
             uses_bdmv_sp = function_id == 3 or getattr(self, '_encode_input_mode', 'bdmv') == 'bdmv'
-            if uses_bdmv_sp and getattr(self, '_sp_scan_error', ''):
-                self._show_error_dialog(self.t('SP track scan failed; refresh the source before starting the task'))
-                return
             if uses_bdmv_sp and getattr(self, '_sp_scan_thread', None) is not None:
                 self._sp_scan_pending_function_id = function_id
                 self.exe_button.setEnabled(False)
                 self._update_exe_button_progress(value=0, text='Waiting for SP track scan')
                 return
-            if uses_bdmv_sp and (table3 := getattr(self, 'table3', None)) is not None:
-                track_selection = self._track_selection_config or {}
-                try:
-                    for row in range(table3.rowCount()):
-                        sp_entry = SpEntry.from_mapping(self._table3_get_sp_entry_for_row(row))
-                        sp_entry.validate_output_name(row + 1)
-                        if sp_entry.selected and sp_entry.track_key not in track_selection:
-                            raise ValueError(self.t('SP row {row} has no captured track selection').format(row=row + 1))
-                except (TypeError, ValueError) as error:
-                    self._show_error_dialog(str(error))
-                    return
+            if uses_bdmv_sp and (self.disc_tasks.pending or self.disc_tasks.busy()):
+                self._show_bottom_message('Reading Subtitles' if not self.disc_tasks.pending else 'Loading...')
+                return
+            try:
+                requests = self._capture_media_requests(uses_bdmv_sp)
+            except Exception as error:
+                print_tb_string_terminal(traceback.format_exc())
+                self._show_error_dialog(str(error))
+                return
+            self._start_media_worker(requests)
+            return
         if function_id in (1, 2) and self.match_panels[function_id].scan:
             self._show_bottom_message(self.t('Reading MKV' if function_id == 2 else 'Reading Subtitles'))
             return
@@ -1649,10 +1594,6 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self.generate_subtitle()
         if function_id == 2:
             self.add_chapters()
-        if function_id == 3:
-            self.remux_episodes()
-        if function_id == 4:
-            self.encode_bluray()
         if function_id == 5:
             self.diy_page.author.start()
 
@@ -1686,7 +1627,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 selection = None if tuple(states) == chapter_window.default_selection else tuple(states)
                 if selection != note.variant_selection:
                     note.variant_selection = selection
-                    self.refresh_sp_table(self._last_configuration_34)
+                    self.refresh_sp_table()
                 return
         finally:
             chapter_window.deleteLater()
@@ -1957,6 +1898,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             if isinstance(editor, EpisodeSubtitleEdit):
                 editor.match(path)
         self._update_language_combo_enabled_state()
+        if disc:
+            self._refresh_media_names()
 
     def on_subtitle_folder_path_change(self):
         raw = self.subtitle_folder_path.text()
@@ -2150,15 +2093,12 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             )
 
     def select_bdmv_folder(self, *, iso=False):
-        start = self.bdmv_folder_path.text().strip()
-        if os.path.isfile(start):
-            start = os.path.dirname(start)
-        if iso:
-            path = choose_path(self, self.t("Select ISO"), start, directory=False, name_filter="ISO (*.iso *.ISO)")
-        else:
-            path = choose_path(self, self.t("Select folder"), start)
+        path = choose_disc_input(self, self.bdmv_folder_path.text().strip(), iso=iso)
         if path:
-            self.bdmv_folder_path.setText(os.path.normpath(path))
+            if self.disc_tasks.page:
+                self.disc_tasks.add_paths([os.path.normpath(path)])
+            else:
+                self.bdmv_folder_path.setText(os.path.normpath(path))
 
     def _output_parent_folder(self) -> str:
         path = self._normalize_path_input(self.output_folder_path.text())

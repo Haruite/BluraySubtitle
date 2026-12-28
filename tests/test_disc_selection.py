@@ -96,6 +96,38 @@ class DiscSelectionTests(unittest.TestCase):
         self.assertEqual(extra_content([clips["pad"], clips["warning"]], startup=False, count=2), clips["warning"])
         self.assertFalse(extra_content([clips["warning"], clips["interview"]], startup=False, count=2).omit)
 
+    def test_skipped_episode_keeps_next_output_and_allows_independent_commentary(self):
+        table = QTableWidget(2, len(REMUX_LABELS))
+        source = {0: dict(start_at_chapter=1, end_at_chapter=7), 1: dict(start_at_chapter=7, end_at_chapter=13)}
+        gui = SimpleNamespace(table2=table, _table2_labels_for_current_mode=lambda: REMUX_LABELS,
+                              _generate_configuration_from_ui_inputs=lambda: source, _is_movie_mode=lambda _: False)
+        for row, state in enumerate((Qt.CheckState.Unchecked, Qt.CheckState.Checked)):
+            table.setItem(row, REMUX_LABELS.index('bdmv_index'), QTableWidgetItem('1'))
+            selection = QTableWidgetItem()
+            selection.setCheckState(state)
+            table.setItem(row, REMUX_LABELS.index('select'), selection)
+            detail = QTableWidgetItem(f'clip{row}')
+            detail.setData(Qt.ItemDataRole.UserRole, (100 * row + 3, 100 * row + 98))
+            table.setItem(row, REMUX_LABELS.index('m2ts_file_detail'), detail)
+        captured = ConfigurationModesMixin._configuration_for_service_run(gui)
+        self.assertEqual(captured, {1: dict(source[1], m2ts_file_detail='clip1',
+                                            cut_start_pts=103, cut_end_pts=198, angle=1)})
+        self.assertEqual(len(source), 2)
+
+        commentary = SpSelectionItem(False, '', disc_root='disc', allow_default_selection=True)
+        commentary.apply_selection(True)
+        targets = OutputTracksMixin._main_attachments(gui)
+        self.assertTrue(targets[1, 'clip1'].selected)
+        commentary.update_availability(targets[1, 'clip0'], tracks=True)
+        self.assertTrue(commentary.flags() & Qt.ItemFlag.ItemIsEnabled)
+        self.assertEqual(commentary.checkState(), Qt.CheckState.Checked)
+        self.assertIsNone(commentary.attachment)
+        table.item(0, REMUX_LABELS.index('select')).setCheckState(Qt.CheckState.Checked)
+        commentary.update_availability(OutputTracksMixin._main_attachments(gui)[1, 'clip0'], tracks=True)
+        self.assertEqual(commentary.attachment.row, 0)
+        self.assertEqual(commentary.checkState(), Qt.CheckState.Checked)
+        table.deleteLater()
+
     def test_movie_time_cuts_reverse_coverage_but_preserve_manual_sp_selection(self):
         table = QTableWidget(1, len(ENCODE_SP_LABELS))
         select = SpSelectionItem(True, "Included", disc_root="movie", allow_default_selection=True)
@@ -224,7 +256,7 @@ class DiscSelectionTests(unittest.TestCase):
         source = QTableWidget()
         table.setCellWidget(0, BDMV_LABELS.index('info'), source)
         source.menu_titles = {'00008': (heading('First', [0, 1]), heading('Second', [3, 2]))}
-        owner = SimpleNamespace(table1=table, _is_movie_mode=lambda: False)
+        owner = SimpleNamespace(table1=table)
         row = dict(bdmv_index=1, selected_mpls='00008', disc_output_name='Series', chapter_index=3, end_at_chapter=5)
         names = OutputTracksMixin._build_episode_output_name_map(owner, {0: row})
         self.assertEqual(names[0], 'EP1 Series - Second.mkv')
@@ -341,9 +373,6 @@ class DiscSelectionTests(unittest.TestCase):
             outputs.setItem(row, output_col, QTableWidgetItem(f'{folder} edited episode {row % 2 + 1}'))
         owner.table2 = outputs
         owner.get_selected_function_id = lambda: 3
-        owner.get_selected_mpls_no_ext = lambda: ConfigurationModesMixin.get_selected_mpls_no_ext(owner)
-        owner._bdmv_index_for_table1_folder_norm = lambda path: (
-            RemuxEpisodeLayoutMixin._bdmv_index_for_table1_folder_norm(owner, path))
         RemuxEpisodeLayoutMixin._align_output_rows_to_selected_discs(owner)
         self.assertEqual([outputs.item(row, output_col).text() for row in range(outputs.rowCount())], [
             f'{folder} edited episode {episode}'

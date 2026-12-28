@@ -18,30 +18,25 @@ from src.core.settings import ENCODE_DEMUX_LABELS
 from src.core import REMUX_LABELS, ENCODE_LABELS, ENCODE_REMUX_LABELS, CURRENT_UI_LANGUAGE, ENCODE_SP_LABELS, \
     MPLS_INFO_LABELS
 from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_ROLE
-from src.runtime.gui_runtime_classes.media_names import DiscMediaNames
+from src.runtime.gui_runtime_classes.media_names import DiscMediaNames, DiscOutputSuffixes
 from src.runtime.gui_runtime_classes.disc_table_widget import (
-    MenuFilename, menu_output_caption, selected_playlist_paths, translated_caption,
+    MenuFilename, menu_output_caption, translated_caption,
 )
 from src.runtime.gui_runtime_classes.disc_translation import translate_loaded_discs
 from src.runtime.gui_runtime_classes.sp_table_items import (
-    SP_CHAPTER_WINDOW_ROLE, SP_STANDALONE_TRACKS_ROLE, SpHintItem, SpOutputNameItem, SpSelectionItem, output_name as stored_name,
+    SP_CHAPTER_WINDOW_ROLE, MainAttachment, SpHintItem, SpOutputNameItem,
+    SpSelectionItem, output_name as stored_name,
 )
 from src.runtime.chapter_files import chapter_entries
 from src.runtime.services import BluraySubtitle
 from src.exports.utils import parse_time_to_seconds
-from src.runtime.audio_conversion import is_immersive_audio_codec
+from src.runtime.stream_naming import disc_track_name
 from src.runtime.sp import (
     SpEntry, media_track_key, filter_m2ts_file_detail_by_basenames,
     m2ts_file_detail_segments_contained_in,
 )
-from src.runtime.services_split.misc_workflows import (
-    _movie_sp_duration_matches_main,
-)
 from src.core.disc_options import SP_CATEGORIES
 from .gui_base import BluraySubtitleGuiBase
-
-
-_SP_MAIN_OUTPUT_KEY_ROLE = Qt.ItemDataRole.UserRole + 5
 
 
 class OutputTracksMixin(BluraySubtitleGuiBase):
@@ -74,7 +69,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         self._recompute_sp_output_names()
 
     def _refresh_media_names(self) -> None:
-        if (self.get_selected_function_id() not in (3, 4) or not self.table1.filenames.uses_media_names
+        if (self.get_selected_function_id() not in (3, 4)
                 or not self._bdmv_source_state_path or self._bdmv_load_pending or getattr(self, "_sp_scan_in_progress", False)
                 or (self.get_selected_function_id() == 4 and self._encode_input_mode != 'bdmv')
                 or (self.get_selected_function_id() == 3 and self.mux_files_radio.isChecked())):
@@ -94,6 +89,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 if item is None:
                     continue
                 saved = item.data(Qt.ItemDataRole.UserRole)
+                name = disc_track_name(name, item.track_suffix)
                 item.menu_filename = menu_names[row]
                 item.menu_preview = item.menu_filename.preview
                 item.setData(Qt.ItemDataRole.UserRole, name)
@@ -130,8 +126,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 ordinals[series].append(ordinal)
 
         media = DiscMediaNames(self) if self.table1.filenames.uses_media_names else None
-        if media:
-            media.collect_attachments(rows, detail_column)
+        if media and detail_column is not None:
+            media.collect_attachments()
         prefixes = {series: iter(episode_prefixes(numbers, mixed=False)) for series, numbers in ordinals.items()}
         sequence = Counter()
         result: dict[int, str] = {}
@@ -148,7 +144,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             fallback, named = batch.main_names(
                 self.table1.filenames, bdmv_index, source_name, os.path.splitext(os.path.basename(playlist))[0], movie,
                 '' if movie else next(prefixes[series]), sequence[bdmv_index], counts[bdmv_index], title,
-                media=media.main(row_index, bdmv_index, movie, playlist, detail_column) if media else None,
+                media=media.main(row_index, playlist) if media else None,
             )
             menu_name = MenuFilename(caption, fallback, named)
             if menu_names is not None:
@@ -243,6 +239,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             'chapter_window': out_item.data(SP_CHAPTER_WINDOW_ROLE) if out_item else None,
             'angle': getattr(out_item, 'angle', 1),
             'commentary_main': getattr(out_item, 'commentary_main', ''),
+            'standalone': isinstance(sel_item, SpSelectionItem) and sel_item.attachment is None,
             'ocr_threshold': self.table1.ocr_threshold,
             'filenames': self.table1.filenames,
             'text_language': (getattr(self.table1.disc_type(bi - 1), 'text_language', '')
@@ -481,15 +478,12 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
 
     def _movie_main_duration_map_from_table1(self) -> dict[int, float]:
         result = {}
-        for row in range(self.table1.rowCount()):
-            root = self.table1.item(row, 0)
-            if root and root.checkState() == Qt.CheckState.Checked and self._is_movie_mode(row + 1):
-                table = self.table1.playlists(row)
-                if table is not None:
-                    for path in selected_playlist_paths(table, root.text()):
-                        if playlist := self._loaded_playlist(path):
-                            result[row + 1] = playlist.chapter.get_total_time()
-                            break
+        for disc, _, paths in self.table1.selected_discs():
+            if self._is_movie_mode(disc):
+                for path in paths:
+                    if playlist := self._loaded_playlist(path):
+                        result[disc] = playlist.chapter.get_total_time()
+                        break
         return result
 
     def _apply_table3_uncheck_rows_covered_by_table2(self, only_bdmv_index=None) -> None:
@@ -545,23 +539,23 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             if not reason and (main_dur := main_duration_by_bdmv.get(bdmv_index)) is not None:
                 dur_item = self.table3.item(r, dur_col)
                 dur_sec = parse_time_to_seconds(dur_item.text()) if dur_item else 0.0
-                if sel_item.category == 'unknown' and _movie_sp_duration_matches_main(dur_sec, main_dur):
+                # The SP duration column displays milliseconds.
+                if sel_item.category == 'unknown' and main_dur >= 0 and abs(dur_sec - main_dur) < 0.001:
                     reason = 'Its duration is close to the main movie.'
             if reason:
                 with QSignalBlocker(self.table3):
                     sel_item.uncovered_default = (sel_item.default_selected, sel_item.default_reason)
                     sel_item.set_default(False, reason)
 
-    def _attachment_output_names(self, previews: dict[tuple[int, str], str] | None = None
-                                 ) -> dict[tuple[int, str], str | None]:
+    def _main_attachments(self) -> dict[tuple[int, str], MainAttachment | None]:
         """Key movies by the matched playlist and episodes by the visible source interval."""
         labels = self._table2_labels_for_current_mode()
         if not labels or 'm2ts_file_detail' not in labels:
             return {}
         detail_col = labels.index('m2ts_file_detail')
         disc_col = labels.index('bdmv_index')
-        names: dict[tuple[int, str], str | None] = {}
-        for row, output_name in enumerate(self._get_episode_output_names_from_table2()):
+        targets: dict[tuple[int, str], MainAttachment | None] = {}
+        for row in range(self.table2.rowCount()):
             disc_item = self.table2.item(row, disc_col)
             detail_item = self.table2.item(row, detail_col)
             if disc_item is None or detail_item is None:
@@ -576,15 +570,37 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 detail = stem.removesuffix('.mpls') + '.mpls' if stem else ''
             if disc > 0 and detail:
                 key = (disc, detail)
-                name = output_name.strip()
-                if name and not name.lower().endswith('.mkv'):
-                    name += '.mkv'
-                # Duplicate episode details have no unique attachment target.
-                names[key] = None if key in names else name
-                if previews is not None and names[key]:
-                    item = self.table2.item(row, labels.index('output_name'))
-                    previews[key] = getattr(item, 'menu_preview', '')
-        return names
+                # Resolve against every row, including skipped episodes. A duplicate
+                # interval is still ambiguous if only one of its outputs is checked.
+                selection = self.table2.item(row, labels.index('select'))
+                targets[key] = None if key in targets else MainAttachment(
+                    row, selection is not None and selection.checkState() == Qt.CheckState.Checked,
+                )
+        return targets
+
+    def _on_main_selection_changed(self, item: QTableWidgetItem) -> None:
+        if item.column() == self.table2.property('columnKeys').index('select'):
+            self._set_main_selection(item.checkState() == Qt.CheckState.Checked, row=item.row())
+
+    def _set_main_selection(self, selected: bool, *, row: int | None = None) -> None:
+        labels = self.table2.property('columnKeys')
+        column = labels.index('select')
+        state = Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked
+        unchecked = self.table1.unchecked_outputs
+        rows = range(self.table2.rowCount()) if row is None else (row,)
+        with QSignalBlocker(self.table2):
+            for index in rows:
+                item = self.table2.item(index, column)
+                if item is None:
+                    continue
+                item.setCheckState(state)
+                if selected:
+                    unchecked.discard(item.episode_key)
+                else:
+                    unchecked.add(item.episode_key)
+        # A matching SP can become a standalone file, including its own name and encoder.
+        disc = self.table2.item(row, labels.index('bdmv_index')) if row is not None else None
+        self._recompute_sp_output_names(int(disc.text()) if disc else None)
 
     def _on_main_output_name_changed(self, first: QModelIndex, last: QModelIndex, roles: list[int]) -> None:
         # Row population emits dataChanged without roles. Its normal refresh handles SP membership.
@@ -598,18 +614,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             return
         if labels not in (REMUX_LABELS, ENCODE_LABELS):
             return
-        if any(self._is_movie_mode(int(item.text())) for row in range(first.row(), last.row() + 1)
-               if (item := self.table2.item(row, labels.index('bdmv_index'))) is not None):
-            self._recompute_sp_output_names()
-            return
-        names = self._attachment_output_names()
-        if not names:
-            return
-        sp_output_col = ENCODE_SP_LABELS.index('output_name')
-        for row in range(self.table3.rowCount()):
-            item = self.table3.item(row, sp_output_col)
-            if item is not None and (name := names.get(item.data(_SP_MAIN_OUTPUT_KEY_ROLE))) is not None:
-                item.setText(name)
+        disc = self.table2.item(first.row(), labels.index('bdmv_index')) if first.row() == last.row() else None
+        self._recompute_sp_output_names(int(disc.text()) if disc else None)
 
     def _refresh_table3_m2ts_file_detail(self, only_bdmv_index: Optional[int] = None):
         if not hasattr(self, 'table3') or not self.table3:
@@ -701,19 +707,15 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         sp_folder = formats.label("SP folder")
         sp_prefix = formats.label("SP prefix")
         media = DiscMediaNames(self) if formats.uses_media_names else None
-        main_names = {}
+        suffixes = DiscOutputSuffixes(self)
         main_labels = self._table2_labels_for_current_mode()
-        if media and main_labels in (REMUX_LABELS, ENCODE_LABELS):
-            self._refresh_episode_output_names(main_labels)
+        main_col = main_labels.index('output_name')
+        main_rows = defaultdict(list)
         for row in range(self.table2.rowCount()):
             volume = self.table2.item(row, main_labels.index('bdmv_index'))
-            output = self.table2.item(row, main_labels.index('output_name'))
-            if volume and output and int(volume.text()) in batch.movies:
-                stem = os.path.basename(stored_name(output).strip())
-                if stem.lower().endswith('.mkv'):
-                    stem = stem[:-4]
-                main_names.setdefault(int(volume.text()), stem)
-        rows_by_vol: dict[int, list[int]] = {}
+            if volume:
+                main_rows[int(volume.text())].append(row)
+        rows_by_vol: dict[int, list[int]] = {volume: [] for volume in main_rows}
         for r in range(self.table3.rowCount()):
             try:
                 bdmv_index = int(self.table3.item(r, bdmv_col).text().strip())
@@ -723,27 +725,26 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         if only_bdmv_index is not None:
             rows_by_vol = {k: v for k, v in rows_by_vol.items() if int(k) == int(only_bdmv_index)}
 
-        main_previews = {}
-        attachment_names = self._attachment_output_names(main_previews)
-        audio_only_cache: dict[tuple[int, str], bool] = {}
-        single_audio_ext_cache: dict[tuple[int, str, str], str] = {}
-        single_sub_ext_cache: dict[tuple[int, str, str], str] = {}
+        attachments = self._main_attachments()
         cfg = self._track_selection_config or {}
         export_chapters = function_id == 3 and self.demux_radio.isChecked() and self.export_chapters_checkbox.isChecked()
+        attached = defaultdict(list)
+        standalone_count = Counter()
         for bdmv_index, rows in rows_by_vol.items():
-            linked_keys: dict[int, tuple[int, str]] = {}
-            standalone_count = 0
             for r in rows:
                 it = self.table3.item(r, sel_col)
+                if it is None:
+                    continue
                 detail_item = self.table3.item(r, detail_col)
                 output = self.table3.item(r, out_col)
                 target = getattr(output, 'commentary_main', '')
                 attachment_key = (bdmv_index, target or (detail_item.text().strip() if detail_item else ''))
                 window = output.data(SP_CHAPTER_WINDOW_ROLE) if output else None
-                attached = window is None and attachment_names.get(attachment_key) is not None
-                if it and it.media_key and it.media_key in cfg:
+                match = attachments.get(attachment_key) if window is None else None
+                available = True
+                if it.media_key in cfg:
                     available = any(cfg[it.media_key].get(kind) for kind in ('video', 'audio', 'subtitle'))
-                    if not available and export_chapters and not attached:
+                    if not available and export_chapters and not (match and match.selected):
                         # A Demux row may export just the authored chapters.
                         name = self.table3.item(r, mpls_col).text()
                         note = self.table1.playlists(bdmv_index - 1).playlist_notes.get(name)
@@ -752,14 +753,36 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                             start, end = window or (0, timeline.duration)
                             available = bool(chapter_entries(timeline, start, end, note.chapter_names(self.table1),
                                                              omit_empty=True))
-                    with QSignalBlocker(self.table3):
-                        it.update_availability(available)
-                if attached:
-                    linked_keys[r] = attachment_key
-                    continue
-                if it and it.flags() & Qt.ItemFlag.ItemIsEnabled and it.checkState() == Qt.CheckState.Checked:
-                    standalone_count += 1
-            digits = max(2, len(str(standalone_count)))
+                with QSignalBlocker(self.table3):
+                    it.update_availability(match, tracks=available)
+                if it.tracks_selected:
+                    if it.attachment is None:
+                        standalone_count[bdmv_index] += 1
+                    elif it.media_key in cfg:
+                        attached[it.attachment.row].append((it.media_key, cfg[it.media_key], r))
+
+        # Filename parameters and extensions must use the same resolved SP selections.
+        if media:
+            self._refresh_episode_output_names(main_labels)
+        for bdmv_index, rows in rows_by_vol.items():
+            # An attached commentary contributes its sound and subtitles, never a second video.
+            main_name = ''
+            with QSignalBlocker(self.table2.model()):
+                for row in main_rows[bdmv_index]:
+                    item = self.table2.item(row, main_col)
+                    if item is None:
+                        continue
+                    volume = self.table2.item(row, main_labels.index('bdmv_index'))
+                    playlist = str(volume.data(Qt.ItemDataRole.UserRole) or '')
+                    key = media_track_key('main', playlist + '.mpls')
+                    sub = self.table2.item(row, main_labels.index('sub_path'))
+                    soft = bool(sub and sub.text().strip() and (function_id == 3 or self.sub_pack_soft_radio.isChecked()))
+                    suffix = suffixes.suffix(key, cfg.get(key, {}), attached=attached[row], soft_subtitle=soft)
+                    item.set_track_suffix(suffix)
+                    if not main_name and bdmv_index in batch.movies:
+                        main_name = os.path.splitext(os.path.basename(stored_name(item).strip()))[0]
+            self.table2.viewport().update()
+            digits = max(2, len(str(standalone_count[bdmv_index])))
             seq = 0
             for r in rows:
                 yield
@@ -772,11 +795,11 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 can_select = bool(sel_it and sel_it.flags() & Qt.ItemFlag.ItemIsEnabled)
                 selected = can_select and sel_it.checkState() == Qt.CheckState.Checked
                 out_item.setData(READ_ONLY_HINT_ROLE, 'Select this item first.' if can_select and not selected else None)
-                attachment_key = linked_keys.get(r)
-                linked_name = attachment_names[attachment_key] if attachment_key is not None else None
-                out_item.setData(_SP_MAIN_OUTPUT_KEY_ROLE, None)
+                attachment = sel_it.attachment if sel_it else None
+                main_item = self.table2.item(attachment.row, main_col) if attachment else None
+                linked_name = stored_name(main_item) if main_item else None
                 out_item.menu_filename = None
-                out_item.menu_preview = main_previews.get(attachment_key, '') if linked_name is not None else ''
+                out_item.menu_preview = getattr(main_item, 'menu_preview', '')
                 flags = out_item.flags() & ~Qt.ItemFlag.ItemIsEditable
                 if selected and linked_name is None:
                     flags |= Qt.ItemFlag.ItemIsEditable
@@ -790,9 +813,9 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 m2ts_type = type_item.text().strip() if type_item else ''
                 video_only = bool(type_item and type_item.data(Qt.ItemDataRole.UserRole))
 
-                def _set_sp_out(rel: str):
+                def _set_sp_out(rel: str, suffix: str = ''):
                     # Galleries and menu images retain their literal file or folder name.
-                    out_item.track_output = rel.lower().endswith('.mkv')
+                    out_item.track_suffix = suffix
                     if not rel:
                         path = ''
                     elif linked_name is None:
@@ -804,11 +827,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                             out_item.menu_filename = MenuFilename(caption, f'{sp_folder}/{fallback}{extension}', path)
                             path = out_item.menu_filename.select(self.table1.ocr_threshold)
                         if edited_name is not None:
-                            path = edited_name
-                            if path and out_item._demux() and not path.lower().endswith('.mkv'):
-                                path += '.mkv'
+                            path = disc_track_name(edited_name, suffix) if suffix else edited_name
                     else:
-                        out_item.setData(_SP_MAIN_OUTPUT_KEY_ROLE, attachment_key)
                         path = linked_name
                     out_item.setText(path)
                     if function_id == 4:
@@ -929,12 +949,15 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 if not selected:
                     _set_sp_out('')
                     continue
+                if main_item is not None:
+                    _set_sp_out(linked_name, main_item.track_suffix)
+                    continue
                 # Generated labels such as angle numbers still belong to the SP
                 # suggestion, but cannot supply a recognized disc title.
                 if not caption:
                     fallback_title, menu_title = menu_title or fallback_title, ''
                 fallback, base_with_suffix = batch.sp_names(
-                    formats, bdmv_index, main_names.get(bdmv_index),
+                    formats, bdmv_index, main_name,
                     os.path.splitext(mpls_file)[0], sp_no, base_name + name_suffix,
                     fallback_title, menu_title, media=media.sp(r) if media and not special and m2ts_type != "igs_menu" else None,
                 )
@@ -955,141 +978,18 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 if (not mpls_file) and m2ts_type == 'igs_menu':
                     _set_sp_out(f'{base_with_suffix}')
                     continue
-                # Standalone subtitle and audio streams can report zero duration.
-                # Only a verified gallery or IG menu gets a directory instead of a file.
                 key = sel_it.media_key or SpEntry.from_mapping(self._table3_get_sp_entry_for_row(r)).track_key
-                if sel_it.track_choices and key not in cfg:
-                    available, tr = sel_it.track_choices
-                    if self.select_all_tracks_checkbox.isChecked():
-                        tr = available
-                elif key in cfg:
-                    tr = cfg[key]
-                    available = self._available_track_selection_config.get(key)
+                if key in cfg:
+                    tracks = cfg[key]
+                elif sel_it.track_choices:
+                    available, chosen = sel_it.track_choices
+                    tracks = available if self.select_all_tracks_checkbox.isChecked() else chosen
                 else:
                     # A row without parsed tracks still needs its worker result.
                     _set_sp_out('')
                     continue
-                if function_id == 3 and self.demux_radio.isChecked():
-                    # Keep the shared output identity for matching attached SP tracks.
-                    _set_sp_out(f'{base_with_suffix}.mkv')
-                    continue
-                sel_audio = list(tr.get('audio') or [])
-                sel_sub = list(tr.get('subtitle') or [])
-                if (not sel_audio) and (not sel_sub):
-                    # Filters control the default check. A manually selected video is still an MKV.
-                    _set_sp_out(f'{base_with_suffix}.mkv' if tr.get('video') else '')
-                    continue
-                is_audio_only = bool(available and available.get('audio') and not available.get('video'))
-                if m2ts_files and available is None:
-                    src = os.path.join(self._get_stream_dir_for_bdmv_index(bdmv_index), m2ts_files[0])
-                    cache_key = (int(bdmv_index), os.path.normpath(src))
-                    if cache_key in audio_only_cache:
-                        is_audio_only = bool(audio_only_cache[cache_key])
-                    else:
-                        is_audio_only = BluraySubtitle._is_audio_only_media(src)
-                        audio_only_cache[cache_key] = bool(is_audio_only)
-                if len(sel_audio) == 1 and len(sel_sub) == 0 and is_audio_only:
-                    # Single audio -> extract raw elementary stream.
-                    ext = 'audio'
-                    if m2ts_files:
-                        src = os.path.join(self._get_stream_dir_for_bdmv_index(bdmv_index), m2ts_files[0])
-                        ext_cache_key = (int(bdmv_index), os.path.normpath(src), str(sel_audio[0]))
-                        if ext_cache_key in single_audio_ext_cache:
-                            ext = str(single_audio_ext_cache[ext_cache_key] or 'audio')
-                        else:
-                            streams = type_item.data(SP_STANDALONE_TRACKS_ROLE) if type_item else None
-                            if streams is None:
-                                if mpls_file:
-                                    playlist_dir = self._get_playlist_dir_for_bdmv_index(bdmv_index)
-                                    streams = self._read_mpls_track_info(os.path.join(playlist_dir, mpls_file))
-                                elif str(src).lower().endswith('.m2ts'):
-                                    streams = self._read_m2ts_track_info(src)
-                                else:
-                                    streams = BluraySubtitle._read_media_streams(src)
-                            for s in streams:
-                                if str(s.get('codec_type') or '') != 'audio':
-                                    continue
-                                if str(s.get('index', '')) == str(sel_audio[0]):
-                                    c = str(s.get('codec_name') or '').lower()
-                                    if (
-                                            self.get_selected_function_id() == 4
-                                            and self._is_lossless_audio_stream_dict(s)
-                                    ):
-                                        configured_targets = (
-                                            getattr(self, '_track_lossless_audio_config', {}) or {}
-                                        ).get(key, {}) or {}
-                                        target_codec = str(
-                                            configured_targets.get(str(sel_audio[0]))
-                                            or self._current_encode_lossless_audio_codec()
-                                        ).strip().lower()
-                                        ext = {'aac': 'm4a'}.get(target_codec, target_codec)
-                                    elif self._is_lossless_audio_stream_dict(s):
-                                        immersive_audio = is_immersive_audio_codec(
-                                            c,
-                                            s.get('profile'),
-                                            s.get('track_name'),
-                                        )
-                                        convert_immersive = bool(
-                                            self._app_config.remux.convert_immersive_audio_to_flac
-                                        )
-                                        if immersive_audio and not convert_immersive:
-                                            ext = 'dts' if 'dts' in c else 'thd'
-                                        else:
-                                            ext = 'flac'
-                                    elif c in ('dts', 'dts_hd'):
-                                        ext = 'dts'
-                                    elif c in ('truehd', 'mlp'):
-                                        ext = 'flac'
-                                    else:
-                                        ext = {'aac': 'm4a'}.get(c, c or 'audio')
-                                    break
-                            single_audio_ext_cache[ext_cache_key] = ext
-                    _set_sp_out(f'{base_with_suffix}.{ext}')
-                    continue
-                if len(sel_audio) > 1 and len(sel_sub) == 0 and is_audio_only:
-                    _set_sp_out(f'{base_with_suffix}.mka')
-                    continue
-                if not mpls_file:
-                    if m2ts_type in ('private_or_other', 'mixed_non_video'):
-                        _set_sp_out('')
-                        continue
-                    if m2ts_type == 'audio_with_subtitle':
-                        _set_sp_out(f'{base_with_suffix}.mka')
-                        continue
-                    if m2ts_type == 'subtitle_only':
-                        if len(sel_sub) <= 0:
-                            _set_sp_out('')
-                            continue
-                        if len(sel_sub) == 1:
-                            ext = 'sup'
-                            if m2ts_files:
-                                src = os.path.join(self._get_stream_dir_for_bdmv_index(bdmv_index), m2ts_files[0])
-                                ext_cache_key = (int(bdmv_index), os.path.normpath(src), str(sel_sub[0]))
-                                if ext_cache_key in single_sub_ext_cache:
-                                    ext = str(single_sub_ext_cache[ext_cache_key] or 'sup')
-                                else:
-                                    streams = type_item.data(SP_STANDALONE_TRACKS_ROLE) if type_item else None
-                                    if streams is None:
-                                        streams = self._read_m2ts_track_info(src) if str(src).lower().endswith(
-                                            '.m2ts') else BluraySubtitle._read_media_streams(src)
-                                    for s in streams:
-                                        if str(s.get('codec_type') or '') not in ('subtitle', 'subtitles'):
-                                            continue
-                                        if str(s.get('index', '')) == str(sel_sub[0]):
-                                            c = str(s.get('codec_name') or '').lower()
-                                            if c == 'textst':
-                                                ext = 'mks'
-                                            elif c in ('subrip', 'srt'):
-                                                ext = 'srt'
-                                            else:
-                                                ext = 'sup'
-                                            break
-                                    single_sub_ext_cache[ext_cache_key] = ext
-                            _set_sp_out(f'{base_with_suffix}.{ext}')
-                            continue
-                        _set_sp_out(f'{base_with_suffix}.mks')
-                        continue
-                _set_sp_out(f'{base_with_suffix}.mkv')
+                suffix = suffixes.suffix(key, tracks, sp_row=r)
+                _set_sp_out(base_with_suffix + suffix if suffix else '', suffix)
 
         # The scan can add a media type to a duplicate hint after initial sizing.
         if self._bdmv_load_dialog is not None or self._sp_scan_in_progress:
@@ -1131,11 +1031,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     if isinstance(select_item, SpSelectionItem) and select_item.no_tracks:
                         visible_keys.add(select_item.media_key)
                         continue
-                    if not (
-                            select_item
-                            and select_item.flags() & Qt.ItemFlag.ItemIsEnabled
-                            and select_item.checkState() == Qt.CheckState.Checked
-                    ):
+                    if not select_item or not select_item.tracks_selected:
                         continue
                     entry = self._table3_get_sp_entry_for_row(row)
                     visible_keys.add(SpEntry.from_mapping(entry).track_key)
@@ -1161,7 +1057,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 self._apply_select_all_tracks_to_main_and_sp()
             elif (self._bdmv_source_state_path and self.get_selected_function_id() in (3, 4)
                   and not (self.get_selected_function_id() == 4 and self._encode_input_mode != 'bdmv')):
-                self.refresh_sp_table(self._last_configuration_34)
+                self.refresh_sp_table()
         except Exception as exc:
             self._show_error_dialog(str(exc))
 
@@ -1197,6 +1093,5 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         if not item or function_id not in (3, 4) or (function_id == 4 and self._encode_input_mode != 'bdmv'):
             return
         if item.column() == ENCODE_SP_LABELS.index('select'):
-            with QSignalBlocker(self.table3):
-                item.setData(Qt.ItemDataRole.UserRole, 'user')
+            item.manual_selection = item.checkState() == Qt.CheckState.Checked
             self._refresh_sp_outputs_after_selection_change()

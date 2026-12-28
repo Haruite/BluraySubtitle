@@ -4,20 +4,18 @@ from __future__ import annotations
 
 import os
 import re
-from collections import Counter
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from src.bdmv.chapter import PlaylistTimeline
-from src.bdmv.metadata import Title, folder_name
-from src.bdmv.selection import work_title
+from src.bdmv.metadata import folder_name
 from src.bdmv.track_names import OutputTrackName
 from src.core.filenames import ChapterNames, DiscBatchNames, FilenamePreferences
 from src.core.naming_text import reserved_basename
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
-from src.runtime.audio_conversion import AudioEncodingSettings, validate_audio_cleanup_tools
+from src.runtime.audio_conversion import AudioEncodingSettings, audio_gap_sidecar_path, validate_audio_cleanup_tools
 from src.runtime.sp import SpEntry
+from src.runtime.stream_naming import DISC_TRACK_SUFFIXES
 
 
 def remux_output_directory(
@@ -33,43 +31,13 @@ def remux_output_directory(
     return destination
 
 
-def mkv_output_name(name: str, row: int) -> str:
+def disc_output_name(name: str, row: int, *, mkv_only: bool = False) -> str:
     if not name.strip():
         raise ValueError(translate_text('Episode output name is empty in row {row}').format(row=row))
     if (name.rstrip(' .') != name or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
             or reserved_basename(name)):
         raise ValueError(translate_text('Invalid episode output name in row {row}: {name}').format(row=row, name=name))
-    return name if name.lower().endswith('.mkv') else name + '.mkv'
-
-
-def movie_batch_names(volumes: dict[int, tuple[Title, str]]) -> DiscBatchNames:
-    return DiscBatchNames.from_volumes(
-        ((i, title.disc_text, "movie", "") for i, (title, _) in volumes.items()),
-        works={i: work_title(title.text, root, kind="movie") for i, (title, root) in volumes.items()},
-        folders={i: folder_name(root) for i, (_, root) in volumes.items()},
-    )
-
-
-def movie_output_names(
-        disc_rows: list[tuple[int, str, str]], title: Callable[[str, str], Title],
-        formats: FilenamePreferences = FilenamePreferences(), *, captions: dict[str, str] | None = None,
-        media=None, batch: DiscBatchNames | None = None,
-) -> list[tuple[str, str]]:
-    """Use the same volume and alternate-cut numbering in the GUI and batch jobs."""
-    counts = Counter(index for index, _, _ in disc_rows)
-    sequence = Counter()
-    sources = {index: (folder, playlist) for index, folder, playlist in disc_rows}
-    volumes = {i: (title(folder, playlist), folder) for i, (folder, playlist) in sources.items()}
-    batch = batch or movie_batch_names(volumes)
-    names = []
-    for index, _, playlist in disc_rows:
-        sequence[index] += 1
-        mpls = os.path.splitext(os.path.basename(playlist))[0]
-        caption = captions.get(playlist, "") if captions else ""
-        _, name = batch.main_names(formats, index, batch.folders[index], mpls, True, "",
-                                   sequence[index], counts[index], caption, media=media.get(playlist) if media else None)
-        names.append((volumes[index][0].text, name))
-    return names
+    return name if name.lower().endswith('.mkv' if mkv_only else DISC_TRACK_SUFFIXES) else name + '.mkv'
 
 
 @dataclass(frozen=True)
@@ -78,7 +46,6 @@ class RemuxRequest:
 
     bdmv_path: str
     subtitle_files: tuple[str, ...]
-    complete_bluray_folder: bool
     output_folder: str
     configuration: dict[int, dict[str, int | str]]
     selected_mpls: tuple[tuple[str, str], ...]
@@ -91,7 +58,6 @@ class RemuxRequest:
     convert_lossless_audio_to_flac: bool = True
     convert_immersive_audio_to_flac: bool = False
     allow_partial_missing_non_video_tracks: bool = False
-    clean_audio_tracks: bool = True
     audio_encoding: AudioEncodingSettings = AudioEncodingSettings()
     # ``main::`` and MPLS-backed ``sp::`` values use provider-qualified MPLS slot keys.
     # Legacy decimal PIDs are accepted while normalizing a captured request. MKV and
@@ -112,12 +78,46 @@ class RemuxRequest:
     disc_errors: tuple[dict, ...] = ()
 
 
+def reserve_remux_outputs(request: RemuxRequest, planned_outputs: set[str]) -> list[str]:
+    """Reserve visible destinations across inputs without reading the media again."""
+    for subtitle in request.subtitle_files:
+        if subtitle and not os.path.isfile(subtitle):
+            raise FileNotFoundError(translate_text('Subtitle file does not exist: {path}').format(path=subtitle))
+    main = [os.path.abspath(os.path.join(request.output_folder, disc_output_name(name, row)))
+            for row, name in enumerate(request.episode_output_names, 1)]
+    main_paths = {os.path.normcase(path) for path in main}
+    outputs = list(main)
+    for entry in request.sp_entries:
+        if not entry.selected:
+            continue
+        output = entry.output_path(request.output_folder)
+        # Attached SP tracks share a main output only within this input.
+        if entry.standalone or os.path.normcase(output) not in main_paths:
+            outputs.append(output)
+    bases = []
+    for path in outputs:
+        suffix = os.path.splitext(path)[1]
+        if request.demux and suffix.lower() not in ('', '.png'):
+            bases.append(path)
+            continue
+        paths = [path]
+        if request.save_audio_gaps and not request.demux:
+            paths.append(audio_gap_sidecar_path(path))
+        for target in paths:
+            key = os.path.normcase(target)
+            if key in planned_outputs:
+                raise ValueError(translate_text('Duplicate output path: {path}').format(path=target))
+            if os.path.lexists(target):
+                raise FileExistsError(translate_text('Output file already exists: {path}').format(path=target))
+            planned_outputs.add(key)
+    return bases
+
+
 def validate_remux_tools(request: RemuxRequest) -> None:
     require_tool_path('TS_MUXER_PATH')
     if not request.demux:
         require_tool_path('MKV_MERGE_PATH')
-    process_audio = (request.clean_audio_tracks and request.audio_encoding.cleanup_enabled
-                     or request.convert_lossless_audio_to_flac)
+    process_audio = request.audio_encoding.cleanup_enabled or request.convert_lossless_audio_to_flac
     if process_audio or request.save_disc_error_log:
         validate_audio_cleanup_tools()
     if process_audio:
@@ -166,5 +166,5 @@ class RemuxMainJob:
     angle: int = 1
 
 
-__all__ = ['RemuxMainJob', 'RemuxRequest', 'main_windows', 'mkv_output_name', 'movie_output_names',
-           'remux_output_directory']
+__all__ = ['RemuxMainJob', 'RemuxRequest', 'main_windows', 'disc_output_name',
+           'remux_output_directory', 'reserve_remux_outputs', 'validate_remux_tools']

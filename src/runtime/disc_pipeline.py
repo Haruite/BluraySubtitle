@@ -25,13 +25,12 @@ from src.runtime.audio_conversion import (
 from src.runtime.disc_audio import prepare_audio
 from src.runtime.disc_demux import DiscDemuxer, DiscMedia, Piece, Source, Track, disc_delays_ms
 from src.runtime.video_timeline import main_video_track
-from src.runtime.stream_naming import OutputFormats, dv_selected
+from src.runtime.stream_naming import MATROSKA_SUFFIXES, OutputFormats, dv_selected
 from src.runtime.dolby_vision import inspect_dolby_vision, mux_dolby_vision_layers
 from src.runtime.encode_source import matroska_static_hdr_arguments
 from src.runtime.mvc import prepare_stereo
 from src.runtime.sp import SpJob
 
-MATROSKA_SUFFIXES = ('.mkv', '.mka', '.mks')
 
 
 @dataclass(frozen=True)
@@ -169,7 +168,8 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
         start, end = 0, 0
         if job.entry.mpls_file:
             timeline = timeline_for(job.source_path, job.entry.angle)
-            if job.entry.commentary_main and timeline.items != timeline_for(job.episode_main_mpls_path, main_angle).items:
+            if (job.episode_main_mpls_path and job.entry.commentary_main
+                    and timeline.items != timeline_for(job.episode_main_mpls_path, main_angle).items):
                 # Chapter marks can differ. The ordered clip windows must still be identical.
                 raise ValueError(translate_text(
                     'SP row {row} does not match the movie timeline or output: {path}'
@@ -243,7 +243,7 @@ def selected_sources(job: DiscJob, keep_dv: bool) -> tuple[Source, ...]:
 
 def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
                  primary: DiscMedia | None = None,
-                 encode=False, stereo_layout='2d', keep_dv=True, clean=True, lossless=False, immersive=False, demux=False,
+                 encode=False, stereo_layout='2d', keep_dv=True, lossless=False, immersive=False, demux=False,
                  progress_name: str = '', extraction_progress: Callable[[int], None] | None = None) -> DiscMedia:
     def report_track_progress(text: str) -> None:
         reader.service._progress(text=reader.service.t('{operation}: {name}').format(
@@ -327,11 +327,14 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
     suffix = Path(job.output).suffix.lower()
     standalone = not demux and suffix not in MATROSKA_SUFFIXES
     if standalone and len(tracks) == 1 and tracks[0].kind == 'audio':
-        codec = {'.m4a': 'aac', '.flac': 'flac', '.opus': 'opus'}.get(suffix, '')
+        if encode:
+            codec = {'.m4a': 'aac', '.flac': 'flac', '.opus': 'opus'}.get(suffix, '')
+        else:
+            codec = 'flac' if lossless and suffix == '.flac' else ''
         media = replace(media, tracks=(replace(tracks[0], target=codec),))
         if codec == 'aac':
             settings = replace(settings, standalone_m4a=True)
-    media = prepare_audio(media, work, settings, clean=clean and not standalone,
+    media = prepare_audio(media, work, settings, clean=not standalone,
                           lossless=lossless and not standalone, immersive=immersive or standalone,
                           cancel_event=reader.cancel, error_log=reader.error_log,
                           progress=report_track_progress if progress_name else reader.service._progress)
@@ -363,6 +366,12 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
 
 def _standalone(media: DiscMedia, output: Path, cancel_event) -> None:
     track, = media.tracks
+    if track.kind == 'subtitles' and track.codec == 'pgs' and output.suffix.lower() == '.sup':
+        if len(track.pieces) > 1 or track.pieces[0].start:
+            _join_pgs(track, output)
+        else:
+            shutil.copyfile(track.pieces[0].path, output)
+        return
     if track.pieces[0].start or track.pieces[-1].end + track.early_end_ticks != media.duration or any(
             a.end != b.start for a, b in zip(track.pieces, track.pieces[1:])):
         raise RuntimeError(translate_text('Standalone audio output cannot preserve playlist gaps: {path}').format(path=output))

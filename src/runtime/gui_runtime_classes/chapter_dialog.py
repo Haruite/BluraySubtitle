@@ -230,8 +230,8 @@ def chapter_outputs(gui, by_output):
     if gui.table2.rowCount():
         configuration = gui._configuration_for_service_run()
         names = gui._get_episode_output_names_from_table2()
-        for key, name in zip(sorted(configuration, key=int), names, strict=True):
-            row = configuration[key]
+        for key, row in configuration.items():
+            name = names[key]
             playlist = Path(row['selected_mpls']).name
             if not playlist.endswith('.mpls'):
                 playlist += '.mpls'

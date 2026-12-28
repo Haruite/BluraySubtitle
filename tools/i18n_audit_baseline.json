@@ -198,16 +198,6 @@
       "count": 1
     },
     {
-      "path": "src/runtime/gui_runtime_classes/encode_worker.py",
-      "text": "[BluraySubtitle] Encode worker: canceled.",
-      "count": 1
-    },
-    {
-      "path": "src/runtime/gui_runtime_classes/encode_worker.py",
-      "text": "[BluraySubtitle] Encode worker: finished successfully.",
-      "count": 1
-    },
-    {
       "path": "src/runtime/gui_runtime_classes/merge_worker.py",
       "text": "[BluraySubtitle] Merge worker (movie mode): finished successfully.",
       "count": 1
@@ -220,16 +210,6 @@
     {
       "path": "src/runtime/gui_runtime_classes/merge_worker.py",
       "text": "[BluraySubtitle] Merge worker: finished successfully.",
-      "count": 1
-    },
-    {
-      "path": "src/runtime/gui_runtime_classes/remux_worker.py",
-      "text": "[BluraySubtitle] Remux worker: canceled.",
-      "count": 1
-    },
-    {
-      "path": "src/runtime/gui_runtime_classes/remux_worker.py",
-      "text": "[BluraySubtitle] Remux worker: finished successfully.",
       "count": 1
     },
     {
@@ -1151,51 +1131,6 @@
       "path": "src/runtime/services_split/subtitle_and_chapter_pipeline.py",
       "text": "[sp-mux-debug] _write_custom_chapter_for_segment: not a file mpls_path=",
       "count": 1
-    },
-    {
-      "path": "src/scripts/batch_remux_movie.py",
-      "text": " disc(s) under ",
-      "count": 1
-    },
-    {
-      "path": "src/scripts/batch_remux_movie.py",
-      "text": "--- remux ",
-      "count": 1
-    },
-    {
-      "path": "src/scripts/batch_remux_movie.py",
-      "text": ": cannot chdir to PLAYLIST (",
-      "count": 1
-    },
-    {
-      "path": "src/scripts/batch_remux_movie.py",
-      "text": ": cannot chdir to disc root (",
-      "count": 1
-    },
-    {
-      "path": "src/scripts/batch_remux_movie.py",
-      "text": ": empty movie configuration",
-      "count": 1
-    },
-    {
-      "path": "src/scripts/batch_remux_movie.py",
-      "text": ": no main MPLS found",
-      "count": 1
-    },
-    {
-      "path": "src/scripts/batch_remux_movie.py",
-      "text": "Found ",
-      "count": 1
-    },
-    {
-      "path": "src/scripts/batch_remux_movie.py",
-      "text": "No BDMV/PLAYLIST found under ",
-      "count": 1
-    },
-    {
-      "path": "src/scripts/batch_remux_movie.py",
-      "text": "Skip remux ",
-      "count": 5
     }
   ],
   "unmapped_translation_calls": []

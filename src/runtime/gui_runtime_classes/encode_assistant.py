@@ -985,6 +985,10 @@ class EncodeAssistant(QObject):
             for index in range(table.rowCount()):
                 if kind == 'sp' and not gui._is_independent_sp_video_row(index):
                     continue
+                if kind == 'main' and 'select' in columns:
+                    selection = table.item(index, columns.index('select'))
+                    if selection is None or selection.checkState() != Qt.CheckState.Checked:
+                        continue
                 key = gui._encode_row_source_key(table, index)
                 if not key or (self.row_key is not None and key != self.row_key):
                     continue

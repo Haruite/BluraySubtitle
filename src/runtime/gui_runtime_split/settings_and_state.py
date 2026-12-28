@@ -56,7 +56,7 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
         self.encode_device_controls.restore(encode)
         self._refresh_cpu_encode_command()
 
-    def _apply_saved_encode_defaults(self) -> None:
+    def _apply_saved_encode_defaults(self, *, devices=None) -> None:
         self._apply_saved_encode_devices()
         encode = self._app_config.encode
         self._set_combo_value(
@@ -92,7 +92,7 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
         )
         self.encode_device_controls.refresh(
             self._resolved_tool_paths.get("FFMPEG_PATH", ""),
-            self._resolved_tool_paths.get("FFPROBE_PATH", ""),
+            self._resolved_tool_paths.get("FFPROBE_PATH", ""), detected=devices,
         )
 
     def _sync_output_folder(self, parent: str = '', *, typing: bool = False) -> None:
@@ -241,6 +241,7 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
             self.table1.fit_disc_rows()
             self.table1.height_handle.set_default_height(ui.tables.sources_height)
             self.table2.height_handle.set_default_height(ui.tables.main_height)
+            self.disc_tasks.table.height_handle.set_default_height(ui.tables.main_height)
             self.table3.height_handle.set_default_height(ui.tables.sp_height)
         if previous is None or ui.theme != previous.theme:
             self._apply_theme(ui.theme)
@@ -379,7 +380,7 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
                 self._refresh_track_selection_config_for_selected_main()
                 self._resync_episode_tables_from_main_mpls_selection()
             elif rules_changed and loaded_disc:
-                self.refresh_sp_table(self._last_configuration_34)
+                self.refresh_sp_table()
             elif loaded_disc and (tools_changed or selected.ui.mpls_player != previous.ui.mpls_player
                                   or selected.ui.video_player != previous.ui.video_player):
                 self._refresh_sp_play_buttons()

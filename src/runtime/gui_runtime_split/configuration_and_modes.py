@@ -7,17 +7,19 @@ from collections.abc import Generator
 from typing import Optional
 
 from PyQt6.QtCore import QSignalBlocker, Qt
-from PyQt6.QtWidgets import QAbstractItemView, QComboBox, QTableWidgetItem, QTableWidget
+from PyQt6.QtWidgets import QAbstractItemView, QComboBox, QTableWidgetItem
 
 from src.bdmv.chapter import Chapter
 from src.core import ENCODE_LABELS, ENCODE_SP_LABELS, REMUX_LABELS, \
     DEFAULT_APPROX_EPISODE_DURATION_SECONDS, CURRENT_UI_LANGUAGE, EPISODE_LABELS, BDMV_LABELS
-from src.exports.utils import print_exc_terminal
-from src.runtime.gui_runtime_classes.disc_table_widget import selected_playlist_paths
-from src.runtime.gui_runtime_classes.episode_subtitle import EpisodeSubtitleEdit
-from src.runtime.gui_runtime_classes.sp_table_items import DiscOutputNameItem
-from src.runtime.gui_runtime_classes.disc_file_rows import bind_disc_files, episode_numbers
+from src.core import disc_files
 from src.core.episode_files import match_files
+from src.exports.utils import print_exc_terminal
+from src.runtime.gui_runtime_classes.episode_subtitle import EpisodeSubtitleEdit
+from src.runtime.gui_runtime_classes.media_names import disc_track_names
+from src.runtime.gui_runtime_classes.sp_table_items import DiscOutputNameItem
+from src.runtime.gui_runtime_classes.disc_file_rows import MainOutput, bind_disc_files, episode_numbers
+from src.runtime.sp import SpEntry
 from .gui_base import BluraySubtitleGuiBase
 
 
@@ -55,6 +57,8 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             table.setProperty('demuxOutputs', active and self.demux_radio.isChecked())
             table.viewport().update()
         self.remux_mode_row.setVisible(active)
+        if active:
+            self.disc_tasks.setVisible(not mux)
         loose = self.get_selected_function_id() == 4 and self._encode_input_mode == 'demux'
         tracks = (active and mux) or loose
         self.track_file_panel.setVisible(tracks)
@@ -76,10 +80,12 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         if switched and not mux:
             if self._bdmv_source_state_path is None and self.bdmv_folder_path.text().strip():
                 self.on_bdmv_folder_path_change()
-            elif self.table3.rowCount() and not getattr(self, '_sp_scan_thread', None):
+            elif (self.table2.rowCount() or self.table3.rowCount()) and not getattr(self, '_sp_scan_thread', None):
                 self._recompute_sp_output_names()
         if switched:
             self._sync_output_folder()
+            if not mux:
+                self.disc_tasks.update_remux_outputs()
             self._refresh_table_descriptions()
         if getattr(self, '_current_cancel_event', None) is None:
             self._exe_button_default_text = self.t('Start muxing' if mux else 'Start Demux' if demux else 'Start Remux')
@@ -381,10 +387,16 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 row = min(len(configuration), self.table2.rowCount()) + 1
                 raise ValueError(self.t('Invalid task configuration in row {row}').format(row=row))
             detail_col = labels.index('m2ts_file_detail')
-            for table_row, configuration_key in enumerate(
-                    sorted(configuration, key=lambda key: int(key))):
+            # Keep original row keys so a gap never shifts subtitles, cuts or per-row encoders.
+            for table_row in range(self.table2.rowCount()):
+                selection = self.table2.item(table_row, labels.index('select'))
+                if selection is None or table_row not in configuration:
+                    raise ValueError(self.t('Invalid task configuration in row {row}').format(row=table_row + 1))
+                if selection.checkState() != Qt.CheckState.Checked:
+                    del configuration[table_row]
+                    continue
                 detail_item = self.table2.item(table_row, detail_col)
-                configuration[configuration_key]['m2ts_file_detail'] = (
+                configuration[table_row]['m2ts_file_detail'] = (
                     detail_item.text().strip()
                     if detail_item and detail_item.text()
                     else ''
@@ -393,10 +405,59 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                     interval = detail_item.data(Qt.ItemDataRole.UserRole) if detail_item else None
                     if not interval or interval[0] >= interval[1]:
                         raise ValueError(self.t('Invalid or overlapping time range in row {row}').format(row=table_row + 1))
-                    row = configuration[configuration_key]
+                    row = configuration[table_row]
                     row['cut_start_pts'], row['cut_end_pts'] = interval
                     row['angle'] = getattr(detail_item, 'angle', 1)
         return configuration
+
+    def _capture_main_outputs(
+            self, sp_entries: tuple[SpEntry, ...], *, demux: bool = False,
+    ) -> tuple[list[MainOutput], tuple[tuple[str, str], ...]]:
+        configuration = self._configuration_for_service_run() if self.table2.rowCount() else {}
+        if not configuration:
+            if not any(entry.selected for entry in sp_entries):
+                raise ValueError(self.t('Select at least one main output or bonus feature (SP).'))
+            return [], ()
+        names = self._get_episode_output_names_from_table2()
+        languages = self._get_episode_subtitle_languages_from_table2()
+        sub_col = self._table2_labels_for_current_mode().index('sub_path')
+        outputs = []
+        for row, entry in configuration.items():
+            subtitle = self.table2.item(row, sub_col)
+            outputs.append(MainOutput(row, entry, names[row], subtitle.text().strip() if subtitle else '', languages[row]))
+        playlists = tuple(dict.fromkeys(
+            (str(entry['folder']), str(entry['selected_mpls'])) for entry in configuration.values()
+        ))
+        for _, playlist in playlists:
+            path = playlist + '.mpls'
+            if not disc_files.control_exists(path):
+                raise FileNotFoundError(self.t('Selected main playlist does not exist: {path}').format(path=path))
+        if not demux:
+            self._validate_main_audio(playlists)
+        return outputs, playlists
+
+    def _capture_media_options(self, playlists: tuple[tuple[str, str], ...] | None) -> dict[str, object]:
+        """None denotes file input. An empty playlist tuple can still have selected SP rows."""
+        remux = self._app_config.remux
+        options = dict(
+            compress_pgs=remux.compress_pgs,
+            save_disc_error_log=remux.save_disc_error_log,
+            allow_partial_missing_non_video_tracks=remux.allow_partial_missing_non_video_tracks,
+            track_formats=self.table1.filenames,
+        )
+        if playlists is not None:
+            options.update(
+                selected_mpls=playlists,
+                movie_mode=self._is_movie_mode(),
+                chapter_titles=self.table1.chapter_titles(),
+                disc_covers=self.table1.disc_covers(playlists),
+                disc_errors=self.table1.disc_errors() if remux.save_disc_error_log else (),
+                track_names=disc_track_names(self),
+                main_alternate_mpls={
+                    path: tuple(info['mpls_paths']) for path, info in self._whole_main_match_track_info_by_main.items()
+                },
+            )
+        return options
 
     def _get_approx_episode_duration_seconds(self) -> float | None:
         """None selects authored episode boundaries, including unusually long episodes."""
@@ -485,7 +546,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                     self.table2.setRowCount(0)
                     self._last_config_inputs = self._collect_config_inputs()
                     if update_sp_table:
-                        self.refresh_sp_table({})
+                        self.refresh_sp_table()
                     return
                 chapter_cache: dict[str, Chapter] = {}
 
@@ -561,12 +622,25 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 ]
                 # Keep an edited boundary with its row. On splits or merges prefer exact chapter matches.
                 edits = self._episode_subtitle_edits
-                if edits and len(keys) == len(old_keys):
+                unchecked = self.table1.unchecked_outputs
+                if (edits or unchecked) and len(keys) == len(old_keys):
                     added, removed = set(keys) - set(old_keys), set(old_keys) - set(keys)
                     for old, new in zip(old_keys, keys):
-                        if old in edits and old in removed and new in added and old[0] == new[0] and new not in edits:
+                        if not old or old not in removed or new not in added or old[0] != new[0]:
+                            continue
+                        if old in edits and new not in edits:
                             edits[new] = edits.pop(old)
+                        if old in unchecked:
+                            unchecked.remove(old)
+                            unchecked.add(new)
                 for row_index, key in enumerate(keys):
+                    selection = QTableWidgetItem()
+                    selection.episode_key = key
+                    selection.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+                                       | Qt.ItemFlag.ItemIsUserCheckable)
+                    selection.setCheckState(Qt.CheckState.Unchecked if key in unchecked else Qt.CheckState.Checked)
+                    with QSignalBlocker(self.table2):
+                        self.table2.setItem(row_index, labels.index('select'), selection)
                     auto_name = auto_output_name_map[row_index]
                     matched = subtitles[row_index] if row_index < len(subtitles) else ''
                     editor = EpisodeSubtitleEdit(self, key, row_index, sub_col,
@@ -594,7 +668,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
                 yield
                 if update_sp_table:
                     self._tick_delayed_busy(busy, self.t('Refreshing SP table...'))
-                    self.refresh_sp_table(configuration)
+                    self.refresh_sp_table()
             elif function_id in (1, 2):
                 bind_disc_files(self, configuration)
         except Exception:
@@ -617,6 +691,7 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         if not force and not function_changed:
             return
         if function_changed:
+            self.disc_tasks.leave()
             self._chapter_combo_debounce.stop()
             self._pending_chapter_edit = None
             if last_function_id:
@@ -788,11 +863,10 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             self._apply_encode_input_mode_ui()
         except Exception:
             pass
-        if function_changed and not (function_id == 3 and self.mux_files_radio.isChecked()):
-            if function_id != 4:
-                self.on_bdmv_folder_path_change()
-            if function_id == 3 or (function_id == 4 and self._encode_input_mode == 'bdmv'):
-                self.subtitle_folder_path.textChanged.emit(self.subtitle_folder_path.text())
+        if not keep_state:
+            self.disc_tasks.enter()
+        if function_changed and function_id in (1, 2, 5):
+            self.on_bdmv_folder_path_change()
         self._reposition_subtitle_path_box()
         self._apply_remux_mode()
         self._sync_output_folder()
@@ -806,14 +880,4 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         return self.function_tabbar.tabData(self.function_tabbar.currentIndex())
 
     def get_selected_mpls_no_ext(self) -> list[tuple[str, str]]:
-        selected = []
-        for bdmv_index in range(self.table1.rowCount()):
-            folder_item = self.table1.item(bdmv_index, 0)
-            if not folder_item or folder_item.checkState() != Qt.CheckState.Checked:
-                continue
-            info: QTableWidget = self.table1.playlists(bdmv_index)
-            if not info:
-                continue
-            for path in selected_playlist_paths(info, folder_item.text()):
-                selected.append((folder_item.text(), path[:-5] if path.lower().endswith('.mpls') else path))
-        return selected
+        return [(root, os.path.splitext(path)[0]) for _, root, paths in self.table1.selected_discs() for path in paths]

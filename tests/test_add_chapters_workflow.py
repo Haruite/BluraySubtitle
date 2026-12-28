@@ -20,7 +20,6 @@ from src.core.filenames import ChapterNames
 from src.domain.media import mkv_chapter_patch
 from src.runtime import TaskCancelled, chapter_undo
 from src.runtime.chapter_files import ChapterMode, SidecarFormat, chapter_document, chapter_sidecar, chapter_target
-from src.runtime.services import BluraySubtitle  # Import the composed service before its split mixins.
 from src.runtime.services_split import subtitle_and_chapter_pipeline as chapter_service_module
 from src.runtime.services_split.subtitle_and_chapter_pipeline import SubtitleChapterPipelineMixin
 

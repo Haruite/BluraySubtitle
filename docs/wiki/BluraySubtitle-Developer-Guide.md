@@ -6,7 +6,7 @@ This page maps the media model to the source tree. See the [Code Modification St
 
 ## Domain definitions
 
-Use the [main MPLS and SP definitions](Blu-ray-Disc-Structure.md#main-content-and-sp-in-this-project) consistently in code and UI. A GUI **segment** is a chapter/file interval: checked intervals contribute to main output and unchecked intervals become SP candidates. It is distinct from a Matroska `Segment`, a PGS segment, or a TS packet.
+See [main MPLS and SP definitions](Blu-ray-Disc-Structure.md#main-content-and-sp-in-this-project). A GUI **segment** is a chapter or clip interval. Segment choices determine the ranges used for splitting. The main output checkboxes apply after splitting.
 
 ## Runtime and tool builds
 
@@ -25,7 +25,7 @@ Use the setup scripts as references for custom builds. See [automatic HDR metada
 
 ### macOS builds and publishing
 
-On an Intel or Apple silicon Mac, run `./setup_macos_environment.sh --mode Build` to write the ZIP for that architecture and its verification record to `dist/`. The workflow caches build inputs and native components together for each architecture, verifies the ZIP and uploads it. [macOS package workflow](../../.github/workflows/build-macos-package.yml) · [Release workflow](../../.github/workflows/release-packages.yml)
+The [macOS build command](../../README.md#setup_macos_environmentsh-macos-environment-setup) writes a ZIP and checksum for the current architecture to `dist/`. The [package workflow](../../.github/workflows/build-macos-package.yml) caches build inputs and native components per architecture, verifies the ZIP and uploads it for the [release workflow](../../.github/workflows/release-packages.yml).
 
 ### Windows x64 compatibility build
 
@@ -119,7 +119,7 @@ The same directory contains SRT/ASS/SSA models, time/style/event handling, and A
 | `src/runtime/matching_files.py` | Subtitle and MKV discovery and matching to existing episodes |
 | `src/runtime/gui_runtime_split/scan_and_worker_hooks.py` | Scan launch and worker integration |
 
-The GUI is the execution contract. The workflow captures visible selection, order, output names, chapter ranges, commands, track choices, languages, audio policies, subtitle mode, and Dolby Vision setting into plain request data before launching a worker.
+For disc Remux and Encode, [`DiscTasks`](../../src/runtime/gui_runtime_classes/disc_tasks.py) keeps the tables and options for each input. At launch, `_capture_media_requests()` reads them in tab order and checks output paths across the batch. [`MediaWorker`](../../src/runtime/gui_runtime_classes/media_worker.py) runs each request with its own service instance. A Remux row failure ends that input and the worker continues with the next one.
 
 ## Discovery model
 
@@ -143,7 +143,7 @@ Build MPLS track choices from STN; inspect raw-M2TS SP metadata
 Populate track selection and output planning
 ```
 
-During a GUI disc scan, `playlist_candidates()` builds the candidate list using the [main-playlist scoring rules](Blu-ray-Disc-Structure.md#how-the-automatic-main-playlist-estimate-works). `plan_disc()` selects main content using the disc type and menu navigation. The batch movie Remux script calls `get_default_main_mpls()`. Review the selection on branching, obfuscated or multi-title discs.
+During a GUI disc scan, `playlist_candidates()` builds the candidate list using the [main-playlist scoring rules](Blu-ray-Disc-Structure.md#how-the-automatic-main-playlist-estimate-works). `plan_disc()` selects main content using the disc type and menu navigation. Review the selection on branching, obfuscated or multi-title discs.
 
 ## Timing model
 
@@ -211,11 +211,7 @@ During [track extraction](../development/media-pipeline-and-tool-selection.md#3-
 
 ## SP pipeline
 
-`src/runtime/sp.py` supplies the entry/job types and exact M2TS-detail intervals. The [SP rules](Blu-ray-Disc-Structure.md#main-content-and-sp-in-this-project) define discovery, default selection, output naming, and whole-main versus single-episode matching.
-
-Episode-linked SP contributes only distinct selected additional tracks. Main and SP share track processing and the final mux.
-
-Validate selected sources, captured tracks, output paths and required tools before writing. A failed selected row stops Remux. Encode batch behavior follows the [code standards](../development/code-standards.md#5-preflight-and-failure-handling).
+The GUI resolves [SP matches](Blu-ray-Disc-Structure.md#sp-tracks-and-mpls-hidden-tracks) before filtering skipped outputs. `_prepare_sp_jobs()` honors `SpEntry.standalone` so that skipping a main output cannot turn an ambiguous match into an attachment. [Output planning](../development/media-pipeline-and-tool-selection.md#4-track-processing-and-output) groups sources by destination.
 
 ## Audio processing
 
@@ -245,7 +241,7 @@ Apply the [preflight and failure requirements](../development/code-standards.md#
 | --- | --- |
 | `tests/test_m2ts_parser.py` | TS/M2TS timing and MPLS logical tracks across clips |
 | `tests/test_sp_workflow.py` | SP matching, commentary variants and physical track deduplication |
-| `tests/test_remux_workflow.py` | Main playlist selection, extraction retries, Demux and muxing track files |
+| `tests/test_remux_workflow.py` | Playlist selection, cross-task conflicts, cancellation, extraction retries, Demux and muxing track files |
 | `tests/test_encode_workflow.py` | Encode collisions, resumability, cancellation, retained failure artifacts |
 | `tests/test_video_crop.py` | Crop aggregation and safe VPy edits |
 | `tests/test_audio_dolby_vision_workflow.py` | Audio gaps, FLAC sample counts, AAC and Opus duration fallback, deduplication, Dolby Vision crop edits |

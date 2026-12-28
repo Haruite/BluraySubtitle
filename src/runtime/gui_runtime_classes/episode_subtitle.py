@@ -63,11 +63,17 @@ class EpisodeSubtitleEdit(PathEdit):
         if self.key not in self.gui._episode_subtitle_edits:
             self._display(path)
 
-    def assign(self, path):
-        # An explicit empty choice must survive folder rescans and chapter edits.
-        self.gui._episode_subtitle_edits[self.key] = (path, self.language.currentText() if path else '')
+    def assign(self, path: str | None):
+        # None restores the folder match. An explicit empty choice survives rescans.
+        if path is None:
+            self.gui._episode_subtitle_edits.pop(self.key, None)
+            path = self.matched
+        else:
+            self.gui._episode_subtitle_edits[self.key] = (path, self.language.currentText() if path else '')
         self._display(path)
         self.gui._update_language_combo_enabled_state()
+        if 'bdmv_index' in self.gui.table2.property('columnKeys'):
+            self.gui._refresh_media_names()
 
     def choose(self):
         start = self.item.text() or self.gui.subtitle_folder_path.text().strip()
@@ -117,6 +123,4 @@ class EpisodeSubtitleEdit(PathEdit):
         elif action == clear:
             self.assign('')
         elif action == reset:
-            self.gui._episode_subtitle_edits.pop(self.key, None)
-            self._display(self.matched)
-            self.gui._update_language_combo_enabled_state()
+            self.assign(None)

@@ -125,6 +125,9 @@ class BluraySubtitleGUI(
         event_type = event.type()
         if event_type in (QEvent.Type.DragEnter, QEvent.Type.DragMove) and watched is self.windowHandle():
             return self._folder_drag.filter_move(self, watched, event)
+        if (event_type in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop)
+                and self.disc_tasks.drop_event(watched, event)):
+            return True
         if (event_type in (QEvent.Type.ApplicationPaletteChange, QEvent.Type.ApplicationFontChange, QEvent.Type.FontChange)
                 and (watched is self or watched is QApplication.instance())):
             self._appearance_refresh.start(0)

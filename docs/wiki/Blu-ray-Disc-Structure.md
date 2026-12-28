@@ -79,7 +79,7 @@ MPLS `PlayItem` also has authored still-playback fields:
 
 The physical one-frame stream and the playlist still instruction are related but distinct. Counting frames in the M2TS does not reveal how long a disc player will keep it on screen; `StillMode`, `StillTime`, and navigation behavior must also be considered.
 
-For the application’s still-image classification and output rules, see [SP selection and outputs](#sp-selection-and-outputs).
+See [SP selection](#sp-selection-and-outputs) for still-image classification and [output formats](#output-formats-and-filenames) for the files produced.
 
 ### Other non-feature layouts
 
@@ -549,7 +549,9 @@ For source installations, run the Desktop setup script without arguments to prep
 
 ## Main content and SP in this project
 
-**Main MPLS** means a selected playlist for the movie or episodes; a disc may have several. **SP** is the project's category for additional content: other MPLS files, unchecked main-playlist intervals, and useful M2TS files not covered by any playlist. Neither term is a Blu-ray format. SP may contain video, audio, subtitles, menus, or still images.
+**Main MPLS** means a selected playlist for the movie or episodes; a disc may have several. **SP** is the project's category for additional content: other MPLS files, chapter ranges excluded from a main playlist, and useful M2TS files not covered by any playlist. Neither term is a Blu-ray format. SP may contain video, audio, subtitles, menus, or still images.
+
+The **Main outputs** table controls which rows to export after episode splitting. If you uncheck episode 2, it stays in the table and episode 3 keeps its number, range and subtitle assignment.
 
 **Settings → Disc parsing → List separate OVAs and bonus episodes under SP** applies to a series with several main playlists. If the menu clearly labels an extra episode on a separate playlist, it goes to SP and leaves the regular episode numbers unchanged. The SP category controls its checkmark. Fractional episode numbers alone do not trigger this rule. Manual playlist choices take priority.
 
@@ -557,18 +559,26 @@ For a multi-angle playlist, the **Angle** column selects the version for Remux a
 
 With mpv selected for MPLS playback, **Play** on an output row opens the source playlist at the selected angle and interval. This includes episode boundaries, confirmed trims, manual adjustments and SP excerpts. Looping menu previews use the same single cycle as export. Playback language preferences cannot distinguish all same-language tracks. **View timing** shows the STC ID for each PlayItem.
 
+### Disc tasks and volume order
+
+The **Edit task** table shows the run order from top to bottom. Dragging task tabs updates the same order. Each task keeps its own track selections, episode ranges, names and encoding settings. To change the episode order within one series, drag row numbers or disc paths in that task’s **Sources and playlists** table. Volumes in separate tasks have independent numbering.
+
+Open **Task details** or double-click a tab to change the task name, input, subtitle folder or output folder. Replacing the input rescans the source and resets that task’s selections and row edits. Click **×** on a tab to remove the task.
+
+With multiple tasks, the execution button shows the current task number, input folder and overall progress above the current task’s progress. Each task contributes equally. Click the button to cancel the batch.
+
 ### Exporting PiP and SubPaths
 
 In **Disc details → Export PiP and SubPaths**, choose the playlist, scope and output folder. The dialog starts with no rows selected. Files go under `<output>/<disc>/SubPaths/`. For synchronized media, the scope can be a full playlist or a current main output interval. Whole source clips and independently timed tracks require the full scope.
 
 - **PiP with linked tracks** combines a secondary video slot with the audio and PiP subtitle slots explicitly referenced by its STN entry. The video is a separate MKV. A companion JSON records the source intervals, angle, placement and scaling information. The source and PiP time fields use 45 kHz and the output range uses 90 kHz.
-- **PiP video**, **Secondary audio** and subtitle rows export individually as MKV, MKA and MKS. Separate appearances of a secondary video have separate files. A secondary video is excluded from the mandatory feature video selection.
+- **PiP video**, **Secondary audio** and subtitle rows export individually as MKV, MKA and MKS. Separate appearances of a secondary video have separate files.
 - A browsable slideshow can use a single frame as its main picture while its audio continues for minutes. That audio and asynchronous PiP use the SubPath’s own clock. Use a tsMuxer build supporting `--subpath-clock`. Older builds can extract a single audio track when the entire clip matches the SubPath exactly.
 - **Whole source clip** copies the referenced M2TS unchanged, including any menu graphics or other streams in it. This can be much larger than an individual track.
 
 ### SP selection and outputs
 
-The task waits for SP scanning, then captures the visible selection, order, source, name, tracks, and languages. MPLS-backed rows always use playlist logic; raw M2TS logic applies only when no MPLS belongs to the row. Rows are ordered by volume, then MPLS name, then uncovered M2TS name.
+The SP table groups rows by volume. Each volume lists playlists first, then M2TS files outside those playlists, with each group sorted by filename. Rows with an MPLS follow its playlist. The remaining rows use the M2TS directly.
 
 | Source condition | Default selection |
 | --- | --- |
@@ -581,7 +591,7 @@ The task waits for SP scanning, then captures the visible selection, order, sour
 | Identical playlists and content already covered by the main output | Manual selection |
 | Unreadable or unsupported layout | Disabled |
 
-The SP table uses known categories and duplicate relationships to select extras. Checking a row with only video selected produces a silent video. If no tracks are selected, choose some in **Edit tracks** to enable the row. Demux can also export chapters alone.
+Select only video to export a silent clip. If an SP row is unavailable because no tracks are selected, use **Edit tracks** to choose tracks first. Demux can also export chapters alone.
 
 The **Prompt** column shows the available menu title, type and playlist relationship. Both the disc and SP tables identify identical MPLS files and show the on-screen text language when known. Playlists with the same timeline can still differ in tracks or chapters. Hover over it to see playlist details and any available image, including on unchecked rows. Hover over the checkbox in **Select** to see the default state and its reason.
 
@@ -597,21 +607,25 @@ Turning off **Recognize bonus content** skips optional sampling for notices, bla
 
 Changing a main output with **Adjust time** or automatic trimming reuses the current SP results. It updates coverage, track compatibility and attachment names while retaining manual SP choices. Changing the main playlist updates the list of extras and reuses available track and picture results for the loaded discs.
 
-Change these categories or turn off automatic selection under **Settings → Disc parsing → Bonus features (SP)**. Changing a filter preserves manual choices. A play-all match requires the same ordered clips, tracks and timing, allowing a gap of up to 0.1 seconds between adjacent song buttons. A matching episode can still contribute new tracks.
+Change categories or turn off automatic selection under **Settings → Disc parsing → Bonus features (SP)**. Changing a filter preserves manual choices. A play-all match requires the same ordered clips, tracks and timing, allowing a gap of up to 0.1 seconds between adjacent song buttons.
+
+### Output formats and filenames
+
+In disc Remux and Encode, the final track selection determines the file extension. Custom names keep their filename stem. Main files also count [attached SP tracks](#sp-tracks-and-mpls-hidden-tracks).
 
 | Selected content | Output |
 | --- | --- |
-| Video, including implicit video-only content | `.mkv` |
-| One audio track from audio-only content | Elementary extension of its selected output format |
-| Multiple audio tracks, or uncovered audio-with-subtitle M2TS | `.mka` |
-| One subtitle from subtitle-only content | Elementary subtitle extension |
+| At least one video track | `.mkv` |
+| One audio track alone | The [target audio format](Media-Formats-and-Dolby-Vision.md#lossless-audio-conversion-decisions). With the original codec, LPCM uses Wave64 (`.w64`), TrueHD uses `.thd` and DTS or DTS-HD uses `.dts` |
+| Multiple audio tracks or audio with subtitles, without video | `.mka` |
+| One subtitle track alone | `.sup` for PGS, `.srt` for SubRip or `.mks` for TextST |
 | Multiple subtitle tracks | `.mks` |
 | IGS menu | Extracted state images |
 | One still clip | `.png` |
 | Several still clips in one MPLS | Folder of PNG images numbered in playback order |
-| No selected audio/subtitle and no implicit video | Empty name; intentional skip |
+| SP with no selected tracks | Empty name, skipped |
 
-Other supported container layouts use `.mkv`. Uncovered M2TS discovery distinguishes video, audio-only, subtitle-only, audio-with-subtitle, IGS, private/other, mixed non-video, and unknown layouts before choosing or disabling output.
+A track that needs an explicit delay or changed language tag uses `.mka` or `.mks` to preserve that information.
 
 In **Settings → Filenames**, select an output type and edit its two formats side by side. Each format lists its own placeholders. Click a placeholder to insert it and preview the result. A missing disc field used by the first format selects the fallback. When the first format uses only guaranteed fields, a usable title selects it. Titles below the OCR confidence threshold count as missing.
 
@@ -633,9 +647,9 @@ Standalone SPs are numbered per disc. For one series the default prefix is `BD_V
 
 Gallery images default to `{index:02d} {title}` or just the number if the title is missing. Menu image names also include the state `{state}`, such as `normal_start`. Menu templates support the page number `{page}` and the hexadecimal IGS stream ID `{pid}`. For separate menu backgrounds, the page number is the image index, the state is `background` and formats requiring `{pid}` use the fallback.
 
-MPLS container outputs replace existing chapters with playlist-generated chapters, removing the tail marker and omitting a lone unnamed zero-time chapter. Edited languages are applied and verified for `.mkv`, `.mka`, and `.mks`, including appended tracks. Raw streams and images cannot store those language settings, so such a configuration is rejected.
+For Matroska output from MPLS, playlist chapters replace existing chapters. The tail marker and a lone unnamed chapter at time zero are omitted. Language edits are verified for all tracks, including appended tracks.
 
-Every selected row with a non-empty output must complete. A source or captured selection that becomes unavailable after scanning is an error. Remux failure and append verification are described in the [developer guide](BluraySubtitle-Developer-Guide.md#sp-pipeline).
+If a source or selected track becomes unavailable after scanning, the task reports an error. See [Error and verification rules](BluraySubtitle-Developer-Guide.md#error-and-verification-rules).
 
 ### Automatic track selection
 
@@ -663,16 +677,16 @@ OCR confidence measures text recognition. A reauthored disc can retain obsolete 
 
 An M2TS or CLPI can advertise more physical tracks than the MPLS Stream Number Table makes available for playback. PotPlayer, mpv, eac3to, and mkvmerge may therefore list two audio streams while BluraySubtitle displays only the one that the MPLS exposes. PowerDVD is a useful reference for the authored playback behavior: a track hidden by the MPLS is not offered during normal title playback.
 
-Series mode compares complete, ordered M2TS names and effective source windows through `m2ts_detail`, reusing tracks under these rules:
+Matching considers all main rows on the same disc. Two identical ranges remain ambiguous even if only one is checked. When a match is unique and both rows are checked, the main file receives the selected additional audio and subtitles. If only the SP is checked or there is no unique match, it exports separately with its own timeline and filename. Changing the main checkmark preserves the SP selection.
+
+For series, `m2ts_detail` compares clip names, order and effective time ranges. When all three agree, the following rules apply.
 
 1. **Whole-main MPLS reuse.** If a non-main MPLS has the same complete detail as exactly one selected main MPLS, both playlists describe the same output timeline. Its audio and subtitle logical tracks are added when their physical `(M2TS path, PID)` relations do not overlap tracks already supplied by the main or an earlier playlist. The combined choices show the source MPLS and STN slot, are sorted by representative PID, and run through the common default-selection algorithm once. The alternate SP row is unchecked by default so the identical content is not remuxed twice; the GUI selection remains authoritative.
-2. **Single-episode SP attachment.** When the first rule does not apply and the SP detail matches exactly one episode, link it to that episode. Main and SP use independent default selections. Before muxing, deduplicate physical relations and extract the selected additional audio and subtitles for processing with the main tracks. Equal PIDs or slot numbers in different playlists do not establish identity on their own.
+2. **Single-episode SP attachment.** If the whole playlist does not match, look for an individual episode that matches the SP. Main and SP have separate default selections. The muxer deduplicates physical track mappings across them. Matching PIDs or slot numbers alone cannot establish identity across playlists. An SP spanning multiple episodes remains separate unless it matches a complete main playlist.
 
-An SP spanning several episodes but not matching a complete selected main MPLS remains an independent output.
+Movie mode only links commentary presentations. The full video timelines must have identical clip names, order, clock IDs, angles and IN/OUT times. Chapter marks may differ. Attached tracks follow the movie’s chapter selection and time adjustments.
 
-Matching requires identical clip names, order and time ranges.
-
-In movie mode, automatic SP selection includes commentary when **Commentary presentations** and **Audio commentary** are enabled and the tracks pass the filters. The one-track limit favors the main soundtrack over commentary in the same language. You can override the selection in the SP table. A selected commentary adds its distinct audio and subtitle tracks to a single matching movie on the same disc. The full playlists must have identical ordered clips, clock IDs, angles and IN/OUT times. Chapter marks may differ. The commentary follows the movie's chapter selection and time adjustments. If the match is ambiguous or absent, the selected commentary remains a separate SP. Other movie SPs also remain separate.
+Automatic SP selection checks qualifying commentaries when **Commentary presentations** and **Audio commentary** are enabled. The one-track-per-language limit favors the main soundtrack. You can override the selection in the SP table.
 
 Some commentary editions of *The Seven Deadly Sins: Four Knights of the Apocalypse* are on bonus discs separate from their main episodes, so they remain independent SP outputs.
 

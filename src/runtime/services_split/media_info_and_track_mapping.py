@@ -711,24 +711,6 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         return frame_count
 
     @staticmethod
-    def _is_audio_only_media(media_path: str) -> bool:
-        if str(media_path or '').lower().endswith('.m2ts'):
-            streams = _svc_cls()._m2ts_track_streams(media_path)
-        else:
-            streams = _svc_cls()._read_media_streams(media_path)
-        if not streams:
-            return False
-        has_audio = False
-        has_video = False
-        for s in streams:
-            c = str(s.get('codec_type') or '')
-            if c == 'audio':
-                has_audio = True
-            elif c == 'video':
-                has_video = True
-        return has_audio and (not has_video)
-
-    @staticmethod
     def _mkvmerge_identify_json(media_path: str) -> dict[str, object]:
         if not media_path or not os.path.exists(media_path):
             return {}
@@ -774,8 +756,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
                 mpls = MPLS(mpls_path, strict=False)
             rows = mpls.get_tracks_info()
             counts = Counter(row['pid'] for row in rows)
-            # Keep PiP out of the mandatory feature video selection. The separate
-            # export reads the same STN slots directly, including any authored gaps.
+            # The separate PiP export reads these STN slots including authored gaps.
             main_video = any(r['_mpls_bucket'] == 'PrimaryVideoStreamEntries' for r in rows)
             for row in rows:
                 if main_video and row['_mpls_bucket'] == 'SecondaryVideoStreamEntries':
@@ -842,7 +823,6 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
             *,
             alternate_mpls_paths: tuple[str, ...] = (),
             windows: tuple[tuple[int, int], ...] = (),
-            optional_video: bool = False,
             playlist_tracks: tuple[dict[str, object], ...] | None = None,
     ) -> list[dict[str, object]]:
         """Normalize captured MPLS PID selections in ascending PID order."""
@@ -877,7 +857,8 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
                 )
                 mpls_rows.append(row)
         mpls_rows.sort(key=lambda row: int(row.get('pid') or 0))
-        if not selected_by_type['video'] and not (optional_video and 'video' in track_configuration):
+        # An omitted selection uses the default videos. An empty list explicitly excludes them.
+        if 'video' not in track_configuration:
             selected_by_type['video'] = [
                 str(row['_mpls_selection_key'])
                 for row in mpls_rows

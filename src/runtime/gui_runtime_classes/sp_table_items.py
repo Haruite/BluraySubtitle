@@ -2,6 +2,7 @@
 
 from html import escape
 import os
+from typing import NamedTuple
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt
@@ -9,9 +10,15 @@ from PyQt6.QtWidgets import QTableWidgetItem
 
 from src.core.disc_options import SP_CATEGORIES, sp_default
 from src.core.i18n import translate_text
+from src.runtime.stream_naming import disc_track_name
 
 SP_CHAPTER_WINDOW_ROLE = Qt.ItemDataRole.UserRole + 4
 SP_STANDALONE_TRACKS_ROLE = Qt.ItemDataRole.UserRole + 6
+
+
+class MainAttachment(NamedTuple):
+    row: int
+    selected: bool
 
 
 class SpSelectionItem(QTableWidgetItem):
@@ -25,7 +32,10 @@ class SpSelectionItem(QTableWidgetItem):
         self.clip_tracks = None
         self.track_choices = None
         self.media_key = ''
+        self.scan_disabled = False
         self.no_tracks = False
+        self.main_match: MainAttachment | None = None
+        self.manual_selection: bool | None = None
         self.playback_source = ''
         self.exclusion = ''
         self.effective_seconds = None
@@ -45,29 +55,35 @@ class SpSelectionItem(QTableWidgetItem):
         if selected and not self._allow_default_selection:
             selected = False
             reason = 'Automatic SP selection is turned off in Settings.'
-        self.default_selected = selected and bool(self.flags() & Qt.ItemFlag.ItemIsEnabled)
+        self.default_selected = selected
         self.default_reason = reason
-        if self.data(Qt.ItemDataRole.UserRole) != 'user':
-            self.apply_selection(None)
+        self._sync_selection()
 
-    def update_availability(self, available):
-        """Keep Edit tracks usable while an empty media row is unchecked."""
-        empty = not available
-        if empty == self.no_tracks:
-            return
-        self.no_tracks = empty
-        enabled = Qt.ItemFlag.ItemIsEnabled
-        self.setFlags(self.flags() & ~enabled if empty else self.flags() | enabled)
-        if empty:
-            self.setCheckState(Qt.CheckState.Unchecked)
-        elif self.data(Qt.ItemDataRole.UserRole) != 'user':
-            self.apply_selection(None)
+    @property
+    def attachment(self) -> MainAttachment | None:
+        """Only a checked main output can receive tracks from this SP."""
+        return self.main_match if self.main_match and self.main_match.selected else None
+
+    def update_availability(self, match: MainAttachment | None, *, tracks: bool) -> None:
+        self.no_tracks = not tracks
+        self.main_match = match
+        self._sync_selection()
 
     def apply_selection(self, selected: bool | None) -> None:
-        self.setData(Qt.ItemDataRole.UserRole, 'auto' if selected is None else 'user')
-        checked = self.default_selected if selected is None else selected
-        checked = checked and bool(self.flags() & Qt.ItemFlag.ItemIsEnabled)
-        self.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        self.manual_selection = selected
+        self._sync_selection()
+
+    @property
+    def tracks_selected(self) -> bool:
+        selected = self.default_selected if self.manual_selection is None else self.manual_selection
+        return selected and not self.scan_disabled and not self.no_tracks
+
+    def _sync_selection(self) -> None:
+        enabled = not (self.scan_disabled or self.no_tracks)
+        flag = Qt.ItemFlag.ItemIsEnabled
+        if enabled != bool(self.flags() & flag):
+            self.setFlags(self.flags() | flag if enabled else self.flags() & ~flag)
+        self.setCheckState(Qt.CheckState.Checked if self.tracks_selected else Qt.CheckState.Unchecked)
 
     def data(self, role: int):
         if role == Qt.ItemDataRole.ToolTipRole:
@@ -78,8 +94,14 @@ class SpSelectionItem(QTableWidgetItem):
             else:
                 status = translate_text('Unchecked by default')
             category = translate_text(SP_CATEGORIES[self.category]) + ' · ' if self.category else ''
-            reason = 'No tracks selected. Choose tracks in Edit tracks.' if self.no_tracks else self.default_reason
-            return f'{category}{status}\n{translate_text(reason)}'
+            if self.no_tracks:
+                reason = translate_text('No tracks selected. Choose tracks in Edit tracks.')
+            elif self.main_match and not self.main_match.selected and not self.scan_disabled:
+                reason = translate_text('Main output {row} is unchecked. Select this SP to export it separately.').format(
+                    row=self.main_match.row + 1)
+            else:
+                reason = translate_text(self.default_reason)
+            return f'{category}{status}\n{reason}'
         return super().data(role)
 
 
@@ -132,24 +154,31 @@ class SpHintItem(QTableWidgetItem):
 class DiscOutputNameItem(QTableWidgetItem):
     """Keep the shared main/SP identity independent of the Demux suffix preview."""
 
-    track_output = True
+    track_suffix = '.mkv'
+
+    def set_track_suffix(self, suffix: str) -> None:
+        self.track_suffix = suffix
+        self.setText(disc_track_name(output_name(self), suffix))
+        suggested = self.data(Qt.ItemDataRole.UserRole)
+        if suggested:
+            self.setData(Qt.ItemDataRole.UserRole, disc_track_name(suggested, suffix))
 
     def _demux(self):
         table = self.tableWidget()
-        return self.track_output and table is not None and table.property('demuxOutputs')
+        return self.track_suffix and table is not None and table.property('demuxOutputs')
 
     def data(self, role):
         value = super().data(role)
         if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole) and value and self._demux():
-            prefix = value[:-4] if value.lower().endswith('.mkv') else value
+            prefix = os.path.splitext(value)[0]
             return prefix + ('.*' if role == Qt.ItemDataRole.DisplayRole else '')
         return value
 
     def setData(self, role, value):
-        if role == Qt.ItemDataRole.EditRole and value and self._demux():
-            value = value.removesuffix('.*')
-            if value and not value.lower().endswith('.mkv'):
-                value += '.mkv'
+        if role == Qt.ItemDataRole.EditRole and value and self.track_suffix:
+            if self._demux():
+                value = value.removesuffix('.*')
+            value = disc_track_name(value, self.track_suffix)
         super().setData(role, value)
 
 

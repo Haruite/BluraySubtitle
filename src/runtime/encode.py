@@ -26,6 +26,7 @@ from src.runtime.hardware_encode import GPU_BACKENDS, VideoEncodeChoice, gpu_chr
 from src.runtime.matroska_input import ContainerEdits, signature
 from src.runtime.output_files import validate_output_directory
 from src.runtime.sp import SpEntry
+from src.runtime.stream_naming import DISC_TRACK_SUFFIXES
 from src.runtime.track_files import MuxRequest
 from src.runtime.vpy_templates import bind_vpy_source
 
@@ -131,8 +132,14 @@ class EncodeRequest:
     demux_plan: MuxRequest | None = None
     disc_errors: tuple[dict, ...] = ()
 
+    @property
+    def keep_dolby_vision(self) -> bool:
+        return self.mux_dolby_vision and not self.settings.hdr_to_sdr
 
-def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -> EncodeRequest:
+
+def validate_encode_request(
+        request: EncodeRequest, check_tools: bool = False, *, planned_outputs: set[str] | None = None,
+) -> EncodeRequest:
     """Check the request and capture the visible CPU command when a row needs it."""
     if request.input_mode not in ('bdmv', 'remux', 'demux'):
         raise ValueError(
@@ -304,13 +311,16 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
         for prefix in ('COM', 'LPT')
         for number in range(1, 10)
     }
-    planned_outputs: set[str] = set()
+    if planned_outputs is None:
+        planned_outputs = set()
     if request.demux_plan:
         planned_outputs.update(os.path.normcase(str(p)) for p in request.demux_plan.directories)
         planned_outputs.update(os.path.normcase(str(p)) for _, p in request.demux_plan.copies)
     selected_rows = [(row, request.input_mode == 'remux' and row.source_path.lower().endswith('.mka'))
                      for row in request.main_rows]
     selected_rows.extend((row, True) for row in request.sp_rows if row.selected)
+    attached_tracks = {os.path.normcase(row.output_path) for row in request.sp_rows
+                       if row.selected and row.uses_main_output and (row.audio_tracks or row.subtitle_tracks)}
 
     def is_valid_remux_checkpoint(row: EncodeRow) -> bool:
         if request.input_mode != 'remux' or not os.path.exists(row.output_path):
@@ -330,12 +340,13 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                 if (video_ids - set(row.source_video_ids) or video_ids.intersection(layer_ids)
                         or len(video_ids) != len(row.video_tracks)):
                     raise ValueError(translate_text('Source changed. Reload the folder: {path}').format(path=row.source_path))
-            if not row.video_tracks and row.output_path.lower().endswith(('.mkv', '.mka', '.mks')):
+            if not row.video_tracks and row.output_path.lower().endswith(DISC_TRACK_SUFFIXES):
                 if row.subtitle_path and request.settings.subtitle_mode == 'hard':
                     raise ValueError(translate_text('Burning in subtitles requires a selected video track: {path}').format(
                         path=row.output_path))
                 soft_subtitle = row.subtitle_path and request.settings.subtitle_mode == 'soft'
-                if not (row.audio_tracks or row.subtitle_tracks or soft_subtitle):
+                if not (row.audio_tracks or row.subtitle_tracks or soft_subtitle
+                        or os.path.normcase(row.output_path) in attached_tracks):
                     raise ValueError(translate_text('No tracks are selected for output: {path}').format(path=row.output_path))
         if not row_is_checkpoint and row.encodes_video and choice is not None:
             device = choice.device
@@ -433,7 +444,8 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
         output_path = os.path.abspath(os.path.normpath(row.output_path)) if row.output_path else ''
         output_name = os.path.basename(output_path)
         if (
-                (not is_sp_row and not output_name.lower().endswith('.mkv'))
+                (not is_sp_row and not output_name.lower().endswith(
+                    DISC_TRACK_SUFFIXES if request.input_mode == 'bdmv' and row.video_tracks == () else '.mkv'))
                 or not output_name
                 or not os.path.splitext(output_name)[0]
                 or (
@@ -472,7 +484,7 @@ def validate_encode_request(request: EncodeRequest, check_tools: bool = False) -
                     path=output_path
                 )
             )
-        if request.demux_plan and subtitle_path and request.settings.subtitle_mode == 'external':
+        if request.input_mode != 'remux' and subtitle_path and request.settings.subtitle_mode == 'external':
             sidecar = Path(output_path).with_suffix(Path(subtitle_path).suffix)
             if os.path.normcase(str(sidecar)) in planned_outputs:
                 raise ValueError(translate_text('Duplicate output path: {path}').format(path=sidecar))

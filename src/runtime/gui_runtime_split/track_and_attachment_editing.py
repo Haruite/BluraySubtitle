@@ -444,7 +444,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         table = SelectionTableWidget(dlg)
         table.setObjectName('trackTable')
         encoding = self.get_selected_function_id() == 4
-        optional_video = encoding or (self.get_selected_function_id() == 3 and self.demux_radio.isChecked())
         dark = self._theme_mode == 'dark'
         disabled_background = QColor('#30343b' if dark else '#e5e7eb')
         disabled_text = QColor('#9aa0b3' if dark else '#6b7280')
@@ -515,11 +514,8 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             if not read_only:
                 select_btn = QToolButton(table)
                 select_btn.setCheckable(True)
-                mandatory = codec_type == 'video' and not optional_video
-                is_selected = append_compatible and (mandatory or idx_text in selected)
-                select_btn.setChecked(is_selected)
-                if mandatory or not append_compatible:
-                    select_btn.setEnabled(False)
+                select_btn.setChecked(append_compatible and idx_text in selected)
+                select_btn.setEnabled(append_compatible)
                 # Standalone M2TS rows have no status column for the disabled selection reason.
                 if not is_mpls_pid_rows and s.get('_mpls_unsupported_reason'):
                     select_btn.setToolTip(self.t(s['_mpls_unsupported_reason']))
@@ -717,8 +713,8 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 header.setSectionResizeMode(lang_desc_col, QHeaderView.ResizeMode.Fixed)
             except Exception:
                 pass
-        if encoding and not read_only:
-            # Only the base layer is an independently encodable video.
+        if not read_only and (encoding or not self.demux_radio.isChecked()):
+            # Only Demux can export a Dolby Vision enhancement layer on its own.
             buttons = {str(stream['index']): table.cellWidget(i, cols.index('select'))
                        for i, stream in enumerate(streams)}
             primary = {(s.get('_mpls_source_path'), s.get('_mpls_slot_index')): str(s['index'])
@@ -734,7 +730,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     if base in buttons:
                         buttons[base].toggled.connect(button.setChecked)
                     button.setEnabled(False)
-                    button.setToolTip(self.t('The enhancement layer follows its base layer and is not encoded separately.'))
+                    button.setToolTip(self.t('The Dolby Vision enhancement layer follows its base video.'))
         layout.addWidget(table, 1)
         if streams:
             details = TrackDetails(self, dlg, table, streams, cols, providers, source_mkv)
@@ -847,10 +843,11 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 selected_after.add(idx_text)
         return selected_after
 
-    def _validate_main_audio(self) -> None:
+    def _validate_main_audio(self, playlists: tuple[tuple[str, str], ...]) -> None:
         if not self._app_config.disc_selection.audio_enabled:
             return
-        for path in self._get_selected_main_mpls_paths():
+        for _, playlist in playlists:
+            path = playlist + '.mpls'
             key = media_track_key('main', path)
             selected = self._track_selection_config.get(key, {})
             manual = self._manual_main_tracks.get(key)

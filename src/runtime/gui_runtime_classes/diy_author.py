@@ -435,7 +435,7 @@ class DiyAuthor(TrackEditor):
         gui._set_table_headers(table, REMUX_LABELS)
         gui._set_table2_default_column_order()
         for i, key in enumerate(REMUX_LABELS):
-            table.setColumnHidden(i, key in ("m2ts_file_detail", "output_name"))
+            table.setColumnHidden(i, key in ("select", "m2ts_file_detail", "output_name"))
         if any((root, names[0]) not in self.ranges for root, names in self.groups):
             self._read_ranges(edited=False)
         self.episode_rows = []

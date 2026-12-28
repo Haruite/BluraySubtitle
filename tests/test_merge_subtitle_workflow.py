@@ -19,7 +19,6 @@ from src.domain import Subtitle
 from src.runtime.matching_files import scan_files
 from src.domain.subtitles import ass_model
 from src.runtime import TaskCancelled
-from src.runtime.services import BluraySubtitle  # Import the composed service before its split mixins.
 from src.runtime.services_split.subtitle_and_chapter_pipeline import SubtitleChapterPipelineMixin
 
 

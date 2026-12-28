@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Optional
 
 from PyQt6.QtCore import Qt, QTimer, QCoreApplication, QThread
-from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget, QHBoxLayout, QLabel, QGroupBox, \
+from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget, QHBoxLayout, QLabel, \
     QTabBar, QRadioButton, QPushButton, QCheckBox, QSizePolicy, QScrollArea, \
     QFrame, QMenu, QStyle, QSystemTrayIcon
 
@@ -29,7 +29,6 @@ from src.core.app_config import (
 from src.runtime.vpy_templates import BUILTIN_VPY_TEMPLATE, VpyTemplateLibrary
 from src.core.project_documentation import ProjectDocumentation, README_PAGES
 from src.core.tool_paths import active_tool_paths, resolve_tool_paths
-from src.core.video_format import OutputResolution
 import src.core.settings as core_settings
 from src.exports.utils import print_exc_terminal, third_party_notices_markdown_path
 from src.runtime.application_log import ApplicationLog
@@ -40,6 +39,8 @@ from src.runtime.gui_runtime_classes.custom_table_widget import (
     CustomTableWidget, SelectionTableWidget, StyledComboBox, UiLanguageCombo,
 )
 from src.runtime.gui_runtime_classes.disc_table_widget import DiscTableWidget
+from src.runtime.gui_runtime_classes.disc_tasks import DiscTasks, init_source_state
+from src.runtime.gui_runtime_classes.encode_assistant import EncodeAssistant
 from src.runtime.gui_runtime_classes.file_matching import FileMatching
 from src.runtime.gui_runtime_classes.diy_page import DiyPage, DiyTabs
 from src.runtime.gui_runtime_classes.documentation_dialog import DocumentationDialog
@@ -70,10 +71,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._app_config_path = app_config_path()
         self.vpy_templates = VpyTemplateLibrary(self._app_config_path)
         self._vpy_work = None
-        self._vpy_scope = None
+        init_source_state(self)
         self._vpy_batch_template = None
-        self._vpy_rows = {}
-        self._vpy_template_by_source = {}
         self._app_config_load_failed = False
         self._app_config_errors: list[Exception] = []
         try:
@@ -102,13 +101,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             3: self._app_config.paths.remux_output,
             4: self._app_config.paths.encode_output,
         }
-        self._output_folder_values: dict[tuple[str, str], str] = {}
-        self._output_source_parents: dict[tuple[str, str], str] = {}
         self._output_context = None
-        self._encode_device_by_source: dict[tuple[str, ...], str] = {}
-        self._encode_resolution_by_source: dict[tuple[str, ...], OutputResolution] = {}
-        self._encode_parameters_by_source: dict[tuple[str, ...], str] = {}
-        self._bdmv_source_state_path = ''
         self._bdmv_load_pending = False
         self._bdmv_load_replaced = False
         self._bdmv_load_dialog = None
@@ -116,24 +109,14 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._bdmv_load_error = ''
         self._bdmv_table_updates = None
         self._bdmv_table_update_queue = deque()
-        self._bdmv_inventory = {}
-        self._sp_stream_samples = {}
-        self._sp_picture_results = {}
-        self._time_adjustments = {}
         self._disc_scan_worker = None
         self._bdmv_load_timer = QTimer(self)
         self._bdmv_load_timer.setSingleShot(True)
         self._bdmv_load_timer.setInterval(180)
         self._bdmv_load_timer.timeout.connect(self._start_bdmv_load)
         self._window_geometry_restored = False
-        self.altered = False
-        self._chapter_checkbox_states: dict[str, list[bool]] = {}  # Save chapter checkbox states
-        self._last_config_inputs: dict[str, object] = {}
-        self._last_configuration_34 = {}
         self._pending_chapter_edit = None
-        self._sp_scan_completed = True
         self._sp_scan_pending_function_id = None
-        self._sp_scan_error = ''
         self._retired_sp_scans: list[tuple[QThread, object]] = []
         self._close_pending = False
         self._restart_for_ui_scale = False
@@ -425,6 +408,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         def on_encode_source_changed(checked: bool):
             if not checked:
                 return
+            self.disc_tasks.leave()
             self._encode_input_mode = ('demux' if self.encode_source_demux_radio.isChecked()
                                        else 'remux' if self.encode_source_remux_radio.isChecked() else 'bdmv')
             self._sync_output_folder()
@@ -433,7 +417,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
             try:
                 self._apply_encode_input_mode_ui()
                 if self._encode_input_mode == 'bdmv':
-                    self.on_subtitle_folder_path_change()
+                    self.disc_tasks.enter()
             except Exception:
                 print_exc_terminal()
 
@@ -486,21 +470,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.select_all_tracks_row = select_all_tracks_row
         self.layout.addWidget(select_all_tracks_row)
 
-        self.table1 = DiscTableWidget(ocr_threshold=self._app_config.remux.ocr_confidence_threshold)
-        self.table1.filenames = self._app_config.filenames
-        self.table1.setObjectName('table1')
-        self.table1.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.table1.setColumnCount(len(BDMV_LABELS))
-        self._set_table_headers(self.table1, BDMV_LABELS)
-        self.table1.discsChanged.connect(self.on_disc_table_changed)
-        self.table1.playDiscRequested.connect(self._play_disc_root)
+        self._init_disc_tables(EPISODE_LABELS)
         self.bdmv_folder_path.textChanged.connect(self.on_bdmv_folder_path_change)
-        self.table1_section, self.table1_description = self._create_table_section(
-            self.table1, 'Sources and playlists',
-            'Check the discs to process. Drag the row numbers or disc paths to set episode order. '
-            'Review regenerated outputs after changing the selection or order.',
-            self._app_config.ui.tables.sources_height,
-        )
         v_layout.addWidget(self.table1_section)
         bdmv_top.addWidget(bdmv_body, 1)
         try:
@@ -559,59 +530,16 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._label2_outer_layout.addWidget(subtitle_label_row)
         self._label2_outer_layout.addWidget(subtitle_path_row)
 
-        self.table2 = CustomTableWidget(self, self.on_episode_rows_moved)
-        self.table2.setObjectName('table2')
-        self.table2.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self._set_compact_table(self.table2, row_height=22, header_height=22)
-        self.table2.setColumnCount(len(EPISODE_LABELS))
-        self._set_table_headers(self.table2, EPISODE_LABELS)
-        self.table2.horizontalHeader().setSectionsClickable(False)
-        self.table2.cellMenuCreated.connect(lambda menu, index: self._add_encode_row_actions(self.table2, menu, index))
-        self.table2.model().dataChanged.connect(self._on_main_output_name_changed)
         self.subtitle_folder_path.textChanged.connect(self.on_subtitle_folder_path_change)
         self._subtitle_scan_debounce = QTimer(self)
         self._subtitle_scan_debounce.setSingleShot(True)
         self._subtitle_scan_debounce.setInterval(250)
         self._subtitle_scan_debounce.timeout.connect(self._start_subtitle_folder_scan)
         self._pending_subtitle_folder = ''
-        self._episode_folder_subtitles: tuple[str, ...] = ()
-        self._episode_subtitle_edits: dict[tuple[str, int], tuple[str, str]] = {}
         self._chapter_combo_debounce = QTimer(self)
         self._chapter_combo_debounce.setSingleShot(True)
         self._chapter_combo_debounce.setInterval(120)
         self._chapter_combo_debounce.timeout.connect(self._run_chapter_combo_update)
-        self.table3 = SelectionTableWidget(self)
-        self.table3.setObjectName('table3')
-        self.table3.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self._set_compact_table(self.table3, row_height=22, header_height=22)
-        self.table3.setColumnCount(len(ENCODE_SP_LABELS))
-        self._set_table_headers(self.table3, ENCODE_SP_LABELS)
-        self.table3.horizontalHeader().setSectionsClickable(False)
-        self.table3.horizontalHeader().setSectionsMovable(False)
-        self._updating_sp_table = False
-        self.table3.itemChanged.connect(self._on_table3_item_changed)
-        self.table3.cellMenuCreated.connect(lambda menu, index: self._add_encode_row_actions(self.table3, menu, index))
-        self.table2_section, self.table2_description = self._create_table_section(
-            self.table2, 'Main outputs',
-            'One row per main output. Adjust chapter ranges, output names and optional subtitles.',
-            self._app_config.ui.tables.main_height,
-        )
-        self.table3_section, self.table3_description = self._create_table_section(
-            self.table3, 'Bonus features (SP)',
-            'Select the bonus features to output, then review their names and tracks. Encode also offers VPy editing and preview.',
-            self._app_config.ui.tables.sp_height,
-        )
-        self._sp_selection_row = QWidget(self.table3_section)
-        self._sp_selection_row.setObjectName('spSelectionRow')
-        sp_selection_layout = QHBoxLayout(self._sp_selection_row)
-        sp_selection_layout.setContentsMargins(0, 0, 0, 0)
-        for text, selected in (('Select all', True), ('Deselect all', False), ('Restore default selection', None)):
-            button = QPushButton(self.t(text), self._sp_selection_row)
-            button.clicked.connect(lambda _checked=False, selected=selected: self._set_sp_selection(selected))
-            sp_selection_layout.addWidget(button)
-        sp_selection_layout.addStretch()
-        self.table3_section.layout().insertWidget(1, self._sp_selection_row)
-        self.table3_section.setVisible(False)
         subtitle_inner_layout.addWidget(self.table2_section)
         subtitle_inner_layout.addWidget(self.table3_section)
 
@@ -627,11 +555,7 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.layout.addWidget(self.track_file_panel, 1)
         self.layout.addWidget(label2_container)
 
-        self.encode_box = QGroupBox('Encode', self)
-        self.encode_box.setObjectName('encodeBox')
-        self.encode_box.setProperty('workspaceSection', True)
-        self.encode_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-        self.encode_box.setVisible(False)
+        self.encode_assistant = EncodeAssistant(self)
         self.init_encode_box()
         self.layout.addWidget(self.encode_box)
 
@@ -706,10 +630,8 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         )
         self.output_folder_path.setMinimumWidth(200)
         self.output_folder_path.textEdited.connect(self._edit_output_folder)
-        for option in (self.mux_dolby_vision_checkbox, self.remux_flac_checkbox, self.hdr_to_sdr_checkbox):
+        for option in (self.mux_dolby_vision_checkbox, self.remux_flac_checkbox):
             option.toggled.connect(self._refresh_media_names)
-        for combo in (self.encode_tool_combo, self.encode_bit_depth_combo, self.encode_device_controls.cpu_box.chroma):
-            combo.currentIndexChanged.connect(self._refresh_media_names)
         for source in (self.bdmv_folder_path, self.remux_folder_path, self.track_file_panel.folder):
             source.textChanged.connect(lambda _text, field=source: self._sync_output_folder(typing=field.isModified()))
             source.editingFinished.connect(self._sync_output_folder)
@@ -719,18 +641,6 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self._vpy_binding_timer.timeout.connect(self._refresh_encode_vpy_bindings)
         self.output_folder_path.textChanged.connect(lambda _=None: self._vpy_binding_timer.start())
 
-        def schedule_vpy_binding(table, item):
-            labels = table.property('columnKeys') or ()
-            column = item.column()
-            if 0 <= column < len(labels) and labels[column] in ('output_name', 'sub_path'):
-                self._vpy_binding_timer.start()
-
-        for table in (self.table2, self.table3):
-            table.itemChanged.connect(partial(schedule_vpy_binding, table))
-        if hasattr(self, '_sub_pack_group'):
-            self._sub_pack_group.buttonToggled.connect(lambda _button, checked: (
-                self._vpy_binding_timer.start() if checked else None
-            ))
         button_output = QPushButton(self.t('Select parent folder'))
         button_output.clicked.connect(self.select_output_folder)
         button_output_open = QPushButton("Open")
@@ -762,23 +672,14 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         self.layout.addWidget(self.bottom_message_label)
 
         self.setLayout(outer_layout)
-        self._available_track_selection_config: dict[str, dict[str, list[str]]] = {}
-        self._manual_main_tracks = {}
-        self._manual_sp_tracks = {}
-        self._track_selection_config: dict[str, dict[str, list[str]]] = {}
-        self._track_lossless_audio_config: dict[str, dict[str, str]] = {}
-        self._track_language_config: dict[str, dict[str, str]] = {}
-        self._track_delay_config: dict[str, dict[str, int]] = {}
-        self._track_timing_cache = {}
+        self.disc_tasks = DiscTasks(self)
+        self.layout.insertWidget(self.layout.indexOf(self.episode_length_row), self.disc_tasks)
         self._apply_saved_ui_preferences()
         # Qt uses the widget palette when creating the native window frame.
         self.ensurePolished()
         self._apply_saved_encode_defaults()
-        # Table2 is initially constructed for subtitle mode, so initialize the configured startup page explicitly.
-        try:
-            self.on_select_function(force=True, keep_inputs=True, keep_state=False)
-        except Exception:
-            pass
+        # Build the configured page after the shared controls and defaults are ready.
+        self.on_select_function(force=True, keep_inputs=True, keep_state=False)
         try:
             self._restore_window_geometry()
         except Exception as error:
@@ -787,6 +688,90 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         if self._app_config_errors:
             errors = '\n'.join(str(error) for error in self._app_config_errors)
             QTimer.singleShot(0, lambda: self._show_app_config_error('load', errors))
+
+    def _init_disc_tables(self, labels: list[str]) -> None:
+        self.table1 = DiscTableWidget(ocr_threshold=self._app_config.remux.ocr_confidence_threshold)
+        self.table1.filenames = self._app_config.filenames
+        self.table1.setObjectName('table1')
+        self.table1.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.table1.setColumnCount(len(BDMV_LABELS))
+        self._set_table_headers(self.table1, BDMV_LABELS)
+        self.table1.discsChanged.connect(self.on_disc_table_changed)
+        self.table1.playDiscRequested.connect(self._play_disc_root)
+        self.table1_section, self.table1_description = self._create_table_section(
+            self.table1, 'Sources and playlists',
+            'Check the discs to process. Drag the row numbers or disc paths to set episode order. '
+            'Review regenerated outputs after changing the selection or order.',
+            self._app_config.ui.tables.sources_height,
+        )
+        self.table2 = CustomTableWidget(self, self.on_episode_rows_moved)
+        self.table2.setObjectName('table2')
+        self.table2.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._set_compact_table(self.table2, row_height=22, header_height=22)
+        self.table2.setColumnCount(len(labels))
+        self._set_table_headers(self.table2, labels)
+        self.table2.horizontalHeader().setSectionsClickable(False)
+        self.table2.cellMenuCreated.connect(lambda menu, index: self._add_encode_row_actions(self.table2, menu, index))
+        self.table2.model().dataChanged.connect(self._on_main_output_name_changed)
+        self.table3 = SelectionTableWidget(self)
+        self.table3.setObjectName('table3')
+        self.table3.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._set_compact_table(self.table3, row_height=22, header_height=22)
+        self.table3.setColumnCount(len(ENCODE_SP_LABELS))
+        self._set_table_headers(self.table3, ENCODE_SP_LABELS)
+        self.table3.horizontalHeader().setSectionsClickable(False)
+        self.table3.horizontalHeader().setSectionsMovable(False)
+        self._updating_sp_table = False
+        self.table3.itemChanged.connect(self._on_table3_item_changed)
+        self.table3.cellMenuCreated.connect(lambda menu, index: self._add_encode_row_actions(self.table3, menu, index))
+        self.table2_section, self.table2_description = self._create_table_section(
+            self.table2, 'Main outputs',
+            'Skipping a main output keeps episode numbering and ranges. Selected SPs then export separately.',
+            self._app_config.ui.tables.main_height,
+        )
+        self.table3_section, self.table3_description = self._create_table_section(
+            self.table3, 'Bonus features (SP)',
+            'Select the bonus features to output, then review their names and tracks. Encode also offers VPy editing and preview.',
+            self._app_config.ui.tables.sp_height,
+        )
+
+        def selection_row(section, handler, *, restore=False):
+            row = QWidget(section)
+            row.setObjectName('outputSelectionRow')
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(0, 0, 0, 0)
+            actions = [('Select all', True), ('Deselect all', False)]
+            if restore:
+                actions.append(('Restore default selection', None))
+            for text, selected in actions:
+                button = QPushButton(self.t(text), row)
+                button.clicked.connect(lambda _checked=False, selected=selected: handler(selected))
+                layout.addWidget(button)
+            layout.addStretch()
+            section.layout().insertWidget(1, row)
+            return row
+
+        if 'select' in labels:
+            self.table2.itemChanged.connect(self._on_main_selection_changed)
+            selection_row(self.table2_section, self._set_main_selection)
+        self._sp_selection_row = selection_row(self.table3_section, self._set_sp_selection, restore=True)
+        self.table3_section.setVisible(False)
+
+        def schedule_vpy_binding(table, item):
+            labels = table.property('columnKeys') or ()
+            column = item.column()
+            if 0 <= column < len(labels) and labels[column] in ('output_name', 'sub_path'):
+                self._vpy_binding_timer.start()
+
+        def schedule_resolution_refresh():
+            # Replacing a disc creates new models but keeps the task's encoder controls.
+            self.encode_resolution_row.schedule_source_refresh()
+
+        for table in (self.table2, self.table3):
+            table.itemChanged.connect(partial(schedule_vpy_binding, table))
+            model = table.model()
+            for changed in (model.dataChanged, model.rowsInserted, model.rowsRemoved, model.modelReset):
+                changed.connect(schedule_resolution_refresh)
 
     def _show_log_dialog(self) -> None:
         if self._application_log is None:

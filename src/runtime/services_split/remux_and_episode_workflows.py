@@ -39,7 +39,7 @@ from src.runtime.audio_conversion import (
 )
 from src.runtime.matroska_input import signature
 from src.runtime.output_files import copy_path_atomically, validate_output_directory
-from src.runtime.remux import RemuxMainJob, RemuxRequest, main_windows, mkv_output_name, validate_remux_tools
+from src.runtime.remux import RemuxMainJob, RemuxRequest, main_windows, disc_output_name, validate_remux_tools
 from src.runtime.sp import SpEntry, SpJob, SpSource, media_track_key
 from src.runtime.disc_demux import DiscDemuxer, DiscMedia
 from src.runtime.track_files import check_demux_bases, export_tracks, track_media
@@ -57,11 +57,6 @@ from src.runtime.encode_results import (
 )
 from .service_base import BluraySubtitleServiceBase
 from .. import TaskCancelled
-
-
-def _svc_cls():
-    from ..services.bluray_subtitle_entry import BluraySubtitle
-    return BluraySubtitle
 
 
 def _output_labels(t, is_sp: bool, current: int, total: int, name: str) -> tuple[str, str, str]:
@@ -128,7 +123,7 @@ def _remove_disc_work(work: Path) -> None:
 
 class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
 
-    def _prepare_remux_main_jobs(self, request: RemuxRequest, *, optional_video: bool = False) -> tuple[str, list[RemuxMainJob]]:
+    def _prepare_remux_main_jobs(self, request: RemuxRequest) -> tuple[str, list[RemuxMainJob]]:
         """Resolve every selected main playlist and all output paths before the first write."""
         track_selection = request.track_selection_config or {}
         alternate_mpls_by_main = {
@@ -176,7 +171,6 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 translate_text('Subtitle file does not exist: {path}').format(path=missing_subtitle)
             )
 
-        self.configuration = configuration
         row_position = {key: position for position, key in enumerate(ordered_keys)}
         dst_folder = request.output_folder
         unmatched_keys = set(ordered_keys)
@@ -185,7 +179,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
 
         for folder, selected_mpls in request.selected_mpls:
             selected_conf = {'folder': folder, 'selected_mpls': selected_mpls}
-            selected_path = _svc_cls()._resolve_mpls_path_from_conf(selected_conf, request.bdmv_path)
+            selected_path = self._resolve_mpls_path_from_conf(selected_conf, request.bdmv_path)
             selected_norm = os.path.normcase(os.path.abspath(selected_path))
             if selected_norm in selected_paths:
                 raise ValueError(
@@ -200,7 +194,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             matching_keys = [
                 key for key in ordered_keys
                 if os.path.normcase(os.path.abspath(
-                    _svc_cls()._resolve_mpls_path_from_conf(configuration[key], request.bdmv_path)
+                    self._resolve_mpls_path_from_conf(configuration[key], request.bdmv_path)
                 )) == selected_norm
             ]
             if not matching_keys:
@@ -260,7 +254,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             final_outputs: list[str] = []
             for key in matching_keys:
                 position = row_position[key]
-                output_name = mkv_output_name(str(request.episode_output_names[position] or ''), position + 1)
+                output_name = disc_output_name(str(request.episode_output_names[position] or ''), position + 1)
                 final_outputs.append(os.path.join(dst_folder, output_name))
 
             selection_key = media_track_key('main', mpls_path)
@@ -268,7 +262,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             if selection_key not in track_selection:
                 if request.track_selection_config is not None:
                     raise ValueError(translate_text('No track selection was captured for {path}.').format(path=mpls_path))
-                streams = _svc_cls()._mpls_track_streams(mpls_path)
+                streams = self._mpls_track_streams(mpls_path)
                 audio_tracks, subtitle_tracks = select_tracks(
                     tracks_for_windows(streams, timeline, windows), DiscSelection(), RemuxPreferences.ocr_confidence_threshold,
                 )
@@ -278,11 +272,10 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 for path in alternate_mpls_by_main.get(selected_norm, ())
                 if str(path).strip()
             )
-            selected_pid_slots = _svc_cls()._selected_pid_slots_for_mpls(
+            selected_pid_slots = self._selected_pid_slots_for_mpls(
                 mpls_path,
                 main_track_configuration,
                 alternate_mpls_paths=alternate_mpls_paths, windows=windows,
-                optional_video=request.demux or optional_video,
             )
             languages = (request.track_language_config or {}).get(selection_key, {})
             jobs.append(RemuxMainJob(
@@ -300,7 +293,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
 
         if unmatched_keys:
             first_key = min(unmatched_keys)
-            unmatched_path = _svc_cls()._resolve_mpls_path_from_conf(
+            unmatched_path = self._resolve_mpls_path_from_conf(
                 configuration[first_key], request.bdmv_path
             )
             raise ValueError(
@@ -327,10 +320,9 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             main_jobs: list[RemuxMainJob],
             track_selection_config: dict[str, dict[str, list[str]]] | None,
             track_language_config: dict[str, dict[str, str]],
-            *, demux: bool = False, optional_video: bool = False,
+            *, movie_mode: bool = False, demux: bool = False,
     ) -> list[SpJob]:
         """Resolve selected SP rows and all exact outputs before the first write."""
-        destination_root = os.path.abspath(os.path.normpath(destination_folder))
         episode_targets_by_detail: dict[
             tuple[int, str], list[tuple[str, str]]
         ] = {}
@@ -339,7 +331,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             for output_path in main_job.final_outputs:
                 normalized_output = os.path.normcase(os.path.abspath(output_path))
                 occupied_outputs[normalized_output] = 'main'
-            if main_job.movie:
+            if movie_mode or main_job.movie:
                 continue
             for detail, output_path in zip(
                     main_job.m2ts_file_details, main_job.final_outputs):
@@ -410,7 +402,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 if entry.mpls_file:
                     chapter, _, mpls = playlist_metadata(source_path)
                     if mpls is not None:
-                        tracks = _svc_cls()._mpls_track_streams(source_path, mpls=mpls)
+                        tracks = self._mpls_track_streams(source_path, mpls=mpls)
                         current = SpSource.capture(source_path, tracks, chapter)
                 entry = replace(entry, source=current)
             chapter = entry.source.chapter if entry.source else None
@@ -418,7 +410,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 items = chapter.in_out_time
                 first_m2ts_path = os.path.join(stream_folder, items[0][0] + '.m2ts') if items else ''
             elif entry.mpls_file:
-                first_m2ts_path, _ = _svc_cls()._probe_m2ts_for_remux_source(source_path)
+                first_m2ts_path, _ = self._probe_m2ts_for_remux_source(source_path)
                 first_m2ts_path = os.path.abspath(first_m2ts_path) if first_m2ts_path else ''
             else:
                 first_m2ts_path = source_path
@@ -430,35 +422,19 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     )
                 )
 
-            output_path = os.path.abspath(os.path.normpath(os.path.join(
-                destination_root,
-                entry.output_name.replace('/', os.sep),
-            )))
-            try:
-                output_in_destination = os.path.commonpath(
-                    (destination_root, output_path)
-                ) == destination_root
-            except ValueError:
-                output_in_destination = False
-            if not output_in_destination or output_path == destination_root:
-                raise ValueError(
-                    translate_text('SP output is outside the selected output folder: {path}').format(
-                        path=output_path
-                    )
-                )
-
+            output_path = entry.output_path(destination_folder)
             is_image_output = (
                 output_path.lower().endswith('.png')
                 or not os.path.splitext(os.path.basename(output_path))[1]
             )
             streams = entry.source.tracks if entry.source else ()
             if not entry.source and not entry.mpls_file and not is_image_output:
-                streams = _svc_cls()._m2ts_track_streams(source_path, with_languages=True)
+                streams = self._m2ts_track_streams(source_path, with_languages=True)
             if is_image_output:
                 selected_tracks = {}
             elif track_selection_config is None:
                 if not streams and entry.mpls_file:
-                    streams = _svc_cls()._mpls_track_streams(source_path)
+                    streams = self._mpls_track_streams(source_path)
                 audio, subtitles = select_tracks(streams, DiscSelection(), RemuxPreferences.ocr_confidence_threshold)
                 selected_tracks = {'audio': audio, 'subtitle': subtitles}
             elif entry.track_key not in track_selection_config:
@@ -473,13 +449,13 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             selected_pid_slots: list[dict[str, object]] = []
             if entry.mpls_file and not is_image_output:
                 captured = {'playlist_tracks': streams} if streams else {}
-                selected_pid_slots = _svc_cls()._selected_pid_slots_for_mpls(
-                    source_path, selected_tracks, optional_video=demux or optional_video, **captured
+                selected_pid_slots = self._selected_pid_slots_for_mpls(
+                    source_path, selected_tracks, **captured
                 )
             elif not is_image_output:
                 for kind in ('video', 'audio', 'subtitle'):
                     wanted = {str(value) for value in selected_tracks.get(kind) or []}
-                    all_video = kind == 'video' and not wanted and not ((demux or optional_video) and kind in selected_tracks)
+                    all_video = kind == 'video' and kind not in selected_tracks
                     for stream in streams:
                         if stream['codec_type'] != kind or stream.get('_mpls_append_compatible') is False:
                             continue
@@ -497,11 +473,10 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 episode_targets_by_detail.get(
                     (entry.bdmv_index, entry.m2ts_file_detail.strip()), []
                 )
-                if not bool(getattr(self, 'movie_mode', False))
-                and entry.chapter_window is None and entry.m2ts_file_detail.strip()
+                if not entry.standalone and entry.chapter_window is None
                 else []
             )
-            if entry.commentary_main:
+            if entry.commentary_main and not entry.standalone:
                 # The request captured one exact, same-disc movie match before trimming.
                 # Only a checked commentary row can contribute its selected tracks.
                 movies = [job for job in main_jobs if job.movie and job.bdmv_index == entry.bdmv_index
@@ -559,7 +534,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     ).format(row=entry_index, path=output_path))
             loop = 0
             if entry.mpls_file and not is_image_output:
-                loop = chapter.loop_clip_count() if chapter else _svc_cls()._detect_sp_looping_mpls(source_path)
+                loop = chapter.loop_clip_count() if chapter else self._detect_sp_looping_mpls(source_path)
             planned_jobs.append(SpJob(
                 entry_index=entry_index,
                 entry=entry,
@@ -580,16 +555,15 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
     ) -> None:
         """Run a captured disc request using only its planned sources and selected tracks."""
         self.remux_warnings = []
-        self.checked = request.complete_bluray_folder
-        self.movie_mode = request.movie_mode
         self._language_code = request.language_code
         self.allow_partial_missing_non_video_tracks = bool(
             request.allow_partial_missing_non_video_tracks
         )
-        self.mux_dolby_vision = request.mux_dolby_vision
         dst_folder, jobs = self._prepare_remux_main_jobs(request)
-        sp = self._prepare_sp_jobs(request.sp_entries, dst_folder, jobs,
-                                   request.track_selection_config, request.track_language_config or {}, demux=request.demux)
+        sp = self._prepare_sp_jobs(
+            request.sp_entries, dst_folder, jobs, request.track_selection_config, request.track_language_config or {},
+            movie_mode=request.movie_mode, demux=request.demux,
+        )
         plans = plan_outputs(jobs, sp, chapter_titles=request.chapter_titles, track_names=request.track_names,
                              track_formats=request.track_formats,
                              output_formats=OutputFormats(audio="flac" if request.convert_lossless_audio_to_flac else "",
@@ -645,7 +619,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 media = prepare_disc(
                     plan, reader, work, request.audio_encoding, primary=primary,
                     demux=request.demux, stereo_layout='native' if request.preserve_mvc else '2d',
-                    clean=request.clean_audio_tracks, lossless=request.convert_lossless_audio_to_flac,
+                    lossless=request.convert_lossless_audio_to_flac,
                     immersive=request.convert_immersive_audio_to_flac, progress_name=progress_name,
                     extraction_progress=lambda value: progress(
                         index, extraction_share * value / 1000, extracting if value == 0 else None,
@@ -741,8 +715,6 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
         cpu_choice = request.settings.cpu_encode_choice()
 
         self.encode_warnings = []
-        self.sub_files = [row.subtitle_path for row in main_rows]
-        self.episode_subtitle_languages = [row.subtitle_language for row in main_rows]
         if request.settings.auto_crop_black_borders and any(row.encodes_video for row in independent_rows):
             warning = translate_text(
                 'Automatic black-border detection can be wrong; verify the encoded picture.'
@@ -1316,7 +1288,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                         disc_media = prepare_disc(
                             job, reader, work, request.settings.audio_encoding, encode=True,
                             stereo_layout=request.settings.stereo_layout,
-                            keep_dv=self.mux_dolby_vision, progress_name=progress_name,
+                            keep_dv=request.keep_dolby_vision, progress_name=progress_name,
                             extraction_progress=lambda value: self._progress(text=extracting) if value == 0 else None,
                         )
                         row_service.encode_warnings.extend(disc_media.warnings)
@@ -1329,8 +1301,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     if separate and not work:
                         work = Path(tempfile.mkdtemp(prefix='.video-', dir=os.path.dirname(row.output_path)))
                     ids = tuple(map(str, range(len(videos)))) if videos else row.video_tracks or ('0',)
-                    keep_layers = request.mux_dolby_vision and not request.settings.hdr_to_sdr
-                    layers = dict(row.enhancement_layers) if keep_layers else {}
+                    layers = dict(row.enhancement_layers) if request.keep_dolby_vision else {}
                     with source_locks.get(source_key(source_path), nullcontext()):
                         for position, track_id in enumerate(ids):
                             if cancel_event is not None and cancel_event.is_set():
@@ -1481,10 +1452,6 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             cancel_event: Optional[threading.Event] = None,
     ) -> EncodeBatchResult:
         """Run one complete Encode request without consulting GUI state."""
-        self.checked = False
-        self.movie_mode = request.movie_mode
-        mux_dolby_vision = request.mux_dolby_vision and not request.settings.hdr_to_sdr
-        self.mux_dolby_vision = mux_dolby_vision
         self.allow_partial_missing_non_video_tracks = bool(
             request.allow_partial_missing_non_video_tracks
         )
@@ -1519,7 +1486,6 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
         disc_request = RemuxRequest(
             bdmv_path=request.source_root,
             subtitle_files=subtitle_files,
-            complete_bluray_folder=False,
             output_folder=request.output_folder,
             configuration=configuration,
             selected_mpls=request.selected_mpls,
@@ -1527,12 +1493,6 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             episode_output_names=episode_output_names,
             episode_subtitle_languages=episode_subtitle_languages,
             movie_mode=request.movie_mode,
-            mux_dolby_vision=mux_dolby_vision,
-            convert_lossless_audio_to_flac=False,
-            allow_partial_missing_non_video_tracks=(
-                request.allow_partial_missing_non_video_tracks
-            ),
-            clean_audio_tracks=False,
             track_selection_config=request.track_selection_config,
             track_language_config=request.track_language_config,
             main_alternate_mpls=request.main_alternate_mpls,
@@ -1540,16 +1500,16 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             disc_covers=request.disc_covers,
         )
 
-        folder, main_jobs = self._prepare_remux_main_jobs(disc_request, optional_video=True)
+        folder, main_jobs = self._prepare_remux_main_jobs(disc_request)
         sp_jobs = self._prepare_sp_jobs(
             sp_entries, folder, main_jobs, request.track_selection_config, request.track_language_config or {},
-            optional_video=True,
+            movie_mode=request.movie_mode,
         )
         plans = plan_outputs(main_jobs, sp_jobs, main_rows=request.main_rows, sp_rows=request.sp_rows,
                              chapter_titles=request.chapter_titles, track_names=request.track_names,
                              track_formats=request.track_formats,
                              output_formats=OutputFormats(video=request.settings.cpu_encode_choice(),
-                                                          keep_dv=mux_dolby_vision, sdr=request.settings.hdr_to_sdr))
+                                                          keep_dv=request.keep_dolby_vision, sdr=request.settings.hdr_to_sdr))
         return self._encode_rows(
             request, list(request.main_rows), list(request.sp_rows), cancel_event, disc_jobs=plans,
         )

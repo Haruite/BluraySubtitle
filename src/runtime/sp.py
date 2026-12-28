@@ -124,6 +124,8 @@ class SpEntry:
     ocr_threshold: float = RemuxPreferences.ocr_confidence_threshold
     # Basename of the unique movie MPLS sharing this commentary's full authored timeline.
     commentary_main: str = ""
+    # A non-unique interval in the full table stays standalone when some outputs are skipped.
+    standalone: bool = False
     filenames: FilenamePreferences = FilenamePreferences()
     menu_images: bool = False
     angle: int = 1
@@ -156,6 +158,7 @@ class SpEntry:
             chapter_window=entry.get('chapter_window'),
             angle=int(entry.get('angle', 1)),
             commentary_main=str(entry.get('commentary_main') or ''),
+            standalone=bool(entry.get('standalone')),
             ocr_threshold=float(entry.get('ocr_threshold', RemuxPreferences.ocr_confidence_threshold)),
             filenames=filenames,
             text_language=str(entry.get("text_language") or ""),
@@ -170,6 +173,18 @@ class SpEntry:
             raise ValueError(translate_text(
                 'SP output name is empty in row {row}. Enter a name or deselect the row.'
             ).format(row=row))
+
+    def output_path(self, folder: str) -> str:
+        root = os.path.abspath(folder)
+        path = os.path.abspath(os.path.join(root, self.output_name))
+        try:
+            inside = os.path.commonpath((root, path)) == root
+        except ValueError:
+            inside = False
+        if not inside or path == root:
+            raise ValueError(translate_text('SP output is outside the selected output folder: {path}').format(
+                path=path))
+        return path
 
     @property
     def track_key(self) -> str:

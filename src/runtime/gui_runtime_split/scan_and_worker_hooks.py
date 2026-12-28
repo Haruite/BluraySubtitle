@@ -139,6 +139,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
     def _reset_exe_button(self):
         if not hasattr(self, 'exe_button') or not self.exe_button:
             return
+        self.exe_button.task = None
         diy = self.get_selected_function_id() == 5
         default_text = self.t("Start Blu-ray DIY") if diy else getattr(self, '_exe_button_default_text', None)
         if default_text:
@@ -216,7 +217,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                      'output_name': ''}
             sp_key = SpEntry.from_mapping(entry).track_key
             sel_item = self.table3.item(r, ENCODE_SP_LABELS.index('select'))
-            force_disabled = not sel_item or (not sel_item.no_tracks and not sel_item.flags() & Qt.ItemFlag.ItemIsEnabled)
+            force_disabled = not sel_item or sel_item.scan_disabled
             # Skip truly empty rows to avoid unnecessary scan/progress popup.
             if (not force_disabled) and (not mpls_path) and (not m2ts_paths):
                 continue
@@ -343,9 +344,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             standalone_tracks = payload.get('standalone_tracks')
         try:
             self._updating_sp_table = True
-            flags = sel_item.flags()
-            enabled = Qt.ItemFlag.ItemIsEnabled
-            sel_item.setFlags(flags & ~enabled if disabled else flags | enabled)
+            sel_item.scan_disabled = disabled
             sel_item.no_tracks = False
             sel_item.track_choices = None
             sel_item.uncovered_default = None

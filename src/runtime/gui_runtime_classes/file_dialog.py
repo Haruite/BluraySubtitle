@@ -127,6 +127,14 @@ class _FreedesktopFileDialog(DialogFade, QFileDialog):
             name_edit.setFocus()
 
 
+def choose_disc_input(parent: QWidget, start: str, *, iso: bool = False) -> str:
+    if os.path.isfile(start):
+        start = os.path.dirname(start)
+    if iso:
+        return choose_path(parent, translate_text("Select ISO"), start, directory=False, name_filter="ISO (*.iso *.ISO)")
+    return choose_path(parent, translate_text("Select folder"), start)
+
+
 def choose_path(parent: QWidget, title: str, start: str = "", *, directory: bool = True, name_filter: str = "") -> str:
     start = os.path.expanduser(start)
     if not supports_desktop_entries():

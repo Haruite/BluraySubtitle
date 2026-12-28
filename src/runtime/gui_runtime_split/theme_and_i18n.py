@@ -302,7 +302,7 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
         f'{subtitle_box}{{margin-top:0;}}'
         f'{section},{subtitle_box},{subtitle_box} > QLineEdit,{documentation}{{background:{section_background};}}'
         f'{documentation} > QSplitter{{background:transparent;}}'
-        f'{section} > QLabel,QWidget#spSelectionRow{{background:transparent;}}'
+        f'{section} > QLabel,QWidget#outputSelectionRow{{background:transparent;}}'
         f'{encode_box} > .QWidget,{encode_box} QLabel{{background:transparent;}}'
         f'{section}::title,QDialog QGroupBox::title{{subcontrol-origin:margin;left:10px;padding:0 5px;'
         f'color:{title_color};font-weight:600;}}'
@@ -1028,6 +1028,7 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
             self._refresh_theme_combo()
             self._refresh_font_size_combo()
             self._refresh_all_table_headers()
+            self.disc_tasks.refresh_tabs()
             self._refresh_language_dependent_sizes()
             self.on_select_function(force=True, keep_inputs=True, keep_state=True)
             self._refresh_language_dependent_sizes()

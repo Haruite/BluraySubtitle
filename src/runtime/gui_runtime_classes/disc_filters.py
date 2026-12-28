@@ -191,7 +191,7 @@ class DiscFilters:
         keep_sp.toggled.connect(enable_duration)
         self.checks['sp_categories']['unknown'].toggled.connect(enable_duration)
         self._hint(layout, t("Recognized items follow their category regardless of duration. "
-                             "Matching commentary tracks are added to the movie or episode."))
+                             "Matching commentary tracks are added to checked movies or episodes."))
         layout.addStretch()
         tabs.addTab(sp, t("Bonus features (SP)"))
 

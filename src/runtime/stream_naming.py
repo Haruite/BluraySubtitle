@@ -1,11 +1,48 @@
 """Resolve naming parameters from a captured selection, including alternate providers."""
 
 from dataclasses import dataclass
+import os
 
 from src.core.media_naming import technical_fields
-from .audio_conversion import disc_audio_target
+from .audio_conversion import disc_audio_target, is_immersive_audio_codec, is_lossless_audio_codec
 from .hardware_encode import VideoEncodeChoice
 from .video_timeline import main_video_track
+
+
+MATROSKA_SUFFIXES = ('.mkv', '.mka', '.mks')
+AUDIO_SUFFIXES = ('.w64', '.flac', '.opus', '.m4a', '.ac3', '.eac3', '.dts', '.thd', '.mp2', '.mp3')
+SUBTITLE_SUFFIXES = ('.sup', '.srt')
+DISC_TRACK_SUFFIXES = MATROSKA_SUFFIXES + AUDIO_SUFFIXES + SUBTITLE_SUFFIXES
+
+
+def disc_track_name(name: str, suffix: str) -> str:
+    """Keep the edited stem, including dots in titles, when the selected track layout changes."""
+    if not name or name.lower().endswith(suffix):
+        return name
+    if name.lower().endswith(DISC_TRACK_SUFFIXES):
+        name = os.path.splitext(name)[0]
+    return name + suffix
+
+
+def single_track_suffix(stream, *, lossless_target: str, convert_immersive: bool):
+    """Match the selected conversion or the original stream extracted by tsMuxer."""
+    codec = str(stream.get('codec_name') or '').lower()
+    if stream.get('codec_type') in ('subtitle', 'subtitles'):
+        if codec == 'textst':
+            return '.mks'
+        return '.srt' if codec in ('subrip', 'srt') else '.sup'
+    if is_lossless_audio_codec(stream.get('codec_id'), codec, stream.get('profile')):
+        if lossless_target and (convert_immersive or not is_immersive_audio_codec(
+                codec, stream.get('profile'), stream.get('track_name'))):
+            return '.m4a' if lossless_target == 'aac' else '.' + lossless_target
+        if codec.startswith('pcm') or codec == 'lpcm':
+            return '.w64'
+        if codec in ('truehd', 'mlp'):
+            return '.thd'
+    if codec.startswith('dts'):
+        return '.dts'
+    suffix = '.m4a' if codec == 'aac' else '.' + codec
+    return suffix if suffix in AUDIO_SUFFIXES else '.mka'
 
 
 @dataclass(frozen=True)

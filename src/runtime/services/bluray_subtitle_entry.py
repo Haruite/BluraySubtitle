@@ -5,7 +5,6 @@ from ..services_split.subtitle_and_chapter_pipeline import SubtitleChapterPipeli
 from ..services_split.media_info_and_track_mapping import MediaInfoTrackMappingMixin
 from ..services_split.remux_and_episode_workflows import RemuxEpisodeWorkflowsMixin
 from ..services_split.encode_and_audio_tasks import EncodeAudioTasksMixin
-from ..services_split.misc_workflows import MiscWorkflowsMixin
 from ..services_split.service_base import BluraySubtitleServiceBase
 
 
@@ -15,7 +14,6 @@ class BluraySubtitle(
     MediaInfoTrackMappingMixin,
     RemuxEpisodeWorkflowsMixin,
     EncodeAudioTasksMixin,
-    MiscWorkflowsMixin,
     BluraySubtitleServiceBase,
 ):
     """Split service class composed from generated mixins."""

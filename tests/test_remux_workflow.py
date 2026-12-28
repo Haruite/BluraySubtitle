@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import struct
 import tempfile
 import threading
@@ -14,18 +13,18 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from src.bdmv.metadata import read_metadata
-from src.bdmv.navigation import read_navigation
+from src.bdmv.navigation import Navigation, read_navigation
+from src.bdmv.selection import plan_disc
+from src.runtime import TaskCancelled
 from src.runtime.disc_demux import DemuxError, DiscDemuxer, DiscMedia, Piece, Source, Track
 from src.runtime.encode_tracks import disc_video
-from src.runtime.remux import RemuxRequest
-from src.runtime import TaskCancelled
+from src.runtime.remux import RemuxRequest, reserve_remux_outputs
+from src.runtime.services import BluraySubtitle
+from src.runtime.services_split import remux_and_episode_workflows as remux_service_module
+from src.runtime.sp import SpEntry
 from src.runtime.track_files import (
     check_demux_bases, collect_track_files, export_tracks, mux_track_files, plan_mux, scan_track_folder, track_media,
 )
-from src.runtime.services import BluraySubtitle  # Import the composed service before its split mixins.
-from src.runtime.services_split import remux_and_episode_workflows as remux_service_module
-from src.runtime.services_split import lifecycle_and_configuration as lifecycle_module
-from src.runtime.services_split.remux_and_episode_workflows import RemuxEpisodeWorkflowsMixin
 
 
 class TrackFileTests(unittest.TestCase):
@@ -209,39 +208,38 @@ class RemuxWorkflowTests(unittest.TestCase):
                     in_out_time=[(clip, 0, seconds * 45000) for clip, seconds in clips],
                     mark_info={'marks': list(range(20))},
                     get_total_time=lambda value=duration: value,
-                    get_total_time_no_repeat=lambda value=duration: value,
+                    timeline=SimpleNamespace(marks=[]),
                 )
                 for clip, _ in clips:
                     (stream / f'{clip}.m2ts').write_bytes(b'\0' * 1000)
-            service = BluraySubtitle.__new__(BluraySubtitle)
-            with patch.object(lifecycle_module, 'Chapter', side_effect=lambda path: chapters[path]):
-                self.assertEqual(
-                    [Path(path).stem for path in service.get_default_main_mpls(str(root), False, movie_mode=True)],
-                    ['00001', '00003'],
-                )
-                self.assertEqual(service.get_default_main_mpls(str(root), False), [str(playlist / '00001.mpls')])
 
-                # A localized picture branch can be larger than the menu's
-                # default feature. A genuinely longer cut should still survive.
-                (root / 'BDMV/index.bdmv').write_bytes(
-                    b'INDX0200' + (78).to_bytes(4, 'big') + bytes(82) + b'\x80' + bytes(5) + b'00000' + bytes(3))
-                menu = root / 'BDMV/JAR/03001'
-                menu.mkdir(parents=True)
+            def selected(navigation, mode='movie'):
+                candidates = BluraySubtitle.playlist_candidates(str(root), False, navigation, chapters, None)
+                by_name = {Path(path).stem: chapter for path, chapter in chapters.items()}
+                _, paths = plan_disc(lambda _: 'Film', str(root), by_name, navigation, candidates, mode, 1440, None)
+                return [Path(path).stem for path in paths]
 
-                def feature(suffix, number):
-                    name = b'FPL_MainFeature' + suffix
-                    return len(name).to_bytes(2, 'big') + name + struct.pack('>HIH2s', 0, number, 2, b'2D')
+            self.assertEqual(selected(Navigation()), ['00001', '00003'])
+            self.assertEqual(selected(Navigation(), 'series'), ['00001'])
 
-                (menu / 'bluray_project.bin').write_bytes(
-                    feature(b'', 5) + feature(b'_fra', 1) + feature(b'_Narrative', 2)
-                    + feature(b'_spa', 4) + feature(b'_ita', 4))
-                navigation = read_navigation(root / 'BDMV')
-                self.assertEqual(navigation.feature, '00005')
-                self.assertEqual(dict(navigation.picture_languages), {'00001': 'fra'})
-                self.assertEqual(
-                    [Path(path).stem for path in service.get_default_main_mpls(str(root), False, movie_mode=True)],
-                    ['00005', '00003'],
-                )
+            # A localized picture branch can be larger than the menu's
+            # default feature. A genuinely longer cut should still survive.
+            (root / 'BDMV/index.bdmv').write_bytes(
+                b'INDX0200' + (78).to_bytes(4, 'big') + bytes(82) + b'\x80' + bytes(5) + b'00000' + bytes(3))
+            menu = root / 'BDMV/JAR/03001'
+            menu.mkdir(parents=True)
+
+            def feature(suffix, number):
+                name = b'FPL_MainFeature' + suffix
+                return len(name).to_bytes(2, 'big') + name + struct.pack('>HIH2s', 0, number, 2, b'2D')
+
+            (menu / 'bluray_project.bin').write_bytes(
+                feature(b'', 5) + feature(b'_fra', 1) + feature(b'_Narrative', 2)
+                + feature(b'_spa', 4) + feature(b'_ita', 4))
+            navigation = read_navigation(root / 'BDMV')
+            self.assertEqual(navigation.feature, '00005')
+            self.assertEqual(dict(navigation.picture_languages), {'00001': 'fra'})
+            self.assertEqual(selected(navigation), ['00005', '00003'])
 
     @staticmethod
     def _request(
@@ -253,7 +251,6 @@ class RemuxWorkflowTests(unittest.TestCase):
         return RemuxRequest(
             bdmv_path=str(root / 'Disc'),
             subtitle_files=tuple('' for _ in configuration),
-            complete_bluray_folder=False,
             output_folder=str(root / 'Output' / 'Custom'),
             configuration=configuration,
             selected_mpls=tuple(selected_mpls),
@@ -262,136 +259,118 @@ class RemuxWorkflowTests(unittest.TestCase):
             episode_subtitle_languages=tuple('eng' for _ in configuration),
         )
 
-    @staticmethod
-    def _planning_owner():
-        return SimpleNamespace(configuration=None)
+    def test_another_disc_cannot_claim_a_main_or_sp_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            first = self._request(root, {0: {}}, [], ['Movie'])
+            extra = SpEntry(1, str(root), '00001.mpls', (), '', '', 'SPs/Clip.mkv', True)
+            first = replace(first, sp_entries=(extra,))
+            planned = set()
+            reserve_remux_outputs(first, planned)
+            second = replace(first, bdmv_path=str(root / 'Other'))
+            with self.assertRaisesRegex(ValueError, 'Movie.mkv'):
+                reserve_remux_outputs(second, planned)
+            with self.assertRaisesRegex(ValueError, 'Clip.mkv'):
+                reserve_remux_outputs(replace(second, episode_output_names=('Other',)), planned)
+            self.assertEqual(list(root.iterdir()), [])
 
-    def setUp(self):
+    def test_disc_failures_are_local_and_cancel_stops_the_queue(self):
+        from src.runtime.gui_runtime_classes.media_worker import MediaWorker
+
+        requests = tuple(self._request(Path(name), {}, [], []) for name in ('A', 'B', 'C', 'D'))
+        completed = []
+
+        def remux(service, request, cancel_event):
+            if request is requests[0]:
+                raise OSError('read failure')
+            if request is requests[2]:
+                cancel_event.set()
+                raise TaskCancelled()
+            completed.append(request.bdmv_path)
+            service.remux_warnings = ['second warning']
+
+        worker = MediaWorker(requests)
+        with patch.object(BluraySubtitle, 'episodes_remux', remux):
+            worker.run()
+        self.assertEqual(completed, [requests[1].bdmv_path])
+        self.assertTrue(worker.canceled)
+        self.assertTrue(worker.errors)
+        self.assertEqual(len(worker.messages), 2)
+        for message, request, reason in zip(worker.messages, requests, ('read failure', 'second warning')):
+            self.assertIn(request.bdmv_path, message)
+            self.assertIn(reason, message)
+
+    def _playlist_request(self, root: Path, names: list[str]) -> RemuxRequest:
+        (root / 'Output').mkdir()
+        folder = root / 'Disc'
+        playlists = folder / 'BDMV' / 'PLAYLIST'
+        playlists.mkdir(parents=True)
+        selected = []
+        configuration = {}
+        for row in range(len(names)):
+            path = playlists / f'{row + 1:05d}.mpls'
+            path.write_bytes(b'mpls')
+            stem = str(path.with_suffix(''))
+            selected.append((str(folder), stem))
+            configuration[row] = dict(folder=str(folder), selected_mpls=stem, bdmv_index=1)
         self.enterContext(patch.object(remux_service_module, 'Chapter', return_value=SimpleNamespace(
             timeline=SimpleNamespace(duration=90000, marks=())
         )))
+        return self._request(root, configuration, selected, names)
 
     def test_same_disc_main_playlists_each_get_one_job_in_selected_order(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            (root / 'Output').mkdir()
-            playlist_directory = root / 'Disc' / 'BDMV' / 'PLAYLIST'
-            playlist_directory.mkdir(parents=True)
-            first = playlist_directory / '00001.mpls'
-            second = playlist_directory / '00002.mpls'
-            first.write_bytes(b'mpls')
-            second.write_bytes(b'mpls')
-            configuration = {
-                0: {'folder': str(root / 'Disc'), 'selected_mpls': str(first.with_suffix('')), 'bdmv_index': 1},
-                1: {'folder': str(root / 'Disc'), 'selected_mpls': str(second.with_suffix('')), 'bdmv_index': 1},
-            }
-            request = self._request(
-                root,
-                configuration,
-                [(str(root / 'Disc'), str(first.with_suffix(''))),
-                 (str(root / 'Disc'), str(second.with_suffix('')))],
-                ['First.mkv', 'Second.mkv'],
-            )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self._playlist_request(root, ['First.mka', 'Second.mkv'])
+            first, second = (path + '.mpls' for _, path in request.selected_mpls)
             request = replace(
                 request,
                 track_selection_config={
-                    f'main::{os.path.normpath(str(first))}': {'audio': ['1']},
-                    f'main::{os.path.normpath(str(second))}': {'audio': []},
+                    f'main::{first}': {'video': [], 'audio': ['1']},
+                    f'main::{second}': {'audio': []},
                 },
-                track_language_config={
-                    f'main::{os.path.normpath(str(first))}': {'1': 'jpn'},
-                },
+                track_language_config={f'main::{first}': {'1': 'jpn'}},
             )
-
-            track_row = {
-                'index': '1', 'pid': 1, 'codec_type': 'audio', 'language': 'eng',
-                '_mpls_source_path': os.path.normpath(str(first)),
-                '_mpls_bucket': 'PrimaryAudioStreamEntries', '_mpls_slot_index': 0,
-                '_mpls_append_compatible': True,
-            }
-            with (
-                    patch.object(BluraySubtitle, '_mpls_track_streams', return_value=[track_row]),
-            ):
-                destination, jobs = RemuxEpisodeWorkflowsMixin._prepare_remux_main_jobs(
-                    self._planning_owner(), request
-                )
+            track = dict(index='1', pid=1, codec_type='audio', language='eng',
+                         _mpls_bucket='PrimaryAudioStreamEntries', _mpls_slot_index=0)
+            service = BluraySubtitle(str(root), disc_folders=[])
+            with patch.object(BluraySubtitle, '_mpls_track_streams', return_value=[track]):
+                destination, jobs = service._prepare_remux_main_jobs(request)
 
             self.assertEqual(Path(destination), root / 'Output' / 'Custom')
-            self.assertEqual([Path(job.final_outputs[0]).parent for job in jobs], [Path(destination)] * 2)
-            self.assertEqual([Path(job.mpls_path).name for job in jobs], ['00001.mpls', '00002.mpls'])
+            self.assertEqual([job.mpls_path for job in jobs], [first, second])
             self.assertEqual([job.configuration_keys for job in jobs], [(0,), (1,)])
-            self.assertEqual([Path(job.final_outputs[0]).name for job in jobs], ['First.mkv', 'Second.mkv'])
-            self.assertEqual(
-                jobs[0].track_language_overrides,
-                (('1', 'jpn'),),
-            )
-            self.assertEqual(jobs[1].track_language_overrides, ())
+            self.assertEqual([job.final_outputs for job in jobs], [
+                (str(Path(destination) / name),) for name in request.episode_output_names
+            ])
+            self.assertEqual([job.track_language_overrides for job in jobs], [(('1', 'jpn'),), ()])
 
     def test_existing_or_duplicate_outputs_abort_during_planning(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            (root / 'Output').mkdir()
-            playlist_directory = root / 'Disc' / 'BDMV' / 'PLAYLIST'
-            playlist_directory.mkdir(parents=True)
-            first = playlist_directory / '00001.mpls'
-            second = playlist_directory / '00002.mpls'
-            first.write_bytes(b'mpls')
-            second.write_bytes(b'mpls')
-            configuration = {
-                0: {'folder': str(root / 'Disc'), 'selected_mpls': str(first.with_suffix('')), 'bdmv_index': 1},
-                1: {'folder': str(root / 'Disc'), 'selected_mpls': str(second.with_suffix('')), 'bdmv_index': 1},
-            }
-            selected = [
-                (str(root / 'Disc'), str(first.with_suffix(''))),
-                (str(root / 'Disc'), str(second.with_suffix(''))),
-            ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self._playlist_request(root, ['First.mkv', 'Second.mkv'])
+            service = BluraySubtitle(str(root), disc_folders=[])
             self.enterContext(patch.object(BluraySubtitle, '_mpls_track_streams', return_value=[]))
-            duplicate_request = self._request(root, configuration, selected, ['Same.mkv', 'Same.mkv'])
             with self.assertRaisesRegex(ValueError, 'Duplicate output path'):
-                RemuxEpisodeWorkflowsMixin._prepare_remux_main_jobs(
-                    self._planning_owner(), duplicate_request
-                )
+                service._prepare_remux_main_jobs(replace(request, episode_output_names=('Same.mkv', 'Same.mkv')))
 
-            existing_path = root / 'Output' / 'Custom' / 'First.mkv'
+            existing_path = Path(request.output_folder) / 'First.mkv'
             existing_path.parent.mkdir(parents=True)
             existing_path.write_bytes(b'existing')
-            existing_request = self._request(root, configuration, selected, ['First.mkv', 'Second.mkv'])
             with self.assertRaisesRegex(FileExistsError, 'Output file already exists'):
-                RemuxEpisodeWorkflowsMixin._prepare_remux_main_jobs(
-                    self._planning_owner(), existing_request
-                )
+                service._prepare_remux_main_jobs(request)
             self.assertEqual(existing_path.read_bytes(), b'existing')
 
     def test_invalid_chapter_range_fails_before_output_directory_creation(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            (root / 'Output').mkdir()
-            playlist_directory = root / 'Disc' / 'BDMV' / 'PLAYLIST'
-            playlist_directory.mkdir(parents=True)
-            playlist = playlist_directory / '00001.mpls'
-            playlist.write_bytes(b'mpls')
-            configuration = {
-                0: {
-                    'folder': str(root / 'Disc'),
-                    'selected_mpls': str(playlist.with_suffix('')),
-                    'bdmv_index': 1,
-                    'start_at_chapter': 4,
-                    'end_at_chapter': 4,
-                }
-            }
-            request = self._request(
-                root,
-                configuration,
-                [(str(root / 'Disc'), str(playlist.with_suffix('')))],
-                ['Episode.mkv'],
-            )
-
-            with self.assertRaisesRegex(ValueError, 'End chapter must be greater'):
-                RemuxEpisodeWorkflowsMixin._prepare_remux_main_jobs(
-                    self._planning_owner(), request
-                )
-
-            self.assertFalse((root / 'Output' / 'Custom').exists())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self._playlist_request(root, ['Episode.mkv'])
+            service = BluraySubtitle(str(root), disc_folders=[])
+            for end in (4, 3):
+                with self.subTest(end=end), self.assertRaisesRegex(ValueError, 'End chapter must be greater'):
+                    configuration = {0: dict(request.configuration[0], start_at_chapter=4, end_at_chapter=end)}
+                    service._prepare_remux_main_jobs(replace(request, configuration=configuration))
+            self.assertFalse(Path(request.output_folder).exists())
 
 
 class DemuxTests(unittest.TestCase):

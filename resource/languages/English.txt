@@ -53,7 +53,7 @@ MKV and MKA files
 No MKV or MKA files found.
 Cannot determine duration: {path}
 Invalid MKV or MKA track layout: {path}
-The enhancement layer follows its base layer and is not encoded separately.
+
 Burning in subtitles requires a selected video track: {path}
 Video {track} / {count} · {name}
 Could not isolate video track {track}: {path}
@@ -278,7 +278,7 @@ Also keep the first main audio language
 Alternate episodes and NC versions
 Audio tracks
 Channel layout
-No audio matches the disc filters for {path}.
+
 Commentary subtitles
 Commentary presentations
 Excluded chapters
@@ -303,7 +303,7 @@ Other formats
 Other menu extras
 Ranking favors regular subtitles, then hearing-impaired subtitles. Unmarked subtitles are treated as regular.
 Ranking favors the main soundtrack, then lossless and immersive audio, channel count, bit depth, sample rate and bitrate.
-Recognized items follow their category regardless of duration. Matching commentary tracks are added to the movie or episode.
+
 Regular subtitles
 Russian
 SP categories
@@ -1043,7 +1043,7 @@ Sources and playlists
 Check the discs to process. Drag the row numbers or disc paths to set episode order. Review regenerated outputs after changing the selection or order.
 Moved {disc} to row {row}.
 Main outputs
-One row per main output. Adjust chapter ranges, output names and optional subtitles.
+
 Bonus features (SP)
 Automatically select bonus features (SP)
 Turn this off to load discs with the SP table unchecked in Blu-ray Remux and Blu-ray Encode.
@@ -1270,15 +1270,15 @@ SP row {row} has an invalid chapter range
 Dolby Vision option is unavailable
 FLAC audio conversion option is unavailable
 Unsupported lossless audio codec: {codec}
-Batch Remux Blu-ray movie discs.
-Movie library, disc root, BDMV folder or ISO image
-Output root (defaults to the Remux output in config.json)
-Folder paths cannot be empty.
-Cannot start batch Remux. {error}
-No BDMV/PLAYLIST found under {path}.
-Remux failed for {path}. {error}
-Batch Remux finished. {completed} completed, {failed} failed.
-Remux {path} completed: BDMV size {bd_size} GiB, remux size {remux_size} GiB, reduced size {reduced_size:.3f} GiB.
+
+
+
+
+
+
+
+
+
 Third-party notices
 Third-party notices were not found in this bundle.
 Could not read third-party notices:
@@ -1806,7 +1806,7 @@ VPy file does not exist in row {row}: {path}
 Invalid encode output name in row {row}: {name}
 Encode output is outside the selected output folder: {path}
 The selected SVT-AV1 encoder does not advertise 12-bit support: {path}
-Task configuration does not match the visible encode rows
+
 Encode output is missing: {path}
 VPy file does not exist: {path}
 Failed to set the VPy video source: {path}
@@ -2428,3 +2428,29 @@ Declared recording rate
 BD-J menu
 SP output name is empty in row {row}. Enter a name or deselect the row.
 No tracks selected. Choose tracks in Edit tracks.
+Task {current}/{total} · {path}
+Overall {progress:.3%}
+Add task
+New task
+Drop disc folders or ISO files anywhere here. Each input adds a task. Check discs and drag rows to set episode order within the task.
+No readable Blu-ray discs found in {path}
+Edit task
+Tab name
+Use the input name
+Run order
+Subtitle folder (optional)
+Use the suggested output folder
+Changing the input reloads this task and resets its disc selections and row edits.
+The tab name is for display only. Clear the output folder to use the suggested path.
+Drag tabs to change the run order. Double-click a tab to edit the task.
+Task details
+Subtitle folder
+Hide task list
+Drag rows to set the run order from top to bottom. Select a row to switch tasks. Open Task details to edit the name and folders.
+
+
+Select at least one main output or bonus feature (SP).
+Skipping a main output keeps episode numbering and ranges. Selected SPs then export separately.
+Main output {row} is unchecked. Select this SP to export it separately.
+Recognized items follow their category regardless of duration. Matching commentary tracks are added to checked movies or episodes.
+The Dolby Vision enhancement layer follows its base video.

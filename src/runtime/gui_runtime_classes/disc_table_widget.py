@@ -743,6 +743,7 @@ class DiscTableWidget(RowDragTable):
         self._checked_paths: dict[str, bool] = {}
         # Keep only explicit edits while a disc or playlist is temporarily unchecked.
         self.episode_name_edits: dict[tuple[str, int], str] = {}
+        self.unchecked_outputs: set[tuple[str, int]] = set()
         self.sp_name_edits: dict[tuple, str] = {}
         self.clip_track_edits: dict[str, dict[str, str]] = {}
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
@@ -805,6 +806,18 @@ class DiscTableWidget(RowDragTable):
     def playlists(self, row: int) -> QTableWidget | None:
         return self.cellWidget(row, BDMV_LABELS.index('info'))
 
+    def selected_discs(self):
+        """Yield checked volumes in table order, including those with only SP outputs."""
+        for row in range(self.rowCount()):
+            item = self.item(row, 0)
+            if item is None or item.checkState() != Qt.CheckState.Checked:
+                continue
+            root = item.text().strip()
+            if root:
+                info = self.playlists(row)
+                paths = selected_playlist_paths(info, root) if info is not None else []
+                yield row + 1, root, paths
+
     def track_providers(self):
         return {playlist_key(note.chapter.file_path): note
                 for row in range(self.rowCount()) if (source := self.playlists(row)) is not None
@@ -856,17 +869,20 @@ class DiscTableWidget(RowDragTable):
                      and (source := self.disc_type(row)) is not None
                      for error in scan_errors(Path(source.root) / 'BDMV', source.disc.navigation.info))
 
-    def disc_covers(self):
+    def disc_covers(self, playlists):
+        roots = {os.path.normcase(os.path.abspath(root)) for root, _ in playlists}
         result = {}
         for row in range(self.rowCount()):
             source = self.disc_type(row)
-            if (not source or source.kind == 'bonus'
-                    or self.item(row, 0).checkState() != Qt.CheckState.Checked):
+            if not source or source.kind == 'bonus':
+                continue
+            root = os.path.normcase(os.path.abspath(source.root))
+            if root not in roots:
                 continue
             cover = source.cover
             if cover and (not disc_files.isfile(cover.path) or disc_files.signature(cover.path) != cover.signature):
                 raise ValueError(translate_text("Cover image unavailable · {path}").format(path=cover.path))
-            result[os.path.normcase(os.path.abspath(source.root))] = cover.path if cover else ''
+            result[root] = cover.path if cover else ''
         return result
 
     def batch_names(self):

@@ -17,21 +17,16 @@ from unittest.mock import patch
 
 from src.core.tool_paths import default_tool_paths, tool_path, using_tool_paths
 from src.exports.utils import terminate_process_trees
-from src.runtime import dolby_vision
+from src.runtime import TaskCancelled, dolby_vision, hardware_encode
 from src.runtime.disc_demux import DiscMedia, Piece, Track
 from src.runtime.encode import EncodeRequest, EncodeRow, EncodeSettings, validate_encode_request
 from src.runtime.encode_command import format_encoder_command
-from src.runtime.encode_results import (
-    EncodeTaskFailure,
-)
+from src.runtime.encode_results import EncodeTaskFailure
 from src.runtime.encode_source import ActualEncodeSource
-from src.runtime import hardware_encode
 from src.runtime.hardware_encode import GpuEncodeDevice, VideoEncodeChoice, hardware_encode_command
 from src.runtime.matroska_input import signature
+from src.runtime.services import BluraySubtitle
 from src.runtime.video_timeline import VideoTimeline
-from src.runtime import TaskCancelled
-from src.runtime.services_split.encode_and_audio_tasks import EncodeAudioTasksMixin
-from src.runtime.services_split.remux_and_episode_workflows import RemuxEpisodeWorkflowsMixin
 
 
 def _settings() -> EncodeSettings:
@@ -46,25 +41,18 @@ def _actual_source(path: str) -> ActualEncodeSource:
     return ActualEncodeSource(os.path.abspath(path), 0, 'hevc', {'index': 0, 'codec_name': 'hevc'})
 
 
-class _RowEncodeService(RemuxEpisodeWorkflowsMixin):
+class _RowEncodeService(BluraySubtitle):
     def __init__(
             self,
             create_outputs: bool = True,
             failing_outputs: tuple[str, ...] = (),
             cancel_outputs: tuple[str, ...] = (),
     ) -> None:
+        super().__init__('', disc_folders=[])
         self.create_outputs = create_outputs
         self.failing_outputs = set(failing_outputs)
         self.cancel_outputs = set(cancel_outputs)
         self.encode_calls: list[tuple[str, str]] = []
-        self.progress_messages: list[str] = []
-
-    def t(self, text: str) -> str:
-        return text
-
-    def _progress(self, value=None, text=None) -> None:
-        if text:
-            self.progress_messages.append(text)
 
     def encode_task(self, output_file, _vpy_path, *_args, source_file=None, **_kwargs):
         self.encode_calls.append((source_file, output_file))
@@ -80,24 +68,6 @@ class _RowEncodeService(RemuxEpisodeWorkflowsMixin):
             )
         if self.create_outputs:
             Path(output_file).write_bytes(b'encoded')
-
-
-class _PipelineService(EncodeAudioTasksMixin):
-    use_getnative = False
-    sub_files = []
-
-    def __init__(self) -> None:
-        self.progress_messages: list[str] = []
-
-    def t(self, text: str) -> str:
-        return text
-
-    def _progress(self, value=None, text=None) -> None:
-        if text:
-            self.progress_messages.append(text)
-
-    def _cleanup_getnative_artifacts(self) -> None:
-        pass
 
 
 class EncodeWorkflowTests(unittest.TestCase):
@@ -424,14 +394,7 @@ class EncodeWorkflowTests(unittest.TestCase):
                 validate_encode_request(request)
 
             output_path.write_bytes(b'existing')
-            existing_request = EncodeRequest(
-                input_mode='remux',
-                source_root=str(source_folder),
-                output_folder=str(output_folder),
-                main_rows=(EncodeRow(str(source_a), str(output_path), str(vpy_path)),),
-                sp_rows=(),
-                settings=_settings(),
-            )
+            existing_request = replace(request, main_rows=request.main_rows[:1])
             validate_encode_request(existing_request)
 
             output_path.unlink()
@@ -467,6 +430,12 @@ class EncodeWorkflowTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(FileExistsError, 'Output file already exists'):
                 validate_encode_request(bdmv_request)
+
+            output_path.unlink()
+            planned = set()
+            validate_encode_request(bdmv_request, planned_outputs=planned)
+            with self.assertRaisesRegex(ValueError, 'Duplicate output path'):
+                validate_encode_request(bdmv_request, planned_outputs=planned)
 
     def test_preflight_rejects_output_inside_source_and_missing_vpy(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -787,7 +756,6 @@ class EncodeWorkflowTests(unittest.TestCase):
             request = EncodeRequest('bdmv', directory, str(root / 'out'), tuple(rows), (), _settings())
             plans = {row.output_path: DiscJob((), row.output_path) for row in rows}
             service = _RowEncodeService(failing_outputs=(rows[0].output_path,))
-            service.mux_dolby_vision = True
             with (
                 patch('src.runtime.services_split.remux_and_episode_workflows.DiscDemuxer'),
                 patch('src.runtime.services_split.remux_and_episode_workflows.prepare_disc', side_effect=prepare),
@@ -808,7 +776,7 @@ class EncodeWorkflowTests(unittest.TestCase):
             vpy_path = root / 'encode.vpy'
             source_path.write_bytes(b'mkv')
             vpy_path.write_text('a = r""\nres = core.fmtc.bitdepth(src8, bits=10)\n', encoding='utf-8')
-            service = _PipelineService()
+            service = BluraySubtitle(str(root), disc_folders=[])
 
             def fail_encode(vspipe, _vpy, encoder_command, _environment):
                 self.assertEqual(vspipe, str(root / 'my-vspipe'))

@@ -29,7 +29,7 @@ class _TableHeightHandle(QWidget):
             table.horizontalScrollBar().rangeChanged.connect(self.fit_height)
             table.verticalHeader().sectionResized.connect(self.fit_height)
             table.verticalHeader().sectionCountChanged.connect(self.fit_height)
-            if table is not workspace.table1:
+            if table.objectName() in ('table2', 'table3'):
                 # Clearing the source can leave an already empty output table unchanged.
                 workspace.table1.verticalHeader().sectionCountChanged.connect(self.fit_height)
         self._drag_origin = None
@@ -54,7 +54,8 @@ class _TableHeightHandle(QWidget):
         if height is None:
             height = self._initial_height
             disc_outputs = gui._bdmv_source_state_path and gui.get_selected_function_id() in (1, 2, 3, 4)
-            if gui.table1.rowCount() and (table is gui.table1 or disc_outputs):
+            if (table.objectName() == 'discTaskTable'
+                    or gui.table1.rowCount() and (table is gui.table1 or disc_outputs)):
                 rows = table.verticalHeader()
                 content = table.horizontalHeader().height() + (rows.length() or rows.defaultSectionSize())
                 content += 2 * table.frameWidth()
@@ -336,7 +337,8 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                 return
             keys = list(table.property('columnKeys') or [])
             # Keep the disc path and selection checkbox in view on narrow windows.
-            if table.rowCount() == 0 or 'output_name' not in keys or 'filename' in keys:
+            if (table.rowCount() == 0 or 'output_name' not in keys or 'filename' in keys
+                    or (table is self.table2 and 'select' in keys)):
                 bar.setValue(bar.minimum())
                 return
             column = keys.index('output_name')
@@ -374,7 +376,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
         else:
             layout.addWidget(hint)
         layout.addWidget(table)
-        workspace = self if table.objectName() in ('table1', 'table2', 'table3') else None
+        workspace = self if table.objectName() in ('table1', 'table2', 'table3', 'discTaskTable') else None
         table.height_handle = _TableHeightHandle(table, self.t('Drag to adjust table height'), initial_height, workspace)
         layout.addWidget(table.height_handle)
         section.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
@@ -392,10 +394,19 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
             handle.setToolTip(tooltip)
             handle.setAccessibleName(tooltip)
         function_id = self.get_selected_function_id()
-        self.table1_description.setText(self.t(
-            'Check the discs to process. Drag the row numbers or disc paths to set episode order. '
-            'Review regenerated outputs after changing the selection or order.'
-        ))
+        if function_id in (3, 4):
+            source_hint = (
+                'Drop disc folders or ISO files anywhere here. Each input adds a task. '
+                'Check discs and drag rows to set episode order within the task.'
+            )
+        elif function_id == 5:
+            source_hint = 'Select the playlists to use in both DIY pages.'
+        else:
+            source_hint = (
+                'Check the discs to process. Drag the row numbers or disc paths to set episode order. '
+                'Review regenerated outputs after changing the selection or order.'
+            )
+        self.table1_description.setText(self.t(source_hint))
         if function_id == 1:
             title = self.t('Disc episodes')
             description = self.t('As in Remux, the end chapter is excluded. Subtitles merge in start time order within each playlist.')
@@ -403,7 +414,6 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
             title = self.t('Disc episodes')
             description = self.t('Review episode numbers and chapter ranges. The end chapter is excluded.')
         elif function_id == 5:
-            self.table1_description.setText(self.t("Select the playlists to use in both DIY pages."))
             title = self.t("Disc episodes")
             description = self.t("Chapter boundaries and adjusted times determine where each episode subtitle starts and ends.")
         elif function_id == 3 and self.demux_radio.isChecked():
@@ -418,7 +428,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                 'Subfolders are preserved. Track, chapter and attachment edits apply only to new outputs.')
         else:
             title = self.t('Main outputs')
-            description = self.t('One row per main output. Adjust chapter ranges, output names and optional subtitles.')
+            description = self.t('Skipping a main output keeps episode numbering and ranges. Selected SPs then export separately.')
         controls = getattr(self, 'encode_device_controls', None)
         if function_id == 4 and controls is not None and controls.gpu_enabled:
             description += ' ' + self.t(

@@ -24,7 +24,6 @@ from src.exports.utils import (
 from src.runtime.services import BluraySubtitle
 from src.runtime.sp_scan import has_output_tracks, sp_track_choices, standalone_tracks
 from src.runtime.gui_runtime_classes.custom_table_widget import StyledComboBox
-from src.runtime.gui_runtime_classes.disc_table_widget import selected_playlist_paths
 from src.runtime.gui_runtime_classes.time_adjustment import TimeAdjustmentDialog
 from src.runtime.gui_runtime_classes.disc_scan_worker import SP_ORPHAN_M2TS_SKIP_DURATION_BYTES
 from src.runtime.gui_runtime_classes.disc_file_rows import set_file_time
@@ -758,16 +757,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         self._remove_table3_auto_chapter_sp_rows(bdmv_index, os.path.basename(path))
         self._add_sp_entries_for_unchecked_segments(path, bdmv_index)
 
-    def _sync_chapter_checkbox_sp_rows_all_volumes(self, configuration: dict[int, dict[str, int | str]]):
-        if self.get_selected_function_id() not in (3, 4) or not configuration:
-            return
-        selected_mpls = self.get_selected_mpls_no_ext()
-        if not selected_mpls:
-            return
-        for folder, mpls_no_ext in selected_mpls:
-            bdmv_index = self._bdmv_index_for_table1_folder_norm(folder)
-            self._sync_chapter_checkbox_sp_for_mpls(mpls_no_ext + '.mpls', bdmv_index)
-
     def _sync_end_chapter_min_constraints(self, labels: list[str]):
         if self._is_movie_mode():
             return
@@ -823,9 +812,11 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
 
     def _refresh_adjusted_outputs(self, labels, disc=None):
         """Time edits change output coverage, not the SP inventory or its media probes."""
-        self._refresh_episode_output_names(labels)
         self._sync_main_track_selection(timing_only=True)
-        if not getattr(self, "_sp_scan_in_progress", False):
+        scanning = getattr(self, "_sp_scan_in_progress", False)
+        if scanning or not self.table1.filenames.uses_media_names:
+            self._refresh_episode_output_names(labels)
+        if not scanning:
             self._apply_table3_uncheck_rows_covered_by_table2(disc)
             self._recompute_sp_output_names(disc)
 
@@ -872,29 +863,17 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 'subtitle': list(subtitle),
             }
 
-    def refresh_sp_table(self, configuration: dict[int, dict[str, int | str]]):
-        updates = self._build_sp_table(configuration)
+    def refresh_sp_table(self):
+        updates = self._build_sp_table()
         if self._bdmv_table_updates is not None:
             self._run_bdmv_table_updates(updates)
         else:
             for _ in updates:
                 pass
 
-    def _build_sp_table(self, configuration: dict[int, dict[str, int | str]]) -> Generator[None, None, None]:
-        """Build table3, then start its single background scan.
-
-        Main-playlist selection is read from table1, while episode association
-        and output naming use the stable table2/configuration state. Existing
-        visible row edits are preserved where their row identity still matches.
-        No worker is started until all rows and widgets have been installed and
-        sorting/selection state has been restored.
-
-        Parsed menu and track data supply the first selection. The remaining
-        media checks and dependent output names are finalized asynchronously by
-        ``_start_sp_table_scan``. Task launch waits for the completed table.
-        """
-        function_id = self.get_selected_function_id()
-        if function_id not in (3, 4):
+    def _build_sp_table(self) -> Generator[None, None, None]:
+        """Preserve row edits by source and start one scan after all SP rows are ready."""
+        if self.get_selected_function_id() not in (3, 4):
             if hasattr(self, 'table3'):
                 self.table3.setRowCount(0)
             return
@@ -904,69 +883,10 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 self._set_table_headers(self.table3, ENCODE_SP_LABELS)
             keep_sp_by_default = self._app_config.remux.keep_sp_by_default
             preserve_manual_selection = keep_sp_by_default or self._bdmv_load_dialog is None
-            # Build selected-main map from table1 directly so SP rows can still be built
-            # for discs with zero selected main MPLS (in that case, all playlist items are SP).
-            selected_main_by_bdmv: dict[int, list[str]] = {}
-            disc_root_by_bdmv: dict[int, str] = {}
-            try:
-                for r in range(self.table1.rowCount()):
-                    bdmv_index = int(r + 1)
-                    root_item = self.table1.item(r, 0)
-                    root = root_item.text().strip() if root_item and root_item.text() else ''
-                    if not root or root_item.checkState() != Qt.CheckState.Checked:
-                        continue
-                    disc_root_by_bdmv[bdmv_index] = root
-                    info = self.table1.playlists(r)
-                    if not isinstance(info, QTableWidget):
-                        selected_main_by_bdmv[bdmv_index] = []
-                        continue
-                    selected_main_by_bdmv[bdmv_index] = selected_playlist_paths(info, root)
-            except Exception:
-                print_exc_terminal()
-
-            # Keep compatibility when table1 is unavailable by falling back to configuration.
-            if not disc_root_by_bdmv:
-                for _, conf in (configuration or {}).items():
-                    try:
-                        bdmv_index = int(conf.get('bdmv_index') or 0)
-                    except Exception:
-                        bdmv_index = 0
-                    folder = str(conf.get('folder') or '').strip()
-                    if bdmv_index <= 0 or (not folder):
-                        continue
-                    disc_root_by_bdmv.setdefault(bdmv_index, folder)
-                    selected_main_by_bdmv.setdefault(bdmv_index, [])
-                    mpls_no_ext = str(conf.get('selected_mpls') or '').strip()
-                    if mpls_no_ext:
-                        p = os.path.normpath(mpls_no_ext + '.mpls')
-                        if p not in selected_main_by_bdmv[bdmv_index]:
-                            selected_main_by_bdmv[bdmv_index].append(p)
-
+            discs = list(self.table1.selected_discs())
+            disc_root_by_bdmv = {disc: root for disc, root, _ in discs}
             entries: list[dict[str, object]] = []
-            movie_mains = {index: paths for index, paths in selected_main_by_bdmv.items()
-                           if paths and self._is_movie_mode(index)}
-            whole_main_by_detail: dict[int, dict[str, list[str]]] = {}
             whole_main_track_info: dict[str, dict[str, object]] = {}
-            if function_id in (3, 4):
-                for bdmv_index, main_paths in selected_main_by_bdmv.items():
-                    if bdmv_index in movie_mains:
-                        continue
-                    for main_path in main_paths:
-                        try:
-                            detail = self._m2ts_file_detail_from_mpls_path(main_path).strip()
-                        except Exception:
-                            detail = ''
-                        if detail:
-                            whole_main_by_detail.setdefault(bdmv_index, {}).setdefault(
-                                detail, []
-                            ).append(main_path)
-
-            def _has_relation_collision(
-                    signature: tuple[tuple[str, int], ...],
-                    existing: list[tuple[tuple[str, int], ...]],
-            ) -> bool:
-                relations = set(signature)
-                return bool(relations) and any(relations.intersection(other) for other in existing)
 
             def _register_whole_main_match_tracks(
                     main_path: str, alternate_chapter: Chapter, category: str) -> None:
@@ -975,7 +895,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 info = whole_main_track_info.get(main_norm)
                 if info is None:
                     info = {
-                        'main_path': os.path.normpath(main_path),
                         'mpls_paths': [],
                         'streams': self._main_mpls_track_rows(main_path),
                     }
@@ -983,32 +902,32 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 alternate_path = os.path.normpath(str(alternate_chapter.file_path))
                 if alternate_path not in info['mpls_paths']:
                     info['mpls_paths'].append(alternate_path)
-                signatures = [
-                    signature for row in info['streams']
-                    if (signature := BluraySubtitle._mpls_track_mapping_signature(row))
-                ]
+                occupied = {pair for row in info['streams']
+                            for pair in BluraySubtitle._mpls_track_mapping_signature(row)}
                 excluded = (category in ('commentary', 'description')
                             and (not keep_sp_by_default or category not in self._app_config.disc_selection.sp_categories))
                 for row in self._main_mpls_track_rows(alternate_chapter.file_path):
                     signature = BluraySubtitle._mpls_track_mapping_signature(row)
-                    if _has_relation_collision(signature, signatures):
+                    if not occupied.isdisjoint(signature):
                         continue
                     # Keep every provider in the editor even when its category is disabled.
                     row['_whole_main_alternate_track'] = True
                     row['_sp_excluded'] = excluded
                     info['streams'].append(row)
 
-            for bdmv_index in sorted(disc_root_by_bdmv.keys()):
-                root = disc_root_by_bdmv.get(bdmv_index, '')
-                if not root:
-                    continue
+            for bdmv_index, root, main_paths in discs:
                 playlist_dir = os.path.normpath(os.path.join(root, 'BDMV', 'PLAYLIST'))
-                selected_main_paths = list(dict.fromkeys(selected_main_by_bdmv.get(bdmv_index, [])))
-                selected_main_paths = [x for x in selected_main_paths if disc_files.control_exists(x)]
-                selected_main_basename_set = {os.path.basename(x) for x in selected_main_paths}
+                selected_main_paths = [path for path in dict.fromkeys(main_paths) if disc_files.control_exists(path)]
+                selected_main_basename_set = {os.path.basename(path) for path in selected_main_paths}
                 info = self.table1.playlists(bdmv_index - 1)
-                movie_mode = bdmv_index in movie_mains
+                movie_mode = self._is_movie_mode(bdmv_index)
                 variant = getattr(info, 'episode_variant', None) if selected_main_paths and not movie_mode else None
+                whole_main_by_detail: dict[str, list[str]] = {}
+                if not movie_mode:
+                    for path in selected_main_paths:
+                        detail = self._m2ts_file_detail_from_mpls_path(path).strip()
+                        if detail:
+                            whole_main_by_detail.setdefault(detail, []).append(path)
 
                 inventory = self._bdmv_inventory.get(os.path.normpath(root))
                 if inventory is None:
@@ -1083,9 +1002,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                             )
                         except Exception:
                             sp_detail_saved = ''
-                    matching_whole_main_paths = whole_main_by_detail.get(
-                        bdmv_index, {}
-                    ).get(sp_detail_saved, []) if sp_detail_saved else []
+                    matching_whole_main_paths = whole_main_by_detail.get(sp_detail_saved, [])
                     note = getattr(info, 'playlist_notes', {}).get(mpls_file)
                     kind = M2TS.classify_tracks_type(playlist.tracks) if playlist else ''
                     startup = (0 < dur <= 60 and os.path.splitext(mpls_file)[0] in getattr(info, 'first_play', ())
@@ -1217,10 +1134,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         self.table1.sp_name_edits[key] = edited
                     content = getattr(out_item, 'content', None)
                     row_cache[key] = {
-                        'manual_selection': (
-                            sel_item.checkState() == Qt.CheckState.Checked
-                            if sel_item.data(Qt.ItemDataRole.UserRole) == 'user' else None
-                        ),
+                        'manual_selection': sel_item.manual_selection,
                         'output_text': output_name(out_item).strip() if out_item else '',
                         'special': out_item.data(Qt.ItemDataRole.UserRole + 2) if out_item else '',
                         'content': content if content and not content.missing else None,
@@ -1319,10 +1233,10 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         self.table3.removeCellWidget(i, column)
                     self.ensure_encode_row_widgets(i, self.table3)
                     yield
-                try:
-                    self._sync_chapter_checkbox_sp_rows_all_volumes(configuration)
-                except Exception:
-                    print_exc_terminal()
+                if self.table2.rowCount():
+                    for disc, _, paths in discs:
+                        for path in paths:
+                            self._sync_chapter_checkbox_sp_for_mpls(path, disc)
                 self._apply_table3_uncheck_rows_covered_by_table2()
                 yield from self._build_sp_output_names()
                 if self._is_movie_mode():

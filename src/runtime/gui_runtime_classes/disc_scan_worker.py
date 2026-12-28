@@ -143,8 +143,7 @@ class DiscScanWorker(QThread):
                                   os.path.normpath(path)),
             )
             self.sources_found.emit(tuple(sources))
-            service = BluraySubtitle(self.source_folder, disc_folders=[],
-                                     approx_episode_duration_seconds=self.episode_seconds)
+            service = BluraySubtitle(self.source_folder, disc_folders=[])
             with MenuOCR(self.check_canceled) as ocr:
                 for index, root in enumerate(sources, start=1):
                     self.check_canceled()

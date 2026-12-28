@@ -1,5 +1,6 @@
 """Match subtitle and MKV rows to the same ordered chapter windows as disc Remux."""
 from collections import Counter
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
@@ -11,6 +12,16 @@ from src.core import EPISODE_LABELS
 from src.core.episode_files import episode_id
 from src.exports.utils import get_time_str
 from src.runtime.matching_files import Episode
+
+
+@dataclass(frozen=True)
+class MainOutput:
+    """One checked disc output and its original table position."""
+    row: int
+    configuration: dict[str, int | str]
+    name: str
+    subtitle: str
+    language: str
 
 
 def episode_numbers(gui, rows):

@@ -1,13 +1,14 @@
 """Gather selected tracks and encoder choices without probing media from the GUI."""
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import replace
 import os
 
 from src.bdmv.track_names import capture_parameters
 from src.core import ENCODE_SP_LABELS
+from src.core.media_language import normalize_track_language
 from src.runtime.sp import SpEntry, media_track_key
-from src.runtime.stream_naming import OutputFormats, selected_formats
+from src.runtime.stream_naming import OutputFormats, selected_formats, single_track_suffix
 from .sp_table_items import SP_STANDALONE_TRACKS_ROLE
 
 
@@ -28,6 +29,57 @@ def disc_track_names(gui):
             folder, name = ("PLAYLIST", entry.mpls_file) if entry.mpls_file else ("STREAM", entry.m2ts_files[0])
             capture_parameters(names, os.path.join(entry.bdmv_root, "BDMV", folder, name), streams)
     return names
+
+
+class DiscOutputSuffixes:
+    """Resolve each output from its own selection and any attached non-video tracks."""
+
+    def __init__(self, gui):
+        self.gui = gui
+        self.encode = gui.get_selected_function_id() == 4
+        self.demux = not self.encode and gui.demux_radio.isChecked()
+        self.streams = {}
+
+    def suffix(self, key, tracks, *, sp_row=None, attached=(), soft_subtitle=False):
+        if self.demux or tracks.get('video'):
+            return '.mkv'
+        audio = []
+        subtitles = []
+        for source, selected, row in [(key, tracks, sp_row), *attached]:
+            audio.extend((source, str(value), row) for value in selected.get('audio', ()))
+            subtitles.extend((source, str(value), row) for value in selected.get('subtitle', ()))
+        if audio and (len(audio) > 1 or subtitles or soft_subtitle):
+            return '.mka'
+        if len(subtitles) > 1 or soft_subtitle:
+            return '.mks'
+        if not audio and not subtitles:
+            # A checked main row without tracks is rejected at launch. Keep its editable stem.
+            return '.mkv' if sp_row is None else ''
+
+        source, index, row = (audio or subtitles)[0]
+        container = '.mka' if audio else '.mks'
+        if self.gui._track_delay_config.get(source, {}).get(index) is not None:
+            return container
+        if source not in self.streams:
+            item = (self.gui.table3.item(row, ENCODE_SP_LABELS.index('m2ts_type'))
+                    if row is not None else None)
+            streams = item.data(SP_STANDALONE_TRACKS_ROLE) if item else None
+            self.streams[source] = streams or self.gui._streams_for_track_config_key(source)
+        stream = next((s for s in self.streams[source] if str(s.get('index')) == index), None)
+        if stream is None:
+            return container
+        language = self.gui._track_language_config.get(source, {}).get(index)
+        if language and normalize_track_language(language) != normalize_track_language(stream.get('language')):
+            return container
+        if self.encode:
+            overrides = self.gui._track_lossless_audio_config.get(source, {})
+            target = overrides.get(index) or self.gui._current_encode_lossless_audio_codec()
+        else:
+            target = 'flac' if self.gui.remux_flac_checkbox.isChecked() else ''
+        return single_track_suffix(
+            stream, lossless_target=target,
+            convert_immersive=self.encode or self.gui._app_config.remux.convert_immersive_audio_to_flac,
+        )
 
 
 class DiscMediaNames:
@@ -90,7 +142,8 @@ class DiscMediaNames:
         codecs = getattr(self.gui, "_track_lossless_audio_config", {}).get(key) if self.choices else None
         return selected_formats(streams, config, output, codecs, attached=attached)
 
-    def _sp(self, row, entry, *, attached=False):
+    def _sp(self, row, *, attached=False):
+        entry = SpEntry.from_mapping(self.gui._table3_get_sp_entry_for_row(row))
         type_item = self.gui.table3.item(row, ENCODE_SP_LABELS.index("m2ts_type"))
         streams = type_item.data(SP_STANDALONE_TRACKS_ROLE) if type_item else None
         if streams is None and entry.mpls_file:
@@ -98,40 +151,27 @@ class DiscMediaNames:
             streams = self._playlist(path, False)
         output = self.for_row(self.gui.table3, row)
         selected = self.gui._track_selection_config.get(entry.track_key) or {}
-        if (not attached and len(selected.get("audio", ())) == 1 and not selected.get("subtitle")
-                and streams and not any(s.get("codec_type") == "video" for s in streams)
-                and (self.choices or not self.gui.demux_radio.isChecked())):
-            # A standalone lossless export follows the chosen file extension, including in Remux.
-            output = replace(output, audio=output.audio or "flac", immersive=bool(self.choices) or output.immersive)
+        if (self.choices and not attached and len(selected.get("audio", ())) == 1
+                and not selected.get("subtitle") and not selected.get("video")):
+            output = replace(output, immersive=True)
         return self._selected(entry.track_key, streams or (), output, attached=attached)
 
     def sp(self, row):
-        entry = SpEntry.from_mapping(self.gui._table3_get_sp_entry_for_row(row))
-        return self.rules.summary(*self._sp(row, entry))
+        return self.rules.summary(*self._sp(row))
 
-    def collect_attachments(self, rows, detail_column):
-        if detail_column is None:
-            return
-        targets = Counter(self._target(r, volume, movie, path, detail_column)
-                          for r, volume, movie, path, *_ in rows)
+    def collect_attachments(self):
+        column = ENCODE_SP_LABELS.index('select')
         for row in range(self.gui.table3.rowCount()):
-            entry = SpEntry.from_mapping(self.gui._table3_get_sp_entry_for_row(row))
-            key = entry.bdmv_index, entry.commentary_main or entry.m2ts_file_detail
-            if entry.selected and not entry.chapter_window and key[1] and targets[key] == 1:
-                self.attachments[key].append((row, entry))
+            item = self.gui.table3.item(row, column)
+            if item and item.tracks_selected and item.attachment:
+                self.attachments[item.attachment.row].append(row)
 
-    def _target(self, row, volume, movie, path, detail_column):
-        if movie:
-            return volume, os.path.basename(path).removesuffix(".mpls") + ".mpls"
-        item = self.gui.table2.item(row, detail_column) if detail_column is not None else None
-        return volume, item.text().strip() if item else ""
-
-    def main(self, row, volume, movie, playlist, detail_column):
+    def main(self, row, playlist):
         path = os.path.normpath(playlist.removesuffix(".mpls") + ".mpls")
         video, audio, subs = self._selected(media_track_key("main", path), self._playlist(path, True),
                                             self.for_row(self.gui.table2, row))
-        for sp_row, entry in self.attachments.get(self._target(row, volume, movie, path, detail_column), ()):
-            _, more_audio, more_subs = self._sp(sp_row, entry, attached=True)
+        for sp_row in self.attachments.get(row, ()):
+            _, more_audio, more_subs = self._sp(sp_row, attached=True)
             audio.extend(more_audio)
             subs.extend(more_subs)
         return self.rules.summary(video, audio, subs)

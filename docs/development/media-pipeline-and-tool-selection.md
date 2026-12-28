@@ -223,7 +223,7 @@ On generated media, normal mode in both eac3to builds detected an AC-3 CRC error
 
 ## Blu-ray error log
 
-**Settings → General → Save a Blu-ray error log** also applies to the batch movie script through `remux.save_disc_error_log`. The first error creates a UTF-8 `disc-errors-*.log` with one JSON object per error. Remux, Demux and disc Encode use the output folder. DIY saves the error log in the parent of the destination folder so it survives cleanup of an unfinished disc. Manual preflight does not create a Blu-ray error log. Review paths and tool messages before sharing.
+**Settings → General → Save a Blu-ray error log** corresponds to `remux.save_disc_error_log`. The first error creates a UTF-8 `disc-errors-*.log` with one JSON object per error. Remux, Demux and disc Encode use the output folder. DIY saves the error log in the parent of the destination folder so it survives cleanup of an unfinished disc. Manual preflight does not create a Blu-ray error log. Review paths and tool messages before sharing.
 
 The [Blu-ray error log](../../src/runtime/disc_errors.py) reuses scan results. Disc-level errors cover missing or unreadable controls, fallback to BACKUP after a primary file failure, missing media, invalid navigation targets, marks, angles, SubPaths, clocks and stream declarations. These can involve unselected playlists. Extraction errors include PMT conflicts, damaged data, failed retries, audio frame damage and decoder errors. The log identifies the logical and physical inputs, angle, output, slot and PID when available. DIY failures include the writing stage and affected clips or tracks. Successful selections, ordinary decoder warnings and early audio endings alone produce no entries.
 

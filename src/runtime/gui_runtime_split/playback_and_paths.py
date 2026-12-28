@@ -423,7 +423,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                 mpls_path = os.path.normpath(os.path.join(playlist_dir, mpls_file))
                 if disc_files.control_exists(mpls_path):
                     window = entry.chapter_window
-                    if not window and (target := entry.commentary_main):
+                    if not window and not entry.standalone and (target := entry.commentary_main):
                         labels = self._table2_labels_for_current_mode()
                         for row in range(self.table2.rowCount()):
                             disc = self.table2.item(row, labels.index('bdmv_index'))

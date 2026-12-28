@@ -6,7 +6,7 @@
 
 ## 领域定义
 
-代码与界面统一使用[主 MPLS 和 SP 定义](Blu-ray-Disc-Structure.zh-Hans.md#本项目中的正片与-sp)。GUI **片段**是章节／文件区间：勾选区间进入正片，未勾选区间成为 SP 候选。它不同于 Matroska `Segment`、PGS segment 或 TS 数据包。
+主播放列表和特典的定义见[正片与 SP](Blu-ray-Disc-Structure.zh-Hans.md#本项目中的正片与-sp)。界面中的**片段**指章节或文件区间。勾选片段决定参与分集的范围，正片输出表的勾选在分集后生效。
 
 ## 运行环境与工具构建
 
@@ -25,7 +25,7 @@
 
 ### macOS 构建与发布
 
-在 Intel Mac 或 Apple 芯片 Mac 上运行 `./setup_macos_environment.sh --mode Build`，即可在 `dist/` 生成当前架构的 ZIP 和校验文件。工作流为每种架构合并缓存构建输入和原生组件，并验证及上传 ZIP。[macOS 打包工作流](../../.github/workflows/build-macos-package.yml) · [Release 工作流](../../.github/workflows/release-packages.yml)
+[macOS 打包命令](../../README.zh-Hans.md#setup_macos_environmentshmacos-环境配置脚本)在 `dist/` 中生成当前架构的 ZIP 和校验文件。[打包工作流](../../.github/workflows/build-macos-package.yml)按架构缓存构建输入和原生组件，校验并上传 ZIP，供[发布工作流](../../.github/workflows/release-packages.yml)使用。
 
 ### Windows x64 兼容版构建
 
@@ -119,7 +119,7 @@ HDMV 命令按从 0 开始的索引访问 `raw_marks`。`link_marks` 记录链�
 | `src/runtime/matching_files.py` | 扫描字幕与 MKV，匹配已有分集 |
 | `src/runtime/gui_runtime_split/scan_and_worker_hooks.py` | 扫描启动和 Worker 集成 |
 
-GUI 是执行契约。工作流会在启动 Worker 前，把当前可见选择、顺序、输出名、章节范围、命令、轨道、语言、音频策略、字幕模式和 Dolby Vision 设置捕获为普通请求数据。
+原盘 Remux 和压制由 [`DiscTasks`](../../src/runtime/gui_runtime_classes/disc_tasks.py) 分别保存各输入的表格和选项。启动时，`_capture_media_requests()` 按标签顺序读取各任务并检查跨任务输出冲突。[`MediaWorker`](../../src/runtime/gui_runtime_classes/media_worker.py) 为每个请求创建独立的服务实例。某行 Remux 失败时，当前任务结束，后续输入继续执行。
 
 ## 内容发现模型
 
@@ -143,7 +143,7 @@ GUI 是执行契约。工作流会在启动 Worker 前，把当前可见选择�
 填充选轨与输出规划
 ```
 
-GUI 扫描原盘时，`playlist_candidates()` 根据[主播放列表评分规则](Blu-ray-Disc-Structure.zh-Hans.md#自动估算主播放列表的方式)生成候选列表。`plan_disc()` 结合原盘类型和菜单导航选择正片。电影批量 Remux 脚本通过 `get_default_main_mpls()` 选择主播放列表。遇到分支、混淆或多标题原盘，请核对选择结果。
+GUI 扫描原盘时，`playlist_candidates()` 根据[主播放列表评分规则](Blu-ray-Disc-Structure.zh-Hans.md#自动估算主播放列表的方式)生成候选列表。`plan_disc()` 结合原盘类型和菜单导航选择正片。遇到分支、混淆或多标题原盘，请核对选择结果。
 
 ## 时间模型
 
@@ -211,11 +211,7 @@ GUI 扫描原盘时，`playlist_candidates()` 根据[主播放列表评分规则
 
 ## SP 管线
 
-`src/runtime/sp.py` 提供条目／任务类型和精确 M2TS detail 区间。[SP 规则](Blu-ray-Disc-Structure.zh-Hans.md#本项目中的正片与-sp)定义发现、默认选择、输出命名及整条正片／单集匹配。
-
-单集关联 SP 仅提供去重后的附加轨道。提取后，正片和 SP 共用轨道处理及最终封装。
-
-写入前检查所选来源、选轨、输出路径和所需工具。Remux 的选中行失败时任务停止。Encode 的批处理规则见[代码规范](../development/code-standards.zh-Hans.md#5-预检查与失败处理)。
+界面先判定 [SP 关联关系](Blu-ray-Disc-Structure.zh-Hans.md#sp-轨道和被-mpls-隐藏的轨道)，再筛选要输出的正片。`_prepare_sp_jobs()` 根据 `SpEntry.standalone` 让匹配到多个正片的 SP 保持独立，避免取消勾选部分正片后误合并。[输出规划](../development/media-pipeline-and-tool-selection.zh-Hans.md#4-轨道处理和输出)按目标文件汇总来源。
 
 ## 音频处理
 
@@ -245,7 +241,7 @@ GUI 扫描原盘时，`playlist_candidates()` 根据[主播放列表评分规则
 | --- | --- |
 | `tests/test_m2ts_parser.py` | TS/M2TS 时钟与 MPLS 跨片段逻辑轨道 |
 | `tests/test_sp_workflow.py` | SP 匹配、评论版关联、物理轨道去重 |
-| `tests/test_remux_workflow.py` | 正片选择、分段提取与重试、Demux 和重新封装 |
+| `tests/test_remux_workflow.py` | 正片选择、跨任务冲突、取消、提取重试、Demux 和重新封装 |
 | `tests/test_encode_workflow.py` | Encode 输出冲突、恢复执行、取消与失败产物保留 |
 | `tests/test_video_crop.py` | 裁剪区域合并与安全修改 VPy |
 | `tests/test_audio_dolby_vision_workflow.py` | 音轨空档、FLAC 样本数校验、AAC 和 Opus 时长回退、去重与 Dolby Vision 裁剪 |

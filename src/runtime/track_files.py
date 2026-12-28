@@ -23,7 +23,7 @@ from src.runtime.disc_demux import DiscMedia, Piece, Track
 from src.runtime.disc_pipeline import mux_disc, subtitle_pieces
 from src.runtime.dolby_vision import inspect_dolby_vision, mux_dolby_vision_layers
 from src.runtime.output_files import copy_path_atomically, validate_output_directory
-from src.runtime.remux import mkv_output_name
+from src.runtime.remux import disc_output_name
 
 
 _KINDS = {
@@ -175,7 +175,7 @@ class TrackFile:
         }
 
     def relative_output(self, root: Path, number: int) -> Path:
-        return self.path.relative_to(root).parent / mkv_output_name(self.output, number)
+        return self.path.relative_to(root).parent / disc_output_name(self.output, number, mkv_only=True)
 
 
 def _language(token: str) -> str:
@@ -411,7 +411,7 @@ def plan_mux(rows: list[TrackFile], folder: str, compress_pgs: bool = False, com
             raise ValueError(translate_text('Invalid track metadata: {path}').format(path=row.path))
         if row.language and not re.fullmatch(r'[a-zA-Z0-9-]+', row.language):
             raise ValueError(translate_text('Invalid track language: {language}').format(language=row.language))
-        target = root / (row.relative_output(source.root, n) if source else mkv_output_name(row.output, n))
+        target = root / (row.relative_output(source.root, n) if source else disc_output_name(row.output, n, mkv_only=True))
         if target.parent not in output_dirs:
             raise ValueError(translate_text('Invalid output folder: {path}').format(path=target.parent))
         if target in output_dirs or target in copy_targets:
