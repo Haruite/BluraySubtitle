@@ -1,13 +1,87 @@
 """Match episode presentations to their authored source intervals and menu controls."""
 
+from collections import Counter
 from dataclasses import dataclass, replace
 import re
 import struct
 from unicodedata import normalize
 
 from .chapter import PTS_HZ
+from .hdmv import PSR
 from .menu_text import _episode_number, credit_controls, menu_vocabulary
 from .track_names import commentary
+
+
+def _chapter_tables(registers, count):
+    """Match a chapter total, an array of one-based starts and a parallel array of counts."""
+    for base, total in registers.items():
+        if base >= 4096 or total != count or registers.get(base + 1) != 1:
+            continue
+        starts = [1]
+        while (value := registers.get(base + len(starts) + 1)) and starts[-1] < value <= total:
+            starts.append(value)
+        if len(starts) < 3 or value:
+            continue
+        counts = tuple(b - a for a, b in zip(starts, (*starts[1:], total + 1)))
+        if any(base + len(starts) < k < 4096 and v == counts[0]
+               and all(registers.get(k + i) == n for i, n in enumerate(counts))
+               for k, v in registers.items()):
+            yield base + 1, starts
+
+
+def _chapter_choices(page, first, count):
+    """Each visible choice must load a distinct table cell into the same GPR before branching."""
+    buttons = {b["id"]: b for group in page["bogs"] for b in group["buttons"]}
+    choices = {}
+    for button in buttons.values():
+        if not button.get("size") or button.get("destination"):
+            continue
+        commands = button["commands"]
+        if len(commands) == 12:
+            op, dst, src = struct.unpack(">III", commands)
+            if op == 0x51c00003 and dst & PSR and not src:
+                # SetButtonPage can dispatch the visible choice to a hidden button.
+                hidden = buttons.get(dst & 0xffff)
+                if hidden and not hidden.get("size"):
+                    commands = hidden["commands"]
+        for op, dst, src in struct.iter_unpack(">III", commands):
+            if op in (0, 0x50400001) or op == 0x50000001 and src & PSR:
+                continue
+            if op == 0x50000001 and dst < 4096 and first <= src < first + count:
+                choices.setdefault(dst, []).append((src, button))
+            break
+    for links in choices.values():
+        if sorted(src for src, _ in links) == list(range(first, first + count)):
+            yield tuple(button for _, button in sorted(links))
+
+
+def chapter_table(pages, info, chapters):
+    """Only trust a unique menu table covering an entire authored title at a regular cadence."""
+    if len(info.titles) < 3 or not info.titles[1].route.registers:
+        return None
+    counts = Counter(len(ch.timeline.marks) for ch in chapters.values())
+    targets = {}
+    for t in info.titles[2:]:
+        if len(t.route.names) == 1 and not t.route.uncertain:
+            name, = t.route.names
+            if name in chapters:
+                targets.setdefault(len(chapters[name].timeline.marks), set()).add(name)
+    evidence = []
+    for count, names in targets.items():
+        if len(names) != 1 or count < 3 or counts[count] != 1:
+            continue
+        name, = names
+        timeline = chapters[name].timeline
+        for first, starts in _chapter_tables(info.titles[1].route.registers, count):
+            bounds = tuple(zip(starts, (*starts[1:], count + 1)))
+            lengths = [end - start for start, end in (timeline.chapter_range(a, b) for a, b in bounds)]
+            if min(lengths) < 120 * PTS_HZ or max(lengths) > min(lengths) * 1.12:
+                continue
+            for page in pages:
+                for choices in _chapter_choices(page, first, len(starts)):
+                    evidence.append((name, page, tuple(zip(bounds, choices))))
+    if len(evidence) == 1:
+        return evidence[0]
 
 
 def interleaved_episodes(playlists, chapters, titles, captions):

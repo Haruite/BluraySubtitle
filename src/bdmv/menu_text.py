@@ -120,10 +120,18 @@ def _caption(bands):
 
 
 def content_label(lines):
-    labels = menu_vocabulary().get("labels", {})
+    vocabulary = menu_vocabulary()
+    labels = vocabulary.get("labels", {})
+    event = vocabulary.get("bonus_categories", {}).get("featurette")
     categories = set()
     for line in lines:
         compact = "".join(line.split()).replace(chr(0x30fb), "")
+        # A quoted film name may contain a category of its own. Prefer the
+        # explicitly named stage event after the closing quote.
+        suffix = re.split(r"[\u300d\u300f]", compact)[-1]
+        if event and suffix != compact and re.search(event, suffix, re.I):
+            categories.add("Interviews and behind the scenes")
+            continue
         for token, category in labels.items():
             if token.isascii() and len(token) <= 3:
                 if "\ufffd" not in line and compact.endswith(token):
@@ -136,7 +144,7 @@ def content_label(lines):
 def _control(text, *, chapter=False):
     text = normalize("NFKC", text)
     return (not any(c.isalpha() for c in text)
-            or text.replace(" ", "").casefold().endswith(("playall", "allplay"))
+            or text.strip("[] ").replace(" ", "").casefold().endswith(("playall", "allplay"))
             or text.casefold() in ("playback", "play movie")
             or not chapter and any(text.casefold() == word.casefold() for word in menu_vocabulary().get("chapter_labels", ()))
             or any(text.casefold() == word.casefold() for word in menu_vocabulary().get("controls", ())))
@@ -161,7 +169,7 @@ def credit_controls(lines):
     for row in text_rows([b for b in lines if b.score >= .85]):
         text = normalize("NFKC", "".join("".join(b.text.split()) for b in row)).upper()
         if match := re.search(pattern, text):
-            yield int(match[1]), row
+            yield int(match[1] or match[2]), row
 
 
 def _episode_number(text):
@@ -185,6 +193,63 @@ def _unquote(text):
     if len(text) > 2 and ord(text[0]) in (0x300c, 0x300e) and ord(text[-1]) in (0x300d, 0x300f):
         return text[1:-1].strip()
     return text
+
+
+def numbered_caption(text):
+    """Split an already matched menu caption without folding the spelling of its title."""
+    text = text.lstrip(" \u25b6\u25b8\u25ba")
+    pattern = menu_vocabulary().get("episode")
+    if not pattern:
+        return None
+    match = re.fullmatch(pattern, text, re.I)
+    if not match:
+        text = normalize("NFKC", text)
+        match = re.fullmatch(pattern, text, re.I)
+    if match and (number := _episode_number(match[1] or match[2])):
+        title = _unquote(match[3].strip())
+        if not any(c in title for c in "\u300d\u300f"):
+            title = title.lstrip("\u300c\u300e")
+        return number, text[:match.start(3)].strip(), title
+
+
+def chapter_counters(lines):
+    """Keep local numbering such as acts out of general episode and movie title detection."""
+    pattern = menu_vocabulary().get("chapter_counter")
+    labels = []
+    for line in lines:
+        if pattern and line.score >= .92 and (m := re.fullmatch(pattern, normalize("NFKC", line.text))):
+            labels.append((line, _episode_number(m[1] or m[3]), m[2]))
+    numbers = sorted(n for _, n, _ in labels)
+    if (len(labels) < 2 or len({prefix for _, _, prefix in labels}) != 1
+            or any(b != a + 1 for a, b in zip(numbers, numbers[1:]))):
+        return []
+    return labels
+
+
+def counter_heading(line, number, title=None):
+    boxes = [line, title] if title else [line]
+    return (replace(line, preview=caption_preview(boxes)), number, _unquote(title.text) if title else "",
+            min(b.score for b in boxes), line.text)
+
+
+def tab_heading(button, page, lines, counters, ocr):
+    """A title beneath an ordinal may share an OCR box with the next tab."""
+    if not button.get("size"):
+        return None
+    labels = [(line, n) for line, n, prefix in counters if not prefix and line in lines]
+    if len(labels) != 1:
+        return None
+    line, number = labels[0]
+    x, y = button["x"], button["y"]
+    width, height = button["size"]
+    below = [b for b in page["lines"] if line.bottom - 8 <= b.top and (b.top + b.bottom) / 2 < y + height
+             and b.left < x + width and b.right > x]
+    if len(below) == 1:
+        title = below[0]
+        if title not in lines:
+            title = _read_strip(ocr, [replace(title, left=x, right=x + width)])
+        if title and title.text and not _control(title.text):
+            return counter_heading(line, number, title)
 
 
 def _punctuation(text):
@@ -420,7 +485,7 @@ def episode_headings(lines, *, in_button=False, ocr=None):
                 if not any(c in closing for c in text):
                     text = text.lstrip(opening)
                 if not any(c in opening for c in text):
-                    text = text.rstrip(closing)
+                    text = text.strip(closing)
                 if ((_control(text) and not _punctuation(text)) or re.search(pattern, normalize("NFKC", text), re.I)
                         or menu_vocabulary()["credit_word"] in text
                         or re.fullmatch(r"[A-D][ -]?PART", text, re.I)):
@@ -774,6 +839,11 @@ def button_text(button, lines, mark=None, *, ocr=None):
     boxes = button_lines(button, lines)
     if not boxes or len(boxes) > 5:
         return "", "", 0
+    # OCR may return the right half first. Adjacent lines can overlap at their edges.
+    if len(boxes) > 1:
+        row = next(text_rows(boxes))
+        if len(row) == len(boxes) and all(a.right <= b.left for a, b in zip(row, row[1:])):
+            boxes = row
     text = " ".join(b.text.strip() for b in boxes)
     # A quoted Play button can launch the entire program at mark zero.
     program = text[4:].strip() if text.upper().startswith("PLAY") else ""
@@ -816,6 +886,31 @@ def _credit_heading(line):
     return label if label in ("Clean opening", "Clean ending") else ""
 
 
+def _credit_column(rows, first, line, lines):
+    """A centered credit heading can start a column below unrelated bonus buttons."""
+    height = line.bottom - line.top
+    if not 0 <= first - line.bottom <= height:
+        return []
+    group = []
+    previous = first
+    number = 0
+    for top in sorted(y for y in rows if y >= first):
+        if len(rows[top]) != 1 or top - previous > 2 * height:
+            break
+        button, name = rows[top][0]
+        if abs(2 * button["x"] + button["size"][0] - line.left - line.right) > height:
+            break
+        boxes = button_lines(button, lines)
+        if len(boxes) != 1 or boxes[0].score < .92 or not (ordinal := ordinal_heading(boxes[0])):
+            break
+        if group and ordinal[1] != number + 1:
+            return []
+        number = ordinal[1]
+        group.append((button, name))
+        previous = top
+    return group
+
+
 def credit_grid_labels(page, buttons, playlists):
     """Confirm a shared credit label with the layout and identical playback lengths."""
     if not playlists:
@@ -843,6 +938,7 @@ def credit_grid_labels(page, buttons, playlists):
             continue
         row = rows[first]
         left = min(b["x"] for b, _ in row)
+        heading = None
         if first <= mid:
             if not (0 < left - line.right <= 2 * height and all(mid < first + b["size"][1] for b, _ in row)):
                 continue
@@ -855,6 +951,9 @@ def credit_grid_labels(page, buttons, playlists):
                     break
                 group.extend(rows[top])
                 previous = top
+        elif len(column := _credit_column(rows, first, line, lines)) >= 2:
+            group = column
+            heading = line
         else:
             # A single centered heading can cover a whole grid of version buttons.
             group = [link for row in rows.values() for link in row]
@@ -866,7 +965,7 @@ def credit_grid_labels(page, buttons, playlists):
         names = dict.fromkeys(name for _, name in group)
         if len(names) >= 2 and len({playlists[name].duration for name in names}) == 1:
             for name in names:
-                yield name, label
+                yield name, label, heading
 
 
 def extra_row_heading(button, page):
@@ -1169,6 +1268,8 @@ def chapter_button_text(button, page, ocr, *, panel=False):
             boxes = [second]
     text = " ".join(b.text.strip() for row in text_rows(boxes) for b in row)
     score = min(b.score for b in boxes)
+    if panel and (label := text.lstrip(" \u25b6\u25b8\u25ba")) != text and chapter_label(label):
+        text = label
     if (panel and ocr and ocr.enabled and button.get("size") and len(text) <= 12
             and (score < .92 or not chapter_label(text))):
         if retry := _retry_chapter_label(button, page, ocr, strip, boxes, text):

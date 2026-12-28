@@ -11,10 +11,15 @@ from .project_resources import menu_background
 from .track_names import commentary, slot_id
 
 
-def compilation_parts(groups, playlists):
+def compilation_parts(groups, playlists, buttons=()):
     """Match a menu play-all to its ordered buttons, including songs split within a clip."""
     matches = {}
-    for group in groups:
+    pages = {}
+    for action in buttons:
+        play = action.play
+        if play and play.mark is None and play.item is None:
+            pages.setdefault((action.playlist, action.page), []).append(play.playlist)
+    for group in (*groups, *pages.values()):
         if len(group) < 3 or len(set(group)) != len(group) or not all(n in playlists for n in group):
             continue
         whole = max(group, key=lambda name: playlists[name].duration)
@@ -93,6 +98,58 @@ def movie_programs(main, navigation, chapters, tracks):
     labels[combined] = 'Combined program'
     labels.setdefault(second, 'Separate program')
     return [chapters[first].file_path], replace(navigation, menu_labels=tuple(labels.items()))
+
+
+def series_programs(main, navigation, chapters, playlists, tracks):
+    """Use authored individual programs when every episode has an incompatible audio join."""
+    names = tuple(Path(path).stem for path in main)
+    if len(names) < 2 or names not in navigation.sequences or len(set(names)) != len(names):
+        return main, navigation
+    for path in main:
+        audio = [s for s in tracks.get(path, ()) if s['codec_type'] == 'audio']
+        if not audio or not all('StreamCodingType' in s.get('_mpls_incompatible_fields', ()) for s in audio):
+            return main, navigation
+
+    def key(name, index):
+        part = playlists[name].items[index]
+        # A pop-up menu may belong only to the combined playlist.
+        streams = tuple(t for t in part.tracks if not t.slot.startswith('IG'))
+        return replace(part, tracks=streams), tuple(chapters[name].mark_info.get(index, ())), playlists[name].hdr
+
+    independent = {}
+    for name, pl in playlists.items():
+        if len(pl.items) != 1 or name not in chapters or pl.subpaths or pl.pip:
+            continue
+        audio = [s for s in tracks.get(chapters[name].file_path, ()) if s['codec_type'] == 'audio']
+        if audio and all(s.get('_mpls_append_compatible') for s in audio):
+            independent.setdefault(key(name, 0), []).append(name)
+
+    labels = dict(navigation.menu_labels)
+    episodes = []
+    tails = []
+    for name in names:
+        pl = playlists.get(name)
+        if (not pl or name not in chapters or len(pl.items) != 2 or pl.pip or any(kind != 3 for kind, _ in pl.subpaths)
+                or any(item.angles or item.still for item in pl.items)):
+            return main, navigation
+        first, last = pl.items
+        if first.end - first.start < 600 * 45000 or not 0 < last.end - last.start <= 120 * 45000:
+            return main, navigation
+        head, tail = (independent.get(key(name, index), ()) for index in (0, 1))
+        if len(head) != 1 or len(tail) != 1 or head[0] in episodes or tail[0] in tails:
+            return main, navigation
+        episodes.append(head[0])
+        tails.append(tail[0])
+        labels[name] = 'Combined program'
+        labels.setdefault(tail[0], 'Separate program')
+    # Keep the actual menu chain for inspection and its exact order for the replacement programs.
+    links = dict(zip(names, episodes))
+    named = {t.playlist for t in navigation.menu_titles}
+    titles = tuple(replace(t, playlist=links[t.playlist]) for t in navigation.menu_titles
+                   if t.playlist in links and not t.start and links[t.playlist] not in named)
+    return [chapters[n].file_path for n in episodes], replace(
+        navigation, menu_labels=tuple(labels.items()), menu_titles=navigation.menu_titles + titles,
+        sequences=navigation.sequences + (tuple(episodes),))
 
 
 def annotate_tracks(rows, roles, names, content):
@@ -326,6 +383,8 @@ def bonus_category(note, content, special, kind, *, variant, segment, startup, t
             return 'description'
         if any(r.label in ('Likely audio commentary', 'Audio commentary') for r in note.audio_roles.values()):
             return 'commentary'
+        if special == 'multi_frame' and note.content == 'Interactive menu' and note.paged_stills:
+            return 'gallery'
         if note.content in _BONUS_LABELS:
             return _BONUS_LABELS[note.content]
     if note and not note.titles and len(note.chapter.in_out_time) > 1:

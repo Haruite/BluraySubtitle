@@ -27,7 +27,7 @@ class FolderDragPositions:
         self._scale = 1.0
         self._previous = QPoint()
 
-    def filter_move(self, window: QWidget, handle: QWindow, event: QDragMoveEvent) -> bool:
+    def filter_move(self, window: QWidget, handle: QWindow, event: QDragMoveEvent, disc_drop_area) -> bool:
         point = event.position().toPoint()
         if event.type() == QEvent.Type.DragEnter:
             self._scale = _kwin_xwayland_scale() if event.source() is None and event.mimeData().hasUrls() else 1.0
@@ -51,7 +51,10 @@ class FolderDragPositions:
             return False
         self._previous = candidate
         target = window.childAt(candidate)
-        if not isinstance(target, _PathDrop) and not (target and isinstance(target.parentWidget(), _PathDrop)):
+        if target is None:
+            return False
+        if (not isinstance(target, _PathDrop) and not isinstance(target.parentWidget(), _PathDrop)
+                and disc_drop_area(target) is None):
             return False
 
         # The replayed position now matches _previous. Qt handles enter, leave and drop normally.

@@ -283,7 +283,7 @@ def disc_profile(title: str, root: str, chapters: dict[str, Chapter], navigation
         return DiscProfile(title, "bonus", identity)
     main = Path(series_main[0]).stem
     captions = [t for t in navigation.menu_titles if t.playlist == main]
-    titles = [t for t in captions if t.start and t.heading]
+    titles = [t for t in captions if t.start and (t.heading or t.indexed)]
     if navigation.program == "music" and not any(t.episode for t in titles):
         return DiscProfile(title, "movie", identity)
     # A single extended episode can look like a short film. The subtitle

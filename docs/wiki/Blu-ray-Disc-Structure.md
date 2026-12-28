@@ -443,7 +443,9 @@ On some concert discs, First Playback and Top Menu both jump directly to the per
 
 Chapter titles follow the mark targeted by each button. A concert menu can omit interludes, so the fifth song button may jump to chapter seven. For a play-all playlist with separate track playlists, the reader compares the source clip and exact in-point of each chapter. A track may end up to 100 ms early but may never cross the next boundary. Matching keeps the original chapter times. A chapter panel takes priority over a shortcut to the same episode. Episode headings name the episodes only. When viewers must choose an episode before selecting a chapter, the reader checks the chapter jumps for each episode. Missing or conflicting labels and OCR below the configured threshold use the **Without menu title** template.
 
-Chapter buttons sometimes calculate their target mark from the current button number. An episode name can appear above a group of chapters or on the button that opens its chapter page. For an episode index with multiple columns, the reader checks button order, episode numbering and the chapter boundaries of consecutive PlayItems. Ambiguous indexes cannot supply names. Index labels alone never select the main playlist or a creditless version.
+Chapter buttons sometimes calculate their target mark from the current button number. An episode name can appear above a group of chapters or on the button that opens its chapter page. When several titles share a line, the reader can use the button boundaries to read them separately. Chapters skipped by a pop-up menu keep their original marks. Only buttons with verified destinations supply chapter names.
+
+One PlayItem can contain several episodes, and a single episode can span several PlayItems. The reader checks consecutive episode numbers against button destinations and episode lengths. If the menu stores a table of start chapters and chapter counts, the entries must cover the entire playlist. A play-all playlist can use the individual episode titles when clip order, time ranges and chapter marks match exactly. Ambiguous matches do not supply titles.
 
 Menu text can span multiple buttons. The reader assembles the normal graphics at their authored coordinates and runs PP-OCRv6 detection and recognition with OpenCV on the CPU. Built-in glyph matching is also available. When buttons contain only highlights, FFmpeg can read a short background still. If the detector finds an episode number but misses a short title below it, the reader can retry that region separately to recognize punctuation such as `？`. When the number and title occupy separate boxes, the title's confidence determines whether it can supply a filename. Chapter jumps can identify the corresponding image even when the text is unreadable. The disk cache stores text, positions and confidence scores. The original menu crops stay in memory for filename tooltips.
 
@@ -511,7 +513,7 @@ The drama chapters start unchecked. Remux and Encode list them as separate SPs w
 
 Without a complete menu, the reader checks for similar PlayItems joined at chapter marks. In a continuous stream it looks for repeating groups of chapters with similar durations and a recurring opening or ending of about 90 seconds. If the boundaries remain uncertain, it uses the median duration of episodes detected in the selected playlists of the same series, falling back to 24 minutes.
 
-In filenames, `{ep}` uses the menu episode number, including fractional numbers such as `18.5`. If a number is missing, the program uses the series’ numbering offset when it is consistent, or the output order otherwise. Fractional episodes do not advance the regular count. With mixed input, numbering continues across volumes of the same series and starts separately for each series.
+In filenames, `{ep}` uses the menu episode number, including fractional numbers such as `18.5`. If a number is missing, the program uses the series’ numbering offset when it is consistent, or the output order otherwise. Fractional episodes and verified unnumbered specials do not advance the regular count. The default format omits the episode prefix for a titled special between consecutive episodes. With mixed input, numbering continues across volumes of the same series and starts separately for each series.
 
 A trailing Roman numeral can indicate a sequel. The reader treats it as a volume number only when the enclosing release folder confirms both the work and the volume. For example, `Show Ⅱ` under `Show VOL.02/BDROM` groups with `Show` and keeps `Ⅱ` in the displayed volume title.
 
@@ -640,7 +642,7 @@ A track that needs an explicit delay or changed language tag uses `.mka` or `.mk
 
 In **Settings → Filenames**, select an output type and edit its two formats side by side. Each format lists its own placeholders. Click a placeholder to insert it and preview the result. A missing disc field used by the first format selects the fallback. When the first format uses only guaranteed fields, a usable title selects it. Titles below the OCR confidence threshold count as missing.
 
-For main features and SPs, `{work}` is the work title inferred from the volume or release folder. Hover over the volume title to check it. Use `{disc}` for the volume title from the disc or a manual edit, `{folder}` for the source folder or ISO filename without its extension, and `{title}` for a menu or on-screen title.
+For main features and SPs, `{work}` is the work title inferred from the volume or release folder. Hover over the volume title to check it. Use `{disc}` for the volume title from the disc or a manual edit, `{folder}` for the source folder or ISO filename without its extension, and `{title}` for a menu or on-screen title. When an episode has a title but the volume has none, the default episode formats use `{folder}` in place of `{disc}` and keep the episode title.
 
 **Disc text translation** applies to the selected work and volume titles, episode and menu titles, extras, track names, chapters and image titles. Existing templates such as `{work} - {title}` use the converted text. Manual edits take priority. Turn off both conversion options to show the original text again.
 
@@ -668,7 +670,9 @@ If a source or selected track becomes unavailable after scanning, the task repor
 
 Filters run before ranking. With one track per language enabled, the main soundtrack takes priority, followed by lossless encoding, immersive audio, channel count, bit depth, sample rate and bitrate. Regular subtitles take priority over hearing-impaired subtitles. The reader uses stream roles and reliable menu labels. Unmarked subtitles count as regular. Check the actual tracks in **Edit tracks** when labels are missing.
 
-A parameter change outside the selected output range does not disqualify an audio track. When a mixed-rate play-all has a verified pair of separate programs, the first becomes the main output and the second appears in SP. If the filters leave a main output without audio while audio selection is enabled, review the filters or explicitly confirm video-only output in **Edit tracks**.
+A parameter change outside the selected output range does not disqualify an audio track. When a mixed-rate play-all has a verified pair of separate programs, the first becomes the main output and the second appears in SP.
+
+Some discs append a short clip to each episode and switch codecs on every audio track at the join. If each episode and clip has a unique standalone playlist with matching source ranges, chapter marks and non-menu tracks, the reader selects the standalone episodes in playback order and lists the clips as SPs. If the filters leave a main output without audio while audio selection is enabled, review the filters or explicitly confirm video-only output in **Edit tracks**.
 
 ### Menus and track names
 

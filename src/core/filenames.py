@@ -323,16 +323,17 @@ def safe_menu_text(text):
     return safe.strip(' .')
 
 
-def episode_prefixes(ordinals: list[str], *, mixed: bool) -> list[str]:
-    """Use printed episode numbers, counting fractional inserts outside the regular sequence."""
-    positions = list(accumulate("." not in value for value in ordinals))
+def episode_prefixes(ordinals: list[str | None], *, mixed: bool) -> list[str]:
+    """An empty reading needs a number. None marks a verified unnumbered insert."""
+    positions = list(accumulate(value is not None and "." not in value for value in ordinals))
     # Fill missing titles from a common numbering offset only within one series.
     offset = 0
-    if not mixed and any(value.isdecimal() for value in ordinals):
+    if not mixed and any(value and value.isdecimal() for value in ordinals):
         offsets = {int(value.partition(".")[0]) - pos for value, pos in zip(ordinals, positions) if value}
         if len(offsets) == 1:
             offset = max(0, offsets.pop())
-    numbers = [value or str(pos + offset) for value, pos in zip(ordinals, positions)]
+    numbers = [value or str(i if value is None else pos + offset)
+               for i, (value, pos) in enumerate(zip(ordinals, positions), 1)]
     parts = [number.partition(".") for number in numbers]
     width = max(len(str(len(numbers))), max((len(whole) for whole, _, _ in parts), default=0))
     return [whole.zfill(width) + dot + fraction for whole, dot, fraction in parts]
@@ -421,6 +422,8 @@ class DiscBatchNames:
         folders = folders or {}
         counts = Counter(("movie", (works.get(i) or folders.get(i, "")).casefold()) for i in movies)
         counts.update(("disc", title.casefold()) for title in titles.values() if title)
+        # A folder used for a missing series label must not rename an already labelled disc or its SPs.
+        counts.update(("series", (titles[i] or folders.get(i, "")).casefold()) for i in series)
         return cls(titles, frozenset(movies), len(set(series.values())) + len(movies) > 1,
                    frozenset(pair for pair, count in counts.items() if count > 1), works, series, folders)
 
@@ -452,7 +455,8 @@ class DiscBatchNames:
                 if ("movie", stem.casefold()) in self.duplicate_titles:
                     stem += f"_BD_Vol_{volume:03d}"
             elif key.startswith("mixed_series") and pattern == getattr(FilenamePreferences, key):
-                if ("disc", values["disc"].casefold()) in self.duplicate_titles:
+                field = "disc" if self.titles.get(volume) else "series"
+                if (field, values["disc"].casefold()) in self.duplicate_titles:
                     stem += f"_BD_Vol_{volume:03d}"
             if cuts > 1 and not any(k == "index" for _, k, _, _ in Formatter().parse(pattern)):
                 stem += f"_{values['index']}"
@@ -473,12 +477,20 @@ class DiscBatchNames:
                     return fallback, named
         return fallback, fallback
 
-    def main_names(self, formats, volume, source, mpls, movie, episode, index, cuts, title, *, media=None):
+    def main_names(self, formats, volume, source, mpls, movie, episode, index, cuts, title, *, media=None,
+                   unnumbered=False):
         key = ("mixed_" if self.mixed else "") + ("movie" if movie else "series")
         values = dict(index=index) if movie else dict(index=f"{index:03d}", ep=episode)
+        folder = self.folders.get(volume) or source
+        disc = self.titles.get(volume, source)
+        # Only the built-in episode formats can substitute the folder for a missing volume label.
+        if not movie and getattr(formats, key) == getattr(FilenamePreferences, key):
+            disc = disc or folder
+            if unnumbered and not self.mixed:
+                formats = replace(formats, series=FilenamePreferences.mixed_series)
         fallback, named = self._names(
             formats, key, volume, title, cuts=cuts if movie else 1, mpls=mpls,
-            disc=self.titles.get(volume, source), folder=self.folders.get(volume) or source, **values, **(media or {}),
+            disc=disc, folder=folder, **values, **(media or {}),
         )
         return fallback + ".mkv", named + ".mkv"
 

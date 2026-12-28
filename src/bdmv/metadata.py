@@ -93,7 +93,7 @@ def _generic(name):
                              r"(?:[\s_-]*\d+)?", name, re.I))
 
 
-_CATALOG_NUMBER = re.compile(r"[A-Z]{2,6}[-_]?\d{3,}(?:[~-]\d+|\(.*\))?", re.I)
+_CATALOG_NUMBER = re.compile(r"[A-Z]{2,6}[-_]?\d{3,}(?:[~-]\d+|_\d{1,3}|\(.*\))?", re.I)
 
 
 def _release_name(name):

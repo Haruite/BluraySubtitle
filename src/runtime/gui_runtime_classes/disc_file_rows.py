@@ -25,14 +25,17 @@ class MainOutput:
 
 
 def episode_numbers(gui, rows):
-    """Prefer the authored episode number. Standalone movies have no episode identity."""
+    """Keep movies and verified inserts out of numbered episode matching."""
     numbers = []
     for index, entry in enumerate(rows, 1):
         table = gui.table1.playlists(entry['bdmv_index'] - 1)
         titles = table.menu_titles.get(Path(entry['selected_mpls']).name, ())
-        number = next((episode_id(t.output_ordinal) for t in titles
-                       if t.output_ordinal and t.start in (0, entry['chapter_index'])), None)
-        numbers.append(None if entry.get('movie') else number or index)
+        caption = next((t for t in titles if t.start in (0, entry['chapter_index'])
+                        and (t.output_ordinal or t.unnumbered_insert)), None)
+        if entry.get('movie') or (caption and caption.unnumbered_insert):
+            numbers.append(None)
+        else:
+            numbers.append((episode_id(caption.output_ordinal) if caption else None) or index)
     return numbers
 
 
@@ -59,7 +62,8 @@ def read_episodes(gui):
         number = table.item(row, EPISODE_LABELS.index('episode')).text().strip()
         disc = int(source.text())
         episodes.append(Episode(path, source.ordinal, episode_id(number),
-                                disc, first, after, timeline, window, gui._is_movie_mode(disc)))
+                                disc, first, after, timeline, window, gui._is_movie_mode(disc),
+                                unnumbered_insert=source.unnumbered_insert and not number))
     return episodes
 
 
@@ -101,9 +105,11 @@ def bind_disc_files(gui, configuration=None):
             info.setData(Qt.ItemDataRole.UserRole, path)
             info.setToolTip(path + '.mpls')
             info.ordinal = ordinals[path]
+            info.unnumbered_insert = numbers[row] is None and not entry.get('movie')
             ordinals[path] += 1
             table.setItem(row, keys.index('bdmv_index'), info)
-            number = panel.number_edits.get((path, info.ordinal), numbers[row] or row + 1)
+            default = row + 1 if entry.get('movie') else numbers[row] or ''
+            number = panel.number_edits.get((path, info.ordinal), default)
             table.setItem(row, keys.index('episode'), QTableWidgetItem(str(number)), editable=True)
             gui._set_output_chapter_widgets(row, keys, playlist.chapter, first, after,
                                             range_changed=partial(change, row))

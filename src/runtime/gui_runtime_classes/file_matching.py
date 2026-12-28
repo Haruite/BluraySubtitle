@@ -393,7 +393,9 @@ class FileMatching(QObject):
             if ep.ordinal == -1:
                 text = gui.t('Full playlist')
             else:
-                if ep.number is None:
+                if ep.unnumbered_insert:
+                    text = gui.t('Unnumbered special')
+                elif ep.number is None:
                     text = gui.t('Invalid episode number')
                 else:
                     text = 'EP' + (str(ep.number).zfill(2) if isinstance(ep.number, int) else ep.number)
@@ -539,7 +541,7 @@ class FileMatching(QObject):
             if index <= 0:
                 raise ValueError(self.gui.t('Unmatched file in row {row}. Check the main selection and episode number.').format(row=row + 1))
             episode = self.episodes[index - 1]
-            if episode.number is None and episode.ordinal != -1:
+            if episode.number is None and episode.ordinal != -1 and not episode.unnumbered_insert:
                 raise ValueError(self.gui.t('Invalid episode number'))
             suffix = '' if self.chapters else self.table.item(row, 4).text()
             yield row, state.file, episode, suffix

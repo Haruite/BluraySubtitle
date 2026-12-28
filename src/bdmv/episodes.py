@@ -28,7 +28,7 @@ class EpisodePlan:
 
 
 def _menu_entries(timeline, titles):
-    entries = sorted((t for t in titles if t.start and t.heading), key=lambda t: t.start)
+    entries = sorted((t for t in titles if t.start and (t.heading or t.indexed)), key=lambda t: t.start)
     if not entries or len(entries) == 1 and not entries[0].episode:
         return ()
     if entries[0].start != 1:

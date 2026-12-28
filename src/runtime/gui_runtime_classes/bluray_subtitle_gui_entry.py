@@ -124,7 +124,7 @@ class BluraySubtitleGUI(
     def eventFilter(self, watched, event):
         event_type = event.type()
         if event_type in (QEvent.Type.DragEnter, QEvent.Type.DragMove) and watched is self.windowHandle():
-            return self._folder_drag.filter_move(self, watched, event)
+            return self._folder_drag.filter_move(self, watched, event, self.disc_tasks.drop_area)
         if (event_type in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop)
                 and self.disc_tasks.drop_event(watched, event)):
             return True

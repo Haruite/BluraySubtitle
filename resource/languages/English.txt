@@ -2507,3 +2507,5 @@ Copyright notice with audio
 A matching copyright notice is already listed.
 Commentary for output {row} · Source range {start:.3f}–{end:.3f} s
 Excluded chapters and closing notices
+With an episode title but no volume title, the default format uses the folder or ISO name.
+Unnumbered special

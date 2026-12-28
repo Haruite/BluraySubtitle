@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from PyQt6.QtCore import QEvent, QSignalBlocker, QThread, QTimer, Qt
+from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QHeaderView, QPushButton, QTabBar, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -544,17 +545,29 @@ class DiscTasks(QWidget):
                 self.gui.bdmv_folder_path.clear()
         self._advance()
 
-    def drop_event(self, target, event):
+    def drop_area(self, target) -> QWidget | None:
+        """Use the same active section for native and corrected drag positions."""
         gui = self.gui
         if (not self.page or self.isHidden() or gui._close_pending or getattr(gui, '_current_cancel_event', None)
-                or not isinstance(target, QWidget) or not event.mimeData().hasUrls()):
-            return False
+                or not isinstance(target, QWidget)):
+            return None
         # Embedded playlist tables and path editors can be the actual Qt drop target.
-        if not any(target is parent or parent.isAncestorOf(target)
-                   for parent in (self, gui.table1_section, gui.bluray_path_box)):
+        return next((area for area in (self, gui.table1_section, gui.bluray_path_box)
+                     if target is area or area.isAncestorOf(target)), None)
+
+    def drop_event(self, target, event):
+        area = self.drop_area(target)
+        if area is None or not event.mimeData().hasUrls():
             return False
         if event.type() != QEvent.Type.Drop:
             return _accept_path_action(event)
+        # A real jump away from the table can resemble a queued KWin move.
+        # On release the pointer is current, even if the event coordinates are stale.
+        if not area.rect().contains(target.mapTo(area, event.position().toPoint())):
+            hit = self.gui.childAt(self.gui.mapFromGlobal(QCursor.pos()))
+            if self.drop_area(hit) is not area:
+                event.ignore()
+                return True
         paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
         if not paths or not all(path.is_dir() or path.suffix.lower() == '.iso' for path in paths):
             event.ignore()

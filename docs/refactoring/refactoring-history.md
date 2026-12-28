@@ -1964,3 +1964,7 @@ Main playlist ranking and SP duration filtering now merge overlapping ranges by 
 ## HDMV episode boundaries and SP selection
 
 The reader checks menu jumps against chapter marks and source intervals to identify episodes while preserving playback order across playlists. Remux and Encode attach uniquely matched commentary tracks to their episodes and list alternate picture cuts, interleaved audio dramas and verified voiced copyright notices as separate SPs. Output plans were verified on nine discs across two series.
+
+## Episode and bonus menus across playlists
+
+The reader now checks numbered jumps and menu chapter tables independently of PlayItem boundaries. It matches play-all titles to complete source sequences, reads separate chapter menus and distinguishes compilations from their individual extras. For episode chains with incompatible audio joins, it can select exact standalone programs in the original order. GUI output preflight passed for 138 Blu-ray folders and ISO images in 32 groups.

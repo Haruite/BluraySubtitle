@@ -32,6 +32,8 @@ class ExtraContent:
     title: str = ""
     confidence: float = 0
     missing: tuple[str, ...] = ()
+    # Black intervals between separately verified static notices, in 90 kHz ticks.
+    notice_gaps: tuple[tuple[int, int], ...] = ()
 
 
 def notice_label(lines, *, card=False):
@@ -194,12 +196,23 @@ def _edge_card(path, seconds, ocr, cancel, *, prefix=False):
             return None
         labels.add(current)
     if len(labels) == 1:
-        label = labels.pop()
+        label, = labels
     elif labels == {"Distributor logo", "Copyright notice"}:
         label = "Distributor logo and copyright notice"
     else:
         return None
-    return ExtraContent(label, True, _preview_png(frame))
+    gaps = []
+    if len(groups) > 1 and "Copyright notice" in labels:
+        # A fade within a single card is not a chapter separator. Use the
+        # full-rate black-frame timestamps inside each gap in the 3 fps samples.
+        times = [round(float(t) * PTS_HZ) for t in re.findall(rb"\bpblack:100 .*?\bt:([\d.]+)", result.stderr)]
+        for left, right in zip(groups, groups[1:]):
+            first = (int(left[-1]) + 1) * PTS_HZ // 3
+            after = int(right[0]) * PTS_HZ // 3
+            gap = [t for t in times if first <= t < after]
+            if len(gap) >= 2 and all(0 < b - a <= .042 * PTS_HZ for a, b in zip(gap, gap[1:])):
+                gaps.append((gap[0], gap[-1]))
+    return ExtraContent(label, True, _preview_png(frame), notice_gaps=tuple(gaps))
 
 
 @lru_cache(maxsize=512)
@@ -429,6 +442,9 @@ def inspect_edges(bdmv, playlists, chapters, ocr, cancel, check_cancel, *, main_
                 card = _edge_card(str(path), seconds, ocr, cancel, prefix=prefix)
                 if card:
                     cards[key] = card
+                    if card.notice_gaps and clip_file_range(str(bdmv), item.clip, interval.stc) == (item.start, item.end):
+                        # Do not transfer a chapter exception to a different cut of the same clip.
+                        cards[item.clip, interval.stc, interval.source_in, interval.end - interval.start] = card
         except (OSError, ValueError, subprocess.SubprocessError, ImportError):
             pass  # Unverified clips must remain in the output.
         if progress:
@@ -452,15 +468,23 @@ def confirmed_trim(timeline, bounds, cards, trim_logos=False):
             if item.end - item.start > 30 * PTS_HZ:
                 if not head and start < item.start and edge - item.start <= 30 * PTS_HZ and end in timeline.trim_marks:
                     prefix = cards.get((item.stem, item.stc, item.source_in, end - item.start))
-                    if prefix:
+                    if prefix and prefix.label == "Black screen":
                         side.append((item.stem, prefix))
                         end = item.start
                 break
             card = cards.get(item.stem)
             if (not card or abs(cut - edge) > 30 * PTS_HZ
-                    or (head and not trim_logos and card.label.startswith("Distributor logo"))
-                    or any(item.start < mark < item.end - 11 * PTS_HZ // 10 for mark in timeline.trim_marks)):
+                    or (head and not trim_logos and card.label.startswith("Distributor logo"))):
                 break
+            marks = [m - item.start for m in timeline.trim_marks if item.start < m < item.end - 11 * PTS_HZ // 10]
+            if marks:
+                # Preserve chaptered material unless every internal mark falls between
+                # verified silent cards in the complete final PlayItem.
+                key = item.stem, item.stc, item.source_in, item.end - item.start
+                if (head or item.end != timeline.duration or end != item.end or item.start <= start
+                        or cards.get(key) is not card
+                        or not all(any(a <= mark <= b for a, b in card.notice_gaps) for mark in marks)):
+                    break
             side.append((item.stem, card))
             if head:
                 start = cut

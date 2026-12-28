@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from src.bdmv.auto_selection import series_programs
 from src.bdmv.bdj_project import MenuProject, _onq_tracks
 from src.bdmv.chapter import Chapter, PlaylistTimeline
 from src.bdmv.clpi import CLPI
@@ -21,9 +22,10 @@ from src.runtime.subpath_export import candidates, export_subpaths, plan_exports
 from threading import Event
 from src.bdmv.menu_ocr import Line
 from src.bdmv.menu_text import button_lines, chapter_label_areas
-from src.bdmv.menu_versions import interleaved_episodes
+from src.bdmv.menu_versions import chapter_table, interleaved_episodes
 from src.bdmv.navigation import (
-    MenuTitle, Navigation, _page_targets, _popup_episode_index, _random_menu_targets, _trace_buttons, read_navigation,
+    MenuTitle, Navigation, _episode_shortcuts, _page_targets, _popup_episode_index, _random_menu_targets,
+    _shared_episode_titles, _table_episodes, _trace_buttons, read_navigation,
 )
 from src.bdmv.selection import PlaylistCandidate, select_main_playlists
 from src.bdmv.track_names import _set_stream, episode_commentary_switch
@@ -178,6 +180,82 @@ class NavigationTests(unittest.TestCase):
                       for n, seconds, score in [(2, 3000, 8), (4, 1430, 9), (8, 1440, 2)]]
         nav = Navigation(feature="00008", episode_index="00008", groups=(("00002", "00004"),))
         self.assertEqual(select_main_playlists(candidates, nav, False, 1440), ["00008.mpls"])
+
+    def test_numbered_jumps_override_coarse_joins_but_not_conflicting_buttons(self):
+        chapter = SimpleNamespace(in_out_time=[(n, 0, 2400 * 45000) for n in ("00011", "00012")],
+                                  mark_info={i: [k * 600 * 45000 for k in range(4)] for i in range(2)})
+        chapter.timeline = PlaylistTimeline(chapter)
+        starts = (1, 3, 5, 7)
+        buttons = [(MenuTitle("00001", f"Episode {i}", first, first + 1), set(starts))
+                   for i, first in zip((1, 2, 1, 2), starts)]
+        def plan(choices):
+            titles = _episode_shortcuts(choices, {"00001": chapter}, ())
+            return episode_plan(chapter.timeline, titles)
+
+        self.assertEqual(plan(buttons).starts, starts)
+        self.assertEqual([t.heading for t in plan(buttons).titles], ["Episode 1", "Episode 2", "", ""])
+        self.assertEqual(plan(buttons[:-1]).starts, (1, 5))
+        self.assertEqual(plan(buttons + [(MenuTitle("00001", "Episode 3", 3, 4), set(starts))]).starts, (1, 5))
+
+    def test_register_index_needs_both_tables_and_a_unique_playback_target(self):
+        chapter = SimpleNamespace(in_out_time=[("00001", 0, 1200 * 45000)],
+                                  mark_info={0: [n * 200 * 45000 for n in range(6)]})
+        chapter.timeline = PlaylistTimeline(chapter)
+        registers = {40: 6, 41: 1, 42: 3, 43: 5, 60: 2, 61: 2, 62: 2}
+        top = Title(0, 0, 0, 0, "", Route(registers=registers))
+        title = Title(1, 1, 0, 0, "", Route((Playback("00001"),)))
+        info = DiscInfo(titles=(top, top, title))
+        buttons = [dict(id=i, size=(100, 30), x=0, y=i * 30, commands=instruction(0x50000001, 2, 41 + i))
+                   for i in range(3)]
+        pages = [dict(bogs=[dict(buttons=buttons)])]
+        chapters = {"00001": chapter}
+        titles = _table_episodes(*chapter_table(pages, info, chapters))
+        self.assertEqual(episode_plan(chapter.timeline, titles).starts, (1, 3, 5))
+        self.assertFalse(any(t.heading for t in titles))
+        self.assertIsNone(chapter_table(pages, info, chapters | {"00002": chapter}))
+        registers[62] = 3
+        self.assertIsNone(chapter_table(pages, info, chapters))
+        registers[62] = 2
+        buttons.pop()
+        self.assertIsNone(chapter_table(pages, info, chapters))
+
+    def test_multiclip_titles_require_a_complete_source_and_chapter_match(self):
+        def chapter(clips):
+            item = SimpleNamespace(in_out_time=[(clip, 0, 700 * 45000) for clip in clips], angle_count=1,
+                                   mark_info={i: [0] for i in range(len(clips))})
+            item.timeline = PlaylistTimeline(item)
+            return item
+
+        chapters = {"1": chapter("ab"), "2": chapter("cd"), "3": chapter("abcd")}
+        titles = (MenuTitle("1", "Episode 1 Spring"), MenuTitle("2", "Episode 2 Summer"))
+        projected = tuple(_shared_episode_titles(titles, chapters))
+        self.assertEqual([(t.start, t.end, t.text) for t in projected], [(1, 3, "Spring"), (3, 5, "Summer")])
+        chapters["3"].stc_ids = (0, 0, 1, 0)
+        self.assertFalse(list(_shared_episode_titles(titles, chapters)))
+        chapters["3"].stc_ids = (0, 0, 0, 0)
+        chapters["3"].mark_info[3] = [1]
+        self.assertFalse(list(_shared_episode_titles(titles, chapters)))
+
+    def test_incompatible_chain_requires_every_independent_program_and_matching_tracks(self):
+        playlists, tracks, chapters = {}, {}, {}
+        for n in ("1", "2"):
+            first = playlist(n + "0", duration=1400, clip=n + "0")
+            last = playlist(n + "1", audio=(0x81,), clip=n + "1")
+            for pl in (first, last, replace(first, name=n, items=first.items + last.items)):
+                playlists[pl.name] = pl
+                path = pl.name + ".mpls"
+                chapters[pl.name] = SimpleNamespace(file_path=path, mark_info={i: [0] for i in range(len(pl.items))})
+                tracks[path] = [dict(codec_type="audio", _mpls_append_compatible=pl.name != n,
+                                     _mpls_incompatible_fields=("StreamCodingType",) if pl.name == n else ())]
+
+        main = ["2.mpls", "1.mpls"]
+        nav = Navigation(sequences=(("2", "1"),))
+        chosen, updated = series_programs(main, nav, chapters, playlists, tracks)
+        self.assertEqual(chosen, ["20.mpls", "10.mpls"])
+        self.assertEqual(updated.episode_sequence("20"), ("20", "10"))
+        self.assertEqual(dict(updated.menu_labels)["21"], "Separate program")
+        playlists["11"] = playlist("11", audio=(0x83,), clip="11")
+        self.assertEqual(series_programs(main, nav, chapters, playlists, tracks), (main, nav))
 
     def test_audio_dramas_require_complete_episode_and_chapter_matches(self):
         a = playlist("00045", duration=1400, clip="00002")

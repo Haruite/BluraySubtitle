@@ -62,6 +62,7 @@ class PlaylistNoteItem(QTableWidgetItem):
         self.sources = ()
         self.menu_basis = ""
         self.random_menu = False
+        self.paged_stills = False
         self.captions: dict[int, MenuTitle] = {}
         self.edits: dict[int, str] = {}
         self.filename = Path(chapter.file_path).name
@@ -353,7 +354,7 @@ def playlist_notes(disc, series, t, threshold):
     sources = playlist_sources(nav.info)
     languages = dict(nav.picture_languages)
     contents = dict(nav.menu_labels)
-    group_kinds = compilation_parts(nav.groups, disc.structures)
+    group_kinds = compilation_parts(nav.groups, disc.structures, nav.info.buttons)
     if nav.alternate and not nav.variant:
         contents.setdefault(nav.alternate, 'Alternate menu version')
     titles = defaultdict(list)
@@ -423,6 +424,7 @@ def playlist_notes(disc, series, t, threshold):
         item.sources = sources.get(name, ())
         item.menu_basis = nav.menu_basis if item.menu else ""
         item.random_menu = name in nav.random_menus
+        item.paged_stills = name in nav.paged_stills
         item.group_kind = group_kinds.get(name, '')
         item.track_labels = disc.track_names.get(name, {})
         item.captions = captions_by_playlist.get(name) or captions_by_playlist.get(origin, {})

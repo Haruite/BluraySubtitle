@@ -149,7 +149,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             rows.append((row_index, bdmv_index, movie, playlist, caption, series))
             if not movie:
                 ordinal = caption.output_ordinal if caption and caption.can_name(self.table1.ocr_threshold) else ''
-                ordinals[series].append(ordinal)
+                ordinals[series].append(None if caption and caption.unnumbered_insert else ordinal)
 
         media = DiscMediaNames(self) if self.table1.filenames.uses_media_names else None
         if media and detail_column is not None:
@@ -171,6 +171,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 self.table1.filenames, bdmv_index, source_name, os.path.splitext(os.path.basename(playlist))[0], movie,
                 '' if movie else next(prefixes[series]), sequence[bdmv_index], counts[bdmv_index], title,
                 media=media.main(row_index, playlist) if media else None,
+                unnumbered=bool(caption and caption.unnumbered_insert),
             )
             menu_name = MenuFilename(caption, fallback, named)
             if menu_names is not None:
@@ -274,7 +275,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             'filenames': self.table1.filenames,
             'text_language': (getattr(self.table1.disc_type(bi - 1), 'text_language', '')
                               if bi and self.table1.filenames.translation.active else ''),
-            'menu_images': bool(note and (note.menu or note.content == 'Interactive menu')),
+            'menu_images': bool(note and (note.menu or note.content == 'Interactive menu')
+                                and getattr(sel_item, 'category', '') != 'gallery'),
             'm2ts_type': type_item.text().strip() if type_item and type_item.text() else '',
             'output_name': stored_name(out_item).strip() if out_item else '',
             'selected': bool(
@@ -872,6 +874,12 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 is_menu = False
                 source = self.table1.playlists(bdmv_index - 1)
                 note = getattr(source, 'playlist_notes', {}).get(mpls_file)
+                category = getattr(sel_it, 'category', '')
+                # Preserve the original navigation role for disc selection, but
+                # name a confirmed picture collection with the gallery templates.
+                purpose = note.content if note else ''
+                if category == 'gallery' and purpose == 'Interactive menu':
+                    purpose = ''
                 translations = getattr(source, 'translations', {})
                 content = getattr(out_item, 'content', None)
                 label = content.label if content else ''
@@ -927,7 +935,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 elif mpls_file and (linked_name is None or getattr(out_item, 'commentary_main', '')):
                     bounds = getattr(out_item, 'menu_chapters', ())
                     if (getattr(source, 'menu_playlist', '') == os.path.splitext(mpls_file)[0]
-                            or note and note.content == 'Interactive menu'):
+                            or purpose == 'Interactive menu'):
                         is_menu = True
                     else:
                         caption = menu_output_caption(self.table1, bdmv_index, mpls_file, *bounds)
@@ -954,7 +962,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     fallback_title = formats.label('Script gallery')
                     label = note.content
                 if not menu_title and not caption and not variant and not hasattr(out_item, 'angle_part'):
-                    menu_title = formats.sp_label(note.content if note else '', menu=is_menu)
+                    menu_title = formats.sp_label(purpose, menu=is_menu)
                 if not label and special and not (caption and caption.heading and note and note.text()):
                     label = 'Still image' if special == 'single_frame' else 'Image gallery'
                 if not label and not (note and note.text()):
@@ -965,7 +973,6 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                         duration_item = self.table3.item(r, dur_col)
                         seconds = parse_time_to_seconds(duration_item.text()) if duration_item else 0
                         label = 'Video only' if video_only else 'Short clip' if 0 < seconds < 30 else 'Video clip'
-                category = getattr(sel_it, 'category', '')
                 if category in ('part', 'compilation') and (not note or not note.text()):
                     label = SP_CATEGORIES[category]
                 if (category in ('loop', 'music', 'featurette', 'opening', 'ending', 'trailer', 'episode', 'recap')

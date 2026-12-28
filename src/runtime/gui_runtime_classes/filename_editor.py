@@ -130,6 +130,9 @@ class FilenameEditor(QWidget):
                 note = self.t("Missing disc fields used in the format trigger the fallback. "
                               "With no disc fields, the title determines the format.")
                 note += " " + self.t("Titles below the OCR confidence threshold count as missing.")
+            if kind.endswith("series"):
+                note += "\n" + self.t("With an episode title but no volume title, the default format uses "
+                                      "the folder or ISO name.")
             if kind.endswith("movie"):
                 note += "\n" + self.t("Multiple features on one disc are numbered automatically "
                                        "unless the format includes {index}.")

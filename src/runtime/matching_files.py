@@ -212,6 +212,7 @@ class Episode:
     timeline: PlaylistTimeline
     window: tuple[int, int]
     movie: bool
+    unnumbered_insert: bool = False
 
     @property
     def key(self):

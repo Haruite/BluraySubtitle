@@ -14,7 +14,7 @@ from types import MappingProxyType
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from src.bdmv import Chapter
-from src.bdmv.auto_selection import movie_programs
+from src.bdmv.auto_selection import movie_programs, series_programs
 from src.runtime.sp_scan import StandaloneStream, prepare_tracks, standalone_streams
 from src.bdmv.scan_cache import disc_scan
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
@@ -228,6 +228,8 @@ class DiscScanWorker(QThread):
                                   self.mode, self.episode_seconds, self.check_canceled)
         if len(main) == 1 and profile.kind == 'movie' and self.mode != 'series':
             main, navigation = movie_programs(main, navigation, by_name, tracks)
+        elif profile.kind == 'series' and self.mode != 'movie':
+            main, navigation = series_programs(main, navigation, by_name, structures, tracks)
         # The source table displays filenames, but the episode planner follows the playback chain.
         if len(main) > 1:
             chapters = {path: chapters[path] for path in main} | chapters
