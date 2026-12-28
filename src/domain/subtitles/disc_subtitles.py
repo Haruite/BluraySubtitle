@@ -5,10 +5,11 @@ import os
 from pathlib import Path
 from struct import pack, unpack_from
 
+from src.core.ass_style import SrtStyle
 from src.core.i18n import translate_text
 from . import ass2sup
 from .pgs import _packet_headers
-from .srt2ass import DEFAULT_ASS_HEADER, _apply_srt_to_ass_transform
+from .srt2ass import _apply_srt_to_ass_transform
 from .subtitle import Subtitle
 from .timecode import parse_hhmmss_ms_to_seconds
 
@@ -221,18 +222,23 @@ def _ass_time(pts):
     return f"{hours}:{minutes:02}:{seconds:02}.{fraction:02}"
 
 
-def pictures(path: Path, width, height, rate, work, font_dir, cancel, animation_step=1, progress=None):
+def srt_dialogue(start, end, text):
+    content = r'\N'.join(_apply_srt_to_ass_transform(text).splitlines())
+    return f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},SubStyle,,0,0,0,,{content}"
+
+
+def pictures(path: Path, width, height, rate, work, font_dir, cancel, animation_step=1, progress=None,
+             srt_style=SrtStyle()):
     fps = rate[0] / rate[1]
     if path.suffix.lower() == '.sup':
         yield from _pictures(path.read_bytes(), width, height, cancel)
         return
     if path.suffix.lower() == '.srt':
         # Render in the task directory. Never create an ASS next to a source SRT.
-        lines = [DEFAULT_ASS_HEADER]
+        lines = [srt_style.header()]
         for start, end, text in srt_dialogues(path):
             cancel()
-            content = r'\N'.join(_apply_srt_to_ass_transform(text).splitlines())
-            lines.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},SubStyle,,0,0,0,,{content}")
+            lines.append(srt_dialogue(start, end, text))
         path = work / 'converted.ass'
         path.write_text('\n'.join(lines) + '\n', encoding='utf-8-sig')
     count = ass2sup.estimate_total_frames(str(path), *rate)

@@ -459,16 +459,6 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         return streams
 
     @staticmethod
-    def _m2ts_duration_90k(m2ts_path: str) -> int:
-        parser = _cached_m2ts_parser(m2ts_path)
-        if parser is None:
-            return 0
-        try:
-            return int(parser.get_duration())
-        except (OSError, TypeError, ValueError):
-            return 0
-
-    @staticmethod
     def _video_frame_count_static(
             media_path: str,
             progress_callback: Optional[
@@ -965,11 +955,6 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         return '', src
 
     @staticmethod
-    def m2ts_file_detail_whole_stream_file(m2ts_path: str) -> str:
-        """``basename(start-end)`` for one .m2ts using container duration (no playlist in/out)."""
-        return MediaInfoTrackMappingMixin._standalone_m2ts_timing(m2ts_path)[1]
-
-    @staticmethod
     def _standalone_m2ts_timing(
             m2ts_path: str, *, check_canceled: Callable[[], None] | None = None,
     ) -> tuple[float, str]:
@@ -1060,16 +1045,6 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         except Exception:
             return []
         return list(dict.fromkeys([f'{fname}.m2ts' for fname, _, _ in rows]))
-
-    @staticmethod
-    def m2ts_file_detail_for_standalone_m2ts_paths(m2ts_paths: list[str]) -> str:
-        parts: list[str] = []
-        for p in m2ts_paths or []:
-            pn = os.path.normpath(str(p or '').strip())
-            if not pn:
-                continue
-            parts.append(MediaInfoTrackMappingMixin.m2ts_file_detail_whole_stream_file(pn))
-        return ','.join(parts)
 
     @staticmethod
     def m2ts_file_detail_for_mpls_timeline_window(

@@ -445,14 +445,35 @@ def episode_headings(lines, *, in_button=False, ocr=None):
                 break
 
 
-def ordinal_heading(line):
+def ordinal_heading(line, *, in_button=False):
     """Only an explicit printed episode number can stand in for a missing title."""
     pattern = menu_vocabulary().get("episode")
     if pattern and line.score >= .75:
-        match = re.fullmatch(pattern, normalize("NFKC", line.text), re.I)
+        label = line.text.strip()
+        match = re.fullmatch(pattern, normalize("NFKC", label), re.I)
+        if not match and in_button:
+            label = label.translate(str.maketrans(menu_vocabulary().get("ordinal_lookalikes", {})))
+            match = re.fullmatch(pattern, normalize("NFKC", label), re.I)
         if match and not match[3].strip():
             return (replace(line, preview=caption_preview([line])), _episode_number(match[1] or match[2]),
-                    "", line.score, line.text.strip())
+                    "", line.score, label)
+
+
+def button_ordinal(button, page, ocr):
+    """Verify a clipped or joined ordinal against both the page and the button crop."""
+    if not ocr or not page.get("source") or not button.get("size"):
+        return None
+    x, y = button["x"], button["y"]
+    width, height = button["size"]
+    covering = [line for line in page.get("lines", ()) if line.score >= .75
+                and line.left <= x + width / 2 <= line.right and y <= (line.top + line.bottom) / 2 < y + height]
+    if len(covering) != 1:
+        return None
+    retry = _read_strip(ocr, [_button_strip(button, page["source"])])
+    if retry and (heading := ordinal_heading(retry)):
+        text = "".join(normalize("NFKC", retry.text).split())
+        if text in "".join(normalize("NFKC", covering[0].text).split()):
+            return heading
 
 
 def check_ordinal(heading, expected, ocr):
@@ -695,7 +716,7 @@ def _version_tiles(buttons, lines):
         labels = [b for b in boxes if b != line and b.text.upper() != "EPISODE" and len(b.text) > 1]
         label = labels[0] if len(labels) == 1 else None
         # Stylized numerals are often misread. Keep the original for review.
-        ordinal = ordinal_heading(label) if label else None
+        ordinal = ordinal_heading(label, in_button=True) if label else None
         preview = caption_preview([label, line] if label else [line])
         text = title + (" - " + match[2] if match else "")
         tiles.append((button, 0, text, line.score, preview, ordinal[4] if ordinal else ""))
@@ -721,13 +742,10 @@ def episode_tiles(buttons, lines):
             quotes = [b for b in boxes if _unquote(b.text) != b.text]
             if len(quotes) == 1:
                 title = quotes[0]
-                numbers = [(b, match) for b in boxes if b.score >= .75 and
-                           (match := re.fullmatch(menu_vocabulary()["episode"], normalize("NFKC", b.text), re.I))]
+                numbers = [h for b in boxes if (h := ordinal_heading(b, in_button=True))]
                 number, label = 0, ""
                 if len(numbers) == 1:
-                    line, match = numbers[0]
-                    number = _episode_number(match[1] or match[2])
-                    label = line.text[:match.start(3)].strip()
+                    line, number, _, _, label = numbers[0]
                     quotes.append(line)
                 tiles.append((button, number, _unquote(title.text), title.score, caption_preview(quotes), label))
     if len(tiles) < 2 or any(score < .75 or (_control(text) and not _punctuation(text))
@@ -770,7 +788,7 @@ def button_text(button, lines, mark=None, *, ocr=None):
             boxes = [labels[0], *boxes]
             text = labels[0].text + " " + text
     label = content_label([b.text for b in boxes if b.score >= .85])
-    if (_control(text) or re.fullmatch(r"[A-D][ -]?PART", text, re.I)
+    if (_control(text) or re.fullmatch(r"[A-D][ -]?PART|(?:CI LOGO |MENU )?CHAPTER(?:[ .#-]*\d+)?", text, re.I)
             or text.upper().startswith("PLAY") and not label):
         return "", "", 0
     score = min(b.score for b in boxes)
@@ -782,6 +800,83 @@ def button_text(button, lines, mark=None, *, ocr=None):
                     score = max(score, retry.score)
             text = re.sub(separator, chr(0xff5e), text)
     return text, label, score
+
+
+def _credit_heading(line):
+    text = "".join(line.text.split()).replace(chr(0x30fb), "")
+    label = menu_vocabulary().get("labels", {}).get(re.sub(r"\d+$", "", text))
+    return label if label in ("Clean opening", "Clean ending") else ""
+
+
+def credit_grid_labels(page, buttons, playlists):
+    """Confirm a shared credit label with the layout and identical playback lengths."""
+    if not playlists:
+        return
+    lines = page.get("lines", ())
+    headings = [(line, label) for line in lines if line.score >= .92 and (label := _credit_heading(line))
+                and not any(b["commands"] and button_lines(b, [line]) for b in buttons)]
+    if not headings:
+        return
+    rows = {}
+    for button in buttons:
+        targets = button.get("destination", ())
+        if button.get("size") and not button.get("chapter") and len(targets) == 1 and targets[0] in playlists:
+            rows.setdefault(button["y"], []).append((button, targets[0]))
+    if not rows:
+        return
+    for line, label in headings:
+        mid = (line.top + line.bottom) / 2
+        height = line.bottom - line.top
+        # Two headings on the same baseline cannot label a whole row.
+        if any(h != line and h.top <= mid < h.bottom for h, _ in headings):
+            continue
+        first = min((y for y in rows if y >= line.top - height), default=None)
+        if first is None:
+            continue
+        row = rows[first]
+        left = min(b["x"] for b, _ in row)
+        if first <= mid:
+            if not (0 < left - line.right <= 2 * height and all(mid < first + b["size"][1] for b, _ in row)):
+                continue
+            # Wrapped rows must align with the first column and have no new heading.
+            group = list(row)
+            previous = first
+            for top in sorted(y for y in rows if y > first):
+                if (top - previous > 2 * height or min(b["x"] for b, _ in rows[top]) != left
+                        or any(box.right < left and top <= (box.top + box.bottom) / 2 < top + height for box in lines)):
+                    break
+                group.extend(rows[top])
+                previous = top
+        else:
+            # A single centered heading can cover a whole grid of version buttons.
+            group = [link for row in rows.values() for link in row]
+            left = min(b["x"] for b, _ in group)
+            right = max(b["x"] + b["size"][0] for b, _ in group)
+            if (len(headings) != 1 or min(rows) != first or not 0 <= first - line.bottom <= 3 * height
+                    or abs(left + right - line.left - line.right) > 4 * height):
+                continue
+        names = dict.fromkeys(name for _, name in group)
+        if len(names) >= 2 and len({playlists[name].duration for name in names}) == 1:
+            for name in names:
+                yield name, label
+
+
+def extra_row_heading(button, page):
+    """A static label immediately to the left can name a playlist of chapter buttons."""
+    if not button.get("size"):
+        return None
+    x, y = button["x"], button["y"]
+    height = button["size"][1]
+    left = [line for line in page.get("lines", ()) if 0 <= x - line.right <= height
+            and y <= (line.top + line.bottom) / 2 < y + height]
+    if len(left) != 1 or left[0].score < .92:
+        return None
+    heading = left[0]
+    if not _credit_heading(heading) and not re.fullmatch(
+            menu_vocabulary().get("extra_group", ""), heading.text.strip(), re.I):
+        return None
+    if not any(b["commands"] and button_lines(b, left) for group in page["bogs"] for b in group["buttons"]):
+        return heading
 
 
 def _button_strip(button, source):
@@ -892,9 +987,9 @@ def _numbered_extra(button, page, number, ocr):
             numbered_preview(heading, title, number))
 
 
-def _chapter_row_tops(rows, lines, headings):
-    """A row of chapter hit areas can extend upwards through a shared episode heading."""
-    tops = {}
+def _chapter_label_rows(rows, lines, headings):
+    """Separate shared episode headings and chapter labels spanning several buttons."""
+    result = {}
     for key, buttons in rows.items():
         if len(buttons) < 2:
             continue
@@ -903,20 +998,47 @@ def _chapter_row_tops(rows, lines, headings):
         right = max(b["x"] + b["size"][0] for b, _ in buttons)
         bands = list(text_rows([b for b in lines if y <= (b.top + b.bottom) / 2 < y + height
                                 and left <= (b.left + b.right) / 2 < right]))
-        if len(bands) != 2:
+        if len(bands) not in (1, 2):
             continue
-        header, labels = bands
-        # Keep multiline titles unless separate chapter jumps share a caption baseline.
-        if len({number for b, number in buttons if button_lines(b, labels)}) < 2:
-            continue
-        if headings is None:
-            headings = list(episode_headings(lines))
-        if not headings:
-            break
+        labels = bands[-1]
         top = min(b.top for b in labels)
-        if top > max(b.bottom for b in header) and sum(line in header for line, *_ in headings) == 1:
-            tops[key] = top
-    return tops
+        # Ignore small detector overhangs at button edges.
+        ordered = sorted(buttons, key=lambda pair: pair[0]["x"])
+        hits = [[number for button, number in ordered
+                 if min(box.right, button["x"] + button["size"][0]) - max(box.left, button["x"]) > 10]
+                for box in labels]
+        if len(bands) == 1:
+            if not any(len(targets) > 1 for targets in hits):
+                continue
+        else:
+            header = bands[0]
+            if max(b.bottom for b in header) - top > height // 10 or len({n for group in hits for n in group}) < 2:
+                continue
+            # A centered episode heading can fit entirely inside a single button.
+            centered = len(header) == 1 and abs(header[0].left + header[0].right - left - right) <= height
+            if not centered and not re.fullmatch(menu_vocabulary().get("short_ordinal", ""), header[0].text):
+                if headings is None:
+                    headings = list(episode_headings(lines))
+                if sum(line in header for line, *_ in headings) != 1:
+                    continue
+        # A merged line can be clearer than its individual crops. Require one complete
+        # chapter label per distinct jump, in screen order, with no unrecognized text.
+        readings = {}
+        for box, numbers in zip(labels, hits):
+            if box.score < .90 or len(numbers) < 2 or len(set(numbers)) != len(numbers):
+                continue
+            parts = _chapter_pattern().findall(box.text)
+            if len(parts) == len(numbers) and "".join("".join(parts).split()) == "".join(box.text.split()):
+                for number, part in zip(numbers, parts):
+                    readings[number] = part, box.score
+        row = Line("", 0, labels[0].left, top, max(b.right for b in labels),
+                   max(b.bottom for b in labels), labels[0].source)
+        for _, number in buttons:
+            # Without a shared heading, leave unmatched buttons at their authored size.
+            if len(bands) == 2 or number in readings:
+                text, score = readings.get(number, ("", 0))
+                result[(*key, number)] = replace(row, text=text, score=score)
+    return result
 
 
 def chapter_label_areas(marks, page, headings=None):
@@ -938,31 +1060,115 @@ def chapter_label_areas(marks, page, headings=None):
                 anchors.setdefault((name, h), {})[number] = offset
     verified = {key: min(offsets.values()) - 4 for key, offsets in anchors.items()
                 if len(offsets) >= 2 and max(offsets.values()) - min(offsets.values()) <= 8}
-    tops = _chapter_row_tops(rows, lines, headings)
+    label_rows = _chapter_label_rows(rows, lines, headings)
     for button, target in marks:
         w, h = button.get("size", (0, 0))
-        y = button["y"]
-        top = tops.get((target[0], y, h), y)
+        x, y = button["x"], button["y"]
+        row = label_rows.get((target[0], y, h, target[1]))
+        top = max(y, row.top) if row else y
         if w <= 2 * h and (offset := verified.get((target[0], h))):
             top = max(top, y + offset)
-        if top > y:
+        if row or top > y:
             button = dict(button, y=top, size=(w, y + h - top))
+            if row:
+                # Intersect the text band with the hit area, including the wider first and last buttons.
+                left, right = max(x, row.left), min(x + w, row.right)
+                bottom = min(y + h, row.bottom)
+                if right > left and bottom > top:
+                    button["chapter_strip"] = replace(row, left=left, top=top, right=right, bottom=bottom)
         yield button, target
 
 
-def chapter_button_text(button, page, ocr):
+@lru_cache(maxsize=1)
+def _chapter_pattern():
+    vocabulary = menu_vocabulary()
+    labels = sorted(vocabulary.get("chapter_labels", ()), key=len, reverse=True)
+    return re.compile("|".join([vocabulary.get("chapter_parts", "(?!)"), *map(re.escape, labels)]), re.I)
+
+
+def chapter_label(text):
+    # One chapter can cover both a story part and the ending.
+    return all(_chapter_pattern().fullmatch(part.strip()) for part in re.split(r"[+\uff0b]", text))
+
+
+def _chapter_contrast(image, fragmented):
+    """Try the original strokes before isolating lettering from a textured background."""
+    import cv2
+    from PIL import Image, ImageOps
+
+    gray = image.convert("L")
+    yield ImageOps.autocontrast(gray)
+    # Separate small voicing marks from adjacent strokes in compact lettering.
+    yield image.resize((round(image.width * 1.5), image.height), Image.Resampling.LANCZOS)
+    _, mask = cv2.threshold(np.asarray(gray), 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    if mask.mean() < 128:
+        mask = 255 - mask
+    yield ImageOps.expand(Image.fromarray(mask), (7, 4), fill=255)
+    if min(gray.size) > 16:
+        # Borders and inverse lettering can hide thin strokes in the full-button reading.
+        yield ImageOps.invert(ImageOps.autocontrast(ImageOps.crop(gray, 3)))
+    if fragmented:
+        # Sparse strokes can disappear when the detector resizes a wide button.
+        x, y, w, h = cv2.boundingRect(255 - mask)
+        if w and h:
+            ink = cv2.erode(mask[y:y + h, x:x + w], np.ones((2, 2), np.uint8))
+            yield ImageOps.expand(Image.fromarray(ink), (h // 2, 0), fill=255)
+
+
+def _retry_chapter_label(button, page, ocr, strip, boxes, text):
+    """Only accept a confident chapter label. Always preview the original bitmap."""
+    if not strip:
+        x, y = button["x"], button["y"]
+        w, h = button["size"]
+        strip = Line("", 0, x, y, x + w, y + h, page["source"])
+    image = caption_image(strip.source, strip.left, strip.top, strip.right, strip.bottom)
+    if image is None:
+        return None
+    if len(boxes) == 1 and len(_chapter_pattern().findall(text)) > 1:
+        # Verify a possible separator between two labels at the original text bounds.
+        box = boxes[0]
+        retry = _read_strip(ocr, [replace(box, top=box.top - 3, bottom=box.bottom + 3)], 4, 4)
+        if retry and retry.score >= .92 and chapter_label(retry.text):
+            return retry.text, retry.score, caption_preview(boxes)
+    partial = len(boxes) == 1 and len(text) <= 2 and 2 * (boxes[0].right - boxes[0].left) < image.width
+    for crop in _chapter_contrast(image, partial or len(boxes) > 1):
+        result = ocr.read(crop.convert("RGB"), single_line=True)
+        if len(result) != 1 or result[0].score < .92:
+            continue
+        label = result[0].text.strip()
+        if chapter_label(label) or (partial and label == text and text.isalpha()):
+            return label, result[0].score, caption_preview([strip])
+    if partial or (text.isdecimal() and min(b.score for b in boxes) < .75):
+        return "", 0, caption_preview([strip])
+
+
+def chapter_button_text(button, page, ocr, *, panel=False):
     """Chapter buttons may legitimately say Opening, Ending or A-Part."""
     boxes = button_lines(button, page.get("lines", ()))
+    strip = button.get("chapter_strip")
+    if not boxes and strip and strip.text:
+        boxes = [strip]
     if not boxes and ocr and ocr.enabled and button.get("size"):
-        if line := _read_strip(ocr, [_button_strip(button, page["source"])]):
+        if line := _read_strip(ocr, [strip or _button_strip(button, page["source"])]):
             boxes = [line]
     if not boxes:
-        return "", 0, button_preview(button, page)
+        return "", 0, caption_preview([strip]) if strip else button_preview(button, page)
+    if len(boxes) == 2:
+        # A wide first button can include a separate row heading to its left.
+        first, second = sorted(boxes, key=lambda b: b.left)
+        if (first.text.casefold() in ("chapter", "chapters") and second.left - first.right > first.bottom - first.top
+                and first.top <= (second.top + second.bottom) / 2 < first.bottom):
+            boxes = [second]
     text = " ".join(b.text.strip() for row in text_rows(boxes) for b in row)
+    score = min(b.score for b in boxes)
+    if (panel and ocr and ocr.enabled and button.get("size") and len(text) <= 12
+            and (score < .92 or not chapter_label(text))):
+        if retry := _retry_chapter_label(button, page, ocr, strip, boxes, text):
+            return retry
     if (_control(text, chapter=True) or re.fullmatch(r"(?:CHAPTER|CH|SCENE)\s*[.#-]?\s*\d*", text, re.I)
             or len(boxes) > 5):
         return None
-    return text, min(b.score for b in boxes), caption_preview(boxes)
+    return text, score, caption_preview([strip] if strip else boxes)
 
 
 def read_button_title(button, page, ocr):

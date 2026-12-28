@@ -15,7 +15,7 @@ from PyQt6.QtCore import QThread, pyqtSignal
 
 from src.bdmv import Chapter
 from src.bdmv.auto_selection import movie_programs
-from src.runtime.sp_scan import prepare_tracks, standalone_tracks
+from src.runtime.sp_scan import StandaloneStream, prepare_tracks, standalone_streams
 from src.bdmv.scan_cache import disc_scan
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
 from src.bdmv.disc import Playlist, has_mgvc, mvc_files, playlist_metadata, popup_free_copies
@@ -32,11 +32,8 @@ from src.core.i18n import translate_text
 from src.exports.utils import get_folder_size
 from src.runtime import TaskCancelled
 from src.runtime.services import BluraySubtitle
-from src.runtime.sp import SpSource, filter_m2ts_file_detail_by_basenames
+from src.runtime.sp import SpSource
 
-
-# Short, unreferenced menu streams are excluded from duration-based auto-selection.
-SP_ORPHAN_M2TS_SKIP_DURATION_BYTES = 512 * 1024
 
 # A malformed disc can fail while unpacking binary metadata as well as during I/O.
 DISC_READ_ERRORS = (OSError, ValueError, RuntimeError, IndexError, KeyError, struct.error, AssertionError)
@@ -85,14 +82,6 @@ class DiscPlaylists:
     edge_cards: EdgeCards = field(default_factory=dict)
     bonus_episodes: frozenset[str] = frozenset()
     mgvc: bool = False
-
-
-@dataclass(frozen=True)
-class StandaloneStream:
-    duration: float
-    detail: str
-    reason: str
-    tracks: list[dict[str, object]]
 
 
 @dataclass(frozen=True)
@@ -275,7 +264,10 @@ class DiscScanWorker(QThread):
         standalone = {}
         if self.function_id in (3, 4):
             stage('Checking standalone M2TS files')
-            standalone = self._read_standalone_streams(stream_dir, playlists, mvc_files(structures.values()))
+            referenced = mvc_files(structures.values())
+            referenced.update(stem + '.m2ts' for chapter in chapters.values() for group in chapter.sources
+                              for stem, _ in group)
+            standalone = dict(standalone_streams(stream_dir, referenced, self.check_canceled))
             for name, stream in standalone.items():
                 if source := SpSource.capture(os.path.join(stream_dir, name), stream.tracks):
                     sp_sources[name] = source
@@ -302,42 +294,3 @@ class DiscScanWorker(QThread):
             playlists[path] = PlaylistInventory(path, chapter, stream_files, detail, tracks.get(path, []),
                                                 timings_view, can_preview)
         return playlists
-
-    def _read_standalone_streams(
-            self, stream_dir: str, playlists: dict[str, PlaylistInventory], referenced: set[str],
-    ) -> dict[str, StandaloneStream]:
-        alternate_details = {}
-        for playlist in playlists.values():
-            self.check_canceled()
-            if playlist.path.endswith('.mpls'):
-                referenced.update(stem + '.m2ts' for group in playlist.chapter.sources for stem, _ in group)
-            else:
-                for name in playlist.stream_files:
-                    detail = filter_m2ts_file_detail_by_basenames(playlist.detail, [name])
-                    if detail:
-                        alternate_details.setdefault(name, detail)
-        standalone = {}
-        if not disc_files.isdir(stream_dir):
-            return standalone
-        for name in sorted(disc_files.listdir(stream_dir)):
-            self.check_canceled()
-            if not name.endswith('.m2ts') or name in referenced:
-                continue
-            path = os.path.join(stream_dir, name)
-            tracks = standalone_tracks(path)
-            if tracks is None:
-                continue
-            duration, detail = BluraySubtitle._standalone_m2ts_timing(path, check_canceled=self.check_canceled)
-            try:
-                size = disc_files.getsize(path)
-            except OSError:
-                reason = 'The size of this standalone M2TS could not be read.'
-                duration = 0.0
-            else:
-                if size < SP_ORPHAN_M2TS_SKIP_DURATION_BYTES:
-                    reason = 'This standalone M2TS is too small for duration-based selection.'
-                    duration = 0.0
-                else:
-                    reason = 'No usable duration was found for this standalone M2TS.'
-            standalone[name] = StandaloneStream(duration, alternate_details.get(name, detail), reason, tracks)
-        return standalone

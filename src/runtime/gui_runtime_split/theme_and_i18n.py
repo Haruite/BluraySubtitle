@@ -1081,6 +1081,7 @@ class ThemeI18nMixin(BluraySubtitleGuiBase):
             'episode': 'Episode',
             'chapter_time': 'Chapter timing',
             'suffix': 'Subtitle suffix',
+            'missing_fonts': 'Missing ASS fonts',
             'disc_type': 'Disc type',
             'title': 'Title',
             'cover': 'Cover',

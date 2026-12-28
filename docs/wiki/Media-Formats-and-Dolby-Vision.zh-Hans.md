@@ -151,6 +151,8 @@ SRT 作为 `S_TEXT/UTF8` 存入 Matroska 后，时间由容器 block 的时间�
 
 Advanced SubStation Alpha（`.ass`）和 SubStation Alpha（`.ssa`）是支持复杂样式、定位、变换、绘图、卡拉 OK 和字体依赖的文本格式。正确渲染可能需要附件字体或已安装字体。
 
+**生成合并字幕**会逐行显示 ASS 和 SSA 缺失的字体，包括压缩包内的字幕。点击**缺失字体**可查看并复制报告。检查使用系统字体和[原盘 DIY 的 ASS 附加字体目录](Blu-ray-DIY.zh-Hans.md#选择字幕格式)。补充字体后点击**重新检查字体**。缺少字体不影响文本合并。
+
 ASS 文件由多个具名 section 组成，最重要的是：
 
 | Section | 内容 |

@@ -9,7 +9,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
 from typing import List, Optional, Tuple
@@ -76,7 +76,7 @@ class Segment:
 
 
 G_LIB = None
-G_ASS_LIB = None
+G_RESOURCES = ExitStack()
 G_RENDERER = None
 G_TRACK = None
 G_WIDTH = 0
@@ -84,7 +84,6 @@ G_HEIGHT = 0
 G_FPS_NUM = 0
 G_FPS_DEN = 1
 G_OUT_DIR: Optional[str] = None
-G_ASS_LOG_CB = None
 G_RENDER_STOP = None
 
 
@@ -324,6 +323,8 @@ def load_libass(path: str | None = None):
     lib.ass_set_fonts.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
     lib.ass_read_file.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
     lib.ass_read_file.restype = ctypes.c_void_p
+    lib.ass_read_memory.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
+    lib.ass_read_memory.restype = ctypes.c_void_p
     lib.ass_free_track.argtypes = [ctypes.c_void_p]
     lib.ass_render_frame.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_longlong, ctypes.POINTER(ctypes.c_int)]
     lib.ass_render_frame.restype = ctypes.POINTER(ASS_Image)
@@ -331,44 +332,68 @@ def load_libass(path: str | None = None):
     return lib
 
 
+@contextmanager
+def ass_renderer(width, height, font_dir, libass_path=None, *, font_messages=None):
+    """Give each preview, font check or render process its own libass state."""
+    lib = load_libass(libass_path)
+    with ExitStack() as resources:
+        library = lib.ass_library_init()
+        if not library:
+            raise RuntimeError(translate_text("Could not initialize libass."))
+        resources.callback(lib.ass_library_done, library)
+
+        @ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)
+        def log(_level, message, _args, _data):
+            if font_messages is not None and message.startswith(b"fontselect:"):
+                font_messages.append(message)
+
+        lib.ass_set_message_cb(library, log, None)
+        renderer = lib.ass_renderer_init(library)
+        if not renderer:
+            raise RuntimeError(translate_text("Could not initialize libass."))
+        resources.callback(lib.ass_renderer_done, renderer)
+        lib.ass_set_storage_size(renderer, width, height)
+        lib.ass_set_frame_size(renderer, width, height)
+        if font_dir:
+            lib.ass_set_fonts_dir(library, os.fsdecode(font_dir).encode("utf-8"))
+        # A named fallback makes failed family matches observable in the font probe.
+        fallback = b"sans-serif" if font_messages is not None else None
+        lib.ass_set_fonts(renderer, None, fallback, 1, None, 1)
+        yield lib, library, renderer
+
+
+@contextmanager
+def sample_frame(renderer, script):
+    lib, library, handle = renderer
+    data = script.encode("utf-8")
+    track = lib.ass_read_memory(library, data, len(data), b"UTF-8")
+    if not track:
+        raise RuntimeError(translate_text("Worker failed to load subtitle track"))
+    try:
+        yield lib.ass_render_frame(handle, track, 500, None)
+    finally:
+        lib.ass_free_track(track)
+
 
 def worker_cleanup():
-    global G_LIB, G_ASS_LIB, G_RENDERER, G_TRACK
-    if G_LIB is None:
-        return
-    if G_TRACK:
-        G_LIB.ass_free_track(G_TRACK)
-    if G_RENDERER:
-        G_LIB.ass_renderer_done(G_RENDERER)
-    if G_ASS_LIB:
-        G_LIB.ass_library_done(G_ASS_LIB)
-    G_TRACK = None
-    G_RENDERER = None
-    G_ASS_LIB = None
-    G_LIB = None
+    global G_LIB, G_RENDERER, G_TRACK
+    G_RESOURCES.close()
+    G_TRACK = G_RENDERER = G_LIB = None
 
 
 def init_worker(
         in_path: str, out_dir: Optional[str], width: int, height: int, fps_num: int, fps_den: int,
         font_dir: Optional[str], libass_path: str, stop=None,
 ):
-    global G_LIB, G_ASS_LIB, G_RENDERER, G_TRACK, G_WIDTH, G_HEIGHT, G_FPS_NUM, G_FPS_DEN, G_OUT_DIR, G_ASS_LOG_CB
-    global G_RENDER_STOP
+    global G_LIB, G_RENDERER, G_TRACK, G_WIDTH, G_HEIGHT, G_FPS_NUM, G_FPS_DEN, G_OUT_DIR, G_RENDER_STOP
     G_RENDER_STOP = stop
-    G_LIB = load_libass(libass_path)
-    G_ASS_LIB = G_LIB.ass_library_init()
-    callback_type = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)
-    G_ASS_LOG_CB = callback_type(lambda _level, _format, _arguments, _data: None)
-    G_LIB.ass_set_message_cb(G_ASS_LIB, G_ASS_LOG_CB, None)
-    G_RENDERER = G_LIB.ass_renderer_init(G_ASS_LIB)
-    G_LIB.ass_set_storage_size(G_RENDERER, width, height)
-    G_LIB.ass_set_frame_size(G_RENDERER, width, height)
-    if font_dir:
-        G_LIB.ass_set_fonts_dir(G_ASS_LIB, font_dir.encode("utf-8"))
-    G_LIB.ass_set_fonts(G_RENDERER, None, None, 1, None, 1)
-    G_TRACK = G_LIB.ass_read_file(G_ASS_LIB, os.path.abspath(in_path).encode("utf-8"), b"UTF-8")
-    if not G_TRACK:
-        raise RuntimeError(translate_text("Worker failed to load subtitle track"))
+    with ExitStack() as resources:
+        G_LIB, library, G_RENDERER = resources.enter_context(ass_renderer(width, height, font_dir, libass_path))
+        G_TRACK = G_LIB.ass_read_file(library, os.path.abspath(in_path).encode("utf-8"), b"UTF-8")
+        if not G_TRACK:
+            raise RuntimeError(translate_text("Worker failed to load subtitle track"))
+        resources.callback(G_LIB.ass_free_track, G_TRACK)
+        G_RESOURCES.enter_context(resources.pop_all())
     G_WIDTH = width
     G_HEIGHT = height
     G_FPS_NUM = fps_num

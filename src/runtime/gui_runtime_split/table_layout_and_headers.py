@@ -272,6 +272,8 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                 width = max(width, 96)
             elif key == 'filename' and keys in (SUBTITLE_LABELS, MKV_LABELS):
                 width = max(minimum, min(510, max(290, width)))
+            elif key == 'missing_fonts':
+                width = max(minimum, min(230, width))
             elif key == 'suffix':
                 width = max(140, width + 18)
             elif key == 'episode':

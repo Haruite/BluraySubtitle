@@ -72,6 +72,7 @@ class Volume:
 class DiyWorker(QThread):
     progress = pyqtSignal(int, str)
     verified = pyqtSignal(object)
+    review_fonts = pyqtSignal(str, str)
     compared = pyqtSignal(object)
 
     def __init__(self, request: Path | DiyRequest | AuthorRequest | DiscBatch, parent, *,
@@ -86,6 +87,7 @@ class DiyWorker(QThread):
         self.filter_blank_end_chapters = filter_blank_end_chapters
         self.context = copy_context()
         self.cancel_event = threading.Event()
+        self.fonts_accepted = threading.Event()
         self.error = ""
         self.volumes: dict[str, Volume] = {}
         self.skipped_discs = 0
@@ -97,6 +99,21 @@ class DiyWorker(QThread):
 
     def update_progress(self, index, count, name):
         self.progress.emit(index * 1000 // count, name)
+
+    def _before_writing(self, scope):
+        self.verified.emit(scope)
+        missing = [f.detail for f in scope.findings if f.message == "Missing ASS font"]
+        if missing and not scope.blocked:
+            self.check_cancel()
+            self.fonts_accepted.clear()
+            volume = ""
+            if isinstance(self.request, DiscBatch):
+                volume = next(name for name, request in self.request.volumes
+                              if isinstance(request, AuthorRequest) and request.scope.disc is scope.disc)
+            self.review_fonts.emit(volume, "\n".join(missing))
+            while not self.fonts_accepted.wait(0.1):
+                self.check_cancel()
+            self.check_cancel()
 
     def run(self):
         try:
@@ -198,7 +215,7 @@ class DiyWorker(QThread):
             log = (DiscErrorLog(self.request.destination.parent, self.disc_errors)
                    if self.disc_errors is not None else None)
             write = author_batch if isinstance(self.request, DiscBatch) else author_disc
-            self.result = write(self.request, self.cancel_event, self.update_progress, self.verified.emit,
+            self.result = write(self.request, self.cancel_event, self.update_progress, self._before_writing,
                                 error_log=log, compared=self.compared.emit)
         else:
             self.result = preflight(self.request, self.cancel_event, self.update_progress)
@@ -533,7 +550,7 @@ class DiyPage(QWidget):
             if not (scope.disc.image or scope.disc.root).exists():
                 raise ValueError("The disc is no longer available. Reload the folder.")
             settings = self.gui._app_config.diy
-            capture_inputs(scope, settings.font_directory)
+            capture_inputs(scope, settings.font_directory, settings.srt_style)
             if scope.write_playlists:
                 font_size = len(self.author._font(settings.text_font)) if any(e.text for e in scope.edits) else 0
                 mode = self.author.output_mode.currentData()
@@ -588,12 +605,36 @@ class DiyPage(QWidget):
         self._set_busy(True)
         self.preflight_button.setEnabled(not writing)
         self.worker.verified.connect(self._verified)
+        self.worker.review_fonts.connect(self._review_fonts)
         self.worker.compared.connect(self._compared)
         self.worker.progress.connect(self._progress)
         self.worker.finished.connect(self._finished)
         self._progress(0, self.t("Scanning for Blu-ray discs...") if isinstance(request, Path)
                        else self.t("Start Blu-ray DIY") if writing else self.t("Running DIY preflight"))
         self.worker.start()
+
+    def _review_fonts(self, volume, report):
+        worker = self.worker
+        if worker is None or worker is not self.sender() or worker.cancel_event.is_set():
+            return
+        title = self.t("Missing ASS fonts")
+        if volume:
+            title += " · " + volume
+        accepted = False
+        try:
+            accepted = self.gui._show_task_summary(
+                title, report,
+                hint=self.t(
+                    "libass could not find these fonts. Continuing may change the appearance of the subtitles. "
+                    "To add fonts, cancel and set the extra ASS font folder in Blu-ray DIY settings."
+                ),
+                confirm=self.t("Continue with substitute fonts"),
+            )
+        finally:
+            if accepted:
+                worker.fonts_accepted.set()
+            else:
+                worker.cancel_event.set()
 
     def _verified(self, result):
         key = str(result.disc.root.parent)
@@ -845,6 +886,8 @@ class DiyPage(QWidget):
                     and self.checked.playlists == scope.playlists
                     and self.checked.write_playlists == scope.write_playlists
                     and self.checked.edits == scope.edits and self.checked.audio_edits == scope.audio_edits
+                    and self.checked.font_directory == self.gui._app_config.diy.font_directory
+                    and self.checked.srt_style == self.gui._app_config.diy.srt_style
                     and self.checked.targets == scope.targets and self.checked.menu_fields == scope.menu_fields
                     and self.checked.pg_orders == scope.pg_orders
                     and self.checked.audio_targets == scope.audio_targets

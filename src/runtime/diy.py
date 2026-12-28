@@ -13,6 +13,7 @@ import time
 from src.bdmv.auxiliary import auxiliary_type, check_auxiliary
 from src.bdmv.disc import PMT_REPEAT, Disc, Finding
 from src.core import disc_files
+from src.core.ass_style import SrtStyle
 from src.core.i18n import translate_text
 from src.exports.utils import run_command
 from src.runtime import TaskCancelled
@@ -68,6 +69,8 @@ class Preflight:
     audio_edits: tuple = ()
     input_stamps: dict[Path, tuple[int, int]] | None = None
     ffmpeg: str = ""
+    font_directory: str = ""
+    srt_style: SrtStyle = SrtStyle()
     verified_inputs: list[tuple[str, str]] = field(default_factory=list)
 
     @property

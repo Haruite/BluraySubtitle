@@ -233,7 +233,7 @@ def chapter_outputs(gui, by_output):
         for key, row in configuration.items():
             name = names[key]
             playlist = Path(row['selected_mpls']).name
-            if not playlist.endswith('.mpls'):
+            if not playlist.lower().endswith('.mpls'):
                 playlist += '.mpls'
             note = sources[int(row['bdmv_index'])][playlist]
             if not name:

@@ -151,6 +151,8 @@ When SRT is stored in Matroska as `S_TEXT/UTF8`, the container block timestamp a
 
 Advanced SubStation Alpha (`.ass`) and SubStation Alpha (`.ssa`) are text-based formats with rich styles, positioning, transforms, drawing, karaoke, and font dependencies. Correct rendering can require attached or installed fonts.
 
+**Merge Subtitles** lists missing fonts per ASS or SSA file, including archive members. Click **Missing fonts** to view and copy the report. The check uses system fonts and the [extra ASS font folder in Blu-ray DIY](Blu-ray-DIY.md#choosing-a-subtitle-format). After adding fonts, click **Recheck fonts**. Missing fonts do not prevent merging the text.
+
 An ASS file is divided into named sections. The important sections are:
 
 | Section | Contents |

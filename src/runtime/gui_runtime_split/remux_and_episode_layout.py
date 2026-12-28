@@ -568,11 +568,12 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                     selector.setItemData(number - 1, ', '.join(clips), Qt.ItemDataRole.ToolTipRole)
                 selector.currentIndexChanged.connect(partial(_choose_angle, self, note))
                 table_widget.setCellWidget(mpls_n, info_headers.index('angle'), selector)
-            table_widget.episode_plans[os.path.normpath(mpls_path[:-5])] = episode_plan(
+            plan = episode_plan(
                 chapter.timeline, note.titles, standalone=bool(note.position and mpls_path in disc.main_playlists),
             )
+            table_widget.episode_plans[os.path.normpath(mpls_path[:-5])] = plan
             if note.titles:
-                table_widget.menu_titles[os.path.splitext(mpls_file)[0]] = note.titles
+                table_widget.menu_titles[os.path.splitext(mpls_file)[0]] = plan.titles if plan else note.titles
             btn1 = QToolButton()
             btn1.setText(chapter_label)
             btn1.setFocusPolicy(Qt.FocusPolicy.NoFocus)

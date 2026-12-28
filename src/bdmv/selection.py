@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS
-from .chapter import Chapter, PTS_HZ, source_ranges
+from .chapter import Chapter, PTS_HZ, source_coverage, source_ranges
 from .episodes import structural_starts
 from .menu_text import menu_vocabulary
 from .metadata import work_label
@@ -28,20 +28,8 @@ class PlaylistCandidate:
 
     @classmethod
     def from_chapter(cls, path: str, chapter: Chapter, playlist_size: int, stream_size: int):
-        intervals = {}
         items = source_ranges(chapter)
-        for clip, start, end in items:
-            if end > start:
-                intervals.setdefault(clip, []).append((start, end))
-        for clip, spans in intervals.items():
-            merged = []
-            for start, end in sorted(spans):
-                if merged and start <= merged[-1][1]:
-                    merged[-1] = merged[-1][0], max(end, merged[-1][1])
-                else:
-                    merged.append((start, end))
-            intervals[clip] = merged
-        ticks = sum(end - start for spans in intervals.values() for start, end in spans)
+        intervals, ticks = source_coverage(items)
         # Repeating the same PlayItem inflates both the mark table and the STN
         # byte count. Different windows in a shared clip still contribute.
         fraction = len(set(items)) / len(items) if items else 0

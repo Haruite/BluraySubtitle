@@ -1,14 +1,17 @@
 """Inspect external DIY tracks before any full-disc media check."""
 
+from collections import defaultdict
 from pathlib import Path
 import struct
 
 from src.bdmv.disc import Finding
 from src.core import disc_files
+from src.core.ass_style import SrtStyle
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.domain.subtitles import SUBTITLE_EXTENSIONS, Subtitle
 from src.domain.subtitles.ass2sup import fps_id_for
+from src.domain.subtitles.ass_fonts import FontUse, ass_dialogues, font_summaries, missing_fonts
 from src.domain.subtitles.disc_subtitles import _pictures, srt_dialogues
 from src.exports.utils import run_command
 from src.runtime import TaskCancelled
@@ -31,7 +34,7 @@ def video_geometry(playlist):
     return *canvas[fmt], fps[rate]
 
 
-def capture_inputs(scope, font_directory=""):
+def capture_inputs(scope, font_directory="", srt_style=SrtStyle()):
     """Freeze paths, tools and file signatures at launch for both commands."""
     disc = scope.disc
     edits, audio_edits = scope.edits, scope.audio_edits
@@ -70,6 +73,8 @@ def capture_inputs(scope, font_directory=""):
             inputs[file] = part.track.stamp
     scope.ffmpeg = require_tool_path("FFMPEG_PATH") if any(e.parts for e in audio_edits) else ""
     scope.input_stamps = inputs
+    scope.font_directory = font_directory
+    scope.srt_style = srt_style
 
 
 def _audio_duration(tool, path, track, cancel_event):
@@ -90,6 +95,7 @@ def _audio_duration(tool, path, track, cancel_event):
 def _subtitle_times(path, geometry, cancel):
     suffix = path.suffix.lower()
     rates = set()
+    fonts = {}
     if suffix == ".sup":
         width, height, _ = geometry
         events = []
@@ -99,9 +105,9 @@ def _subtitle_times(path, geometry, cancel):
     elif suffix == ".srt":
         events = [(start, end) for start, end, _ in srt_dialogues(path)]
     else:
-        events = [(round(e.Start.total_seconds() * 90000), round(e.End.total_seconds() * 90000))
-                  for e in Subtitle(str(path), check_cancel=cancel).content.events if e.End > e.Start]
-    return events, rates
+        script = Subtitle(str(path), check_cancel=cancel).content
+        events, fonts = ass_dialogues(script, cancel)
+    return events, rates, fonts
 
 
 def inspect_inputs(scope, cancel_event, progress):
@@ -121,6 +127,8 @@ def inspect_inputs(scope, cancel_event, progress):
     cache = scope.disc.input_checks
     decoder = scope.ffmpeg, tool_signature(scope.ffmpeg) if scope.ffmpeg else None
     valid = True
+    checked_subtitles = set()
+    font_groups = defaultdict(list)
     for audio, edits in ((False, scope.edits), (True, scope.audio_edits)):
         for edit in edits:
             name = edit.names[0]
@@ -154,7 +162,14 @@ def inspect_inputs(scope, cancel_event, progress):
                             detail = desc + f" · {(span - end) / 90000:.3f} s"
                             scope.findings.append(Finding("Audio ends early", detail, name))
                     else:
-                        events, rates = cache[key]
+                        events, rates, fonts = cache[key]
+                        if not edit.text and path not in checked_subtitles:
+                            # Shared playlist versions and repeated parts may reference the same subtitle.
+                            checked_subtitles.add(path)
+                            if path.suffix.lower() == ".srt" and events:
+                                fonts = {scope.srt_style.font: FontUse({"SubStyle"}, len(events))}
+                            for font, use in fonts.items():
+                                font_groups[font].append(use)
                         inside = sum(a + delay < span and b + delay > 0 for a, b in events)
                         if not inside:
                             raise ValueError(translate_text("No subtitles within the assigned interval: {path}").format(path=path))
@@ -168,4 +183,9 @@ def inspect_inputs(scope, cancel_event, progress):
                     scope.findings.append(Finding("External track check failed", desc + " · " + str(exc),
                                                    name, blocking=True))
                     valid = False
+    if font_groups:
+        progress(translate_text("Checking ASS fonts"))
+        missing = missing_fonts(font_groups, scope.font_directory, cancel)
+        summaries = font_summaries({font: font_groups[font] for font in missing})
+        scope.findings.extend(Finding("Missing ASS font", line) for line in summaries)
     return valid

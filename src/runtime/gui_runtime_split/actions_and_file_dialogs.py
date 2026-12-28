@@ -170,9 +170,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             hint=translate_text('[BluraySubtitle] Error dialog: select text with mouse or use Copy.'),
         )
 
-    def _show_task_summary(self, title: str, message: str, *, hint: str = '') -> None:
+    def _show_task_summary(self, title: str, message: str, *, hint: str = '', confirm: str = '') -> bool:
         if bool(getattr(self, '_close_pending', False)):
-            return
+            return False
         dialog = AnimatedDialog(self)
         dialog.setWindowTitle(title)
         dialog.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
@@ -193,16 +193,23 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         copy_button = QPushButton(self.t('Copy Info'), dialog)
         copy_button.clicked.connect(lambda: QApplication.clipboard().setText(editor.toPlainText()))
         buttons.addWidget(copy_button)
-        close_button = QPushButton(self.t('Close'), dialog)
+        if confirm:
+            proceed = QPushButton(confirm, dialog)
+            proceed.clicked.connect(dialog.accept)
+            buttons.addWidget(proceed)
+        close_button = QPushButton(self.t('Cancel' if confirm else 'Close'), dialog)
         close_button.setDefault(True)
-        close_button.clicked.connect(dialog.accept)
+        close_button.clicked.connect(dialog.reject if confirm else dialog.accept)
         buttons.addWidget(close_button)
         layout.addLayout(buttons)
         available = self.screen().availableGeometry()
         dialog.resize(min(860, max(1, available.width() - 80)), min(620, max(1, available.height() - 80)))
         editor.setFocus()
         self._apply_window_opacity(dialog)
-        dialog.exec()
+        try:
+            return dialog.exec() == QDialog.DialogCode.Accepted
+        finally:
+            dialog.deleteLater()
 
     def _cancel_subtitle_folder_scan(self) -> None:
         self._subtitle_scan_debounce.stop()

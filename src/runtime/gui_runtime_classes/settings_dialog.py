@@ -104,6 +104,7 @@ from .file_dialog import choose_path
 from .filename_editor import FilenameEditor
 from .disc_filters import DiscFilters
 from .spin_box import StyledDoubleSpinBox, StyledSpinBox
+from .srt_style_dialog import SrtStyleDialog
 from .widget_animations import (
     AnimatedDialog, AnimatedMessageBox, set_window_opacity, supports_window_opacity, window_is_fading_out, window_opacity,
 )
@@ -777,6 +778,12 @@ class SettingsDialog(AnimatedDialog):
         form.addRow(hint)
         row, self.diy_ass_fonts = self._path_row(tab)
         form.addRow(self.t("Extra ASS font folder"), row)
+        self.diy_style_button = QPushButton(tab)
+        self.diy_style_button.clicked.connect(self._edit_srt_style)
+        form.addRow(self.t("SRT to ASS style"), self.diy_style_button)
+        hint = QLabel(self.t("This style applies only when SRT is converted to PGS. TextST uses its own font."))
+        hint.setWordWrap(True)
+        form.addRow(hint)
         self.diy_step = StyledSpinBox(tab)
         self.diy_step.setRange(1, 12)
         form.addRow(self.t("ASS animation step (frames)"), self.diy_step)
@@ -784,6 +791,23 @@ class SettingsDialog(AnimatedDialog):
         hint.setWordWrap(True)
         form.addRow(hint)
         return tab
+
+    def _set_srt_style(self, style):
+        self.diy_srt_style = style
+        self.diy_style_button.setText(self.t("Edit and preview · {font} · {size}").format(
+            font=style.font, size=style.size))
+
+    def _edit_srt_style(self):
+        if not self._refresh_external_tool_detection():
+            AnimatedMessageBox.warning(self, self.t("Settings"), self.external_tools_status_label.text())
+            return
+        dialog = SrtStyleDialog(self, self.diy_srt_style, self.diy_ass_fonts.text().strip(),
+                                self._resolved_tools["LIBASS_PATH"])
+        try:
+            if dialog.exec():
+                self._set_srt_style(dialog.style_value())
+        finally:
+            dialog.deleteLater()
 
     def _build_advanced_tab(self) -> QWidget:
         tab = QWidget(self)
@@ -1467,6 +1491,7 @@ class SettingsDialog(AnimatedDialog):
         self.diy_compatible.setChecked(config.diy.compatible)
         self.diy_ass_fonts.setText(config.diy.font_directory)
         self.diy_step.setValue(config.diy.animation_step)
+        self._set_srt_style(config.diy.srt_style)
         self.unchecked_subtitle_suffixes.setText(config.ui.unchecked_subtitle_suffixes)
         self.remux_output_edit.setText(config.paths.remux_output)
         self.encode_output_edit.setText(config.paths.encode_output)
@@ -1617,6 +1642,7 @@ class SettingsDialog(AnimatedDialog):
                 font_directory=self.diy_ass_fonts.text().strip(),
                 text_srt=self.diy_text.isChecked(),
                 animation_step=self.diy_step.value(),
+                srt_style=self.diy_srt_style,
             ),
             paths=PathPreferences(
                 remux_output=self.remux_output_edit.text().strip(),

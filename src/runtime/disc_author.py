@@ -17,6 +17,7 @@ from src.bdmv.disc import Disc, Finding, Stream, read_disc
 from src.bdmv.mpls import MPLS
 from src.bdmv.textst import make_textst
 from src.core import disc_files
+from src.core.ass_style import SrtStyle
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.domain.subtitles.disc_subtitles import clip_sup, pictures, srt_dialogues
@@ -60,7 +61,6 @@ class AuthorRequest:
     destination: Path
     tool: str
     font: bytes
-    font_directory: str
     animation_step: int
     inputs: tuple[tuple[Path, tuple[int, int]], ...]
     audio_edits: tuple[AudioEdit, ...] = ()
@@ -444,7 +444,7 @@ def _check_blockers(scope):
                                    for f in issues))
 
 
-def plan_authoring(disc, edits, destination, *, font="", font_directory="", animation_step=1,
+def plan_authoring(disc, edits, destination, *, font="", font_directory="", animation_step=1, srt_style=SrtStyle(),
                    checked=None, compatible=True, pg_orders=None, audio_edits=(), audio_orders=None,
                    output_mode="folder"):
     if not destination or not str(destination).strip():
@@ -467,7 +467,7 @@ def plan_authoring(disc, edits, destination, *, font="", font_directory="", anim
     if audio_edits or any(t.pid != 0x1800 for t in scope.targets):
         if any(c in str(target.parent) + str(disc.root) for c in '"\n\r'):
             raise ValueError(translate_text("Unsupported character in the source or output path."))
-    capture_inputs(scope, font_directory)
+    capture_inputs(scope, font_directory, srt_style)
     inputs = dict(scope.input_stamps)
     font_data = b""
     if any(edit.text for edit in edits):
@@ -497,11 +497,11 @@ def plan_authoring(disc, edits, destination, *, font="", font_directory="", anim
         scope.reused_clips = list(scope.check_clips)
         scope.tool = tool
         scope.tool_stamp = checked.tool_stamp
-    return AuthorRequest(scope, edits, target, tool, font_data, font_directory, animation_step, tuple(inputs.items()),
+    return AuthorRequest(scope, edits, target, tool, font_data, animation_step, tuple(inputs.items()),
                          audio_edits, scope.ffmpeg, output_mode, peak, kept)
 
 
-def _map_parts(edit, geometry, work, font_dir, animation_step, cancel, report):
+def _map_parts(edit, geometry, work, request, cancel, report):
     for index, part in enumerate(edit.parts, 1):
         cancel()
         if part.path is None:
@@ -520,7 +520,8 @@ def _map_parts(edit, geometry, work, font_dir, animation_step, cancel, report):
                 last_update = time.monotonic()
 
         data = srt_dialogues(path) if edit.text else pictures(
-            path, *geometry, work, font_dir, cancel, animation_step, rendering)
+            path, *geometry, work, request.scope.font_directory, cancel, request.animation_step, rendering,
+            request.scope.srt_style)
         kept = 0
         clipped = 0
         try:
@@ -861,8 +862,8 @@ def _publish_disc(request, cancel_event, progress, checked, context, compared):
     else:
         scope = preflight(DiyRequest(scope, request.tool), cancel_event,
                           lambda n, total, name: progress(n * 350 // total, 1000, name))
-        if checked:
-            checked(scope)
+    if checked:
+        checked(scope)
     context.update(reusedCheck=bool(scope.reused_clips), reusedClips=scope.reused_clips)
     for finding in scope.findings:
         if finding.level == "Warning" and not finding.clip:
@@ -952,8 +953,7 @@ def _publish_disc(request, cancel_event, progress, checked, context, compared):
                     pictures_by_input.pop(key, None)
                 continue
             if key not in pictures_by_input:
-                pictures_by_input[key] = list(_map_parts(edit, geometry, work, request.font_directory,
-                                                         request.animation_step, cancel, render_status))
+                pictures_by_input[key] = list(_map_parts(edit, geometry, work, request, cancel, render_status))
             events = pictures_by_input[key]
             if not renders[key]:
                 del pictures_by_input[key]

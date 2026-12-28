@@ -1,6 +1,6 @@
 """Infer chapter-aligned episode boundaries from an authored playlist."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from statistics import median
 
 from .chapter import PTS_HZ, PlaylistTimeline
@@ -20,13 +20,14 @@ class EpisodePlan:
     """An estimate borrowed from another volume has a duration but no fixed cuts."""
     windows: tuple[EpisodeWindow, ...]
     seconds: float
+    titles: tuple[MenuTitle, ...] = ()
 
     @property
     def starts(self) -> tuple[int, ...]:
         return tuple(w.first for w in self.windows)
 
 
-def _menu_starts(timeline, titles):
+def _menu_entries(timeline, titles):
     entries = sorted((t for t in titles if t.start and t.heading), key=lambda t: t.start)
     if not entries or len(entries) == 1 and not entries[0].episode:
         return ()
@@ -46,7 +47,7 @@ def _menu_starts(timeline, titles):
     _, end = timeline.chapter_range(entries[-1].start, entries[-1].end)
     if timeline.duration - end > 30 * PTS_HZ:
         return ()
-    return (1, *(t.start for t in entries[1:]))
+    return entries
 
 
 def _item_starts(timeline: PlaylistTimeline, left: int, right: int) -> tuple[int, ...]:
@@ -96,7 +97,11 @@ def episode_plan(timeline: PlaylistTimeline, titles: tuple[MenuTitle, ...], *, s
     """Use complete menu coverage first. OCR filename confidence is independent of chapter jumps."""
     if not timeline.marks:
         return None
-    starts = _menu_starts(timeline, titles) or structural_starts(timeline)
+    entries = _menu_entries(timeline, titles)
+    if entries and entries[0].start != 1:
+        # Only the output range includes the verified logo. Keep navigation jumps unchanged.
+        titles = tuple(replace(t, start=1) if t is entries[0] else t for t in titles)
+    starts = (1, *(t.start for t in entries[1:])) if entries else structural_starts(timeline)
     if not starts:
         if not standalone:
             return None
@@ -108,4 +113,4 @@ def episode_plan(timeline: PlaylistTimeline, titles: tuple[MenuTitle, ...], *, s
         if start >= end:
             return None
         windows.append(EpisodeWindow(first, after, offset / PTS_HZ, (end - start) / PTS_HZ))
-    return EpisodePlan(tuple(windows), median(w.seconds for w in windows))
+    return EpisodePlan(tuple(windows), median(w.seconds for w in windows), titles)

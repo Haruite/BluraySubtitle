@@ -8,7 +8,7 @@ import sys
 import tempfile
 import zipfile
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 from pathlib import Path
 
@@ -17,7 +17,8 @@ from src.core.episode_files import bonus_file, episode_number, natural_key, subt
 from src.core.i18n import translate_text
 from src.core.tool_paths import bundle_directory, require_tool_path
 from src.domain import MKV, Subtitle
-from src.domain.subtitles.subtitle import SUBTITLE_EXTENSIONS as SUBTITLES
+from src.domain.subtitles.ass_fonts import FontUse, ass_dialogues
+from src.domain.subtitles.subtitle import ASS_EXTENSIONS, SUBTITLE_EXTENSIONS as SUBTITLES
 from src.runtime import TaskCancelled
 
 ARCHIVES = ('.zip', '.7z', '.rar')
@@ -35,10 +36,25 @@ class MatchFile:
     number: int | str | None
     suffix: str
     bonus: bool
+    fonts: dict[str, FontUse] = field(default_factory=dict, compare=False)
+    font_error: str = field(default="", compare=False)
 
     @property
     def label(self):
         return str(self.source / self.member) if self.member else str(self.source)
+
+
+def subtitle_info(path, check):
+    """Read ASS duration and font references together, including extracted archive members."""
+    if not path.lower().endswith(ASS_EXTENSIONS):
+        return Subtitle.read_duration(path, check_cancel=check), {}, ""
+    try:
+        subtitle = Subtitle(path, check_cancel=check)
+        _, fonts = ass_dialogues(subtitle.content, check, collect_times=False)
+        return subtitle.max_end_time(), fonts, ""
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
+        # Preserve duration-only matching for files the style parser cannot inspect.
+        return Subtitle.read_duration(path, check_cancel=check), {}, str(error)
 
 
 def _archive_command(archive, member=None):
@@ -161,8 +177,10 @@ def scan_files(inputs, chapters, existing, folder, check, progress):
                 if member:
                     progress(position, 0)
                 try:
-                    seconds = MKV(str(path)).get_duration() if chapters else Subtitle.read_duration(
-                        str(path), check_cancel=check)
+                    if chapters:
+                        seconds, fonts, font_error = MKV(str(path)).get_duration(), {}, ""
+                    else:
+                        seconds, fonts, font_error = subtitle_info(str(path), check)
                     if not isfinite(seconds) or chapters and seconds <= 0:
                         raise ValueError(translate_text('Cannot determine duration: {path}').format(path=member or path))
                     name = member or str(path)
@@ -171,7 +189,7 @@ def scan_files(inputs, chapters, existing, folder, check, progress):
                         suffix = subtitle_suffix(str(source))
                     relative = str(found[source] / member)
                     rows.append(MatchFile(str(path), source, member, relative, seconds, episode_number(name),
-                                          suffix, bonus_file(name)))
+                                          suffix, bonus_file(name), fonts, font_error))
                 except TaskCancelled:
                     raise
                 except Exception as error:

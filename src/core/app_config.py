@@ -13,6 +13,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Callable
 
+from src.core.ass_style import SrtStyle
 from src.core.disc_translation import DiscTranslation
 from src.core.filenames import FilenamePreferences, migrate_filename_templates
 from src.core.media_naming import MediaNaming
@@ -117,6 +118,7 @@ class DiyPreferences:
     font_directory: str = ""
     text_srt: bool = True
     animation_step: int = 1
+    srt_style: SrtStyle = SrtStyle()
 
 
 @dataclass(frozen=True)
@@ -140,7 +142,7 @@ class RemuxPreferences:
     save_disc_error_log: bool = False
     keep_sp_by_default: bool = True
     compress_pgs: bool = False
-    ocr_confidence_threshold: float = 92.0
+    ocr_confidence_threshold: float = 90.0
     disc_title_language: str = "auto"
     disc_title_source: str = "auto"
     disc_cover_source: str = "auto"
@@ -516,6 +518,7 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
     if aac_encoder not in ("fdkaac", "qaac", "ffmpeg"):
         raise ValueError(translate_text("Unknown AAC encoder: {encoder}").format(encoder=aac_encoder))
     diy = _object_section(raw, "diy")
+    style = _object_section(diy, "srt_style")
     disc = _object_section(raw, "disc_selection")
     choices = {}
     for key, default in vars(DiscSelection()).items():
@@ -659,6 +662,23 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
             font_directory=_string_value(diy, "font_directory", ""),
             text_srt=_boolean_value(diy, "text_srt", True),
             animation_step=_integer_value(diy, "animation_step", 1, 1, 12),
+            srt_style=SrtStyle(
+                font=_string_value(style, "font", SrtStyle.font).strip(),
+                size=_integer_value(style, "size", SrtStyle.size, 1, 288),
+                bold=_boolean_value(style, "bold", SrtStyle.bold),
+                italic=_boolean_value(style, "italic", SrtStyle.italic),
+                underline=_boolean_value(style, "underline", SrtStyle.underline),
+                primary=_integer_value(style, "primary", SrtStyle.primary, 0, 0xFFFFFFFF),
+                outline_color=_integer_value(style, "outline_color", SrtStyle.outline_color, 0, 0xFFFFFFFF),
+                shadow_color=_integer_value(style, "shadow_color", SrtStyle.shadow_color, 0, 0xFFFFFFFF),
+                opaque=_boolean_value(style, "opaque", SrtStyle.opaque),
+                outline=_number_value(style, "outline", SrtStyle.outline, 0, 50),
+                shadow=_number_value(style, "shadow", SrtStyle.shadow, 0, 50),
+                alignment=_integer_value(style, "alignment", SrtStyle.alignment, 1, 9),
+                margin_left=_integer_value(style, "margin_left", SrtStyle.margin_left, 0, 383),
+                margin_right=_integer_value(style, "margin_right", SrtStyle.margin_right, 0, 383),
+                margin_vertical=_integer_value(style, "margin_vertical", SrtStyle.margin_vertical, 0, 287),
+            ),
         ),
         paths=PathPreferences(
             remux_output=_string_value(paths, "remux_output", ""),

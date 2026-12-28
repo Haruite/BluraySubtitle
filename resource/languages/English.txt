@@ -2454,3 +2454,52 @@ Skipping a main output keeps episode numbering and ranges. Selected SPs then exp
 Main output {row} is unchecked. Select this SP to export it separately.
 Recognized items follow their category regardless of duration. Matching commentary tracks are added to checked movies or episodes.
 The Dolby Vision enhancement layer follows its base video.
+SRT to ASS style
+Edit and preview · {font} · {size}
+This style applies only when SRT is converted to PGS. TextST uses its own font.
+Enter an ASS font name without commas or line breaks.
+Could not initialize libass.
+Checking ASS fonts
+Missing ASS font
+Missing ASS fonts
+
+libass could not find these fonts. Continuing may change the appearance of the subtitles. To add fonts, cancel and set the extra ASS font folder in Blu-ray DIY settings.
+Continue with substitute fonts
+Select a system font or type a font name from the extra ASS font folder.
+Font family
+Font size
+Bold
+Italic
+Underline
+Text color
+Outline / box color
+Shadow color
+Opaque box
+Outline width
+Shadow depth
+Left margin
+Right margin
+Vertical margin
+Bottom left
+Bottom center
+Bottom right
+Middle left
+Center
+Middle right
+Top left
+Top center
+Top right
+Subtitle preview · A sample line of dialogue
+No subtitle is visible in the preview.
+Subtitle preview failed. {error}
+Text alignment
+Edit the sample above to try your own text. Font size and margins use the ASS script resolution of 384 × 288.
+Recheck fonts
+ASS font check
+Missing fonts ({count})
+Font check failed
+No missing ASS fonts
+{font} · Styles {styles} · {count} cues · First at {time}
+{font} · Subtitle files {files} · Cues {count} · Styles {styles}
+Open the font report for details.
+Row {row} · {error}

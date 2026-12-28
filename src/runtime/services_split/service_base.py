@@ -87,10 +87,6 @@ class BluraySubtitleServiceBase:
         raise NotImplementedError
 
     @staticmethod
-    def _m2ts_duration_90k(m2ts_path: str) -> int:
-        raise NotImplementedError
-
-    @staticmethod
     def _m2ts_track_streams(m2ts_path: str, *, with_languages: bool=False) -> list[dict[str, object]]:
         raise NotImplementedError
 
@@ -188,15 +184,7 @@ class BluraySubtitleServiceBase:
         raise NotImplementedError
 
     @staticmethod
-    def m2ts_file_detail_for_standalone_m2ts_paths(m2ts_paths: list[str]) -> str:
-        raise NotImplementedError
-
-    @staticmethod
     def m2ts_file_detail_from_mpls_playlist(mpls_path: str, *, chapter: Chapter | None=None, check_canceled: Callable[[], None] | None=None, stream_timings: dict[str, M2TSTiming | None] | None=None) -> str:
-        raise NotImplementedError
-
-    @staticmethod
-    def m2ts_file_detail_whole_stream_file(m2ts_path: str) -> str:
         raise NotImplementedError
 
     def merge_subtitles(self, assignments: tuple[tuple[str, str, str, str], ...], cancel_event: Optional[threading.Event]=None) -> list[str]:

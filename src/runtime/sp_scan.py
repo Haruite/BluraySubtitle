@@ -1,4 +1,5 @@
 """Shared SP probing and playlist measurements for desktop and batch disc jobs."""
+from dataclasses import dataclass
 from functools import cache
 from itertools import groupby
 import os
@@ -16,14 +17,46 @@ from src.runtime.diy import video_timeline
 from .sp_video import scan_pictures
 
 
-def standalone_tracks(path: str):
-    """Keep the PMT used for the MVC check. Only a dependent view is absent from the SP table."""
+# Short, unreferenced menu streams are excluded from duration-based auto-selection.
+SP_ORPHAN_M2TS_SKIP_DURATION_BYTES = 512 * 1024
+
+
+@dataclass(frozen=True)
+class StandaloneStream:
+    duration: float
+    detail: str
+    reason: str
+    tracks: list[dict[str, object]]
+
+
+def standalone_streams(stream_dir, referenced, check_canceled=None):
+    """Read each unreferenced clip once, excluding dependent MVC views."""
     from src.runtime.services import BluraySubtitle
 
-    streams = BluraySubtitle._m2ts_track_streams(path, with_languages=True)
-    if {s.get('codec_name') for s in streams if s.get('codec_type') == 'video'} == {'mvc'}:
-        return None
-    return streams
+    if not disc_files.isdir(stream_dir):
+        return
+    for name in sorted(disc_files.listdir(stream_dir)):
+        if check_canceled:
+            check_canceled()
+        if not name.lower().endswith('.m2ts') or name.lower() in referenced:
+            continue
+        path = os.path.join(stream_dir, name)
+        tracks = BluraySubtitle._m2ts_track_streams(path, with_languages=True)
+        if {s.get('codec_name') for s in tracks if s.get('codec_type') == 'video'} == {'mvc'}:
+            continue
+        duration, detail = BluraySubtitle._standalone_m2ts_timing(path, check_canceled=check_canceled)
+        try:
+            size = disc_files.getsize(path)
+        except OSError:
+            reason = 'The size of this standalone M2TS could not be read.'
+            duration = 0.0
+        else:
+            if size < SP_ORPHAN_M2TS_SKIP_DURATION_BYTES:
+                reason = 'This standalone M2TS is too small for duration-based selection.'
+                duration = 0.0
+            else:
+                reason = 'No usable duration was found for this standalone M2TS.' if not duration else ''
+        yield name, StandaloneStream(duration, detail, reason, tracks)
 
 
 def _sample_streams(service, path, cancel_event):

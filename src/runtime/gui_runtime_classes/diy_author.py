@@ -785,6 +785,7 @@ class DiyAuthor(TrackEditor):
                     requests.append(plan_authoring(
                         volume.disc, edits, destination, checked=volume.checked,
                         font=font, font_directory=settings.font_directory, animation_step=settings.animation_step,
+                        srt_style=settings.srt_style,
                         compatible=compatible, pg_orders=orders, audio_edits=audio_edits, audio_orders=audio_orders,
                         output_mode=output_mode))
                 except (OSError, ValueError, RuntimeError) as error:

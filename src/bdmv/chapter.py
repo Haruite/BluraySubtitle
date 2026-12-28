@@ -70,6 +70,20 @@ def source_ranges(chapter):
             for i, (stem, start, end) in enumerate(chapter.in_out_time)]
 
 
+def source_coverage(items):
+    """Merge overlaps on each clip clock for ranking and SP duration selection."""
+    intervals = {}
+    for clip, start, end in sorted(items):
+        if end <= start:
+            continue
+        spans = intervals.setdefault(clip, [])
+        if spans and start <= spans[-1][1]:
+            spans[-1] = spans[-1][0], max(end, spans[-1][1])
+        else:
+            spans.append((start, end))
+    return intervals, sum(end - start for spans in intervals.values() for start, end in spans)
+
+
 class PlaylistTimeline:
     """Use 90 kHz ticks for both authored marks and frame-accurate PES timestamps."""
 
@@ -323,9 +337,13 @@ class Chapter:
         items = source_ranges(self)
         if len(items) < 2:
             return 0
-        if all(item == items[0] for item in items):
+        if all(item == items[0] for item in items[1:]):
             return 1
-        return 2 if all(item in items[:2] for item in items) else 0
+        # An intro followed by a repeated background.
+        if len(items) > 2 and all(item == items[1] for item in items[2:]):
+            return 2
+        # A closing clip can reuse the intro. Require two actual cycles before truncating.
+        return 2 if len(items) >= 4 and items[2:] == items[:-2] else 0
 
     def visible_marks(self):
         """Yield original one-based chapter numbers, playlist ticks and the referenced clip."""
@@ -356,17 +374,12 @@ class Chapter:
         return origins
 
     def get_total_time(self):
-        return sum(map(lambda x: (x[2] - x[1]) / 45000, self.in_out_time))
+        return sum(end - start for _, start, end in self.in_out_time) / 45000
 
     def get_total_time_no_repeat(self):
-        # A clip can supply several different songs. Only overlapping source time repeats.
-        total = 0
-        covered = {}
-        for clip, start, end in sorted(source_ranges(self)):
-            stop = covered.get(clip, start)
-            total += max(0, end - max(start, stop))
-            covered[clip] = max(stop, end)
-        return total / 45000
+        _, ticks = source_coverage(source_ranges(self))
+        return ticks / 45000
+
 
 __all__ = [
     'Chapter',
@@ -375,5 +388,6 @@ __all__ = [
     'PlaylistTimeline',
     'PlayInterval',
     'source_ranges',
+    'source_coverage',
     'PTS_HZ',
 ]

@@ -321,8 +321,12 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
             self._app_config = selected
             self._app_config_load_failed = False
             tools_changed = self._resolved_tool_paths != resolved_tools
+            fonts_changed = (self._resolved_tool_paths.get("LIBASS_PATH") != resolved_tools.get("LIBASS_PATH")
+                             or selected.diy.font_directory != previous.diy.font_directory)
             self._resolved_tool_paths = resolved_tools
             active_tool_paths.set(resolved_tools)
+            if fonts_changed:
+                self.match_panels[1].check_fonts()
             current_preset = self.x265_preset_combo.currentData()
             refresh_cpu_parameters = (
                 selected.encode.custom_presets != previous.encode.custom_presets

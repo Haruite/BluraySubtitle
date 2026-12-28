@@ -540,9 +540,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _localized_headers_for_keys(self, keys: list[str]) -> list[str]:
         raise NotImplementedError
 
-    def _m2ts_detail_for_stream_on_disc_playlists(self, bdmv_index: int, m2ts_files: list[str]) -> str:
-        raise NotImplementedError
-
     def _m2ts_file_detail_for_sp_table_row(self, row: int) -> str:
         raise NotImplementedError
 
@@ -890,7 +887,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _show_settings_dialog(self) -> None:
         raise NotImplementedError
 
-    def _show_task_summary(self, title: str, message: str, *, hint: str='') -> None:
+    def _show_task_summary(self, title: str, message: str, *, hint: str='', confirm: str='') -> bool:
         raise NotImplementedError
 
     def _show_tracks_dialog(self, title: str, streams: list[dict[str, object]], selected_indexes: Optional[set[str]]=None, pid_lang: Optional[dict[int, str]]=None, source_mkv: Optional[str]=None, language_map: Optional[dict[str, str]]=None, lossless_audio_map: Optional[dict[str, str]]=None, *, track_key: str='', read_only: bool=False, sp_entry: SpEntry | None=None) -> Optional[set[str]]:

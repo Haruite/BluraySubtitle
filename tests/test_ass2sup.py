@@ -2,6 +2,7 @@ import ctypes
 import struct
 import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -9,7 +10,8 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
-from src.domain.subtitles import ass2sup
+from src.domain.subtitles import Ass, ass2sup
+from src.domain.subtitles.ass_fonts import ass_dialogues
 from src.domain.subtitles.ass2sup import (
     BdnEvent,
     Crop,
@@ -23,6 +25,24 @@ from src.domain.subtitles.ass2sup import (
 
 
 class AssToSupTests(unittest.TestCase):
+    def test_ass_font_report_counts_text_after_inline_overrides_and_style_resets(self):
+        script = Ass(StringIO(r"""[V4+ Styles]
+Format: Name, Fontname
+Style: Default,Body
+Style: Title,@Heading
+Style: Notes,Unused
+[Events]
+Format: Layer, Start, End, Style, Text
+Comment: 0,0:00:00.00,0:00:01.00,Notes,Comment
+Dialogue: 0,0:00:01.00,0:00:02.00,Notes,{\p1}m 0 0 l 3 3{\p0\fnExtra}AB{\i1}CD{\rTitle}Title
+Dialogue: 0,0:00:02.00,0:00:03.00,Default,{\fnExtra}EF{\fn}Body
+"""))
+        events, fonts = ass_dialogues(script, None)
+        self.assertEqual(events, [(90000, 180000), (180000, 270000)])
+        self.assertEqual({font: (use.count, use.first) for font, use in fonts.items()},
+                         {"Extra": (2, 90000), "Heading": (1, 90000), "Body": (1, 180000)})
+        self.assertEqual(fonts["Extra"].styles, {r"Notes (\fn)", r"Default (\fn)"})
+
     def test_rational_bdn_frame_rate_and_event_frames(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             xml_path = Path(temporary_directory) / 'subtitle.xml'

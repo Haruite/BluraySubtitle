@@ -40,7 +40,8 @@ class Finding:
         if self.blocking:
             return "Blocker"
         if self.message in (PMT_REPEAT, "tsMuxeR warning", "Audio ends early",
-                            "SUP frame rate differs from video", "Menu selection may change", "Track mismatch"):
+                            "SUP frame rate differs from video", "Missing ASS font",
+                            "Menu selection may change", "Track mismatch"):
             return "Warning"
         return "Review"
 

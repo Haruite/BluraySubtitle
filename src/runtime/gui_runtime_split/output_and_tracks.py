@@ -345,39 +345,6 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 mpls_full = os.path.normpath(mpls_full)
             yield det, mpls_full
 
-    def _m2ts_detail_for_stream_on_disc_playlists(
-        self, bdmv_index: int, m2ts_files: list[str],
-    ) -> str:
-        """Match orphan STREAM clips to a playlist ``in_out_time`` window before whole-file fallback."""
-        playlist_dir = self._get_playlist_dir_for_bdmv_index(int(bdmv_index))
-        if not playlist_dir or not disc_files.isdir(playlist_dir):
-            return ''
-        segments: list[str] = []
-        for bn in m2ts_files or []:
-            bn = os.path.basename(str(bn or '').strip())
-            if not bn:
-                continue
-            found = ''
-            try:
-                for mpls in sorted(os.listdir(playlist_dir)):
-                    if not str(mpls).lower().endswith('.mpls'):
-                        continue
-                    mp = os.path.normpath(os.path.join(playlist_dir, mpls))
-                    if not disc_files.isfile(mp):
-                        continue
-                    full = BluraySubtitle.m2ts_file_detail_from_mpls_playlist(mp).strip()
-                    if not full:
-                        continue
-                    filt = filter_m2ts_file_detail_by_basenames(full, [bn])
-                    if filt:
-                        found = filt
-                        break
-            except Exception:
-                found = ''
-            if found:
-                segments.extend([p.strip() for p in found.split(',') if p.strip()])
-        return ','.join(segments)
-
     def _sp_m2ts_detail_for_entry(self, bdmv_index: int, mpls_file: str, m2ts_files: list[str]) -> str:
         """SP ``m2ts_file_detail``: MPLS rows use ``in_out_time`` via ``m2ts_file_detail_from_mpls_playlist``."""
         mpls_name = str(mpls_file or '').strip()
@@ -402,23 +369,12 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 except Exception:
                     return ''
             return ''
-        disc_detail = self._m2ts_detail_for_stream_on_disc_playlists(bdmv_index, m2ts_files)
-        if disc_detail:
-            return disc_detail
-        paths: list[str] = []
-        stream_dir = self._get_stream_dir_for_bdmv_index(int(bdmv_index))
-        for bn in m2ts_files or []:
-            bn = str(bn or '').strip()
-            if not bn:
-                continue
-            if stream_dir:
-                paths.append(os.path.normpath(os.path.join(stream_dir, bn)))
-        if paths:
-            try:
-                return BluraySubtitle.m2ts_file_detail_for_standalone_m2ts_paths(paths).strip()
-            except Exception:
-                pass
-        return ''
+        # An unreferenced stream has no playlist window. Use its own clock.
+        folder = self._get_stream_dir_for_bdmv_index(int(bdmv_index))
+        if not folder:
+            return ''
+        return ','.join(BluraySubtitle._standalone_m2ts_timing(os.path.join(folder, name))[1]
+                        for name in m2ts_files if name)
 
     def _sp_covered_by_table2_movie_row(self, bdmv_index: int, sp_detail: str) -> bool:
         """Movie mode: SP redundant when m2ts_detail equals or is contained in some table2 row (no track check)."""

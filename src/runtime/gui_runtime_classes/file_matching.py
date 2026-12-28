@@ -18,11 +18,14 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QTableWidgetItem, 
 from src.bdmv.chapter import PTS_HZ
 from src.core import EPISODE_LABELS, MKV_LABELS, SUBTITLE_LABELS
 from src.core.episode_files import version_suffixes
-from src.domain import Subtitle
+from src.domain.subtitles.ass_fonts import font_summaries, missing_fonts
+from src.domain.subtitles.subtitle import ASS_EXTENSIONS
 from src.exports.utils import get_time_str
 from src.runtime import TaskCancelled
 from src.runtime.chapter_files import chapter_target
-from src.runtime.matching_files import ARCHIVES, SUBTITLES, WHOLE_PLAYLIST_TOLERANCE, MatchFile, automatic_matches, scan_files
+from src.runtime.matching_files import (
+    ARCHIVES, SUBTITLES, WHOLE_PLAYLIST_TOLERANCE, MatchFile, automatic_matches, scan_files, subtitle_info,
+)
 from .chapter_time import ChapterTimeDialog
 from .custom_table_widget import SelectionTableWidget, StyledComboBox
 from .disc_file_rows import read_episodes
@@ -31,10 +34,17 @@ from .disc_file_rows import read_episodes
 class MatchScan(QThread):
     progress = pyqtSignal(int, int)
 
-    def __init__(self, parent, paths, chapters, existing):
+    def __init__(self, parent, paths, chapters, files, edited):
         super().__init__(parent)
         self.context = copy_context()
-        self.inputs = paths, chapters, existing
+        self.paths = paths
+        self.chapters = chapters
+        self.files = files
+        self.edited = edited
+        self.updates = {}
+        self.font_directory = parent._app_config.diy.font_directory
+        self.missing = set()
+        self.font_error = ""
         self.workspace = None
         self.canceled = False
         self.rows = []
@@ -46,13 +56,38 @@ class MatchScan(QThread):
 
     def run(self):
         try:
-            self.workspace = tempfile.TemporaryDirectory(prefix='bluray-match-')
-            self.rows, self.errors = self.context.run(
-                scan_files, *self.inputs, self.workspace.name, self.check, self.progress.emit)
+            self.context.run(self._scan)
         except TaskCancelled:
             self.canceled = True
         except Exception as error:
             self.errors.append(str(error))
+
+    def _scan(self):
+        if self.paths:
+            self.workspace = tempfile.TemporaryDirectory(prefix='bluray-match-')
+            self.rows, self.errors = scan_files(
+                self.paths, self.chapters, {f.source for f in self.files}, self.workspace.name,
+                self.check, self.progress.emit)
+        if self.chapters:
+            return
+        families = set()
+        for file in (*self.files, *self.rows):
+            self.check()
+            if file.path in self.edited:
+                try:
+                    seconds, fonts, error = subtitle_info(file.path, self.check)
+                    file = replace(file, seconds=seconds, fonts=fonts, font_error=error)
+                except (OSError, ValueError, IndexError, KeyError, AttributeError) as error:
+                    file = replace(file, fonts={}, font_error=str(error))
+                    self.errors.append(f'{file.label} · {error}')
+                self.updates[file.path] = file
+            families.update(file.fonts)
+        if families:
+            self.progress.emit(0, 0)
+            try:
+                self.missing = missing_fonts(families, self.font_directory, self.check)
+            except (OSError, RuntimeError, AttributeError, ValueError) as error:
+                self.font_error = str(error)
 
 
 @dataclass
@@ -90,6 +125,11 @@ class FileMatching(QObject):
         self.archives = ExitStack()
         self.scan = None
         self.pending = []
+        self.edited_paths = set()
+        self.refresh_fonts = False
+        self.missing = set()
+        self.font_error = ""
+        self.font_groups = defaultdict(list)
         self.model = QStandardItemModel(self)
         self.choices = []
         self.table = table = SelectionTableWidget(gui)
@@ -117,6 +157,16 @@ class FileMatching(QObject):
         for control in (self.reset, self.clear_button, self.cancel, self.status):
             bar.addWidget(control)
         bar.addStretch(1)
+        if not self.chapters:
+            self.font_report = QPushButton()
+            self.font_report.clicked.connect(self._show_fonts)
+            self.font_report.hide()
+            bar.addWidget(self.font_report)
+            self.recheck = QPushButton(gui.t("Recheck fonts"))
+            self.recheck.clicked.connect(self.check_fonts)
+            self.recheck.hide()
+            bar.addWidget(self.recheck)
+            self.table.hideColumn(self.keys.index('missing_fonts'))
         self.section.layout().insertLayout(1, bar)
         self.section.hide()
         gui.table2.itemChanged.connect(self._number_changed)
@@ -138,28 +188,40 @@ class FileMatching(QObject):
             self._start()
         return True
 
+    def check_fonts(self):
+        if self.scan or any(state.file.path.lower().endswith(ASS_EXTENSIONS) for state in self.files):
+            self.refresh_fonts = True
+            self._start()
+
     def _start(self):
-        if self.scan or not self.pending or self.gui._close_pending:
+        if self.scan or self.gui._close_pending or not (self.pending or self.edited_paths or self.refresh_fonts):
             return
-        existing = {row.file.source for row in self.files}
-        self.scan = MatchScan(self.gui, self.pending, self.chapters, existing)
+        self.scan = MatchScan(self.gui, self.pending, self.chapters, [state.file for state in self.files],
+                              self.edited_paths)
         self.pending = []
+        self.edited_paths = set()
+        self.refresh_fonts = False
         self.scan.progress.connect(self._progress)
         self.scan.finished.connect(self._finished)
         self.clear_button.setEnabled(False)
         self.cancel.show()
+        if not self.chapters:
+            self.recheck.setEnabled(False)
         self.status.setText(self.gui.t('Reading MKV' if self.chapters else 'Reading Subtitles'))
         self.scan.start()
 
     def _progress(self, current, total):
         if total:
             text = self.gui.t('Reading files {current}/{total}').format(current=current, total=total)
+        elif not current:
+            text = self.gui.t("Checking ASS fonts")
         else:
             text = self.gui.t('Reading subtitle {current} in archive').format(current=current)
         self.status.setText(text)
 
     def _cancel(self):
         self.pending.clear()
+        self.refresh_fonts = False
         if self.scan:
             self.scan.canceled = True
             self.scan.requestInterruption()
@@ -175,8 +237,15 @@ class FileMatching(QObject):
                 worker.workspace.cleanup()
             else:
                 self.archives.enter_context(worker.workspace)
+        if not self.chapters:
+            self.recheck.setEnabled(True)
         if not discard:
+            for state in self.files:
+                if state.file.path in worker.updates:
+                    state.file = worker.updates[state.file.path]
             self.files.extend(FileState(file) for file in worker.rows)
+            self.missing = worker.missing
+            self.font_error = worker.font_error
         if self.gui._close_pending:
             return
         self.rematch()
@@ -188,6 +257,8 @@ class FileMatching(QObject):
         if self.scan or getattr(self.gui, '_current_cancel_event', None):
             return
         self.files.clear()
+        self.missing.clear()
+        self.font_error = ""
         self.table.setRowCount(0)
         self.release()
         self.rematch()
@@ -226,11 +297,18 @@ class FileMatching(QObject):
         self.rematch()
 
     def edited(self, path):
-        for row in self.files:
-            if row.file.path == path:
-                row.file = replace(row.file, seconds=Subtitle.read_duration(path))
-                break
-        self.rematch()
+        if any(row.file.path == path for row in self.files):
+            self.edited_paths.add(path)
+            self._start()
+
+    def _show_fonts(self):
+        lines = list(font_summaries(self.font_groups))
+        if self.font_error:
+            lines.append(self.font_error)
+        for row, state in enumerate(self.files, 1):
+            if state.file.font_error:
+                lines.append(self.gui.t("Row {row} · {error}").format(row=row, error=state.file.font_error))
+        self.gui._show_task_summary(self.gui.t("ASS font check"), "\n".join(lines))
 
     def _edit(self, item):
         row = self.files[item.row()]
@@ -353,6 +431,8 @@ class FileMatching(QObject):
                          if self.chapters else indices[0])
         titles = gui.table1.chapter_titles() if self.chapters and any(matches) else {}
         selected = 0
+        self.font_groups.clear()
+        has_ass = font_errors = False
         self.episodes = episodes
         if self.choices != choices:
             self.choices = choices
@@ -417,8 +497,33 @@ class FileMatching(QObject):
                         table.setItem(i, 4, QTableWidgetItem(suffixes[i]), editable=True)
                     elif suffix_item.text() != suffixes[i]:
                         suffix_item.setText(suffixes[i])
+                    has_ass |= file.path.lower().endswith(ASS_EXTENSIONS)
+                    names = sorted(self.missing.intersection(file.fonts), key=str.casefold)
+                    problem = file.font_error or (self.font_error if file.fonts else "")
+                    cell = QTableWidgetItem(gui.t("Font check failed") if problem else ", ".join(names))
+                    if problem:
+                        font_errors = True
+                        cell.setToolTip(gui.t("Open the font report for details."))
+                    elif names:
+                        for name in names:
+                            self.font_groups[name].append(file.fonts[name])
+                        cell.setToolTip("\n".join(file.fonts[name].describe(name) for name in names))
+                    table.setItem(i, self.keys.index("missing_fonts"), cell)
                 table.setItem(i, len(self.keys) - 1, QTableWidgetItem(hint))
-        self.status.setText(gui.t('{selected} of {total} selected').format(selected=selected, total=len(files)))
+        status = gui.t('{selected} of {total} selected').format(selected=selected, total=len(files))
+        if not self.chapters:
+            show_details = bool(self.font_groups) or font_errors
+            table.setColumnHidden(self.keys.index("missing_fonts"), not show_details)
+            self.recheck.setVisible(has_ass)
+            self.font_report.setVisible(show_details)
+            if self.font_groups:
+                self.font_report.setText(gui.t("Missing fonts ({count})").format(count=len(self.font_groups)))
+            elif show_details:
+                self.font_report.setText(gui.t("Font check failed"))
+            elif has_ass:
+                status += " · " + gui.t("No missing ASS fonts")
+        if not self.scan:
+            self.status.setText(status)
         gui._resize_table_columns_for_language(table)
         if not self.chapters:
             gui._update_main_row_play_button()

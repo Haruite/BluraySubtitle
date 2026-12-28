@@ -267,6 +267,43 @@ def covered_tracks(main, extra, options, attached):
     return 'Its timeline and selected tracks are already covered by a main output.'
 
 
+_BONUS_LABELS = {
+    'Clean opening': 'opening', 'Clean ending': 'ending', 'Recap': 'recap',
+    'Promotional video': 'trailer', 'Music video': 'music', 'Script gallery': 'gallery',
+    'Interactive menu': 'interactive', 'OVA': 'episode', 'Audio commentary': 'commentary',
+    'Alternate menu version': 'variant', 'Separate program': 'program',
+    'Copyright notice': 'notice', 'Playback notice': 'notice', 'Distributor logo': 'notice',
+    'Dub credits': 'credits', 'Test patterns': 'test',
+    'Main feature segment': 'feature_segment', 'Alternate feature version': 'feature_version',
+    'Interviews and behind the scenes': 'featurette'
+}
+
+
+def _title_category(titles, threshold):
+    """A distinctive label can classify a clip without approving its OCR filename."""
+    patterns = menu_vocabulary().get('bonus_categories', {})
+    fallback = ''
+    for title in titles:
+        if not title.heading:
+            continue
+        trusted = title.can_name(threshold)
+        if not trusted and (title.confidence_percent or 0) < 80:
+            continue
+        text = normalize('NFKC', title.heading)
+        label = content_label([text])
+        if label in _BONUS_LABELS and (trusted or label in (
+                'Clean opening', 'Clean ending', 'Promotional video', 'Recap', 'Music video')):
+            return _BONUS_LABELS[label]
+        if trusted and commentary(text):
+            return 'commentary'
+        for key, pattern in patterns.items():
+            if (trusted or key in ('opening', 'ending', 'trailer', 'featurette')) and re.search(pattern, text, re.I):
+                return key
+        if trusted:
+            fallback = 'episode' if title.episode else fallback or 'named'
+    return fallback
+
+
 def bonus_category(note, content, special, kind, *, variant, segment, startup, threshold):
     """Use authored navigation before OCR. A duration alone does not prove a clip is an OP or ED."""
     if variant:
@@ -289,56 +326,25 @@ def bonus_category(note, content, special, kind, *, variant, segment, startup, t
             return 'description'
         if any(r.label in ('Likely audio commentary', 'Audio commentary') for r in note.audio_roles.values()):
             return 'commentary'
-        labels = {'Clean opening': 'opening', 'Clean ending': 'ending', 'Recap': 'recap',
-                  'Promotional video': 'trailer', 'Music video': 'music', 'Script gallery': 'gallery',
-                  'Interactive menu': 'interactive', 'OVA': 'episode', 'Audio commentary': 'commentary',
-                  'Alternate menu version': 'variant', 'Separate program': 'program',
-                  'Copyright notice': 'notice', 'Playback notice': 'notice', 'Distributor logo': 'notice',
-                  'Dub credits': 'credits', 'Test patterns': 'test',
-                  'Main feature segment': 'feature_segment', 'Alternate feature version': 'feature_version',
-                  'Interviews and behind the scenes': 'featurette'}
-        if note.content in labels:
-            return labels[note.content]
+        if note.content in _BONUS_LABELS:
+            return _BONUS_LABELS[note.content]
     if note and not note.titles and len(note.chapter.in_out_time) > 1:
         # A soundtrack can loop along with the background. Require a sustained
         # repetition of the same source ranges before excluding an audible clip.
-        windows = note.chapter.in_out_time
-        unique = len(set(windows))
-        if unique <= 2 and len(windows) >= 8 * unique:
+        cycle = note.chapter.loop_clip_count()
+        if cycle and len(note.chapter.in_out_time) >= 8 * cycle:
             return 'loop'
-        if unique == 1 and note.playlist and note.playlist.items and not any(
+        if cycle == 1 and note.playlist and note.playlist.items and not any(
                 t.slot.startswith('A') for t in note.playlist.items[0].tracks):
             return 'loop'
     if special:
         return 'gallery' if special == 'multi_frame' else 'still'
     if kind in ('audio_only', 'audio_with_subtitle', 'subtitle_only'):
         return 'subtitle' if kind == 'subtitle_only' else 'audio'
-    # A distinctive phrase can establish a category without supplying a reliable filename.
     if note:
-        for title in note.titles:
-            if (title.confidence_percent or 0) >= 80:
-                category = content_label([title.heading])
-                if category in ('Clean opening', 'Clean ending', 'Promotional video', 'Recap', 'Music video'):
-                    return labels[category]
-                for key in ('opening', 'ending'):
-                    pattern = menu_vocabulary().get('bonus_categories', {}).get(key)
-                    if pattern and re.search(pattern, normalize('NFKC', title.heading), re.I):
-                        return key
-    titles = [t for t in note.titles if t.heading and (
-        t.confidence_percent >= threshold if t.confidence_percent is not None else t.usable)] if note else []
-    if titles:
-        text = normalize('NFKC', ' '.join(t.heading for t in titles))
-        label = content_label([text])
-        if label in labels:
-            return labels[label]
-        if commentary(text):
-            return 'commentary'
-        for key, pattern in menu_vocabulary().get('bonus_categories', {}).items():
-            if re.search(pattern, text, re.I):
-                return key
-        if any(t.episode for t in titles):
-            return 'episode'
-        return note.group_kind or 'named'
-    if note and note.group_kind:
-        return note.group_kind
+        category = _title_category(note.titles, threshold)
+        if category and category != 'named':
+            return category
+        if note.group_kind or category:
+            return note.group_kind or category
     return 'startup' if startup else 'unknown'

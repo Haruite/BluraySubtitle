@@ -22,10 +22,9 @@ from src.exports.utils import (
     print_exc_terminal,
 )
 from src.runtime.services import BluraySubtitle
-from src.runtime.sp_scan import has_output_tracks, sp_track_choices, standalone_tracks
+from src.runtime.sp_scan import has_output_tracks, sp_track_choices, standalone_streams
 from src.runtime.gui_runtime_classes.custom_table_widget import StyledComboBox
 from src.runtime.gui_runtime_classes.time_adjustment import TimeAdjustmentDialog
-from src.runtime.gui_runtime_classes.disc_scan_worker import SP_ORPHAN_M2TS_SKIP_DURATION_BYTES
 from src.runtime.gui_runtime_classes.disc_file_rows import set_file_time
 from src.runtime.gui_runtime_classes.sp_table_items import (
     SP_CHAPTER_WINDOW_ROLE, SP_STANDALONE_TRACKS_ROLE, SpOutputNameItem, SpSelectionItem, output_name,
@@ -918,7 +917,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             for bdmv_index, root, main_paths in discs:
                 playlist_dir = os.path.normpath(os.path.join(root, 'BDMV', 'PLAYLIST'))
                 selected_main_paths = [path for path in dict.fromkeys(main_paths) if disc_files.control_exists(path)]
-                selected_main_basename_set = {os.path.basename(path) for path in selected_main_paths}
+                main_names = {os.path.splitext(os.path.basename(path))[0] for path in selected_main_paths}
                 info = self.table1.playlists(bdmv_index - 1)
                 movie_mode = self._is_movie_mode(bdmv_index)
                 variant = getattr(info, 'episode_variant', None) if selected_main_paths and not movie_mode else None
@@ -944,34 +943,30 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 all_mpls_m2ts: set[str] = set()
                 for mpls_file, playlist in playlists:
                     yield
-                    if not mpls_file.endswith('.mpls'):
-                        continue
                     mpls_file_path = os.path.join(playlist_dir, mpls_file)
                     try:
                         if playlist is None:
                             ch, structure, _ = playlist_metadata(mpls_file_path)
                             if structure:
                                 all_mpls_m2ts.update(mvc_files((structure,)))
+                            all_mpls_m2ts.update(stem + '.m2ts' for group in ch.sources for stem, _ in group)
                         else:
                             ch = playlist.chapter
                         m2ts_files = (list(playlist.stream_files) if playlist is not None else
                                       list(dict.fromkeys(f'{clip}.m2ts' for clip, _, _ in ch.in_out_time)))
                     except Exception:
                         continue
-                    for bn in m2ts_files:
-                        if bn:
-                            all_mpls_m2ts.add(bn)
                     if ch.angle_count > 1:
-                        all_mpls_m2ts.update(name + '.m2ts' for group in ch.sources for name, _ in group)
                         entries.extend(_alternate_angles(ch, bdmv_index, playlist.stream_timings if playlist else None))
-                    if os.path.basename(mpls_file_path) in selected_main_basename_set:
+                    name = os.path.splitext(mpls_file)[0]
+                    if name in main_names:
                         continue
                     # Only trim when the other version is selected. A standalone playlist
                     # must remain available in full if the user deselects both mains.
-                    if variant and mpls_file in (variant.alternate + '.mpls', variant.regular + '.mpls'):
-                        nc = mpls_file == variant.alternate + '.mpls'
+                    if variant and name in (variant.alternate, variant.regular):
+                        nc = name == variant.alternate
                         partner = variant.regular if nc else variant.alternate
-                        if partner + '.mpls' in selected_main_basename_set:
+                        if partner in main_names:
                             selection = info.playlist_notes[mpls_file].variant_selection
                             for start, end in variant.selected_windows(ch, selection):
                                 detail = BluraySubtitle.m2ts_file_detail_for_mpls_timeline_window(
@@ -989,23 +984,20 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                                 })
                             continue
                     dur = ch.get_total_time()
-                    try:
-                        dur_for_select = float(ch.get_total_time_no_repeat())
-                    except Exception:
-                        dur_for_select = float(dur)
+                    dur_for_select = ch.get_total_time_no_repeat()
                     if playlist is not None:
                         sp_detail_saved = playlist.detail
                     else:
                         try:
                             sp_detail_saved = self._sp_m2ts_detail_for_entry(
-                                bdmv_index, os.path.basename(mpls_file_path), m2ts_files,
+                                bdmv_index, mpls_file, m2ts_files,
                             )
                         except Exception:
                             sp_detail_saved = ''
                     matching_whole_main_paths = whole_main_by_detail.get(sp_detail_saved, [])
                     note = getattr(info, 'playlist_notes', {}).get(mpls_file)
                     kind = M2TS.classify_tracks_type(playlist.tracks) if playlist else ''
-                    startup = (0 < dur <= 60 and os.path.splitext(mpls_file)[0] in getattr(info, 'first_play', ())
+                    startup = (0 < dur <= 60 and name in getattr(info, 'first_play', ())
                                and not (note and note.has_sp_metadata))
                     category = bonus_category(note, None, '', kind, variant=False, segment=False, startup=startup,
                                               threshold=self.table1.ocr_threshold)
@@ -1023,7 +1015,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                             print_exc_terminal()
                     entries.append({
                         'bdmv_index': bdmv_index,
-                        'mpls_file': os.path.basename(mpls_file_path),
+                        'mpls_file': mpls_file,
                         'angle': ch.angle,
                         'm2ts_files': m2ts_files,
                         'm2ts_file_detail': sp_detail_saved,
@@ -1033,46 +1025,12 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         'category': category, 'note': note, 'kind': kind, 'startup': startup,
                     })
 
-                # Add remaining m2ts not referenced by any playlist mpls.
                 stream_folder = os.path.join(os.path.dirname(playlist_dir), 'STREAM')
-                if inventory is not None:
-                    standalone = inventory.standalone_streams.items()
-                elif disc_files.isdir(stream_folder):
-                    try:
-                        standalone = (
-                            (name, None) for name in sorted(disc_files.listdir(stream_folder))
-                            if name.endswith('.m2ts') and name not in all_mpls_m2ts
-                        )
-                    except OSError:
-                        standalone = ()
-                else:
-                    standalone = ()
+                standalone = (inventory.standalone_streams.items() if inventory is not None else
+                              standalone_streams(stream_folder, all_mpls_m2ts))
                 for sf, timing in standalone:
                     yield
-                    m2ts_path = os.path.join(stream_folder, sf)
-                    if timing is None:
-                        clip_tracks = standalone_tracks(m2ts_path)
-                        if clip_tracks is None:
-                            continue
-                        try:
-                            size = disc_files.getsize(m2ts_path)
-                        except OSError:
-                            size = None
-                        dur = 0.0
-                        reason = 'No usable duration was found for this standalone M2TS.'
-                        if size is None:
-                            reason = 'The size of this standalone M2TS could not be read.'
-                        elif size < SP_ORPHAN_M2TS_SKIP_DURATION_BYTES:
-                            reason = 'This standalone M2TS is too small for duration-based selection.'
-                        else:
-                            try:
-                                dur = BluraySubtitle._m2ts_duration_90k(m2ts_path) / 90000.0
-                            except Exception:
-                                pass
-                        orphan_detail = self._sp_m2ts_detail_for_entry(bdmv_index, '', [sf])
-                    else:
-                        dur, orphan_detail, reason = timing.duration, timing.detail, timing.reason
-                        clip_tracks = timing.tracks
+                    clip_tracks = timing.tracks
                     kind = M2TS.classify_tracks_type(clip_tracks)
                     category = bonus_category(None, None, '', kind, variant=False, segment=False, startup=False,
                                               threshold=self.table1.ocr_threshold)
@@ -1080,10 +1038,10 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         'bdmv_index': bdmv_index,
                         'mpls_file': '',
                         'm2ts_files': [sf],
-                        'm2ts_file_detail': orphan_detail,
-                        'duration': dur,
+                        'm2ts_file_detail': timing.detail,
+                        'duration': timing.duration,
                         'clip_tracks': clip_tracks, 'category': category, 'm2ts_type': kind,
-                        'default_reason': reason if not dur and category == 'unknown' else '',
+                        'default_reason': timing.reason if category == 'unknown' else '',
                     })
 
             # Reset alternate providers when leaving series mode.
