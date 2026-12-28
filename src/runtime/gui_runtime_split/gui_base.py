@@ -176,6 +176,8 @@ class BluraySubtitleGuiBase(QWidget):
         self.mux_files_radio = None
         self.export_chapters_checkbox = None
         self.preserve_mvc_checkbox = None
+        self.video_container_combo = None
+        self.video_container_label = None
         self.stereo_label = None
         self.stereo_combo = None
         self.track_file_panel = None

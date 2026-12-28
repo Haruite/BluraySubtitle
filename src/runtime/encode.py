@@ -26,7 +26,7 @@ from src.runtime.hardware_encode import GPU_BACKENDS, VideoEncodeChoice, gpu_chr
 from src.runtime.matroska_input import ContainerEdits, signature
 from src.runtime.output_files import validate_output_directory
 from src.runtime.sp import SpEntry
-from src.runtime.stream_naming import DISC_TRACK_SUFFIXES
+from src.runtime.stream_naming import CONTAINER_SUFFIXES, DISC_TRACK_SUFFIXES, VIDEO_SUFFIXES
 from src.runtime.track_files import MuxRequest
 from src.runtime.vpy_templates import bind_vpy_source
 
@@ -103,7 +103,7 @@ class EncodeRow:
 
     @property
     def encodes_video(self) -> bool:
-        return self.output_path.lower().endswith('.mkv') and not self.uses_main_output and self.video_tracks != ()
+        return self.output_path.lower().endswith(VIDEO_SUFFIXES) and not self.uses_main_output and self.video_tracks != ()
 
 
 @dataclass(frozen=True)
@@ -445,7 +445,7 @@ def validate_encode_request(
         output_name = os.path.basename(output_path)
         if (
                 (not is_sp_row and not output_name.lower().endswith(
-                    DISC_TRACK_SUFFIXES if request.input_mode == 'bdmv' and row.video_tracks == () else '.mkv'))
+                    DISC_TRACK_SUFFIXES if request.input_mode == 'bdmv' and row.video_tracks == () else VIDEO_SUFFIXES))
                 or not output_name
                 or not os.path.splitext(output_name)[0]
                 or (
@@ -477,7 +477,9 @@ def validate_encode_request(
             if row.source_signature is not None:
                 relative = Path(source_path).relative_to(source_root)
                 output_is_planned = (output_is_planned and Path(output_path).relative_to(output_folder).parent == relative.parent
-                                     and Path(output_path).suffix.lower() == relative.suffix.lower())
+                                     and (Path(output_path).suffix.lower() == relative.suffix.lower()
+                                          or relative.suffix.lower() in VIDEO_SUFFIXES
+                                          and Path(output_path).suffix.lower() in VIDEO_SUFFIXES))
         if not output_is_planned:
             raise ValueError(
                 translate_text('Encode output is outside the selected output folder: {path}').format(
@@ -496,6 +498,13 @@ def validate_encode_request(
             if not (request.input_mode == 'bdmv' and is_sp_row and row.uses_main_output):
                 raise ValueError(translate_text('Duplicate output path: {path}').format(path=output_path))
         planned_outputs.add(normalized_output)
+        if output_path.lower().endswith('.mp4') and not row.uses_main_output:
+            fallback = output_path[:-4] + '.mkv'
+            if os.path.normcase(fallback) in planned_outputs:
+                raise ValueError(translate_text('Duplicate output path: {path}').format(path=fallback))
+            if not row_is_checkpoint and os.path.lexists(fallback):
+                raise FileExistsError(translate_text('Output file already exists: {path}').format(path=fallback))
+            planned_outputs.add(os.path.normcase(fallback))
         if os.path.exists(output_path):
             if request.input_mode != 'remux':
                 raise FileExistsError(
@@ -531,7 +540,7 @@ def validate_encode_request(
     pending_matroska_rows = [
         (row, is_sp_row)
         for row, is_sp_row in pending_rows
-        if os.path.splitext(row.output_path)[1].lower() in ('.mkv', '.mka', '.mks')
+        if os.path.splitext(row.output_path)[1].lower() in CONTAINER_SUFFIXES
     ]
     if pending_video_rows:
         require_tool_path("VSPIPE_PATH")
@@ -590,7 +599,7 @@ def validate_encode_request(
     if request.input_mode == 'remux':
         for row, _is_sp_row in pending_rows:
             source_extension = os.path.splitext(row.source_path)[1].lower()
-            if source_extension not in ('.mkv', '.mka'):
+            if source_extension not in ('.mkv', '.mp4', '.mka'):
                 continue
             validate_audio_conversion_tools(
                 row.source_path,

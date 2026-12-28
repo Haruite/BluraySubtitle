@@ -26,6 +26,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
                  progress_dialog: Optional[object] = None,
                  *, disc_folders: list[str] | None = None):
         self.sub_files = sub_files
+        self.mp4_fallbacks: dict[str, str] = {}
         if disc_folders is None:
             disc_folders = sorted(disc_files.sources(bluray_path))
         self.bluray_folders = list(disc_folders)

@@ -19,6 +19,7 @@ from src.core.i18n import translate_text
 from src.core.media_language import normalize_track_language
 from src.core.tool_paths import require_tool_path
 from src.exports.utils import run_command, run_command_with_progress
+from src.runtime import mp4
 from src.runtime.chapter_files import ChapterEntries, chapter_document, chapter_entries
 from src.runtime.audio_conversion import (
     _identify_tracks, audio_gap_sidecar_path, pgs_compression_args, write_audio_gap_sidecar,
@@ -26,7 +27,7 @@ from src.runtime.audio_conversion import (
 from src.runtime.disc_audio import prepare_audio
 from src.runtime.disc_demux import DiscDemuxer, DiscMedia, Piece, Source, Track, disc_delays_ms
 from src.runtime.video_timeline import main_video_track
-from src.runtime.stream_naming import MATROSKA_SUFFIXES, OutputFormats, dv_selected
+from src.runtime.stream_naming import CONTAINER_SUFFIXES, OutputFormats, dv_selected
 from src.runtime.dolby_vision import inspect_dolby_vision, mux_dolby_vision_layers
 from src.runtime.encode_source import matroska_static_hdr_arguments
 from src.runtime.mvc import prepare_stereo
@@ -184,11 +185,11 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
             elif job.maximum_clips:
                 end = timeline.items[job.maximum_clips - 1].end
         sources = _sources(job.source_path, job.slots, start, end, choices(row), dict(job.track_language_overrides),
-                           include_video=not job.episode_main_mpls_path and (row.encodes_video if row else ext == '.mkv'),
+                           include_video=not job.episode_main_mpls_path and (row.encodes_video if row else ext in ('.mkv', '.mp4')),
                            first_order=first_order, track_names=track_names, angle=job.entry.angle,
                            track_formats=track_formats, output_formats=row_formats(row),
                            delays=row.container_edits.track_delays_ms if row else ())
-        if ext not in MATROSKA_SUFFIXES and any(s['delay_ms'] is not None for source in sources for s in source.slots):
+        if ext not in CONTAINER_SUFFIXES and any(s['delay_ms'] is not None for source in sources for s in source.slots):
             raise ValueError(translate_text(
                 'SP output in row {row} cannot store track delays: {path}'
             ).format(row=job.entry_index, path=job.output_path))
@@ -334,7 +335,7 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
         profile, layer = inspect_dolby_vision(enhancement, str(work / 'original.rpu'), check_cancel=reader.service._progress)
         mux_dolby_vision_layers(media.video, enhancement, convert_to_p81=profile == 7 and layer == 'MEL')
     suffix = Path(job.output).suffix.lower()
-    standalone = not demux and suffix not in MATROSKA_SUFFIXES
+    standalone = not demux and suffix not in CONTAINER_SUFFIXES
     if standalone and len(tracks) == 1 and tracks[0].kind == 'audio':
         if encode:
             codec = {'.m4a': 'aac', '.flac': 'flac', '.opus': 'opus'}.get(suffix, '')
@@ -345,6 +346,7 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
             settings = replace(settings, standalone_m4a=True)
     media = prepare_audio(media, work, settings, clean=not standalone,
                           lossless=lossless and not standalone, immersive=immersive or standalone,
+                          mp4_output=not demux and suffix == '.mp4',
                           cancel_event=reader.cancel, error_log=reader.error_log,
                           progress=report_track_progress if progress_name else reader.service._progress)
     if job.track_formats.uses_track_parameters:
@@ -471,13 +473,48 @@ def subtitle_pieces(track: Track, work: Path, index: int, cancel_event) -> tuple
 def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_file='', encoded_videos: tuple[str, ...] = (),
              video_timestamps_file='', encoded_video_hdr=None, encoded_video_bt709=False,
              subtitle_file='', subtitle_language='', compress_pgs=False, save_gaps=False, cancel_event=None,
-             mux_progress: Callable[[int], None] | None = None):
+             mux_progress: Callable[[int], None] | None = None, verify_mp4=None) -> str:
     """One final mux. Input-local IDs are independent of transport PIDs and STN slot numbers."""
     output = Path(output_file)
+    reason = ''
+    if output.suffix.lower() == '.mp4':
+        def stage_video(track, path):
+            command = [require_tool_path('MKV_MERGE_PATH'), '-o', str(path), '--timestamp-scale', '10000',
+                       '-A', '-S', '-M', '--no-chapters']
+            if encoded_video_file:
+                if video_timestamps_file:
+                    command += ['--timestamps', f'0:{video_timestamps_file}']
+                command.extend(matroska_static_hdr_arguments(encoded_video_hdr))
+                if encoded_video_bt709:
+                    command += ['--color-matrix-coefficients', '0:1', '--color-transfer-characteristics', '0:1',
+                                '--color-primaries', '0:1', '--color-range', '0:1']
+            elif track.fps or media.fps:
+                command += ['--default-duration', f'0:{track.fps or media.fps}fps']
+            command.append(encoded_video_file or track.pieces[0].path)
+            _mux(command, path, cancel_event, mux_progress)
+
+        def create_mp4():
+            videos = [t for t in media.tracks if t.kind == 'video']
+            incompatible = mp4.incompatibility(
+                videos=len(videos), subtitles=subtitle_file or any(t.kind == 'subtitles' for t in media.tracks),
+                stereo=any(t.stereo_mode or t.mvc_path for t in videos), gaps=save_gaps,
+            )
+            if incompatible:
+                raise ValueError(incompatible)
+            if encoded_videos or media.chapter_file:
+                raise ValueError(translate_text('The selected video or chapter layout requires Matroska.'))
+            return mp4.disc_output(media, work, stage_video, cancel_event, encoded=bool(encoded_video_file),
+                                   timed=bool(video_timestamps_file))
+
+        reason = mp4.attempt(create_mp4, output, cancel_event, verify_mp4)
+        if not reason:
+            return ''
+        output = output.with_suffix('.mkv')
+
     temporary = work / ('output' + output.suffix)
     if output.exists():
         raise FileExistsError(output)
-    if output.suffix.lower() not in MATROSKA_SUFFIXES:
+    if output.suffix.lower() not in CONTAINER_SUFFIXES:
         _standalone(media, temporary, cancel_event)
     else:
         tracks = list(media.tracks)
@@ -614,3 +651,4 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
             raise
     else:
         os.replace(temporary, output)
+    return reason

@@ -10,6 +10,7 @@ from src.core.media_language import normalize_track_language
 from src.runtime.sp import SpEntry, media_track_key
 from src.runtime.stream_naming import OutputFormats, selected_formats, single_track_suffix
 from .sp_table_items import SP_STANDALONE_TRACKS_ROLE
+from .video_container import audio_codec, clear_hint, container_suffix
 
 
 def disc_track_names(gui):
@@ -40,9 +41,34 @@ class DiscOutputSuffixes:
         self.demux = not self.encode and gui.demux_radio.isChecked()
         self.streams = {}
 
-    def suffix(self, key, tracks, *, sp_row=None, attached=(), soft_subtitle=False):
+    def suffix(self, key, tracks, *, sp_row=None, attached=(), soft_subtitle=False, item=None):
+        if item is not None:
+            clear_hint(item)
         if self.demux or tracks.get('video'):
-            return '.mkv'
+            if self.demux or item is None or self.gui.video_container_combo.currentData() != 'mp4':
+                return '.mkv'
+            available = self.gui._available_track_selection_config.get(key, {})
+            videos = set(tracks['video']) - set(available.get('enhancement', ()))
+            # The editor exposes alternate providers and attached commentary in different rows.
+            selected = [(key, tracks, sp_row), *attached]
+            subtitles = soft_subtitle or any(options.get('subtitle') for _, options, _ in selected)
+            codecs = []
+            video = ''
+            for source, options, row in selected:
+                if source not in self.streams:
+                    cell = self.gui.table3.item(row, ENCODE_SP_LABELS.index('m2ts_type')) if row is not None else None
+                    cached = cell.data(SP_STANDALONE_TRACKS_ROLE) if cell else None
+                    self.streams[source] = cached or (self.gui._streams_for_track_config_key(source)
+                                                      if source.startswith('main::') else ())
+                for stream in self.streams[source]:
+                    index = str(stream.get('_mpls_selection_key') or stream.get('index'))
+                    codec = str(stream.get('codec_name') or '').lower()
+                    if source == key and index in videos and not self.encode:
+                        video = codec
+                    if index in options.get('audio', ()):
+                        codecs.append(audio_codec(self.gui, source, stream))
+            return container_suffix(self.gui, item, videos=len(videos), video=video, audio=codecs,
+                                    subtitles=subtitles, gaps=not self.encode and self.gui._app_config.remux.save_audio_gaps)
         audio = []
         subtitles = []
         for source, selected, row in [(key, tracks, sp_row), *attached]:

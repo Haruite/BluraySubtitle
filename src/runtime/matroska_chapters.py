@@ -1,6 +1,7 @@
 """Edit Matroska chapters without flattening editions, translations or nested atoms."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,6 +30,20 @@ def clock_ns(ns: int) -> str:
 
 
 def read_chapters(path, cancel=None) -> str:
+    if Path(path).suffix.lower() == '.mp4':
+        result = run_command([require_tool_path('FFPROBE_PATH'), '-v', 'error', '-show_chapters',
+                              '-of', 'json', str(path)], capture_output=True, text=True, encoding='utf-8',
+                             cancel_event=cancel)
+        if result.returncode:
+            raise ValueError(result.stderr or tr('Chapter extraction failed'))
+        root = chapter_tree('')
+        for chapter in json.loads(result.stdout)['chapters']:
+            atom = ET.SubElement(root[0], 'ChapterAtom')
+            ET.SubElement(atom, 'ChapterTimeStart').text = clock_ns(round(float(chapter['start_time']) * NS))
+            display = ET.SubElement(atom, 'ChapterDisplay')
+            ET.SubElement(display, 'ChapterString').text = chapter.get('tags', {}).get('title', '')
+            ET.SubElement(display, 'ChapterLanguage').text = 'und'
+        return ET.tostring(root, encoding='unicode')
     result = run_command([require_tool_path('MKV_EXTRACT_PATH'), str(path), 'chapters'],
                          capture_output=True, text=True, encoding='utf-8-sig', cancel_event=cancel)
     if result.returncode not in (0, 1) or not result.stdout.strip():

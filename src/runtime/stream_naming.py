@@ -9,10 +9,12 @@ from .hardware_encode import VideoEncodeChoice
 from .video_timeline import main_video_track
 
 
+VIDEO_SUFFIXES = ('.mkv', '.mp4')
 MATROSKA_SUFFIXES = ('.mkv', '.mka', '.mks')
 AUDIO_SUFFIXES = ('.w64', '.flac', '.opus', '.m4a', '.ac3', '.eac3', '.dts', '.thd', '.mp2', '.mp3')
 SUBTITLE_SUFFIXES = ('.sup', '.srt')
-DISC_TRACK_SUFFIXES = MATROSKA_SUFFIXES + AUDIO_SUFFIXES + SUBTITLE_SUFFIXES
+CONTAINER_SUFFIXES = MATROSKA_SUFFIXES + ('.mp4',)
+DISC_TRACK_SUFFIXES = CONTAINER_SUFFIXES + AUDIO_SUFFIXES + SUBTITLE_SUFFIXES
 
 
 def disc_track_name(name: str, suffix: str) -> str:

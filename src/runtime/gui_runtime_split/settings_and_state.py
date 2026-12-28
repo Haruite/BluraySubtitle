@@ -358,6 +358,11 @@ class SettingsStateMixin(BluraySubtitleGuiBase):
                     self._output_parents[function_id] = new_path
                     if self.get_selected_function_id() == function_id:
                         self._sync_output_folder()
+            if selected.remux.video_container != previous.remux.video_container:
+                self._set_combo_value(self.video_container_combo, selected.remux.video_container)
+            elif tools_changed or selected.remux.save_audio_gaps != previous.remux.save_audio_gaps:
+                from src.runtime.gui_runtime_classes.video_container import refresh_containers
+                refresh_containers(self)
             if selected.diy != previous.diy:
                 self.diy_page.author.apply_defaults(previous.diy, selected.diy)
             if (selected.remux.disc_title_source != previous.remux.disc_title_source

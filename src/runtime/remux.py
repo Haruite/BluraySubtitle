@@ -101,8 +101,10 @@ def reserve_remux_outputs(request: RemuxRequest, planned_outputs: set[str]) -> l
             bases.append(path)
             continue
         paths = [path]
+        if path.lower().endswith('.mp4'):
+            paths.append(path[:-4] + '.mkv')
         if request.save_audio_gaps and not request.demux:
-            paths.append(audio_gap_sidecar_path(path))
+            paths.append(audio_gap_sidecar_path(paths[-1]))
         for target in paths:
             key = os.path.normcase(target)
             if key in planned_outputs:

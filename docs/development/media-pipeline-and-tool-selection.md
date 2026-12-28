@@ -51,7 +51,59 @@ The [output plan](../../src/runtime/disc_pipeline.py) deduplicates selected main
 
 Encode measures delays from the main video on a disc or the default independent video track in a Remux file. If no video is marked as default, it uses the first independent video. Audio-only files use the file origin. The editor compares first packet times at each disc cut and shows differing delays in output order. Muxing preserves the original video start and shifts each edited track by the difference between its requested and original delay. Subtitle shifts apply to all cues and default to zero. Audio deduplication compares decoded content and adjusted playback intervals, including the source start time for tracks omitted from the gap record.
 
-For Remux input, the chapter editor reads the full Matroska XML. Before accepting edits, it checks time bounds and tests the chapters in a small mux with the installed MKVToolNix. Untouched chapters pass through. Clearing the list removes them from the output. Encode applies attachment edits to the temporary mux result, checks the metadata and extracts new or replaced attachments to compare their SHA-256 hashes with those captured during editing.
+The chapter editor reads the full XML from Matroska and the flat chapter list from MP4. Before accepting edits, it checks time bounds and tests the chapters in a small mux with the installed MKVToolNix. Untouched chapters pass through. Clearing the list removes them from the output. Encode applies attachment edits to the temporary mux result, checks the metadata and extracts new or replaced attachments to compare their SHA-256 hashes with those captured during editing.
+
+## MP4 muxing tests
+
+### Choosing the output container
+
+Remux and Encode default to MKV. The [container selector](../../src/runtime/gui_runtime_classes/video_container.py) applies to all video rows. Audio-only, subtitle-only and image outputs keep their own formats. Demux exports tracks and the separate **Mux track files** operation produces Matroska.
+
+For MP4, [the muxer](../../src/runtime/mp4.py) checks each row independently. It preserves soft subtitles, additional attachments, multiple independent videos, stereoscopic layouts, complex chapters, audio gaps and unsupported codecs by using MKV for that row. A single ordinary JPEG or PNG cover can travel with the video. External and burned-in subtitles leave no subtitle track to mux. Both possible filenames are reserved. A failed MP4 mux or verification leaves the working media available for MKV. Cancellation, a name collision or a failed extraction or encode stops the affected work. Hover over the output filename for the fallback reason.
+
+For disc video, mkvmerge supplies timestamps in a video-only MKV with a 10 µs timestamp scale. FFmpeg copies the timed streams into MP4 using a movie timescale of 720,000. Disc Remux verifies a complete presentation grid before deriving decode timestamps. Encode applies the script or source timeline. For Remux input, MP4 files first pass through a private Matroska copy so the existing track, chapter, audio and Dolby Vision tools can operate on them. When writing MP4 again, unedited audio that needs no conversion comes directly from the original MP4 to retain sample timing and AAC priming. The finished private MKV is also available for fallback. The MP4 candidate is checked for its video, audio, chapter times and names, cover and Dolby Vision configuration before publication.
+
+### Comparison on Ubuntu 26.04 and Windows 11
+
+The tests used 126 BDMV directories and 12 Blu-ray ISOs, including different copies of the same release. Each input contributed one main or bonus playlist. Linux extracted the same source intervals for both systems with the project tsMuxeR 4.1.0-rc1 build `67389c9c`. Both systems ran their own muxes and checks. The 5.3 s cuts started near chapter marks where possible. Retaining the preceding random access point can lengthen the video. The counts below refer to these software tests with the stated versions.
+
+| Path | Test | Result |
+| --- | --- | --- |
+| FFmpeg 9.1 importing elementary video directly | H.264 and HEVC with B-frames, 48 frames each | 46 decoded frames in each test and incorrect presentation times even with `+genpts` |
+| MP4Box from GPAC 26.07 | 138 mid-playlist cuts and 25 controls per system | The two synthetic B-frame clips passed. Only 55 of 138 cuts passed the frame count and timing checks. A single MPEG-2 frame differed in one of those 55, leaving 54 with matching pictures |
+| MP4Box, Linux opening check | First 4 s of all 138 inputs | 134 passed video checks. Eight FLAC tracks reported about 85 ms for 4 s of audio. Two with a 3 ms delay lost 144 samples on normal playback |
+| MKVToolNix 104.0 and FFmpeg 9.1 | 138 openings, 138 cuts, eight PlayItem joins, two longer UHD openings and two Profile 8.1 conversions per system | 286 of 288 passed with direct offsets. After aligning the two delayed FLAC tracks, all 288 passed on each system. Each set covered 35,727 decoded frames and 279 source chapter marks, including repeated coverage |
+
+MP4Box gave the same 83 timing failures on both systems. There were 52 shorter decodes with edit lists applied, 26 duplicate PTS cases, four near-double durations for field-coded AVC and one misplaced presentation time. The 138 mid-playlist audio decodes matched the input and all 134 source chapter marks matched at millisecond precision. Those checks alone could miss the video errors. The Linux executable was 6.33 MiB with shared system libraries. The 71.99 MiB Windows installer supplied a 424.5 KiB CLI and 13 required DLLs totalling 138.48 MiB with the CLI. The application uses its existing tools and does not require GPAC.
+
+### Timing, chapters and Dolby Vision
+
+- **Field-coded AVC.** Coji Coji stores two packets per 30000/1001 fps frame. On nine short clips and the first episode, the field clock was 60000/1001. First check field order, packet count, adjacent field pairs and unique presentation times. For each packet subtract its display index from its decode index and take the maximum. This yielded two fields of delay. On a zero-based 60,000 Hz clock the DTS was `(N − 2) × 1001` for packet index `N`. PTS retained display order. Ordinary interlaced video with one packet per frame keeps its frame clock.
+- **Audio.** Delay all tracks and chapter marks together if a track starts before zero. Two openings required a video delay of 60 ticks at 90 kHz. A positive FLAC offset of 3 ms trimmed the last 144 samples at 48 kHz through the edit list. Inserting `round(offset × sample rate / 90000)` silent samples before encoding and clearing that offset preserved every original sample. The maximum measured start error across the corrected short clips was 0.0084 ms.
+- **Synchronization checks.** All four flash and pulse pairs aligned in each of 37 synthetic cases. Three AAC shifts of 125 ms produced 512 extra decoded tail samples. All 12 pre-padded and five directly encoded cases passed. The waveform correlation peak matched the expected sample in eight real AAC conversions. Bitstream comparisons matched for 29 TrueHD and three DTS-HD MA samples. TrueHD required experimental FFmpeg support. A delayed LPCM test retained the PCM but reported an end 3 ms early.
+- **Chapters.** Convert chapter starts from the actual extraction origin and add an opening marker at zero when pre-roll precedes the requested cut. Titles and times survived readback, with at most 0.5 ms rounding in the tool comparison.
+- **Dolby Vision.** Eleven clips covered 1,591 frames of Profile 7 MEL, Profile 7 FEL and Profile 8.1. The checks compared base-layer picture data, enhancement payloads where present and one RPU per picture against the corresponding input. Profile 7 used compatibility ID 6. The converted 8.1 stream needed `:dvp=8.1` in MP4Box to change the automatic ID from 6 to 1. FFmpeg wrote ID 1. The tests did not cover TV output, hardware FEL decoding or receiver passthrough.
+
+Both systems also muxed two complete episodes with MKVToolNix and FFmpeg. Every video timestamp and audio packet interval was checked. Picture payload and decoded PCM hashes matched. For ODDTAXI, MP4Box direct FLAC import had omitted the final silent block of 2,896 samples (60.33 ms).
+
+| Episode | PlayItems | Frames / video packets | Audio samples per channel | Chapters |
+| --- | ---: | ---: | ---: | ---: |
+| Coji Coji 1 | 4 | 43,599 / 87,198 | 69,828,480 | 5 |
+| ODDTAXI 1 | 1 | 34,310 / 34,310 | 68,688,720 | 5 |
+
+### Application regression on Linux
+
+The integration run used the installed tsMuxeR 4.0.0 build `5ce5b6b6` and the same 138 inputs. The application followed its own chapter filtering, lossless audio conversion and Dolby Vision layer settings. One video, its available Dolby Vision layer and the first audio track were selected per playlist. The tests left soft subtitles out of the MP4 comparison and disabled silent and duplicate track removal.
+
+| Workflow | Scope | Observed result |
+| --- | --- | --- |
+| Disc Remux to MP4 | 286 distinct windows covering openings, mid-playlist cuts, joins and longer UHD openings | 35,393 frames matched the decoded picture and timing references. PCM matched after accounting for leading silence. Maximum audio start error was under 0.009 ms. The payloads before and after MP4 muxing matched in all nine Dolby Vision windows |
+| Disc Remux to MKV | Same 138 mid-playlist cuts | All 138 produced MKV with the selected audio. Chapter starts matched MP4 within 1 ms after excluding the extra zero marker for pre-roll |
+| Disc Encode to MP4 | One mid-playlist cut per input, x264 8-bit, 320 × 180 | 138 outputs, 19,854 video frames. Checked frame counts, duration and chapter starts. The test VPy handled interlacing. In one MPEG-2 cut BestSource estimated 1222500/43043 fps, adding 0.322 s in both containers. Explicitly using 30000/1001 fps in the script restored the expected duration |
+| Dolby Vision Encode | Same UHD cut from disc and from MP4, x265 10-bit | Both outputs had Profile 8, compatibility ID 1 and 141 verified RPU records |
+| Remux input and fallback | MKV and MP4 sources, audio edits and failure cases | AAC, FLAC and TrueHD passthrough matched the decoded source samples. A 3 ms FLAC delay added exactly 144 leading samples. Soft subtitles, Opus and simulated verification failure produced MKV. Cancellation and collisions produced no replacement file |
+
+The x264 checks did not test HDR retention. The default VPy requires progressive input. Use a deinterlacing script for interlaced material and check the reported output rate. These application checks sampled the discs. The complete-episode and Windows results above concern the muxing tools.
 
 ## Blu-ray extraction and tool selection
 
@@ -318,7 +370,7 @@ FLAC uses one encoder stream. The input sample counts determine a block size tha
 | --- | --- |
 | MPLS, CLPI and M2TS parsers | Track identity, clip windows, clocks and transport types |
 | Haruite/tsMuxer | Transport type checks, STN and PID selection, ranges, audio repair, native TextST and extraction reports |
-| FFmpeg and ffprobe | Audio probing, decoding, analysis, conversion and duration checks |
+| FFmpeg and ffprobe | Audio probing, decoding, analysis, conversion, MP4 muxing and verification |
 | FLAC, fdkaac, qaac and FFmpeg | Encoding the selected audio targets |
 | BestSource and LWLibavSource | Elementary and container input for the default VPy |
 | dovi_tool and hdr10plus_tool | Dynamic metadata extraction, processing, injection and verification |

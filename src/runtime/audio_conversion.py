@@ -1420,7 +1420,10 @@ def mux_with_audio_conversion(
         progress_callback: Optional[Callable[[str], None]] = None,
         warning_callback: Callable[[str], None] | None = None,
         container_edits: ContainerEdits = ContainerEdits(),
-) -> None:
+        cancel_event=None,
+        verify_mp4=None,
+        mp4_source: str = '',
+) -> str:
     """Clean selected Matroska tracks, convert requested audio, and mux atomically."""
     def report_progress(message_source: str, **values: object) -> None:
         if progress_callback is not None:
@@ -1505,7 +1508,8 @@ def mux_with_audio_conversion(
     os.makedirs(output_parent, exist_ok=True)
     work_folder = tempfile.mkdtemp(prefix='_audio_convert_', dir=output_parent)
     output_extension = os.path.splitext(output_path)[1] or '.mkv'
-    temporary_output = os.path.join(work_folder, f'result{output_extension}')
+    mp4_output = output_extension.lower() == '.mp4'
+    temporary_output = os.path.join(work_folder, 'result.mkv' if mp4_output else f'result{output_extension}')
     replacement_by_track: dict[int, tuple[str, str, Optional[int]]] = {}
     keep_work_folder = False
     try:
@@ -1598,8 +1602,8 @@ def mux_with_audio_conversion(
             track_id for track_id in selected_audio if track_id in conversion_tracks
         )
         extracted_audio_by_track = {}
+        sidecar = load_audio_gap_sidecar(source_path, tracks) if decode_tracks or mp4_output else None
         if decode_tracks:
-            sidecar = load_audio_gap_sidecar(source_path, tracks)
             if not ffmpeg:
                 raise FileNotFoundError(translate_text('ffmpeg executable does not exist'))
             report_progress('Decoding selected audio tracks to Wave64')
@@ -1898,7 +1902,39 @@ def mux_with_audio_conversion(
                         path=output_path
                     )
                 )
+        reason = ''
+        if mp4_output:
+            from src.runtime import mp4
+
+            def export_mp4():
+                attachments = output_info.get('attachments', [])
+                if len(attachments) > 1 or any(not mp4.ordinary_cover(
+                        a.get('file_name', ''), a.get('content_type', ''), a.get('description')) for a in attachments):
+                    raise ValueError(mp4.incompatibility(attachments=True))
+                if stereo_mode or sum(t['type'] == 'video' for t in output_tracks) != 1:
+                    raise ValueError(translate_text('The selected video or chapter layout requires Matroska.'))
+                if any(tid in conversion_tracks and tid not in replacement_by_track for tid in kept_audio):
+                    raise ValueError(translate_text('Audio conversion failed. The original track was kept.'))
+                if any(tid in (sidecar or {}) or len(extracted_audio_by_track.get(tid, ())) > 1
+                       for tid in kept_audio):
+                    raise ValueError(mp4.incompatibility(gaps=True))
+                report_progress('Muxing MP4')
+                # Keep exact MP4 sample times and AAC priming for unedited, copied tracks.
+                passthrough = {
+                    i: audio_index_by_track[tid] for i, tid in enumerate(kept_audio)
+                    if mp4_source and not origin_ms and tid not in replacement_by_track and tid not in delays
+                }
+                return mp4.matroska_output(temporary_output, cancel_event, tracks=output_tracks,
+                                           cover=bool(attachments), original=mp4_source, passthrough=passthrough)
+
+            reason = mp4.attempt(export_mp4, Path(output_path), cancel_event, verify_mp4)
+            if not reason:
+                return ''
+            output_path = str(Path(output_path).with_suffix('.mkv'))
+            if os.path.lexists(output_path):
+                raise FileExistsError(output_path)
         os.replace(temporary_output, output_path)
+        return reason
     except TaskCancelled:
         raise
     except Exception as error:

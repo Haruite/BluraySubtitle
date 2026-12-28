@@ -40,6 +40,7 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 
 - 原盘 Remux 和压制支持将多个文件夹或 ISO 一起拖入**原盘与播放列表**，每个输入一个任务。多卷剧集要连续编号时，拖入共同的上级目录。
 - 点击[编辑任务](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#原盘任务与卷序)，拖动表格行或标签排序。选中一行切换任务，点击**任务详情**修改名称和路径。
+- 输出目录旁的**视频封装格式**统一控制原盘 Remux 和压制的视频输出。默认使用 MKV，可在**设置 → 高级 → 视频封装格式**中更改默认值。选择 MP4 后，含软字幕、额外附件等不兼容内容的行会回退到 MKV。将鼠标悬停在输出文件名上可查看原因。详见 [MP4 封装测试](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#mp4-封装测试)。
 - **Demux** 沿用 Remux 的音频设置。改名时请保留[轨道信息和配套文本文件](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#demux-与重新封装)。
 - **重新封装**将同一目录中输出名相同的轨道合成一个 MKV。已在外部校正延迟的轨道请填 0。输出目录须在输入目录之外。
 - 点击每卷的**标题**或**封面**可修改标题、更换或移除封面。默认来源、标题语言和 OCR 阈值在**设置 → 原盘解析**中调整。
@@ -48,7 +49,7 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 - 多角度原盘可在**角度**列切换版本，也可在 SP 表选择其他角度的整版或差异片段。
 - 在**编辑轨道**中勾选要保留的轨道，点击轨道行可对比各片段参数。取消勾选全部视频轨道可[单独导出音频或字幕](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#输出格式与文件命名)。可在**设置 → 文件命名**中自定义[轨道名](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#菜单与轨道名称)。
 - **自动裁剪多余内容**移除首尾[已识别的静音片段](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#分集自动裁剪)。在**调整时间**中可查看裁剪原因、预览画面和修改切点。
-- 双击**字幕路径**为每集选择字幕，点击 **×** 清除。Remux 会内封字幕。需要压缩 PGS 字幕时，在**设置 → 高级 → Matroska 混流**中启用 zlib 压缩。
+- 双击**字幕路径**为每集选择字幕，点击 **×** 清除。Remux 会内封字幕。需要压缩 PGS 字幕时，在**设置 → 高级 → 视频封装格式**中启用 zlib 压缩。
 - **允许非视频轨道部分缺失**默认关闭。开启后，重试仍失败的音频或字幕片段留为空档。视频缺段或整轨缺失仍会失败。详见[缺轨处理](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#3-轨道对齐的-remux-回退)。
 - **混流 Dolby Vision** 将 MEL 转为 profile 8.1，FEL 和未知增强层保留 profile 7。关闭时排除[增强层](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#本项目中的-profile-81)。
 - 3D 原盘默认[保留原生 MVC](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#蓝光-3d-与-mvc)。在 mpv 右键菜单中可切换 **3D 显示模式**。**MGVC** 仅输出 AVC 基础层，需要增强数据时请保留原盘。
@@ -83,7 +84,7 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 - 内置预设只读。可在**高级**中管理用户预设，或直接修改参数。CPU 压制可编辑[压制命令](docs/wiki/Video-Encoding-and-VapourSynth.zh-Hans.md#cpu-压制命令)使用 aomenc、rav1e 等编码器。
 - 正片和 SP 可逐行指定 VPy，逐轨选择 FLAC、AAC 或 Opus。字幕支持外挂、内挂和内嵌。
 - 来源选 **Demux** 时，在轨道表按输出名分组，在下方按组设置压制参数。输出目录须在输入目录之外，已有同名文件会阻止启动。详见[轨道命名和延迟](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#demux-与重新封装)。
-- 来源选 **Remux** 时，MKV 和 MKA 按相对路径列出，改名后仍保留子目录。轨道、章节和附件的修改只用于新输出。已有非空输出会跳过，重新压制时请换用新的输出路径。
+- 来源选 **Remux** 时，MKV、MP4 和 MKA 按相对路径列出，改名后仍保留子目录。轨道、章节和附件的修改只用于新输出。已有非空输出会跳过，重新压制时请换用新的输出路径。
 - **编辑章节**支持导入 Matroska XML 或 OGM 文本。要保留多版本、嵌套章节和多语言标题，请用 XML。替换附件会保留原 UID，新增附件可留空自动分配。
 - **编辑轨道**以主视频为 **0 ms**。其他音视频轨的**延迟**填正数表示晚于主视频，负数表示早于主视频。字幕填 0 保留原始出场时间。清空可恢复原始值。若有轨道提前到文件零点之前，所有轨道和章节会一起后移。
 - **编辑轨道**中勾选的多个视频会逐轨压制并封装到同一文件。Dolby Vision 增强层跟随基础层。
@@ -135,6 +136,7 @@ python -m pip install PyQt6 numpy soundfile pycountry
 | --- | --- |
 | 7z 和 RAR 字幕压缩包 | Windows 使用 7-Zip，Linux 使用 `libarchive-tools` 提供的 `bsdtar`，macOS 和 FreeBSD 使用系统 `tar` |
 | 原盘 Remux、重新封装和压制封装 | MKVToolNix（`mkvmerge`、`mkvinfo`、`mkvextract`、`mkvpropedit`） |
+| MP4 输入或输出 | MKVToolNix、FFmpeg 和 ffprobe |
 | 给 MKV 添加章节 | 生成外挂文件无需 MKVToolNix。直接编辑需要 `mkvpropedit`，保留原有章节还需 `mkvextract`。 |
 | 媒体检测、解码、章节画面预览和音频转换 | `ffmpeg`、`ffprobe` |
 | FLAC 或 AAC 音轨转换 | FLAC 使用 `flac` 1.5.0 及以上版本。AAC 可选 `fdkaac`、Windows 上的 qaac 或 FFmpeg 9.1 及以上版本的原生编码器 |

@@ -501,7 +501,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             selection is not None and selection.flags() & Qt.ItemFlag.ItemIsEnabled
             and selection.checkState() == Qt.CheckState.Checked
             and output is not None and output.flags() & Qt.ItemFlag.ItemIsEditable
-            and output.text().strip().lower().endswith('.mkv')
+            and output.text().strip().lower().endswith(('.mkv', '.mp4'))
         )
 
     def _update_encode_device_cell(self, table: QTableWidget, row: int) -> None:

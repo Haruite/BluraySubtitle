@@ -98,6 +98,7 @@ class Piece:
     samples: int = 0
     sample_rate: int = 0
     text_style: str = ''
+    frames: int = 0
 
     @property
     def sample_duration(self) -> int:
@@ -148,6 +149,7 @@ class DiscMedia:
     video_clips: tuple[tuple[Clip, int], ...] = ()
     chapter_file: str = ''
     cover_name: str = 'Cover'
+    mp4_issue: str = ''
 
     @property
     def video(self) -> str:
@@ -400,7 +402,7 @@ class DiscDemuxer:
             # SUP/MKS already carry local cue times. fileOffset positions the file, not the first cue.
             yield Piece(str(path), part['start'] - source.start, part['end'] - source.start,
                         row['outputStart'] + part['fileOffset'] - part['start'], cues,
-                        part['samples'], part['sampleRate'], part.get('styleHash', '')), part
+                        part['samples'], part['sampleRate'], part.get('styleHash', ''), part.get('frames', 0)), part
 
     def _media(self, source, row, folder, estimated, index):
         tracks, warnings, video = [], [], []

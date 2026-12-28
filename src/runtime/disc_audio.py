@@ -75,7 +75,7 @@ def _decode(ffmpeg, interval: list[Piece], path: Path, cancel_event, *,
 
 
 def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings | None, *,
-                  clean: bool, lossless: bool = False, immersive: bool = False,
+                  clean: bool, lossless: bool = False, immersive: bool = False, mp4_output: bool = False,
                   cancel_event=None, progress=None, error_log: DiscErrorLog | None = None) -> DiscMedia:
     audio = {i: t for i, t in enumerate(media.tracks) if t.kind == 'audio'}
     settings = settings or AudioEncodingSettings()
@@ -154,14 +154,37 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings 
                     track=i, codec=target.upper()))
             runs = decoded[i]
             try:
+                first = track.pieces[0]
+                offset = first.timeline_start + media.shift + track.delay_ms * 90
+                # Only align a continuous interval. Authored holes and early endings stay intact.
+                align = (mp4_output and target in ('flac', 'aac') and len(runs) == 1
+                         and len(track.pieces) == 1 and not first.start and offset > 0)
+                if align:
+                    run = runs[0]
+                    padded = work / f'aligned-{i}.w64'
+                    lead = round(offset * run.pcm.samplerate / PTS_HZ)
+                    result = run_command(
+                        [ffmpeg, '-nostdin', '-v', 'error', '-n', '-i', run.wave64_path,
+                         '-af', f'adelay={lead}S:all=1', '-c:a', 'pcm_s32le', '-f', 'w64', str(padded)],
+                        cancel_event=cancel_event, log_template='Audio command: {command}',
+                    )
+                    aligned = replace(run, timeline_start_seconds=0, wave64_path=str(padded),
+                                      timeline_duration_seconds=(run.pcm.frames + lead) / run.pcm.samplerate)
+                    if result.returncode or aligned.pcm.frames != run.pcm.frames + lead:
+                        raise ValueError(translate_text('Could not align the audio samples for MP4.'))
+                    runs = (aligned,)
+                    depth = 32
                 result = _convert_audio_runs(
                     ffmpeg, ffprobe, require_tool_path('MKV_MERGE_PATH') if len(runs) > 1 else '',
-                    i, runs, target, channels, depth, settings, str(work), source, warning=warnings.append,
+                    i, runs, target, channels, depth, replace(settings, standalone_m4a=True) if mp4_output else settings,
+                    str(work), source, warning=warnings.append,
                 )
                 if result:
                     path, codec, delay = result
-                    first = track.pieces[0]
-                    if source.lower().endswith('.mka') and delay is not None:
+                    if align:
+                        first = replace(first, delay=-media.shift)
+                        track = replace(track, delay_ms=0)
+                    elif source.lower().endswith('.mka') and delay is not None:
                         first = replace(first, delay=delay * 90)
                     track = replace(track, codec=codec, pieces=(
                         Piece(path, first.start, track.pieces[-1].end, first.delay),
@@ -172,4 +195,5 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings 
                 ).format(track=i, path=source, error=error))
                 print(warnings[-1])
         processed.append(track)
-    return replace(media, tracks=tuple(processed), warnings=tuple(warnings))
+    issue = warnings[-1] if mp4_output and len(warnings) > len(media.warnings) else ''
+    return replace(media, tracks=tuple(processed), warnings=tuple(warnings), mp4_issue=issue)

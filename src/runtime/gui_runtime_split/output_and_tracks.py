@@ -21,6 +21,7 @@ from src.core.settings import ENCODE_DEMUX_LABELS
 from src.core import REMUX_LABELS, ENCODE_LABELS, ENCODE_REMUX_LABELS, CURRENT_UI_LANGUAGE, ENCODE_SP_LABELS, \
     MPLS_INFO_LABELS
 from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_ROLE
+from src.runtime.gui_runtime_classes.video_container import clear_hint, refresh_files
 from src.runtime.gui_runtime_classes.media_names import DiscMediaNames, DiscOutputSuffixes
 from src.runtime.gui_runtime_classes.disc_table_widget import (
     MenuFilename, menu_output_caption, translated_caption,
@@ -95,9 +96,11 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         self._recompute_sp_output_names()
 
     def _refresh_media_names(self) -> None:
+        if self.get_selected_function_id() == 4 and self._encode_input_mode != 'bdmv':
+            refresh_files(self)
+            return
         if (self.get_selected_function_id() not in (3, 4)
                 or not self._bdmv_source_state_path or self._bdmv_load_pending or getattr(self, "_sp_scan_in_progress", False)
-                or (self.get_selected_function_id() == 4 and self._encode_input_mode != 'bdmv')
                 or (self.get_selected_function_id() == 3 and self.mux_files_radio.isChecked())):
             return
         self._recompute_sp_output_names()
@@ -801,7 +804,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     key = media_track_key('main', playlist + '.mpls')
                     sub = self.table2.item(row, main_labels.index('sub_path'))
                     soft = bool(sub and sub.text().strip() and (function_id == 3 or self.sub_pack_soft_radio.isChecked()))
-                    suffix = suffixes.suffix(key, cfg.get(key, {}), attached=attached[row], soft_subtitle=soft)
+                    suffix = suffixes.suffix(key, cfg.get(key, {}), attached=attached[row], soft_subtitle=soft, item=item)
                     item.set_track_suffix(suffix)
                     if not main_name and bdmv_index in batch.movies:
                         main_name = os.path.splitext(os.path.basename(stored_name(item).strip()))[0]
@@ -980,10 +983,14 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     label = SP_CATEGORIES[category]
                 self.table3.setItem(r, labels.index('playlist_notes'), SpHintItem(
                     note, label, caption, out_item.menu_preview, references, category))
+                clear_hint(out_item)
                 if not selected:
                     _set_sp_out('')
                     continue
                 if main_item is not None:
+                    if getattr(main_item, 'container_hint', False):
+                        out_item.setToolTip(main_item.toolTip())
+                        out_item.container_hint = True
                     _set_sp_out(linked_name, main_item.track_suffix)
                     continue
                 # Generated labels such as angle numbers still belong to the SP
@@ -1022,7 +1029,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     # A row without parsed tracks still needs its worker result.
                     _set_sp_out('')
                     continue
-                suffix = suffixes.suffix(key, tracks, sp_row=r)
+                suffix = suffixes.suffix(key, tracks, sp_row=r, item=out_item)
                 _set_sp_out(base_with_suffix + suffix if suffix else '', suffix)
 
         # The scan can add a media type to a duplicate hint after initial sizing.

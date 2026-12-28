@@ -940,8 +940,14 @@ class SettingsDialog(AnimatedDialog):
         audio_form.addRow(self.allow_partial_missing_non_video_tracks_checkbox)
         layout.addWidget(audio_group)
 
-        mux_group = QGroupBox(self.t("Matroska muxing"), tab)
+        mux_group = QGroupBox(self.t("Video container"), tab)
         mux_layout = QVBoxLayout(mux_group)
+        container_form = QFormLayout()
+        self.video_container = QComboBox(mux_group)
+        self.video_container.addItem("MKV", "mkv")
+        self.video_container.addItem("MP4", "mp4")
+        container_form.addRow(self.t("Default for Remux and Encode"), self.video_container)
+        mux_layout.addLayout(container_form)
         self.compress_pgs_checkbox = QCheckBox(self.t("Compress PGS subtitles with zlib"), mux_group)
         self.compress_pgs_checkbox.setToolTip(
             self.t("Remux and Encode can mux PGS subtitles faster without compression. Compression reduces file size.")
@@ -1523,6 +1529,7 @@ class SettingsDialog(AnimatedDialog):
         )
         self.save_audio_gaps_checkbox.setChecked(config.remux.save_audio_gaps)
         self.save_disc_error_log_checkbox.setChecked(config.remux.save_disc_error_log)
+        self.video_container.setCurrentIndex(self.video_container.findData(config.remux.video_container))
         self.compress_pgs_checkbox.setChecked(config.remux.compress_pgs)
         self.keep_sp_checkbox.setChecked(config.remux.keep_sp_by_default)
         self.disc_filters.restore(config.disc_selection)
@@ -1677,6 +1684,7 @@ class SettingsDialog(AnimatedDialog):
                 ),
                 save_audio_gaps=self.save_audio_gaps_checkbox.isChecked(),
                 save_disc_error_log=self.save_disc_error_log_checkbox.isChecked(),
+                video_container=self.video_container.currentData(),
                 compress_pgs=self.compress_pgs_checkbox.isChecked(),
                 keep_sp_by_default=self.keep_sp_checkbox.isChecked(),
                 disc_title_language=self.title_language_combo.currentData(),

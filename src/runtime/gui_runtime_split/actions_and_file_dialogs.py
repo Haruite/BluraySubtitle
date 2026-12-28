@@ -359,7 +359,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             return
         scan = MatroskaScan(os.path.abspath(folder), self)
         self._matroska_scan = scan
-        self.table2_description.setText(self.t('Reading MKV'))
+        self.table2_description.setText(self.t('Reading Remux files'))
         scan.reading.connect(self._matroska_reading)
         scan.finished.connect(self._matroska_scanned)
         scan.finished.connect(scan.deleteLater)
@@ -367,7 +367,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
 
     def _matroska_reading(self, path: str):
         if self.sender() is self._matroska_scan:
-            self.table2_description.setText(self.t('Reading MKV') + '  ' + path)
+            self.table2_description.setText(self.t('Reading Remux files') + '  ' + path)
 
     def _matroska_scanned(self):
         scan = self.sender()
@@ -376,7 +376,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         self._matroska_scan = None
         if self.get_selected_function_id() != 4 or self._encode_input_mode != 'remux':
             return
-        self._matroska_error = scan.error or ('' if scan.files else self.t('No MKV or MKA files found.'))
+        self._matroska_error = scan.error or ('' if scan.files else self.t('No MKV, MP4 or MKA files found.'))
         if self._matroska_error:
             self.table2_description.setText(self._matroska_error)
             return
@@ -408,7 +408,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             table.setItem(row, columns['output_name'], output, editable=True)
             player = QToolButton(table)
             player.setText(self.t('play'))
-            if path.lower().endswith('.mkv'):
+            if path.lower().endswith(('.mkv', '.mp4')):
                 language = self.create_language_combo(parent=table)
                 table.setCellWidget(row, columns['language'], language)
                 editor = EpisodeSubtitleEdit(self, (os.path.normcase(path), 0), row, columns['sub_path'], language, '')
@@ -430,6 +430,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         self._resize_table_columns_for_language(table)
         self._scroll_table_to_primary_column(table)
         self.on_subtitle_folder_path_change()
+        self._refresh_media_names()
 
     def add_chapters(self):
         if (
@@ -808,7 +809,8 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             ordered = []
             for i in range(self.table2.rowCount()):
                 target = Path(output_folder) / self.table2.item(i, columns['output_name']).text()
-                group = planned.pop(target, None)
+                original = target.with_suffix('.mkv') if target.suffix.lower() == '.mp4' else target
+                group = planned.pop(original, None)
                 if not group:
                     raise ValueError(self.t('Source changed. Reload the folder: {path}').format(path=source_root))
                 ordered.append((target, group))
@@ -842,7 +844,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 raise FileNotFoundError(self.t('Select the remux folder'))
             source_root = os.path.normpath(source_root)
             if self._matroska_scan or self._remux_folder_debounce.isActive():
-                raise ValueError(self.t('Reading MKV'))
+                raise ValueError(self.t('Reading Remux files'))
             if self._matroska_error:
                 raise ValueError(self._matroska_error)
             columns = {key: i for i, key in enumerate(ENCODE_REMUX_LABELS)}
@@ -855,7 +857,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 if not name.strip() or os.path.basename(name) != name or '/' in name or chr(92) in name:
                     raise ValueError(self.t('Invalid encode output name in row {row}: {name}').format(
                         row=i + 1, name=name))
-                extension = os.path.splitext(path)[1].lower()
+                extension = self.table2.item(i, columns['output_name']).video_suffix or os.path.splitext(path)[1].lower()
                 if not name.lower().endswith(extension):
                     name += extension
                 relative = os.path.relpath(path, source_root)
@@ -922,7 +924,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 )
                 # Selected SP rows have already been validated for both disc workflows.
                 options = captured_track_options(sp_entry.track_key, row_index + 1, required=False)
-                video = (sp_entry.selected and not uses_main_output and sp_output_path.lower().endswith('.mkv')
+                video = (sp_entry.selected and not uses_main_output and sp_output_path.lower().endswith(('.mkv', '.mp4'))
                          and options['video_tracks'] != ())
                 sp_rows.append(EncodeRow(
                     source_path='',
@@ -1507,6 +1509,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         self._update_exe_button_progress(0, 'Preparing')
         controls = self.content_scroll.widget() if len(requests) > 1 else self.remux_mode_row
         controls.setEnabled(False)
+        self.video_container_combo.setEnabled(False)
         worker.progress.connect(self._on_exe_button_progress_value)
         worker.label.connect(self._on_exe_button_progress_text)
 
@@ -1519,9 +1522,14 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self._current_cancel_event = None
             self._encode_thread = None
             controls.setEnabled(True)
+            self.video_container_combo.setEnabled(True)
             self._reset_exe_button()
             if self._close_pending:
                 return
+            from src.runtime.gui_runtime_classes.video_container import show_fallbacks
+            for index, reasons in worker.mp4_fallbacks.items():
+                with self.disc_tasks.capture(index):
+                    show_fallbacks(self, requests[index].output_folder, reasons)
             message = '\n\n'.join(worker.messages)
             if worker.errors:
                 if encode:
@@ -1883,7 +1891,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 name_col = labels.index('output_name' if self._encode_input_mode == 'demux' else 'filename')
                 names = [self.table2.item(i, name_col).text() for i in range(self.table2.rowCount())]
                 sp_folders = {'sps', self._app_config.filenames.label("SP folder").casefold()}
-                eligible = [i for i, name in enumerate(names) if name.lower().endswith('.mkv')
+                eligible = [i for i, name in enumerate(names) if name.lower().endswith(('.mkv', '.mp4'))
                             and self.table2.cellWidget(i, sub_col) is not None
                             and not sp_folders.intersection(name.casefold().replace('\\', '/').split('/')[:-1])]
                 numbers = [episode_number(names[i]) for i in eligible]
@@ -1905,8 +1913,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             if isinstance(editor, EpisodeSubtitleEdit):
                 editor.match(path)
         self._update_language_combo_enabled_state()
-        if disc:
-            self._refresh_media_names()
+        self._refresh_media_names()
 
     def on_subtitle_folder_path_change(self):
         raw = self.subtitle_folder_path.text()

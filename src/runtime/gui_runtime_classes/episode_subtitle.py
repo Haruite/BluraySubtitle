@@ -72,8 +72,7 @@ class EpisodeSubtitleEdit(PathEdit):
             self.gui._episode_subtitle_edits[self.key] = (path, self.language.currentText() if path else '')
         self._display(path)
         self.gui._update_language_combo_enabled_state()
-        if 'bdmv_index' in self.gui.table2.property('columnKeys'):
-            self.gui._refresh_media_names()
+        self.gui._refresh_media_names()
 
     def choose(self):
         start = self.item.text() or self.gui.subtitle_folder_path.text().strip()

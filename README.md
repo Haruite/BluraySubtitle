@@ -40,6 +40,7 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 
 - In Blu-ray Remux and Encode, drop folders or ISOs into **Sources and playlists** to create one task per input. For continuous episode numbering across volumes, drop their parent folder.
 - Open [Edit task](docs/wiki/Blu-ray-Disc-Structure.md#disc-tasks-and-volume-order) and drag rows or tabs to set the run order. Select a row to switch tasks. Use **Task details** to edit names and paths.
+- **Video container** beside the output folder applies to all videos in Remux and Encode. The default is MKV. Change it in **Settings → Advanced → Video container**. With MP4 selected, rows that need soft subtitles, extra attachments or another unsupported feature fall back to MKV. Hover over the output filename for the reason. See [MP4 muxing tests](docs/development/media-pipeline-and-tool-selection.md#mp4-muxing-tests).
 - **Demux** uses the Remux audio settings. When renaming tracks, preserve the [track information and accompanying text files](docs/wiki/Media-Formats-and-Dolby-Vision.md#demux-and-remuxing).
 - **Mux track files** groups tracks with the same output name in one folder into an MKV. Set the delay to 0 for tracks already corrected elsewhere. Choose an output folder outside the input folder.
 - Click a disc’s **Title** or **Cover** to edit the title, replace the image or remove the cover. Choose default sources, title language and OCR threshold in **Settings → Disc parsing**.
@@ -48,7 +49,7 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 - For multi-angle discs, choose an **Angle** in the playlist table. The SP table offers other angles in full or as clips of the differences.
 - In **Edit tracks**, choose which tracks to keep and compare stream parameters across clips. Clear all video tracks to [export just audio or subtitles](docs/wiki/Blu-ray-Disc-Structure.md#output-formats-and-filenames). Customize [track names](docs/wiki/Blu-ray-Disc-Structure.md#menus-and-track-names) under **Settings → Filenames**.
 - **Automatically trim extra content** removes [recognized silent clips](docs/wiki/Blu-ray-Disc-Structure.md#automatic-episode-trimming) at either end. Use **Adjust time** to review the reasons, preview frames and change cuts.
-- Double-click **Subtitle path** to choose a subtitle per episode. Click **×** to clear it. Remux embeds the subtitle. To compress PGS subtitles, enable zlib under **Settings → Advanced → Matroska muxing**.
+- Double-click **Subtitle path** to choose a subtitle per episode. Click **×** to clear it. Remux embeds the subtitle. To compress PGS subtitles, enable zlib under **Settings → Advanced → Video container**.
 - **Allow partially missing non-video tracks** is off by default. When enabled, failed audio or subtitle clips leave gaps after retries. Missing video or a whole track still fails. See [missing-track handling](docs/development/media-pipeline-and-tool-selection.md#3-track-aligned-remux-fallback).
 - **Mux Dolby Vision** converts MEL to profile 8.1 and keeps profile 7 for FEL or unknown enhancement layers. Turning it off excludes the [enhancement layer](docs/wiki/Media-Formats-and-Dolby-Vision.md#profile-81-in-this-project).
 - Remux [preserves native 3D (MVC)](docs/wiki/Media-Formats-and-Dolby-Vision.md#blu-ray-3d-and-mvc) by default. Choose **3D Display Mode** in mpv’s context menu. For **MGVC**, only the AVC base layer is exported. Keep the disc for the enhancement data.
@@ -83,7 +84,7 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 - Built-in presets are read-only. Manage your presets under **Advanced** or edit parameters directly. For CPU encoding, edit the [encoder command](docs/wiki/Video-Encoding-and-VapourSynth.md#cpu-encoder-command) to use aomenc, rav1e or another encoder.
 - Each main or SP row can use its own VPy and per-track FLAC, AAC or Opus conversion. Subtitle modes include external, softsub and hardsub.
 - With **Demux** input, group tracks by output name and set encoding options per group below the table. Use a destination outside the input folder. Existing files with the same names block the job. See [track names and delays](docs/wiki/Media-Formats-and-Dolby-Vision.md#demux-and-remuxing).
-- With **Remux** input, MKV and MKA files appear with relative paths. Renaming an output keeps its subfolder. Track, chapter and attachment edits apply only to new outputs. Encode skips existing nonempty files, so choose a new output path to rerun a job.
+- With **Remux** input, MKV, MP4 and MKA files appear with relative paths. Renaming an output keeps its subfolder. Track, chapter and attachment edits apply only to new outputs. Encode skips existing nonempty files, so choose a new output path to rerun a job.
 - **Edit chapters** accepts Matroska XML and OGM text. Use XML to preserve multiple editions, nested chapters and multilingual titles. Replacing an attachment keeps its UID. Leave the UID blank on a new attachment to assign it automatically.
 - **Edit tracks** uses the main video as **0 ms**. For other audio and video tracks, a positive **Delay** starts the track later than the main video and a negative value starts it earlier. For subtitles, 0 keeps the original cue times. Clear the field to restore the original value. If a track would start before the beginning of the file, all tracks and chapters move forward together.
 - Videos selected in **Edit tracks** are encoded separately and muxed into one file. Dolby Vision enhancement layers follow their base video.
@@ -135,6 +136,7 @@ Merging loose subtitles or ZIP files with a BDMV folder requires only the GUI's 
 | --- | --- |
 | 7z and RAR subtitle archives | 7-Zip on Windows, `bsdtar` from `libarchive-tools` on Linux or system `tar` on macOS and FreeBSD |
 | Blu-ray Remux, Mux track files and muxing encoded output | MKVToolNix (`mkvmerge`, `mkvinfo`, `mkvextract`, `mkvpropedit`) |
+| MP4 input or output | FFmpeg and ffprobe alongside MKVToolNix |
 | Add Chapters To MKV | External chapter files need no MKVToolNix tools. Direct edits require `mkvpropedit`. Keeping existing chapters also requires `mkvextract`. |
 | Media inspection, decoding, chapter frame previews and audio conversion | `ffmpeg`, `ffprobe` |
 | FLAC or AAC audio conversion | `flac` 1.5.0 or later for FLAC. AAC supports `fdkaac`, qaac on Windows or native FFmpeg 9.1+ |

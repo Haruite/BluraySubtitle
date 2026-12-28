@@ -425,7 +425,7 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
             title = self.t('Encode outputs')
             description = self.t('Edit output names in the track list above. Video tracks in each group share these settings.')
         elif function_id == 4 and getattr(self, '_encode_input_mode', 'bdmv') == 'remux':
-            title = self.t('MKV and MKA files')
+            title = self.t('MKV, MP4 and MKA files')
             description = self._matroska_error or self.t(
                 'Subfolders are preserved. Track, chapter and attachment edits apply only to new outputs.')
         else:

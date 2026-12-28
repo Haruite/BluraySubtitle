@@ -289,7 +289,9 @@ class TrackFilePanel(QWidget):
             video = next((f for f in files if f.kind == 'video'), None)
             primary = video or next((f for f in files if f.kind in ('audio', 'subtitles')), files[0])
             output = QTableWidgetItem(str(target))
-            output.setToolTip('\n'.join(str(f.path.relative_to(self.source.root)) for f in files))
+            output.track_group = tuple(files)
+            output.source_hint = '\n'.join(str(f.path.relative_to(self.source.root)) for f in files)
+            output.setToolTip(output.source_hint)
             output.setData(Qt.ItemDataRole.UserRole, str(video.path) if video else '')
             table.setItem(row, columns['output_name'], output)
             if video:
@@ -309,6 +311,7 @@ class TrackFilePanel(QWidget):
             gui._match_episode_subtitles(gui._episode_folder_subtitles)
         else:
             gui.on_subtitle_folder_path_change()
+        gui._refresh_media_names()
 
     def request(self, output_folder: str) -> MuxRequest:
         if self.error or self.scan or self.debounce.isActive():

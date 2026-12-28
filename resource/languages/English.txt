@@ -2509,3 +2509,31 @@ Commentary for output {row} · Source range {start:.3f}–{end:.3f} s
 Excluded chapters and closing notices
 With an episode title but no volume title, the default format uses the folder or ISO name.
 Unnumbered special
+Video container
+Default for Remux and Encode
+Applies to all video outputs. Hover over an MKV filename to see why MP4 is unavailable.
+Reading Remux files
+MKV, MP4 and MKA files
+No MKV, MP4 or MKA files found.
+Unsupported video container · {value}
+Muxing MP4
+Pre-roll
+Using MKV instead of MP4. {reason}
+MP4 requires a working {tool}.
+MP4 cannot preserve the selected soft subtitles and their formatting.
+MP4 cannot preserve the selected Matroska attachments.
+The selected 3D video layout requires Matroska.
+MP4 export requires one video track.
+Matroska is required to preserve audio gaps or the audio gap sidecar.
+MP4 cannot preserve the selected codec · {codec}
+The selected video or chapter layout requires Matroska.
+MP4 verification failed.
+MP4 muxing or inspection failed · {error}
+Cannot verify the original video frame rate or count.
+The video packet count does not match the selected frames.
+The original video timestamps cannot be preserved in MP4.
+Could not align the audio samples for MP4.
+MP4 video or track layout verification failed.
+MP4 audio timing or track metadata verification failed.
+MP4 chapter verification failed.
+Audio conversion failed. The original track was kept.

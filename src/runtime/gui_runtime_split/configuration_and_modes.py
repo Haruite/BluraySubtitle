@@ -57,6 +57,9 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             table.setProperty('demuxOutputs', active and self.demux_radio.isChecked())
             table.viewport().update()
         self.remux_mode_row.setVisible(active)
+        for widget in (self.video_container_label, self.video_container_combo):
+            widget.setVisible(self.get_selected_function_id() == 4 or
+                              (active and not (mux or self.demux_radio.isChecked())))
         if active:
             self.disc_tasks.setVisible(not mux)
         loose = self.get_selected_function_id() == 4 and self._encode_input_mode == 'demux'

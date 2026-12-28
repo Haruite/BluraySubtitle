@@ -1055,6 +1055,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             lang_cfg = getattr(self, '_track_language_config', {})
             lang_cfg[key] = dict(getattr(self, '_last_track_language_map', {}) or {})
             self._track_language_config = lang_cfg
+            self._refresh_media_names()
         except Exception:
             self._show_error_dialog(traceback.format_exc())
 

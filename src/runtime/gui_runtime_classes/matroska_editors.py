@@ -545,6 +545,7 @@ def container_edit_button(gui, file, field, editor):
             try:
                 if dialog.exec():
                     gui._matroska_edits[file.path] = dialog.edits
+                    gui._refresh_media_names()
                     update_label()
             finally:
                 dialog.deleteLater()

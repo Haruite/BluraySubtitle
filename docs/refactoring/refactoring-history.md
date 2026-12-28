@@ -1968,3 +1968,7 @@ The reader checks menu jumps against chapter marks and source intervals to ident
 ## Episode and bonus menus across playlists
 
 The reader now checks numbered jumps and menu chapter tables independently of PlayItem boundaries. It matches play-all titles to complete source sequences, reads separate chapter menus and distinguishes compilations from their individual extras. For episode chains with incompatible audio joins, it can select exact standalone programs in the original order. GUI output preflight passed for 138 Blu-ray folders and ISO images in 32 groups.
+
+## MP4 output for Remux and Encode
+
+Remux and Encode share a container selector with MKV as the default. Each video row reserves both destinations when MP4 is requested. MKVToolNix supplies the video timeline and FFmpeg writes a private MP4 for verification. A failed check retains MKV and reports the reason on the output filename. Encode also accepts MP4 as Remux input. Tests covered 138 disc inputs, paired AVC fields, delayed audio, chapters, Dolby Vision and fallback without overwriting existing files. See [MP4 muxing tests](../development/media-pipeline-and-tool-selection.md#mp4-muxing-tests).

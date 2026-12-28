@@ -648,6 +648,19 @@ class LifecycleBootstrapMixin(BluraySubtitleGuiBase):
         output_path_layout.addWidget(self.output_folder_path)
         output_path_layout.addWidget(button_output)
         output_path_layout.addWidget(button_output_open)
+        from src.runtime.gui_runtime_classes.video_container import refresh_containers
+        self.video_container_label = QLabel(self.t('Video container'), output_path_row)
+        self.video_container_combo = StyledComboBox(output_path_row)
+        self.video_container_combo.addItem('MKV', 'mkv')
+        self.video_container_combo.addItem('MP4', 'mp4')
+        self.video_container_combo.setCurrentIndex(
+            self.video_container_combo.findData(self._app_config.remux.video_container))
+        self.video_container_combo.setToolTip(self.t(
+            'Applies to all video outputs. Hover over an MKV filename to see why MP4 is unavailable.'))
+        self.video_container_combo.currentIndexChanged.connect(lambda: refresh_containers(self))
+        output_path_layout.addWidget(self.video_container_label)
+        output_path_layout.addWidget(self.video_container_combo)
+        self.preserve_mvc_checkbox.toggled.connect(self._refresh_media_names)
         self.output_folder_row = output_path_row
         self.output_folder_row.setVisible(self.get_selected_function_id() in (3, 4))
         self.layout.addWidget(self.output_folder_row)

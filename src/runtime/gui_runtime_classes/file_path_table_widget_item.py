@@ -3,6 +3,8 @@ import os
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QTableWidgetItem
 
+from src.runtime.stream_naming import disc_track_name
+
 
 class FilePathTableWidgetItem(QTableWidgetItem):
     def __lt__(self, other):
@@ -18,6 +20,7 @@ class RelativeOutputItem(QTableWidgetItem):
 
     def __init__(self, name: str, relative_source):
         self.folder = os.path.dirname(relative_source)
+        self.video_suffix = ''
         super().__init__(name)
 
     def data(self, role):
@@ -30,6 +33,8 @@ class RelativeOutputItem(QTableWidgetItem):
         if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole) and value and self.folder:
             if os.path.normcase(os.path.dirname(value)) == os.path.normcase(self.folder):
                 value = os.path.basename(value)
+        if role == Qt.ItemDataRole.EditRole and value and self.video_suffix:
+            value = disc_track_name(value, self.video_suffix)
         super().setData(role, value)
 
     def filename(self):

@@ -109,12 +109,12 @@ vspipe --container y4m
         └── FFmpeg hardware encoder → .h264, .hevc, .ivf or temporary .mkv
         │
         ▼
-final MKV with selected audio, subtitles, chapters, attachments, and metadata
+MKV or MP4 with compatible tracks, chapters and metadata
 ```
 
-The default script reads elementary video with BestSource. Selected SP and main audio undergo cleanup and conversion together before muxing. Remux-source Encode reads the existing MKV directly.
+The default script reads elementary video with BestSource. Selected SP and main audio undergo cleanup and conversion together before muxing. Remux-source Encode reads MKV directly and stages MP4 in a temporary MKV.
 
-`vspipe` supplies Y4M frames to the encoder through a pipe, so a normal encode does not need a full uncompressed intermediate video file. The encoded video is temporary and becomes a track in the final MKV.
+`vspipe` supplies Y4M frames to the encoder through a pipe, so a normal encode does not need a full uncompressed intermediate video file. The encoded video is temporary and becomes a track in the output container.
 
 Set `VSPIPE_PATH` in **Settings → External tools** to the VSPipe executable for Encode and FrameCheck. A separate VapourSynth installation needs its own Python bindings and filter scripts such as `mvsfunc.py`. On Linux, `PLUGIN_PATH` supplies the directory of compatible plugins to the selected VSPipe. Set the encoder and VSEdit paths in their corresponding rows.
 
@@ -257,7 +257,7 @@ Identify the defect before enabling dehalo or dering together. Grain, paper text
 
 **Output comparison images** writes a source/encoded PNG pair under `<actual output folder>/Compare`, selecting matching pictures by zero-based video frame number.
 
-**Check corrupted frames** reruns the exact encoding VPy and compares every output frame with the final MKV using FFmpeg PSNR, also checking frame counts and decoder errors. `<actual output folder>/FrameCheck/<name>.frame-check.json` records `pass`, `suspect` (low PSNR), `fail` (count/decode error), or `error` (checker failure). Non-pass results retain the MKV and add a row warning; visual review remains necessary.
+**Check corrupted frames** reruns the exact encoding VPy and compares every output frame with the final video using FFmpeg PSNR, also checking frame counts and decoder errors. `<actual output folder>/FrameCheck/<name>.frame-check.json` records `pass`, `suspect` (low PSNR), `fail` (count/decode error), or `error` (checker failure). Non-pass results retain the output and add a row warning for visual review.
 
 The frame-check switch is on Encode; its luma/chroma thresholds are under **Settings > Advanced > Default encode settings**. `encode.frame_check_luma_psnr_threshold_db` and `encode.frame_check_chroma_psnr_threshold_db` accept `0.0`–`100.0` and default to `30.0`; U/V share the chroma value. Any applicable plane below its threshold makes a frame suspicious. Higher thresholds increase sensitivity and false positives.
 
@@ -297,13 +297,15 @@ If automatic cropping changes the coded dimensions, each Dolby Vision L5 active-
 
 After the final MKV is published, BluraySubtitle re-probes the static fields it added automatically and reruns the active dynamic-metadata checks. Dolby Vision must report profile 8 with the same RPU frame count as the VPy output. A mismatch retains the MKV, records a non-overwriting warning report, and lets later rows continue.
 
+For MP4 output, the same checks run before publication. FFmpeg extracts an Annex B stream for the dynamic metadata tools. If muxing or verification fails, the row uses MKV. Hover over its output filename for the reason. See [MP4 muxing tests](../development/media-pipeline-and-tool-selection.md#mp4-muxing-tests).
+
 ## VFR video and timing
 
-CFR and VFR encoding both preserve the source MKV presentation timestamps and video start offset. Each VFR frame's presentation time comes from its timestamp; nominal frame rates alone cannot establish whether timelines match.
+CFR and VFR encoding both preserve the presentation timestamps and video start offset of Remux input. Each VFR frame's presentation time comes from its timestamp; nominal frame rates alone cannot establish whether timelines match.
 
 ### Implementation notes
 
-For elementary video from Blu-ray or Demux input, the VPy frame count and rate plus the start offset define the timeline. Remux input uses video presentation timestamps from `mkvextract timestamps_v2`. The output mux applies the timeline with `mkvmerge --timestamps`.
+For elementary video from Blu-ray or Demux input, the VPy frame count and rate plus the start offset define the timeline. For MP4 input, FFmpeg first creates a private Matroska copy in the output folder. Allow space for this copy while the row runs. Remux input uses video presentation timestamps from `mkvextract timestamps_v2`. For interlaced AVC with two timestamps per decoded source frame, a frame-preserving script uses the first timestamp of each field pair. The output mux applies the timeline with `mkvmerge --timestamps`.
 
 [Prefix tests](../../README.md#how-do-i-run-a-short-encode-test) read timestamps for the actual output frame count and its end boundary. An unavailable source frame count or timestamps requiring sub-microsecond precision requires full-track extraction.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
 import tempfile
 import threading
@@ -15,7 +16,7 @@ from unittest.mock import Mock, patch
 from src.bdmv.metadata import read_metadata
 from src.bdmv.navigation import Navigation, read_navigation
 from src.bdmv.selection import plan_disc
-from src.runtime import TaskCancelled
+from src.runtime import TaskCancelled, mp4
 from src.runtime.disc_demux import DemuxError, DiscDemuxer, DiscMedia, Piece, Source, Track
 from src.runtime.encode_tracks import disc_video
 from src.runtime.remux import RemuxRequest, reserve_remux_outputs
@@ -258,6 +259,65 @@ class RemuxWorkflowTests(unittest.TestCase):
             episode_output_names=tuple(output_names),
             episode_subtitle_languages=tuple('eng' for _ in configuration),
         )
+
+    def test_mp4_and_fallback_names_are_exclusive_across_discs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            request = self._request(Path(folder), {0: {}}, [], ['Movie.mp4'])
+            planned = set()
+            reserve_remux_outputs(request, planned)
+            for name in ('Movie.mp4', 'Movie.mkv'):
+                with self.assertRaises(ValueError):
+                    reserve_remux_outputs(replace(request, episode_output_names=(name,)), planned)
+            with self.assertRaises(ValueError):
+                reserve_remux_outputs(replace(request, save_audio_gaps=True), {
+                    os.path.normcase(str(Path(request.output_folder) / 'Movie.mkv.audio-gaps.json'))
+                })
+            self.assertFalse(Path(request.output_folder).exists())
+
+    def test_verification_precedes_publication_and_never_masks_cancellation_or_collision(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'output.mp4'
+            candidate = path.with_name('temporary.mp4')
+            candidate.write_bytes(b'candidate')
+            cancel = threading.Event()
+            reason = mp4.attempt(lambda: candidate, path, cancel, Mock(side_effect=ValueError('bad timing')))
+            self.assertIn('bad timing', reason)
+            self.assertFalse(path.exists())
+            with self.assertRaises(TaskCancelled):
+                mp4.attempt(Mock(side_effect=TaskCancelled()), path, cancel)
+            fallback = path.with_suffix('.mkv')
+            fallback.write_bytes(b'keep')
+            with self.assertRaises(FileExistsError):
+                mp4.attempt(lambda: candidate, path, cancel)
+            self.assertEqual(fallback.read_bytes(), b'keep')
+            fallback.unlink()
+            self.assertFalse(mp4.attempt(lambda: candidate, path, cancel))
+            self.assertEqual(path.read_bytes(), b'candidate')
+
+    def test_field_clock_needs_both_field_order_and_a_complete_paired_grid(self):
+        stream = {'codec_name': 'h264', 'time_base': '1/100000', 'field_order': 'tt'}
+        def timing(positions, count):
+            data = ''.join(f'{round(x * 1001 * 100000 / 60000)}\n' for x in positions)
+            with patch.object(mp4, '_command', return_value=data):
+                return mp4._timing('source.mkv', stream, '30000/1001', count, None)
+
+        self.assertEqual(timing([0, 1, 4, 5, 2, 3], 3), (60000, 1001, 2, 6))
+        self.assertEqual(timing([0, 4, 2], 3), (30000, 1001, 1, 3))
+        for invalid in ([0, 1, 4, 5, 2, 2], [0, 1, 2, 4, 3, 5], [0, 1, 2, 3, 6, 7]):
+            with self.assertRaises(ValueError):
+                timing(invalid, 3)
+        stream['field_order'] = 'progressive'
+        with self.assertRaises(ValueError):
+            timing(range(6), 3)
+
+    def test_mp4_keeps_unsupported_tracks_and_chapter_structures_in_mkv(self):
+        self.assertFalse(mp4.incompatibility(video='hevc', audio=['truehd', 'flac']))
+        for selection in (dict(subtitles=True), dict(attachments=True), dict(videos=2), dict(stereo=True),
+                          dict(gaps=True), dict(audio=['aac', 'opus']), dict(video='vc1')):
+            self.assertTrue(mp4.incompatibility(**selection))
+        for atom in ('<ChapterAtom/>', '<ChapterDisplay/><ChapterDisplay/>', '<ChapterFlagHidden>1</ChapterFlagHidden>'):
+            self.assertFalse(mp4.simple_chapters(
+                f'<Chapters><EditionEntry><ChapterAtom>{atom}</ChapterAtom></EditionEntry></Chapters>'))
 
     def test_another_disc_cannot_claim_a_main_or_sp_output(self):
         with tempfile.TemporaryDirectory() as folder:

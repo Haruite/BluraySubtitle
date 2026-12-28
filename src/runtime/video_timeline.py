@@ -212,6 +212,7 @@ def extract_video_timeline(
         *,
         frame_count: int | None = None,
         source_frame_count: int | None = None,
+        check_paired_fields: bool = False,
 ) -> VideoTimeline:
     """Read the container timeline once without decoding the source video."""
     if os.path.exists(timestamps_path):
@@ -220,7 +221,7 @@ def extract_video_timeline(
         raise TaskCancelled()
     if (
             frame_count is not None and source_frame_count is not None
-            and frame_count < source_frame_count
+            and frame_count < source_frame_count and not check_paired_fields
     ):
         return _extract_prefix_timeline(
             source_path, timestamps_path, frame_count, cancel_event,
@@ -257,6 +258,18 @@ def extract_video_timeline(
             process.kill()
             process.wait()
     timeline = VideoTimeline.read(timestamps_path)
+    # AVC PAFF has a timestamp per field. Confirm the decoded source count and field
+    # order before pairing them, so trims and frame-coded interlacing stay unchanged.
+    if check_paired_fields and source_frame_count and len(timeline.timestamps_ns) == 2 * source_frame_count + 1:
+        probe = run_command(
+            [tool_path("FFPROBE_PATH"), '-v', 'error', '-select_streams', 'v:0',
+             '-show_entries', 'stream=field_order', '-of', 'csv=p=0', source_path],
+            capture_output=True, text=True, encoding='utf-8', errors='replace', cancel_event=cancel_event,
+        )
+        if probe.returncode == 0 and probe.stdout.strip().partition(',')[0] in ('tt', 'bb', 'tb', 'bt'):
+            timeline = VideoTimeline(timeline.timestamps_ns[::2])
+            os.unlink(timestamps_path)
+            return timeline.write_prefix(timestamps_path, frame_count or source_frame_count)
     if frame_count is not None:
         if not 0 < frame_count < len(timeline.timestamps_ns):
             raise ValueError(translate_text(

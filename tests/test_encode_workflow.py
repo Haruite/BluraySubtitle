@@ -26,7 +26,7 @@ from src.runtime.encode_source import ActualEncodeSource
 from src.runtime.hardware_encode import GpuEncodeDevice, VideoEncodeChoice, hardware_encode_command
 from src.runtime.matroska_input import signature
 from src.runtime.services import BluraySubtitle
-from src.runtime.video_timeline import VideoTimeline
+from src.runtime.video_timeline import VideoTimeline, extract_video_timeline
 
 
 def _settings() -> EncodeSettings:
@@ -340,6 +340,43 @@ class EncodeWorkflowTests(unittest.TestCase):
                         self.assertNotEqual(artifact, output_path)
                         self.assertEqual((artifact / 'frame.png').read_bytes(), b'partial image')
                         self.assertFalse(output_path.exists())
+
+    def test_interlaced_source_pairs_timestamps_before_trimming_frames(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'frames.txt'
+
+            def run(args, **options):
+                if 'timestamps_v2' in args:
+                    target.write_text('# timestamp format v2\n0\n16.68\n33.37\n50.05\n66.73\n83.42\n100.10\n')
+                    return SimpleNamespace(communicate=lambda timeout: ('', ''), poll=lambda: 0, returncode=0)
+                return SimpleNamespace(returncode=0, stdout='tt\n')
+
+            with patch('src.runtime.video_timeline.run_command', side_effect=run):
+                timeline = extract_video_timeline('source.mkv', 0, str(target), frame_count=2,
+                                                  source_frame_count=3, check_paired_fields=True)
+            self.assertEqual(timeline.timestamps_ns, (0, 33_370_000, 66_730_000))
+            self.assertEqual(VideoTimeline.read(str(target)), timeline)
+
+    def test_remux_input_can_change_video_container_and_reserves_the_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, output = root / 'source', root / 'output'
+            source.mkdir()
+            script = root / 'clip.vpy'
+            script.touch()
+            for src, dst in [('mkv', 'mp4'), ('mp4', 'mkv'), ('mp4', 'mp4')]:
+                path = source / ('clip.' + src)
+                path.write_bytes(b'source')
+                row = EncodeRow(str(path), str(output / ('clip.' + dst)), str(script),
+                                source_signature=signature(path), video_tracks=('0',), source_video_ids=('0',))
+                self.assertTrue(row.encodes_video)
+                request = EncodeRequest('remux', str(source), str(output), (row,), (), _settings())
+                validate_encode_request(request)
+            output.mkdir()
+            (output / 'clip.mkv').write_bytes(b'existing')
+            with self.assertRaises(FileExistsError):
+                validate_encode_request(request)
+            self.assertEqual((output / 'clip.mkv').read_bytes(), b'existing')
 
     def test_nested_remux_rows_keep_their_parent_and_reject_replaced_sources(self):
         with tempfile.TemporaryDirectory() as directory:

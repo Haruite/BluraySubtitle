@@ -35,6 +35,8 @@ class MediaWorker(QThread):
         self._context = copy_context()
         self.cancel_event = Event()
         self.messages = []
+        self.mp4_fallbacks = {}
+        self._request_index = 0
         self.errors = False
         self.canceled = False
 
@@ -59,6 +61,7 @@ class MediaWorker(QThread):
         encode = isinstance(request, EncodeRequest)
         root = request.source_root if encode else request.bdmv_path
         service = BluraySubtitle(root, progress_dialog=self._progress, disc_folders=[])
+        self.mp4_fallbacks[self._request_index] = service.mp4_fallbacks
         if encode:
             result = service.episodes_encode(request, cancel_event=self.cancel_event)
             if not isinstance(result, EncodeBatchResult):
@@ -74,6 +77,7 @@ class MediaWorker(QThread):
     def _run(self):
         total = len(self.requests)
         for current, request in enumerate(self.requests, 1):
+            self._request_index = current - 1
             if self.cancel_event.is_set():
                 self.canceled = True
                 break

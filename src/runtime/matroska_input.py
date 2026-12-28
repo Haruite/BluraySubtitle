@@ -1,4 +1,4 @@
-"""Read-only Matroska inventory and edits captured for the new output container."""
+"""Read-only Remux inventory and edits captured for the new output container."""
 from __future__ import annotations
 
 import hashlib
@@ -70,15 +70,20 @@ def export_attachment(source, entry, destination: Path, cancel):
         if entry.replacement:
             path = Path(entry.replacement)
         else:
-            result = run_command([require_tool_path('MKV_EXTRACT_PATH'), source, 'attachments',
-                                  f'{entry.id}:{path}'], capture_output=True, text=True, encoding='utf-8',
+            if Path(source).suffix.lower() == '.mp4':
+                command = [require_tool_path('FFMPEG_PATH'), '-nostdin', '-v', 'error', '-i', str(source),
+                           '-map', f'0:v:disp:attached_pic:{entry.id - 1}', '-frames:v', '1',
+                           '-c', 'copy', '-f', 'image2', '-update', '1', str(path)]
+            else:
+                command = [require_tool_path('MKV_EXTRACT_PATH'), source, 'attachments', f'{entry.id}:{path}']
+            result = run_command(command, capture_output=True, text=True, encoding='utf-8',
                                  errors='replace', cancel_event=cancel)
             if result.returncode not in (0, 1) or not path.is_file():
                 raise RuntimeError(result.stderr or result.stdout or translate_text('Attachment extraction failed'))
         with path.open('rb') as stream, destination.open('xb') as out:
             try:
                 while block := stream.read(1024 * 1024):
-                    if cancel.is_set():
+                    if cancel is not None and cancel.is_set():
                         raise TaskCancelled()
                     out.write(block)
                 out.flush()
@@ -249,13 +254,18 @@ def inspect_input(path, cancel_event=None):
             or not any(t['type'] in ('video', 'audio', 'subtitles') for t in tracks)):
         raise ValueError(translate_text('Invalid MKV or MKA track layout: {path}').format(path=path))
     duration = info.get('container', {}).get('properties', {}).get('duration', 0) / 1e9
-    if duration <= 0:
-        raise ValueError(translate_text('Cannot determine duration: {path}').format(path=path))
-    result = run_command([require_tool_path('FFPROBE_PATH'), '-v', 'error', '-show_streams', '-of', 'json', str(path)],
+    mp4 = path.suffix.lower() == '.mp4'
+    result = run_command([require_tool_path('FFPROBE_PATH'), '-v', 'error', '-show_streams',
+                          *(['-show_format'] if mp4 else []), '-of', 'json', str(path)],
                          capture_output=True, text=True, encoding='utf-8', errors='replace', cancel_event=cancel_event)
     if result.returncode:
         raise ValueError(translate_text('Could not identify media tracks: {path}').format(path=path))
-    probes = json.loads(result.stdout)['streams']
+    document = json.loads(result.stdout)
+    if mp4:
+        duration = float(document.get('format', {}).get('duration', 0))
+    if duration <= 0:
+        raise ValueError(translate_text('Cannot determine duration: {path}').format(path=path))
+    probes = document['streams']
     streams = []
     # FFprobe counts attachments and cover images. Keep mkvmerge IDs from selection to final mux.
     for track in tracks:
@@ -266,19 +276,64 @@ def inspect_input(path, cancel_event=None):
             raise ValueError(translate_text('Could not identify media tracks: {path}').format(path=path))
         probes.remove(details)
         props = track['properties']
+        name = props.get('track_name', '')
+        if mp4:
+            handler = details.get('tags', {}).get('handler_name', '')
+            if handler not in ('VideoHandler', 'SoundHandler', 'SubtitleHandler'):
+                name = handler
         start = props.get('minimum_timestamp')
+        if mp4 and details.get('start_time') is not None:
+            start = round(float(details['start_time']) * 1_000_000_000)
         if start is None and kind in ('audio', 'video'):
             start = first_packet_ns(path, details['index'], cancel_event)
         streams.append(dict(details, index=str(track['id']), track_id=track['id'], track_number=props.get('number'),
                             track_type=track['type'], codec_id=props.get('codec_id'), language=props.get('language', 'und'),
-                            bcp47=props.get('language_ietf', ''), track_name=props.get('track_name', ''),
+                            bcp47=props.get('language_ietf', ''), track_name=name,
                             track_uid=props.get('uid'), minimum_timestamp=start,
                             _detail_streams=[details]))
+    if mp4 and any(s['codec_type'] in ('audio', 'video', 'subtitle') and not s['disposition'].get('attached_pic')
+                   for s in probes):
+        raise ValueError(translate_text('Could not identify media tracks: {path}').format(path=path))
     _link_enhancement_layers(streams)
-    attachments = tuple(Attachment(t['id'], t['file_name'], t['content_type'], str(t['properties'].get('uid', '')),
-                                   t['size'], t.get('description', '')) for t in info.get('attachments', []))
+    # MP4 attachment IDs start at zero and the reported UID changes on each probe.
+    attachments = tuple(Attachment(i if mp4 else t['id'], t['file_name'], t['content_type'],
+                                   '' if mp4 else str(t['properties'].get('uid', '')),
+                                   t['size'], t.get('description', ''))
+                        for i, t in enumerate(info.get('attachments', []), 1))
     has_mvc = any(track['type'] == 'video' and is_mvc_video(track['properties']) for track in tracks)
     return MatroskaInput(str(path), stamp, duration, tuple(streams), attachments, bool(info.get('chapters')), has_mvc)
+
+
+def prepare_mp4_input(source, work: Path, cancel_event) -> str:
+    """Give the existing timestamp, DV and audio tools a private, indexed Matroska input."""
+    original = inspect_input(Path(source), cancel_event)
+    target = work / 'source.mkv'
+    # MKVToolNix identifies TrueHD in QuickTime but writes it as A_QUICKTIME.
+    # FFmpeg preserves the native audio codec, edit-list offsets and chapter starts.
+    args = [require_tool_path('FFMPEG_PATH'), '-nostdin', '-v', 'error', '-n', '-copyts', '-i', str(source),
+            '-c', 'copy', '-avoid_negative_ts', 'disabled', '-map_chapters', '0']
+    for index, track in enumerate(original.streams):
+        args += ['-map', f"0:{track['_detail_streams'][0]['index']}"]
+        if track['track_name']:
+            args += [f'-metadata:s:{index}', 'title=' + track['track_name']]
+        if track['codec_name'] == 'mov_text':
+            args += [f'-c:{index}', 'srt']
+    for entry in original.attachments:
+        image = work / f'cover-{entry.id}'
+        export_attachment(source, entry, image, cancel_event)
+        args += ['-attach', str(image), f'-metadata:s:t:{entry.id - 1}', 'mimetype=' + entry.mime_type,
+                 f'-metadata:s:t:{entry.id - 1}', 'filename=' + entry.filename]
+    result = run_command([*args, str(target)], cancel_event=cancel_event, log_template='Mux command: {command}')
+    if result.returncode or not target.is_file():
+        raise RuntimeError(translate_text('Could not identify media tracks: {path}').format(path=source))
+    staged = inspect_input(target, cancel_event)
+    if (len(staged.streams) != len(original.streams) or staged.has_chapters != original.has_chapters
+            or len(staged.attachments) != len(original.attachments)
+            or any((a['index'], a['codec_type'], 'subrip' if a['codec_name'] == 'mov_text' else a['codec_name'])
+                   != (b['index'], b['codec_type'], b['codec_name'])
+                   for a, b in zip(original.streams, staged.streams))):
+        raise ValueError(translate_text('Could not identify media tracks: {path}').format(path=source))
+    return str(target)
 
 
 def scan_matroska(root, cancel_event):
@@ -297,7 +352,7 @@ def scan_matroska(root, cancel_event):
             path = Path(directory) / name
             if path.is_symlink():
                 raise ValueError(translate_text('Cannot copy a linked path: {path}').format(path=path))
-            if path.suffix.lower() in ('.mkv', '.mka'):
+            if path.suffix.lower() in ('.mkv', '.mp4', '.mka'):
                 try:
                     yield inspect_input(path, cancel_event)
                 except (KeyError, TypeError, json.JSONDecodeError) as error:

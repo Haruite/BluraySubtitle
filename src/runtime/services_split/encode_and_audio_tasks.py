@@ -86,7 +86,7 @@ from src.runtime.video_crop import (
 )
 from src.runtime.vpy_output import VpyOutputGeometry, remove_vpy_output_format, vpy_with_output_format
 from src.runtime.vpy_templates import bind_vpy_paths, demux_prefix_frames, demux_script
-from src.runtime import TaskCancelled, worker_process_context
+from src.runtime import TaskCancelled, mp4, worker_process_context
 from ...core.i18n import translate_text
 from ...exports.utils import (
     run_command,
@@ -1516,6 +1516,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             hdr_to_sdr: bool = False,
             input_mode: str = 'remux',
             container_edits: ContainerEdits = ContainerEdits(),
+            mp4_source: str = '',
     ) -> None:
         vpy_path = os.path.normpath(os.path.abspath(str(vpy_path or '').strip()))
         if not os.path.isfile(vpy_path):
@@ -2074,6 +2075,10 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                 output_timeline = extract_video_timeline(
                     source_media, int(video_track['id']), output_timestamps_path,
                     cancel_event, frame_count=expected_output_frames,
+                    check_paired_fields=(
+                        video_track.get('properties', {}).get('codec_id') == 'V_MPEG4/ISO/AVC'
+                        and video_track['properties'].get('tag_number_of_frames') != str(source_frame_count)
+                    ),
                     # FFprobe's printed times have microsecond precision.
                     source_frame_count=(
                         source_frame_count if timestamp_scale % 1_000 == 0 else None
@@ -2259,24 +2264,39 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                         )
                         hdr10plus_metadata_active = False
             soft_subtitle = subtitle_path if subtitle_mode == 'soft' else ''
-            failure_stage = 'Final Matroska mux'
+            failure_stage = 'Final MP4 mux' if output_file.lower().endswith('.mp4') else 'Final Matroska mux'
+
+            def verify_mp4(path: Path):
+                self._progress(text=translate_text('Verifying final video metadata: {name}').format(name=progress_name))
+                verify_final_video_metadata(str(path), expected_final_video_metadata, automatic_metadata_arguments)
+
+                def verify_stream(stream):
+                    if hdr10plus_metadata_active:
+                        verify_hdr10plus_metadata(stream)
+                    if dolby_vision_metadata_active:
+                        verify_dolby_vision_rpu(stream, expected_output_frames, 8)
+
+                if hdr10plus_metadata_active or dolby_vision_metadata_active:
+                    mp4.verify_dynamic_hdr(path, verify_stream, cancel_event)
 
             def report_track_progress(operation: str) -> None:
                 self._progress(text=self.t('{operation}: {name}').format(operation=operation, name=progress_name))
 
             if disc_media is not None:
-                report_track_progress(self.t('Muxing final Matroska output'))
-                mux_disc(
-                    disc_media, output_file, Path(disc_media.work_folder),
+                report_track_progress(self.t('Muxing MP4') if output_file.lower().endswith('.mp4')
+                                      else self.t('Muxing final Matroska output'))
+                reason = mux_disc(
+                    disc_media, output_file, Path(disc_media.work_folder), verify_mp4=verify_mp4,
                     encoded_video_file=encoded_path, video_timestamps_file=output_timestamps_path,
                     encoded_video_hdr=expected_final_video_metadata if hardware_device else None,
                     encoded_video_bt709=encoded_video_bt709, subtitle_file=soft_subtitle,
                     subtitle_language=subtitle_language, compress_pgs=compress_pgs, cancel_event=cancel_event,
                 )
             else:
-                mux_with_audio_conversion(
+                reason = mux_with_audio_conversion(
                     source_media,
                     output_file,
+                    cancel_event=cancel_event, verify_mp4=verify_mp4, mp4_source=mp4_source,
                     container_edits=container_edits,
                     selected_audio_tracks=selected_audio_tracks,
                     selected_subtitle_tracks=selected_subtitle_tracks,
@@ -2295,51 +2315,56 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     progress_callback=report_track_progress,
                     warning_callback=self.encode_warnings.append,
                 )
-            self._progress(text=translate_text(
-                'Verifying final video metadata: {name}'
-            ).format(name=progress_name))
-            final_verification_errors = []
-            try:
-                verify_final_video_metadata(
-                    output_file,
-                    expected_final_video_metadata,
-                    automatic_metadata_arguments,
-                )
-            except TaskCancelled:
-                raise
-            except Exception as error:
-                final_verification_errors.append(error)
-            if hdr10plus_metadata_active:
+            if reason and output_file.lower().endswith('.mp4'):
+                self.mp4_fallbacks[output_file] = reason
+                output_file = str(Path(output_file).with_suffix('.mkv'))
+                self.encode_warnings.append(f'{Path(output_file).name} · {reason}')
+            if not output_file.lower().endswith('.mp4'):
+                self._progress(text=translate_text(
+                    'Verifying final video metadata: {name}'
+                ).format(name=progress_name))
+                final_verification_errors = []
                 try:
-                    verify_hdr10plus_metadata(output_file)
-                except TaskCancelled:
-                    raise
-                except Exception as error:
-                    final_verification_errors.append(error)
-                    hdr10plus_metadata_active = False
-            if dolby_vision_metadata_active:
-                try:
-                    verify_dolby_vision_rpu(
+                    verify_final_video_metadata(
                         output_file,
-                        expected_output_frames,
-                        8,
+                        expected_final_video_metadata,
+                        automatic_metadata_arguments,
                     )
                 except TaskCancelled:
                     raise
                 except Exception as error:
                     final_verification_errors.append(error)
-            if final_verification_errors:
-                _record_nonblocking_hdr_automation_failure(
-                    self,
-                    output_file,
-                    output_file,
-                    'Final HDR metadata verification',
-                    'Final HDR metadata verification failed; the output was '
-                    'retained: {path}. Error report: {report}',
-                    RuntimeError('; '.join(
-                        str(error) for error in final_verification_errors
-                    )),
-                )
+                if hdr10plus_metadata_active:
+                    try:
+                        verify_hdr10plus_metadata(output_file)
+                    except TaskCancelled:
+                        raise
+                    except Exception as error:
+                        final_verification_errors.append(error)
+                        hdr10plus_metadata_active = False
+                if dolby_vision_metadata_active:
+                    try:
+                        verify_dolby_vision_rpu(
+                            output_file,
+                            expected_output_frames,
+                            8,
+                        )
+                    except TaskCancelled:
+                        raise
+                    except Exception as error:
+                        final_verification_errors.append(error)
+                if final_verification_errors:
+                    _record_nonblocking_hdr_automation_failure(
+                        self,
+                        output_file,
+                        output_file,
+                        'Final HDR metadata verification',
+                        'Final HDR metadata verification failed; the output was '
+                        'retained: {path}. Error report: {report}',
+                        RuntimeError('; '.join(
+                            str(error) for error in final_verification_errors
+                        )),
+                    )
             if check_corrupted_frames:
                 self._progress(text=translate_text(
                     'Checking encoded frames: {name}'

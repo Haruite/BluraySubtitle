@@ -438,7 +438,7 @@ def plan_mux(rows: list[TrackFile], folder: str, compress_pgs: bool = False, com
 
 
 def track_media(rows: tuple[TrackFile, ...], work: Path, *, combine_dv: bool, progress,
-                cancel_event, audio_settings=None, audio_choices=()) -> DiscMedia:
+                cancel_event, audio_settings=None, audio_choices=(), mp4_output=False) -> DiscMedia:
     """Resolve one output group. Encode consumes elementary video directly, including a verified EL."""
     encode = audio_settings is not None
     for row in rows:
@@ -475,7 +475,7 @@ def track_media(rows: tuple[TrackFile, ...], work: Path, *, combine_dv: bool, pr
                           default=row.default, fps=row.fps, layer_path=layer_path if row.kind == 'video' else '')
             if encode and row.kind == 'audio':
                 target = next(choices)
-                if target or audio_settings.cleanup_enabled:
+                if target or audio_settings.cleanup_enabled or mp4_output:
                     track = _audio_input(track, target, cancel_event)
             tracks.append(track)
     rates = [t.fps for t in tracks if t.kind == 'video']
@@ -483,7 +483,8 @@ def track_media(rows: tuple[TrackFile, ...], work: Path, *, combine_dv: bool, pr
     media = DiscMedia(tuple(tracks), 0, cover=cover, fps=fps, enhancement=layer_path,
                       work_folder=str(work), chapter_file=chapters)
     if encode:
-        media = prepare_audio(media, work, audio_settings, clean=True, cancel_event=cancel_event, progress=progress)
+        media = prepare_audio(media, work, audio_settings, clean=True, mp4_output=mp4_output,
+                              cancel_event=cancel_event, progress=progress)
     return media
 
 
