@@ -8,6 +8,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QTableWidgetItem
 
+from src.bdmv.chapter import PTS_HZ
 from src.core.disc_options import SP_CATEGORIES, sp_default
 from src.core.i18n import translate_text
 from src.runtime.stream_naming import disc_track_name
@@ -19,6 +20,8 @@ SP_STANDALONE_TRACKS_ROLE = Qt.ItemDataRole.UserRole + 6
 class MainAttachment(NamedTuple):
     row: int
     selected: bool
+    episode_detail: str = ""
+    commentary_window: tuple[int, int] | None = None
 
 
 class SpSelectionItem(QTableWidgetItem):
@@ -99,6 +102,10 @@ class SpSelectionItem(QTableWidgetItem):
             elif self.main_match and not self.main_match.selected and not self.scan_disabled:
                 reason = translate_text('Main output {row} is unchecked. Select this SP to export it separately.').format(
                     row=self.main_match.row + 1)
+            elif self.attachment and self.attachment.commentary_window and self.tracks_selected:
+                start, end = self.attachment.commentary_window
+                reason = translate_text('Commentary for output {row} · Source range {start:.3f}–{end:.3f} s').format(
+                    row=self.attachment.row + 1, start=start / PTS_HZ, end=end / PTS_HZ)
             else:
                 reason = translate_text(self.default_reason)
             return f'{category}{status}\n{reason}'

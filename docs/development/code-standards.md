@@ -86,7 +86,7 @@ Keep both language versions of these standards synchronized, and record confirme
 
 ## 10. Confirmed Product Constraints
 
-Keep only product semantics and exceptions that are easy to misinterpret. Describe routine operations in user guides and implementation details in development documents.
+Reserve this section for special product requirements and exceptions that cannot be inferred from standard design practice.
 
 - Prefer [disc navigation](../wiki/Blu-ray-Disc-Structure.md#how-the-automatic-main-playlist-estimate-works) for main playlists and episode order. Fall back to scoring without counting menu loops repeatedly. A selected disc with no selected feature supplies only extras.
 - Identify tracks by STN category and ordinal within an MPLS, even across PID changes or gaps. Across playlists, compare sets of `(absolute M2TS path, PID)` pairs. Save the source MPLS and STN slot with each selection.

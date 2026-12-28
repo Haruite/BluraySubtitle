@@ -457,7 +457,9 @@ A bonus-disc banner or a menu explicitly identifying a recording-session collect
 
 **Disc details → Main playlist selection** shows the initial choices and the evidence for each candidate. Scores are relative to the highest score on this disc, set to 100. Distinct scores that round to the same two decimal places display five decimal places. A lower-scoring playlist can win when the menu identifies the feature, a picture language matches the preference or a related cut has a more complete track selection. Changing the checkboxes later preserves this record of the scan.
 
-The top menu itself is excluded when identified. A menu choice must cover at least 75% of the longest distinct video duration on the disc to take priority over the estimate below. If several choices qualify, their scores decide. Missing or ambiguous navigation falls back to the same estimate.
+Some top menus have just one playback button per episode, with chapters listed in the feature's pop-up menu. The reader follows the jumps in both menus. If consecutive episode numbers target one playlist and the pop-up pages cover exactly the chapters in each episode, that playlist takes priority even over a longer bonus event. Episode buttons supply episode titles and the pop-up supplies chapter names. The reader adds no other episodes by runtime. A numbered, episode-length version with a clean opening or ending counts as an alternate episode. Standalone short clips retain their opening or ending category.
+
+The top menu itself is excluded when identified. Without this complete index, a menu choice must cover at least 75% of the longest distinct video duration on the disc to take priority over the estimate below. If several choices qualify, their scores decide. Missing or ambiguous navigation falls back to the same estimate.
 
 ```text
 r = number of distinct (clip, STC ID, INTime, OUTTime) windows / number of PlayItems
@@ -499,13 +501,19 @@ Anime discs commonly have one main MPLS that concatenates every episode. Some di
 
 ### Automatic episode boundaries
 
-With **Approx. episode length** set to **Auto-detect**, a complete set of consecutive menu chapter ranges takes priority. For a menu with the episode number above its title and several rows of chapter buttons below, the reader groups buttons by column and checks their chapter targets. One numbered heading can cover an entire extended premiere. The last episode extends to the end of the playlist before trimming.
+With **Approx. episode length** set to **Auto-detect**, a complete set of consecutive menu chapter ranges takes priority. For a menu with the episode number above its title and several rows of chapter buttons below, the reader groups buttons by column and checks their chapter targets. One numbered heading can cover an entire extended premiere. The last episode extends to the end of the selected chapters before trimming.
 
 An episode button can jump to a chapter, start a PlayItem or open a separate page of chapter controls. The reader follows unambiguous button targets and checks them against the playlist. A panel can omit intermediate chapter marks. When the disc also provides separate episode playlists, their titles can carry over to a play-all playlist if the source clips and in/out times match uniquely for every episode.
+
+Some play-all lists alternate episodes with audio dramas. Each episode must match a unique numbered playlist by clip, clock, in/out times, program tracks and chapter marks. Each intervening chapter must name an audio drama for the preceding episode. The program uses the individual episode titles and the play-all chapter names. When the menu offers a commentary switch, the reader follows both settings through the episode buttons and checks which audio track changes.
+
+The drama chapters start unchecked. Remux and Encode list them as separate SPs with their video, selected audio and subtitles. The menu number stays intact, including trailing zeros in labels such as `10.10`. Automatic trimming removes verified silent closing cards from the last drama. Turn it off to retain those cards.
 
 Without a complete menu, the reader checks for similar PlayItems joined at chapter marks. In a continuous stream it looks for repeating groups of chapters with similar durations and a recurring opening or ending of about 90 seconds. If the boundaries remain uncertain, it uses the median duration of episodes detected in the selected playlists of the same series, falling back to 24 minutes.
 
 In filenames, `{ep}` uses the menu episode number, including fractional numbers such as `18.5`. If a number is missing, the program uses the series’ numbering offset when it is consistent, or the output order otherwise. Fractional episodes do not advance the regular count. With mixed input, numbering continues across volumes of the same series and starts separately for each series.
+
+A trailing Roman numeral can indicate a sequel. The reader treats it as a volume number only when the enclosing release folder confirms both the work and the volume. For example, `Show Ⅱ` under `Show VOL.02/BDROM` groups with `Show` and keeps `Ⅱ` in the displayed volume title.
 
 Enter a duration in minutes to estimate episode boundaries on all pages. The disc determines the episode ranges before external subtitles or MKVs are matched. The program still cuts at chapter marks. You can adjust the chapter range or fine-tune the output time separately.
 
@@ -514,6 +522,8 @@ Enter a duration in minutes to estimate episode boundaries on all pages. The dis
 **Automatically trim extra content** applies to movie and episode outputs longer than one minute. Each end can move by up to 30 seconds at PlayItem boundaries. The scan checks short clips for silent black frames, copyright or legal notices, and stationary distributor logos. A logo at the start stays unless **Trim recognized opening distributor logos** is enabled in **Settings → Disc parsing**.
 
 Trimming stops at the first unconfirmed clip. If a short clip contains several cards separated by fades to black, each card must be identified. When a chapter starts 0.25 to 2 seconds into the next episode’s clip, the previous episode can end at the clip boundary only if the entire overlap is black and silent. A scene with music, changing credits or an inconclusive sample stays in the selection. Manual cuts in **Adjust time** take priority. The chapter selectors and adjacent episodes keep their boundaries.
+
+Disc Remux and Encode also check features confirmed by both the top episode menu and the pop-up chapter menu. An audible copyright notice sometimes shares the last episode's final PlayItem. The reader must recognize stationary copyright text at the end, confirm sound during the notice and find an IDR frame in the silent black interval before it. It then separates the picture and sound together as an SP, preserving the episode's preview or C part. Turn off automatic trimming or adjust the end manually to keep the notice in the episode.
 
 ### Subtitle and chapter timing
 
@@ -587,7 +597,8 @@ The SP table groups rows by volume. Each volume lists playlists first, then M2TS
 | Menu buttons for a play-all version and matching individual segments | Individual segments selected, compilation unchecked |
 | Main feature segments, alternate feature versions, dub credits and test patterns verified against disc metadata | Unchecked by default. Enable the corresponding category to include them |
 | Unclassified clips | Selected at 30 seconds or longer by default. Overlapping ranges of the same clip count once |
-| Verified notices, black placeholders, unnamed startup clips, looping backgrounds, interactive menus and IGS images | Unchecked. IGS extraction skips fully black states |
+| Audible copyright notices separated from the main output | Controlled by **Excluded chapters and closing notices**. Matching pictures and recordings across volumes of a series default to one checked copy. Each volume remains selectable |
+| Other verified notices, black placeholders, unnamed startup clips, looping backgrounds, interactive menus and IGS images | Unchecked. IGS extraction skips fully black states |
 | Identical playlists and content already covered by the main output | Manual selection |
 | Unreadable or unsupported layout | Disabled |
 
@@ -683,6 +694,8 @@ For series, `m2ts_detail` compares clip names, order and effective time ranges. 
 
 1. **Whole-main MPLS reuse.** If a non-main MPLS has the same complete detail as exactly one selected main MPLS, both playlists describe the same output timeline. Its audio and subtitle logical tracks are added when their physical `(M2TS path, PID)` relations do not overlap tracks already supplied by the main or an earlier playlist. The combined choices show the source MPLS and STN slot, are sorted by representative PID, and run through the common default-selection algorithm once. The alternate SP row is unchecked by default so the identical content is not remuxed twice; the GUI selection remains authoritative.
 2. **Single-episode SP attachment.** If the whole playlist does not match, look for an individual episode that matches the SP. Main and SP have separate default selections. The muxer deduplicates physical track mappings across them. Matching PIDs or slot numbers alone cannot establish identity across playlists. An SP spanning multiple episodes remains separate unless it matches a complete main playlist.
+
+Episode commentary can include a brief lead-in or stop before a closing copyright card. For single-angle commentary, the reader allows up to two seconds of lead-in and up to 30 seconds of difference at the end. At least two interior marks must align, and the clip order, clock IDs and source timestamps must match throughout the overlap. A unique match contributes only the shared interval. An early ending receives no silent padding. Hover over the checkbox to see the target row and the commentary source interval. A commentary with a different video branch exports separately.
 
 Movie mode only links commentary presentations. The full video timelines must have identical clip names, order, clock IDs, angles and IN/OUT times. Chapter marks may differ. Attached tracks follow the movie’s chapter selection and time adjustments.
 

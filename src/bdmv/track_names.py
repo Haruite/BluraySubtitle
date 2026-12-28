@@ -10,6 +10,7 @@ from unicodedata import normalize
 
 from src.core.media_language import normalize_track_language
 from src.core.media_naming import technical_fields
+from .hdmv import PSR
 from .menu_ocr import caption_preview, numbered_preview
 from .menu_text import _read_strip, button_lines, chapter_button_text, menu_vocabulary, text_rows
 from .structures import STNTable
@@ -120,6 +121,66 @@ def formatted_track_name(row, path, language, name, formats, *, window=None, par
 def commentary(text):
     pattern = menu_vocabulary().get("track_commentary")
     return bool(pattern and re.search(pattern, normalize("NFKC", text), re.I))
+
+
+def episode_commentary_switch(pages, vm, top, initial, pairs, playlists):
+    """Follow both states of a commentary switch through the same episode buttons."""
+    episodes = {name: regular.episode for name, regular, _ in pairs}
+    panels = {}
+    for page in pages:
+        headings = [line for line in page.get("lines", ()) if line.score >= .92 and commentary(line.text)]
+        if len(headings) != 1:
+            continue
+        buttons = [b for g in page["bogs"] for b in g["buttons"] if b["commands"] and b.get("size")]
+        jumps = [b for b in buttons if b.get("destination")]
+        if len(jumps) == len(episodes) and {b["destination"][0] for b in jumps} == episodes.keys():
+            panels[page["id"]] = page, headings[0], buttons, jumps
+    states = {}
+    for page, heading, buttons, _ in panels.values():
+        for button in buttons:
+            other = panels.get(button.get("page_link"))
+            if not other or other[0] is page:
+                continue
+            target, label, _, jumps = other
+            if normalize("NFKC", label.text) != normalize("NFKC", heading.text):
+                continue
+            # The inactive state can be faint. Read the same rectangle in both states.
+            words = {line.text.strip().upper() for panel in (page, target)
+                     for line in button_lines(button, panel["lines"]) if line.score >= .92}
+            if words not in ({"ON"}, {"OFF"}):
+                continue
+            state = words.pop()
+            if state in states:
+                return ()
+            switch = vm.trace(button["commands"], title=0, initial=initial, page=page["id"],
+                              button=button["id"], stop=top)
+            if switch.uncertain or switch.plays or switch.registers.get(PSR + 11) != target["id"]:
+                return ()
+            slots = set()
+            for jump in jumps:
+                route = vm.trace(jump["commands"], title=0, initial=switch.registers,
+                                 page=target["id"], button=jump["id"], stop=top)
+                name = jump["destination"][0]
+                if route.uncertain or len(route.plays) != 1 or route.plays[0].playlist != name:
+                    return ()
+                slot = f"A{route.plays[0].audio}"
+                if not any(t.slot == slot and t.subpath is None for t in playlists[name].items[0].tracks):
+                    return ()
+                slots.add(slot)
+            if len(slots) != 1:
+                return ()
+            states[state] = (page["id"], target["id"]), slots.pop(), label
+    if "ON" not in states or "OFF" not in states:
+        return ()
+    link, slot, heading = states["ON"]
+    back, original, _ = states["OFF"]
+    if link != back[::-1] or slot == original:
+        return ()
+    label = TrackName(heading.text, "Commentary switch", round(heading.score * 100, 2), caption_preview([heading]))
+    # The play-all list also carries the audio dramas. Scope the name to the matched episodes.
+    main = pairs[0][1].playlist
+    return (tuple((name, slot, label) for name in episodes)
+            + ((main, slot, replace(label, episodes=tuple(episodes.values()))),))
 
 
 def _language(text):

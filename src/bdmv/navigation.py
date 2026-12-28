@@ -21,12 +21,13 @@ from .mpls import MPLS
 from .menu_ocr import Line, caption_preview, numbered_preview, vertical_chapter
 from .menu_text import (
     button_lines, button_ordinal, button_preview, button_text, chapter_banner, chapter_button_text, chapter_label,
-    chapter_label_areas, check_ordinal, credit_grid_labels, episode_headings, episode_tiles, extra_row_heading,
+    chapter_label_areas, check_ordinal, content_label, credit_grid_labels, episode_button, episode_headings,
+    episode_tiles, extra_row_heading,
     item_heading, menu_vocabulary, ordinal_heading, panel_headings, program_caption, read_button_title,
     submenu_extras, text_rows,
 )
-from .track_names import TrackName, commentary, menu_track_buttons
-from .menu_versions import EpisodeVariant, credit_switch, replacement_episode
+from .track_names import TrackName, commentary, episode_commentary_switch, menu_track_buttons
+from .menu_versions import EpisodeVariant, clean_episode_versions, credit_switch, interleaved_episodes, replacement_episode
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class MenuTitle:
     preview: str = field(default="", compare=False, repr=False)
     confidence_percent: float | None = field(default=None, compare=False)
     episode_label: str = field(default="", compare=False)
+    audio_drama: bool = False
 
     @classmethod
     def from_ocr(cls, playlist, text, score, preview, start=0, end=0, episode=0, episode_label=""):
@@ -89,6 +91,8 @@ class Navigation:
     info: DiscInfo = field(default_factory=DiscInfo, compare=False, repr=False)
     menu_basis: str = ""
     random_menus: tuple[str, ...] = ()
+    # Numbered top-menu jumps corroborated by the complete pop-up chapter index.
+    episode_index: str = ""
 
     def episode_sequence(self, name: str) -> tuple[str, ...]:
         for source in (self.sequences, self.groups):
@@ -386,12 +390,7 @@ def _item_chapters(lines, marks, chapters, assigned, linked, ocr):
                     continue
                 choices = []
                 for button, _ in buttons:
-                    # The highlighted area can be narrower than the printed title.
-                    x, y = button["x"], button["y"]
-                    w, h = button["size"]
-                    boxes = [b for b in lines if x <= (b.left + b.right) / 2 < x + w
-                             and y <= (b.top + b.bottom) / 2 < y + h]
-                    if entry := item_heading(boxes, index=True, ocr=ocr):
+                    if entry := episode_button(button, lines, ocr):
                         choices.append(entry)
                 heading = choices[0] if len(choices) == 1 else None
             else:
@@ -1031,8 +1030,8 @@ def _chapter_buttons(page, marks, chapters, ocr, headings=None):
     targets = {}
     for _, (name, number) in marks:
         targets.setdefault(name, set()).add(number + 1)
-    panel = any(line.score >= .92 and any(chapter_label(word) for word in line.text.split())
-                for line in page.get("lines", ()))
+    panel = page.get("popup") or any(line.score >= .92 and any(chapter_label(word) for word in line.text.split())
+                                    for line in page.get("lines", ()))
     for button, (name, number) in chapter_label_areas(marks, page, headings):
         if len(targets[name]) < 2 or name not in chapters or not 0 <= number < len(chapters[name].timeline.marks):
             continue
@@ -1104,6 +1103,76 @@ def _chapter_captions(chapters, buttons, headings):
         title = _unique_caption(values)
         if title:
             yield replace(title, playlist=name, start=start, end=start + 1)
+
+
+def _popup_episode_index(bdmv, playlists, pages, vm, top, check_canceled, ocr, chapters, chapter_buttons):
+    """Match one shortcut per episode to a dedicated page of chapter jumps, independent of clip joins."""
+    # Count authored destinations before reading labels. A missed title must
+    # never turn a multi-playlist menu into a complete single-playlist index.
+    shortcuts = [(button, page) for page in pages for group in page["bogs"]
+                 for button in group["buttons"] if button.get("chapter")]
+    destinations = {button["chapter"][0] for button, _ in shortcuts}
+    if len(destinations) != 1:
+        return ()
+    name = destinations.pop()
+    if name not in chapters or name not in playlists or not any(kind == 3 for kind, _ in playlists[name].subpaths):
+        return ()
+
+    entries = {}
+    for button, page in shortcuts:
+        readings = entries.setdefault(button["chapter"][1], set())
+        if not button.get("size"):
+            continue
+        heading = episode_button(button, page.get("lines", ()), ocr)
+        if not heading or not heading[1] or heading[3] < .92 or not heading[4]:
+            continue
+        if not commentary(heading[2]) and not content_label([heading[2]]):
+            readings.add(heading)
+    if 0 not in entries or any(len(values) != 1 for values in entries.values()):
+        return ()
+    starts = sorted(entries)
+    headings = [next(iter(entries[first])) for first in starts]
+    if any(b[1] != a[1] + 1 for a, b in zip(headings, headings[1:])):
+        return ()
+    ends = starts[1:] + [len(chapters[name].timeline.marks)]
+    if any(end - first < 2 for first, end in zip(starts, ends)):
+        return ()
+    try:
+        items = _menu_items(bdmv, name, playlists)
+        item = next((i for i in items if i["graphics"]), None)
+        if not item:
+            return ()
+        panels = []
+        for page in _menu_pages(bdmv, items, item, check_canceled, ocr):
+            if not page["popup"]:
+                continue
+            marks = []
+            for group in page["bogs"]:
+                for button in group["buttons"]:
+                    if not button["commands"] or not button.get("size"):
+                        continue
+                    route = vm.trace(button["commands"], initial={PSR + 6: int(name)}, stop=top,
+                                     page=page["id"], button=button["id"])
+                    # Subtitle on/off can vary. The VM retains only the playback and
+                    # mark common to all branches, even if other registers disagree.
+                    if not route.plays or route.plays[0].playlist != name:
+                        continue
+                    mark = _entry_index(chapters[name], route.plays[0].mark)
+                    if mark is not None:
+                        marks.append((button, (name, mark)))
+            if marks:
+                panels.append((page, marks))
+        targets = {frozenset(mark for _, (_, mark) in marks) for _, marks in panels}
+        if targets != {frozenset(range(a, b)) for a, b in zip(starts, ends)}:
+            return ()
+        labels = [entry for page, marks in panels for entry in _chapter_buttons(page, marks, chapters, ocr)]
+        if not any(t.usable and chapter_label(t.text) for t, _ in labels):
+            return ()
+    except CONTROL_ERRORS:
+        return ()
+    chapter_buttons.extend(labels)
+    return tuple(MenuTitle.from_ocr(name, text, score, line.preview, a + 1, b + 1, number, label)
+                 for a, b, (line, number, text, score, label) in zip(starts, ends, headings))
 
 
 def _popup_titles(bdmv, playlists, known, titles, objects, check_canceled, ocr, chapters, chapter_buttons):
@@ -1713,7 +1782,14 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
                               info=replace(info, buttons=actions),
                               first_play=tuple(n for n in startup if n != menu),
                               chapter_titles=tuple(_chapter_captions(chapters, chapter_buttons, ())))
+        index = ()
         if ocr and ocr.enabled and playlists:
+            if not switch and not any(start for _, start in captions):
+                index = _popup_episode_index(bdmv, playlists, pages, vm, top, check_canceled, ocr,
+                                             chapters, chapter_buttons)
+                for title in index:
+                    captions.pop((title.playlist, 0), None)
+                    remember(title)
             known = {name for name, _ in captions} | {menu}
             for name, text, score, preview, category in submenu_extras(pages, ocr):
                 if name in playlists and name not in known:
@@ -1741,9 +1817,14 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
             if name not in named:
                 text, score, preview = program_caption(button, page, ocr, pages)
                 remember(MenuTitle.from_ocr(name, text, score, preview))
+        menu_titles = tuple(t for _, values in sorted(captions.items()) if (t := _unique_caption(values)))
+        if index:
+            versions = dict(clean_episode_versions(index, menu_titles, chapters))
+            for title in versions:
+                labels[title.playlist] = {"Alternate menu version"}
+            menu_titles = tuple(versions.get(title, title) for title in menu_titles)
         menu_labels = tuple((name, next(iter(values))) for name, values in labels.items() if len(values) == 1)
         menu_labels += tuple((k, "Interactive menu") for k in branches if (random_menus or k != menu) and k not in labels)
-        menu_titles = tuple(t for _, values in sorted(captions.items()) if (t := _unique_caption(values)))
         # An extras page may be the only group of unconditional playlist jumps.
         # Prefer the unique target of the episode headings in that case.
         authored = {c.playlist for c in menu_titles if c.start and c.usable}
@@ -1772,11 +1853,20 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
                               if t.playlist not in named)
             menu_titles += galleries
             menu_labels += tuple((t.playlist, "Script gallery") for t in galleries)
+        chapter_titles = tuple(_chapter_captions(chapters or {}, chapter_buttons, menu_titles))
+        if not switch and not index and playlists and chapters:
+            pairs = interleaved_episodes(playlists, chapters, menu_titles, chapter_titles)
+            if pairs and feature in ("", pairs[0][1].playlist):
+                feature = pairs[0][1].playlist
+                menu_titles = tuple(t for t in menu_titles if t.playlist != feature)
+                menu_titles += tuple(t for _, regular, extra in pairs for t in (regular, extra))
+                initial = entry.registers | {PSR + 6: int(menu)}
+                track_buttons += episode_commentary_switch(pages, vm, top, initial, pairs, playlists)
         return Navigation("" if random_menus else menu, tuple(dict.fromkeys(sequences)), tuple(dict.fromkeys(groups)),
-                          feature=feature, random_menus=random_menus,
+                          feature=feature, random_menus=random_menus, episode_index=index[0].playlist if index else "",
                           first_play=startup, program=_menu_program(pages), info=replace(info, buttons=actions),
                           menu_basis=basis,
-                          chapter_titles=tuple(_chapter_captions(chapters or {}, chapter_buttons, menu_titles)),
+                          chapter_titles=chapter_titles,
                           menu_labels=menu_labels, menu_titles=menu_titles, variant=variant,
                           track_buttons=track_buttons,
                           alternate=switch.alternate if switch else "")

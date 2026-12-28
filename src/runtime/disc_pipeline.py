@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from src.bdmv.chapter import Chapter, PTS_HZ
+from src.bdmv.audio_roles import episode_commentary_window
 from src.bdmv.track_names import formatted_track_name, playlist_key, slot_id
 from src.core.filenames import FilenamePreferences
 from src.core.media_naming import technical_fields
@@ -203,6 +204,14 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
             # One logical track can have zero, one, or several physical PID relations.
             next_order = len(job.slots)
             for sp in linked.get(os.path.normcase(os.path.abspath(name)), ()):
+                if sp.entry.episode_detail:
+                    # Check the captured cut against the current sources before any extraction.
+                    if (Path(sp.source_path).parent != Path(job.mpls_path).parent
+                            or episode_commentary_window(timeline_for(job.mpls_path, job.angle),
+                                                         timeline_for(sp.source_path, sp.entry.angle),
+                                                         start, end) != sp.entry.chapter_window):
+                        raise ValueError(translate_text('SP row {row} has an invalid chapter range').format(
+                            row=sp.entry_index))
                 attached, _, _ = sp_sources(sp, next_order, job.angle)
                 sources.extend(attached)
                 next_order += len(sp.slots)

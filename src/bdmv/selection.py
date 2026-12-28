@@ -63,6 +63,10 @@ def rank_playlists(candidates, navigation: Navigation) -> PlaylistRanking:
     ranked = tuple(sorted((c for c in candidates if c.score > 0), key=lambda c: (-c.score, c.path)))
     if not ranked:
         return PlaylistRanking()
+    # A complete episode index outweighs even a much longer bonus event.
+    index = navigation.episode_index
+    if index and any(c.name == index for c in ranked):
+        return PlaylistRanking(ranked, frozenset({index}), index, index)
     # An extras page must not override a feature or a complete series playlist.
     menu_minimum = max(c.unique_ticks for c in ranked) * .75
     buttons = {name for group in navigation.sequences + navigation.groups for name in group}
@@ -120,11 +124,12 @@ def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled):
             if candidate.overlap(primary) >= 0.75:
                 selected.append(candidate)
     else:
-        # Follow a playback chain in its authored order. Without menu evidence,
-        # only infer siblings when the primary itself fits the requested episode length.
+        # A complete chapter index rules out runtime guesses. An explicit
+        # playback chain or menu group still supplies the other episodes.
         group = navigation.episode_sequence(primary.name)
         target = episode_seconds or DEFAULT_APPROX_EPISODE_DURATION_SECONDS
-        infer = not group and 0.8 * target <= primary.duration <= 1.2 * target
+        infer = (not group and primary.name != navigation.episode_index
+                 and 0.8 * target <= primary.duration <= 1.2 * target)
         if group or infer:
             order = {name: index for index, name in enumerate(group)}
             for candidate in ranked:
@@ -202,6 +207,16 @@ def work_title(title: str, root: str = "", *, kind: str = "series") -> str:
     # A number before an explicit volume can be a season, as in "Show 2 Vol.1".
     if kind == "movie" or (kind != "bonus" and base != label):
         return base
+
+    # A Roman numeral can also be a sequel. Require a release folder with
+    # the same work and an independently numbered volume.
+    prefix, _, numeral = base.rpartition(" ")
+    if prefix and len(numeral) == 1 and 0x2160 <= ord(numeral) <= 0x216b:
+        folder = re.sub(r"^(?:\[[^]]+\]\s*)+", "", _volume_text(_release_folder(root).name))
+        volume = re.search(r"(?<![a-z])vol(?:ume)?[ ._-]*(\d{1,3})$", folder)
+        if (volume and int(volume[1]) == unicodedata.numeric(numeral)
+                and folder[:volume.start()].rstrip(" ._-") == _volume_text(prefix)):
+            return prefix
 
     text = _volume_text(base)
     if re.search(r"(?<![a-z])(?:season|part|cour|s)\s*\d+$", text):

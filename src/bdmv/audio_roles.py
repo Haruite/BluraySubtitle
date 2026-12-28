@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from .chapter import PTS_HZ, PlaylistTimeline
 from .disc import Playlist
 
 
@@ -12,6 +13,44 @@ class AudioRole:
     label: str
     source: str
     play_item: int | None = None
+
+
+def episode_commentary_window(main: PlaylistTimeline, alternate: PlaylistTimeline,
+                              start: int, end: int) -> tuple[int, int] | None:
+    """Translate a selected episode to the commentary clock using exact shared source intervals."""
+    if not 0 <= start < end <= main.duration or end - start < 60 * PTS_HZ:
+        return None
+    first = next(main.m2ts_ranges(start, end), None)
+    if not first:
+        return None
+    item, pts, _ = first
+    # A short lead-in can be the end of the preceding episode's clip. Never
+    # advance the main cut to include it or fill an absent copyright card.
+    offsets = {p.start + pts - p.source_in for p in alternate.items
+               if p.stem == item.stem and p.stc == item.stc and p.source_in <= pts < p.source_in + p.end - p.start
+               and p.start + pts - p.source_in <= 2 * PTS_HZ}
+    if len(offsets) != 1:
+        return None
+    left = offsets.pop()
+    length = alternate.duration - left
+    if abs(length - (end - start)) > 30 * PTS_HZ or start + length > main.duration:
+        return None
+    duration = min(end - start, length)
+
+    def spans(timeline, origin):
+        # A trimmed episode can stop just before the commentary. Verify that
+        # remainder against the authored source too, so no alternate scene is lost.
+        return [(p.stem, p.stc, a, b) for p, a, b in timeline.m2ts_ranges(origin, origin + length)]
+
+    def marks(timeline, origin):
+        # A terminal black chapter can be present in only one of the versions.
+        return [t - origin for t in timeline.marks if origin < t < origin + duration - 2 * PTS_HZ]
+
+    interior = marks(main, start)
+    if (len(interior) >= 2 and interior == marks(alternate, left)
+            and spans(main, start) == spans(alternate, left)):
+        return left, left + duration
+    return None
 
 
 def _primary_audio(item):

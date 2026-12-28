@@ -107,7 +107,9 @@ def episode_plan(timeline: PlaylistTimeline, titles: tuple[MenuTitle, ...], *, s
             return None
         starts = (1,)
     windows = []
-    for first, after in zip(starts, (*starts[1:], len(timeline.marks) + 1)):
+    for i, (first, after) in enumerate(zip(starts, (*starts[1:], len(timeline.marks) + 1))):
+        if entries and entries[i].audio_drama:
+            continue
         offset, stop = timeline.chapter_range(first, after)
         start, end = timeline.trim_edges(offset, stop)
         if start >= end:

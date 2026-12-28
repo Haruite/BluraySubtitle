@@ -18,6 +18,7 @@ from src.bdmv.auto_selection import movie_programs
 from src.runtime.sp_scan import StandaloneStream, prepare_tracks, standalone_streams
 from src.bdmv.scan_cache import disc_scan
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
+from src.bdmv.closing_notice import ClosingNotice, closing_notice
 from src.bdmv.disc import Playlist, has_mgvc, mvc_files, playlist_metadata, popup_free_copies
 from src.bdmv.extra_content import EdgeCards, filter_blank_end_chapters, inspect_edges
 from src.bdmv.metadata import DiscMetadata, feature_metadata
@@ -82,6 +83,7 @@ class DiscPlaylists:
     edge_cards: EdgeCards = field(default_factory=dict)
     bonus_episodes: frozenset[str] = frozenset()
     mgvc: bool = False
+    closing_notice: ClosingNotice | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +118,7 @@ class DiscScanWorker(QThread):
         self.skipped_rows: list[int] = []
         self.error = ''
         self.was_canceled = False
+        self._notice_recordings = []
 
     def check_canceled(self) -> None:
         if self.cancel_event.is_set():
@@ -150,6 +153,8 @@ class DiscScanWorker(QThread):
             self.was_canceled = True
         except Exception:
             self.error = traceback.format_exc()
+        finally:
+            self._notice_recordings.clear()
 
     def _read_disc(self, service, root, index, total, image, ocr):
         def stage(label, completed=0, count=0):
@@ -247,6 +252,7 @@ class DiscScanWorker(QThread):
             stage('Calculating disc size')
             size = get_folder_size(root, check_canceled=self.check_canceled)
         edge_cards = {}
+        notice = None
         if self.function_id in (3, 4):
             stage('Checking opening and closing clips')
             edge_cards = inspect_edges(
@@ -254,10 +260,15 @@ class DiscScanWorker(QThread):
                 main_names=main_names, menu=navigation.menu,
                 progress=lambda done, count: stage('Checking opening and closing clips', done, count),
             )
+            index_name = navigation.episode_index
+            if index_name in main_names:
+                self.check_canceled()
+                notice = closing_notice(by_name[index_name], structures[index_name], ocr,
+                                        self.cancel_event, self._notice_recordings)
         # Show the playlist metadata while the worker reads stream timing.
         disc = DiscPlaylists(root, size, MappingProxyType(chapters), frozenset(main), navigation,
                              MappingProxyType(structures), roles, popup_free, profile, track_names, metadata, edge_cards,
-                             extras, mgvc=not loose and has_mgvc(Path(root)))
+                             extras, mgvc=not loose and has_mgvc(Path(root)), closing_notice=notice)
         stage('Reading M2TS timestamps' if self.function_id in (3, 4) else 'Preparing playlist details')
         self.playlists_ready.emit(index - 1, disc)
         playlists = self._read_playlists(chapters, tracks, preview_clips)

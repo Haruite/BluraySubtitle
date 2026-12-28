@@ -9,7 +9,7 @@ SP_CATEGORIES = {
     "program": "Separate program", "music": "Music and live performances", "featurette": "Interviews and behind the scenes",
     "commentary": "Commentary presentations", "description": "Audio description", "named": "Other menu extras",
     "menu": "Top menu", "gallery": "Image gallery", "still": "Still image",
-    "audio": "Audio only", "subtitle": "Subtitles only", "segment": "Excluded chapters",
+    "audio": "Audio only", "subtitle": "Subtitles only", "segment": "Excluded chapters and closing notices",
     "feature_segment": "Main feature segment", "feature_version": "Alternate feature version",
     "unknown": "Unclassified clips", "interactive": "Interactive menu", "igs": "IGS menu",
     "credits": "Dub credits", "test": "Test patterns", "part": "Individual segments", "compilation": "Play-all compilations",

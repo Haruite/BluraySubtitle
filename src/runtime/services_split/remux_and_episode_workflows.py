@@ -471,11 +471,14 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             episode_main_mpls_path = ''
             matching_episode_targets = (
                 episode_targets_by_detail.get(
-                    (entry.bdmv_index, entry.m2ts_file_detail.strip()), []
+                    (entry.bdmv_index, entry.episode_detail or entry.m2ts_file_detail.strip()), []
                 )
-                if not entry.standalone and entry.chapter_window is None
+                if not entry.standalone and (entry.chapter_window is None or entry.episode_detail)
                 else []
             )
+            if entry.episode_detail and (len(matching_episode_targets) != 1 or not entry.chapter_window
+                                         or not entry.mpls_file or entry.commentary_main):
+                raise ValueError(translate_text('SP row {row} has an invalid chapter range').format(row=entry_index))
             if entry.commentary_main and not entry.standalone:
                 # The request captured one exact, same-disc movie match before trimming.
                 # Only a checked commentary row can contribute its selected tracks.

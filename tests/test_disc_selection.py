@@ -6,10 +6,13 @@ import os
 import struct
 import unittest
 
+import numpy as np
 from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtWidgets import QApplication, QTableWidget, QTableWidgetItem, QToolButton
 
+from src.bdmv.audio_roles import episode_commentary_window
 from src.bdmv.chapter import PTS_HZ, PlaylistTimeline
+from src.bdmv.closing_notice import _card_interval, _recording_group
 from src.bdmv.disc import PlayItem, Stream, Track
 from src.bdmv.extra_content import ExtraContent, extra_content, notice_label
 from src.bdmv.menu_ocr import Line
@@ -96,6 +99,60 @@ class DiscSelectionTests(unittest.TestCase):
         self.assertEqual(extra_content([clips["pad"], clips["warning"]], startup=False, count=2), clips["warning"])
         self.assertFalse(extra_content([clips["warning"], clips["interview"]], startup=False, count=2).omit)
 
+    def test_commentary_alignment_checks_the_entire_shared_cut(self):
+        def timeline(first, last):
+            return PlaylistTimeline(SimpleNamespace(
+                in_out_time=[("00003", first * 45000, 120 * 45000), ("00005", 0, last * 45000)],
+                mark_info={0: [first * 45000, 90 * 45000], 1: [0, 20 * 45000]},
+            ))
+
+        main, sp = timeline(0, 80), timeline(59, 58)
+        bounds = 60 * PTS_HZ, main.duration
+        self.assertEqual(episode_commentary_window(main, sp, *bounds), (PTS_HZ, sp.duration))
+        self.assertEqual(episode_commentary_window(main, sp, bounds[0], bounds[1] - 25 * PTS_HZ),
+                         (PTS_HZ, sp.duration - 3 * PTS_HZ))
+        # A different last scene must stay standalone even when the main output ends before it.
+        split = sp.duration - 3 * PTS_HZ
+        last = sp.items[-1]
+        sp.items[-1:] = [replace(last, end=split), replace(last, stem="00009", start=split)]
+        self.assertIsNone(episode_commentary_window(main, sp, bounds[0], bounds[1] - 25 * PTS_HZ))
+        sp = timeline(59, 58)
+        for change in (dict(stem="00006"), dict(stc=1), dict(source_in=2)):
+            sp.items[1] = replace(main.items[1], end=sp.duration, start=61 * PTS_HZ, **change)
+            self.assertIsNone(episode_commentary_window(main, sp, *bounds))
+        sp = timeline(59, 58)
+        sp.marks[1] += 2
+        self.assertIsNone(episode_commentary_window(main, sp, *bounds))
+
+    def test_audible_card_requires_a_safe_cut_and_matching_recording(self):
+        times = list(range(0, 31 * PTS_HZ, PTS_HZ // 24))
+        frames = np.zeros((len(times), 64), np.uint8)
+        frames[:7 * 24] = 200
+        frames[9 * 24:-24, :10] = 180
+        sound = np.zeros(31 * 8000, np.float32)
+        sound[10 * 8000:28 * 8000] = np.random.default_rng(42).standard_normal(18 * 8000)
+        start = 7 * PTS_HZ
+
+        def inspect(idrs=(start,)):
+            return _card_interval(frames, times, 31 * PTS_HZ, 24, sound, idrs)
+
+        cut, mask, audio = inspect()
+        self.assertEqual(cut, start)
+        groups = []
+        self.assertEqual(_recording_group(groups, mask, audio), _recording_group(groups, mask, np.roll(audio, 5)))
+        self.assertNotEqual(_recording_group(groups, mask, audio[::-1]), 0)
+        self.assertIsNone(inspect(()))
+        sound[7 * 8000] = 1
+        self.assertIsNone(inspect())
+        sound[7 * 8000] = 0
+        frames[16 * 24] = 255
+        self.assertIsNone(inspect())
+        frames[16 * 24] = frames[15 * 24]
+        sound.fill(0)
+        sound[12 * 8000] = 1
+        sound[30 * 8000:] = .2
+        self.assertIsNone(inspect())
+
     def test_skipped_episode_keeps_next_output_and_allows_independent_commentary(self):
         table = QTableWidget(2, len(REMUX_LABELS))
         source = {0: dict(start_at_chapter=1, end_at_chapter=7), 1: dict(start_at_chapter=7, end_at_chapter=13)}
@@ -164,6 +221,8 @@ class DiscSelectionTests(unittest.TestCase):
         single = DiscBatchNames.from_volumes(volumes)
         self.assertFalse(single.mixed)
         self.assertNotEqual(series_identity("Show 2 Vol.1"), volumes[0][3])
+        self.assertEqual(series_identity("Show \u2161", "Show VOL.02/BDROM"), volumes[0][3])
+        self.assertNotEqual(series_identity("Show \u2161", "Show II VOL.01/BDROM"), volumes[0][3])
         mixed = DiscBatchNames.from_volumes([*volumes, (4, "Film", "movie", "")])
         args = (formats, 2, "Show Vol.2", "00001", False, "07", 1, 1, "Arrival")
         self.assertEqual(single.main_names(*args)[1], "EP07 Show Vol.2 - Arrival.mkv")

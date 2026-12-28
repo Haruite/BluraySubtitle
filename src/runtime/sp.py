@@ -124,6 +124,9 @@ class SpEntry:
     ocr_threshold: float = RemuxPreferences.ocr_confidence_threshold
     # Basename of the unique movie MPLS sharing this commentary's full authored timeline.
     commentary_main: str = ""
+    # A shorter commentary keeps its own chapter_window and the matched main row's detail.
+    episode_detail: str = ""
+    notice: bool = False
     # A non-unique interval in the full table stays standalone when some outputs are skipped.
     standalone: bool = False
     filenames: FilenamePreferences = FilenamePreferences()
@@ -158,6 +161,8 @@ class SpEntry:
             chapter_window=entry.get('chapter_window'),
             angle=int(entry.get('angle', 1)),
             commentary_main=str(entry.get('commentary_main') or ''),
+            episode_detail=str(entry.get('episode_detail') or ''),
+            notice=bool(entry.get('notice')),
             standalone=bool(entry.get('standalone')),
             ocr_threshold=float(entry.get('ocr_threshold', RemuxPreferences.ocr_confidence_threshold)),
             filenames=filenames,
@@ -190,7 +195,8 @@ class SpEntry:
     def track_key(self) -> str:
         """Key used by captured track-selection and language settings."""
         if self.mpls_file:
-            return f'sp::{self.bdmv_index}::mpls::{self.mpls_file}'
+            kind = 'notice' if self.notice else 'mpls'
+            return f'sp::{self.bdmv_index}::{kind}::{self.mpls_file}'
         first_m2ts = self.m2ts_files[0] if self.m2ts_files else ''
         return f'sp::{self.bdmv_index}::m2ts::{first_m2ts}'
 

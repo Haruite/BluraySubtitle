@@ -8,6 +8,7 @@
   "quoted_episode": "^([一二三四五六七八九十]{0,3})ノ.\\s*[「『](.+)[」』]$",
   "credits": "第(\\d{1,4})話クレジット[^A-Z]*ON[^A-Z]*OFF",
   "gallery_heading": "(?:(?:デジタル|イラスト|フォト|アート|画像)?ギャラリー|(?:(?:digital|illustration|photo|picture|image|art)\\s+)?gallery)",
+  "audio_drama": "^(?:オーディオドラマ|ボイスドラマ|(?:audio|voice)\\s*drama|广播剧|廣播劇)\\s*",
   "track_commentary": "コメンタリ|コメニタリ|副音声|\\bcommentary\\b|导评|導評|評論音軌|评论音轨",
   "track_languages": {
     "kor": "韓国語|한국어|korean",

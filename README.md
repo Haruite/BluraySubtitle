@@ -100,6 +100,7 @@ BluraySubtitle is a cross-platform GUI for five Blu-ray workflows.
 
 - **Main outputs** are all checked by default. Skipping a row keeps episode numbering, ranges and subtitle assignments. For extras only, click **Deselect all** above the main table and check the SP rows you want.
 - Select a [commentary and its matching main output](docs/wiki/Blu-ray-Disc-Structure.md#sp-tracks-and-mpls-hidden-tracks) to include the commentary tracks in the main file. Select the commentary alone to export it separately.
+- With [Automatically trim extra content](docs/wiki/Blu-ray-Disc-Structure.md#automatic-episode-trimming) enabled, a verified closing copyright notice with audio becomes a separate SP. Only one copy of a repeated notice is checked by default across volumes of the same series. Turn off automatic trimming to keep it in the episode.
 - Under **Settings → Disc parsing → Bonus features (SP)**, choose [categories to select automatically](docs/wiki/Blu-ray-Disc-Structure.md#sp-selection-and-outputs). The minimum duration applies only to unclassified clips and defaults to 30 seconds. Turn off **Recognize bonus content** for faster loading.
 - Separate OVAs and bonus episodes appear under SP by default. Turn this option off under **Settings → Disc parsing** to include them in episode numbering.
 - Filter **Audio tracks** and **Subtitle tracks** by language, purpose and format, and audio by channel layout. You can keep one track per language. Manual edits take priority.

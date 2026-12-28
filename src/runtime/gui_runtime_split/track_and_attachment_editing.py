@@ -263,7 +263,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                         bdmv_index = 0
                     kind = parts[2]
                     rest = '::'.join(parts[3:])
-                    if kind == 'mpls' and rest:
+                    if kind in ('mpls', 'notice') and rest:
                         playlist_dir = self._get_playlist_dir_for_bdmv_index(bdmv_index)
                         if playlist_dir:
                             mpls = os.path.normpath(os.path.join(playlist_dir, os.path.basename(rest)))
@@ -1256,6 +1256,8 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             lang_cfg[key] = dict(getattr(self, '_last_track_language_map', {}) or {})
             self._track_language_config = lang_cfg
             path = os.path.normcase(os.path.abspath(mpls_path if mpls_file else m2ts_path))
+            if entry.notice:
+                path = (path, 'notice')
             self._manual_sp_tracks[path] = (
                 cfg[key], dict(lang_cfg[key]), dict(la_cfg[key]), dict(self._track_delay_config.get(key, {})))
             keep_row = row

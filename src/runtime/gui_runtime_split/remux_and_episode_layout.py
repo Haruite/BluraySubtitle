@@ -572,6 +572,12 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
                 chapter.timeline, note.titles, standalone=bool(note.position and mpls_path in disc.main_playlists),
             )
             table_widget.episode_plans[os.path.normpath(mpls_path[:-5])] = plan
+            if plan and series and function_id != 5 and mpls_path in disc.main_playlists:
+                # Expose automatic exclusions in the same chapter editor as manual choices.
+                dramas = {t.start for t in plan.titles if t.audio_drama}
+                if dramas:
+                    self._chapter_checkbox_states.setdefault(
+                        mpls_path, [i not in dramas for i in range(1, len(chapter.timeline.marks) + 1)])
             if note.titles:
                 table_widget.menu_titles[os.path.splitext(mpls_file)[0]] = plan.titles if plan else note.titles
             btn1 = QToolButton()

@@ -9,6 +9,9 @@ from PyQt6.QtCore import QModelIndex, QSignalBlocker, Qt
 from PyQt6.QtWidgets import QComboBox, QTableWidgetItem, QTableWidget
 
 from src.bdmv.auto_selection import available_track_ids, covered_tracks
+from src.bdmv.audio_roles import episode_commentary_window
+from src.bdmv.chapter import PTS_HZ
+from src.bdmv.extra_content import confirmed_trim
 from src.bdmv.metadata import folder_name
 from src.bdmv.navigation import MenuTitle
 from src.core import disc_files
@@ -29,7 +32,7 @@ from src.runtime.gui_runtime_classes.sp_table_items import (
 )
 from src.runtime.chapter_files import chapter_entries
 from src.runtime.services import BluraySubtitle
-from src.exports.utils import parse_time_to_seconds
+from src.exports.utils import get_time_str, parse_time_to_seconds
 from src.runtime.stream_naming import disc_track_name
 from src.runtime.sp import (
     SpEntry, media_track_key, filter_m2ts_file_detail_by_basenames,
@@ -37,6 +40,29 @@ from src.runtime.sp import (
 )
 from src.core.disc_options import SP_CATEGORIES
 from .gui_base import BluraySubtitleGuiBase
+
+
+def _episode_commentary_target(table, labels, rows, notes, provider_name):
+    """Include unchecked main rows in the uniqueness test, just like exact SP matches."""
+    provider = notes.get(provider_name)
+    if not provider or provider.chapter.angle_count != 1:
+        return None
+    match = None
+    for row in rows:
+        volume = table.item(row, labels.index('bdmv_index'))
+        path = volume.data(Qt.ItemDataRole.UserRole) or ''
+        main = notes.get(os.path.basename(path).removesuffix('.mpls') + '.mpls')
+        detail = table.item(row, labels.index('m2ts_file_detail'))
+        bounds = detail.data(Qt.ItemDataRole.UserRole) if detail else None
+        if not main or main.chapter.angle_count != 1 or not bounds:
+            continue
+        aligned = episode_commentary_window(main.chapter.timeline, provider.chapter.timeline, *bounds)
+        if aligned:
+            if match or not detail.text().strip():
+                return None
+            checked = table.item(row, labels.index('select')).checkState() == Qt.CheckState.Checked
+            match = MainAttachment(row, checked, detail.text().strip(), aligned)
+    return match
 
 
 class OutputTracksMixin(BluraySubtitleGuiBase):
@@ -230,13 +256,17 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         mpls_file = mpls_item.text().strip() if mpls_item else ''
         m2ts_file = m2ts_item.text().strip() if m2ts_item else ''
         disc = self._bdmv_inventory.get(os.path.normpath(bdmv_root))
+        attachment = sel_item.attachment if isinstance(sel_item, SpSelectionItem) else None
         return {
             'bdmv_index': bi,
             'mpls_file': mpls_file,
             'm2ts_file': m2ts_file,
             'source': disc.sp_sources.get(mpls_file or m2ts_file) if disc else None,
             'm2ts_file_detail': det_txt,
-            'chapter_window': out_item.data(SP_CHAPTER_WINDOW_ROLE) if out_item else None,
+            'chapter_window': (attachment.commentary_window if attachment and attachment.episode_detail
+                               else out_item.data(SP_CHAPTER_WINDOW_ROLE) if out_item else None),
+            'episode_detail': attachment.episode_detail if attachment else '',
+            'notice': bool(getattr(out_item, 'notice', None)),
             'angle': getattr(out_item, 'angle', 1),
             'commentary_main': getattr(out_item, 'commentary_main', ''),
             'standalone': isinstance(sel_item, SpSelectionItem) and sel_item.attachment is None,
@@ -393,7 +423,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
 
     def _sp_coverage_reason(self, bdmv_index, sp_detail, sp_track_key, sp_mpls_path, commentary_main=None):
         if commentary_main is not None:
-            # The movie match is based on the full disc timeline, even after trimming.
+            # A confirmed commentary match can have different displayed cuts.
             if not commentary_main:
                 return ''
             candidates = [(os.path.join(os.path.dirname(sp_mpls_path), commentary_main), True)]
@@ -483,7 +513,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
             if not sp_detail:
                 sp_detail = self._m2ts_file_detail_for_sp_table_row(r).strip()
             entry = {'bdmv_index': bdmv_index, 'mpls_file': mpls_file, 'm2ts_file': m2ts_text, 'output_name': ''}
-            sp_key = SpEntry.from_mapping(entry).track_key
+            sp_key = sel_item.media_key or SpEntry.from_mapping(entry).track_key
             sp_mpls = ''
             if mpls_file:
                 playlist_dir = self._get_playlist_dir_for_bdmv_index(bdmv_index)
@@ -602,7 +632,29 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         mpls_file = mpls_item.text().strip() if mpls_item and mpls_item.text() else ''
         dit = self.table3.item(row, det_col)
         output = self.table3.item(row, ENCODE_SP_LABELS.index('output_name'))
-        if getattr(output, 'variant', None) or hasattr(output, 'angle_part'):
+        if getattr(output, 'variant', None) or hasattr(output, 'angle_part') or hasattr(output, 'notice'):
+            return
+        if hasattr(output, 'drama_window'):
+            # The last drama can share its chapter with unmarked copyright cards.
+            source = self.table1.playlists(bdmv_index - 1)
+            chapter = source.playlist_notes[mpls_file].chapter
+            timeline = chapter.timeline
+            start, end = output.drama_window
+            if self.auto_trim_checkbox.isChecked() and end == timeline.duration:
+                cards = self.table1.disc_type(bdmv_index - 1).edge_cards
+                (_, end), _ = confirmed_trim(timeline, (start, end), cards)
+            if dit.text() and output.data(SP_CHAPTER_WINDOW_ROLE) == (start, end):
+                return
+            playlist = self._loaded_playlist(chapter.file_path)
+            detail = BluraySubtitle.m2ts_file_detail_for_mpls_timeline_window(
+                chapter.file_path, start / PTS_HZ, end / PTS_HZ, chapter=chapter,
+                stream_timings=playlist.stream_timings if playlist else None)
+            with QSignalBlocker(self.table3):
+                output.setData(SP_CHAPTER_WINDOW_ROLE, (start, end))
+                dit.setText(detail)
+                self.table3.item(row, m2_col).setText(','.join(timeline.m2ts_files(start, end)))
+                duration = self.table3.item(row, ENCODE_SP_LABELS.index('duration'))
+                duration.setText(get_time_str((end - start) / PTS_HZ))
             return
         if self._bdmv_inventory and dit is not None and dit.text().strip():
             # The disc worker already read this row's detail and clip order.
@@ -697,6 +749,20 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 attachment_key = (bdmv_index, target or (detail_item.text().strip() if detail_item else ''))
                 window = output.data(SP_CHAPTER_WINDOW_ROLE) if output else None
                 match = attachments.get(attachment_key) if window is None else None
+                if (window is None and it.category == 'commentary' and not self._is_movie_mode(bdmv_index)
+                        and not it.exclusion and attachment_key not in attachments):
+                    notes = self.table1.playlists(bdmv_index - 1).playlist_notes
+                    name = self.table3.item(r, mpls_col).text()
+                    match = _episode_commentary_target(self.table2, main_labels, main_rows[bdmv_index], notes, name)
+                    if match and it.default_selected and it.media_key in cfg:
+                        main = self.table2.item(match.row, main_labels.index('bdmv_index'))
+                        source = os.path.basename(main.data(Qt.ItemDataRole.UserRole)).removesuffix('.mpls')
+                        reason = self._sp_coverage_reason(bdmv_index, attachment_key[1], it.media_key,
+                                                          notes[name].chapter.file_path, source + '.mpls')
+                        if reason:
+                            with QSignalBlocker(self.table3):
+                                it.uncovered_default = (it.default_selected, it.default_reason)
+                                it.set_default(False, reason)
                 available = True
                 if it.media_key in cfg:
                     available = any(cfg[it.media_key].get(kind) for kind in ('video', 'audio', 'subtitle'))
@@ -813,7 +879,12 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                 if content and content.preview:
                     out_item.menu_preview = content.preview
                 variant = getattr(out_item, 'variant', None)
-                if hasattr(out_item, 'angle_part'):
+                if hasattr(out_item, 'notice'):
+                    note = None
+                    label = out_item.notice.card.label
+                    out_item.menu_preview = out_item.notice.card.preview
+                    menu_title = formats.label('Copyright notice')
+                elif hasattr(out_item, 'angle_part'):
                     label = self.t('Angle {number}').format(number=out_item.angle)
                     if out_item.angle_part:
                         label += ' · ' + self.t('Difference {number}').format(number=out_item.angle_part)

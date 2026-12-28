@@ -281,7 +281,7 @@ Channel layout
 
 Commentary subtitles
 Commentary presentations
-Excluded chapters
+
 Forced subtitles
 French
 German
@@ -2503,3 +2503,7 @@ No missing ASS fonts
 {font} · Subtitle files {files} · Cues {count} · Styles {styles}
 Open the font report for details.
 Row {row} · {error}
+Copyright notice with audio
+A matching copyright notice is already listed.
+Commentary for output {row} · Source range {start:.3f}–{end:.3f} s
+Excluded chapters and closing notices

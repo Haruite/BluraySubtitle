@@ -5,13 +5,15 @@ import struct
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from src.bdmv.bdj_project import MenuProject, _onq_tracks
-from src.bdmv.chapter import Chapter
+from src.bdmv.chapter import Chapter, PlaylistTimeline
 from src.bdmv.clpi import CLPI
 from src.bdmv.control_data import parse_bdjo, playlist_extensions, sound_index
 from src.bdmv.disc import Playlist, PlayItem, Stream, Track
+from src.bdmv.episodes import episode_plan
 from src.bdmv.hdmv import HDMV, PSR, Playback, Route
 from src.bdmv.inspection import DiscInfo, Title, navigation_checks
 from src.bdmv.structures.sub_path import SubPath
@@ -19,9 +21,12 @@ from src.runtime.subpath_export import candidates, export_subpaths, plan_exports
 from threading import Event
 from src.bdmv.menu_ocr import Line
 from src.bdmv.menu_text import button_lines, chapter_label_areas
-from src.bdmv.navigation import _page_targets, _random_menu_targets, _trace_buttons, read_navigation
+from src.bdmv.menu_versions import interleaved_episodes
+from src.bdmv.navigation import (
+    MenuTitle, Navigation, _page_targets, _popup_episode_index, _random_menu_targets, _trace_buttons, read_navigation,
+)
 from src.bdmv.selection import PlaylistCandidate, select_main_playlists
-from src.bdmv.track_names import _set_stream
+from src.bdmv.track_names import _set_stream, episode_commentary_switch
 from src.core import disc_files
 from src.core.app_config import app_config_from_mapping, load_app_config, save_app_config
 from src.core.disc_options import PlayerPreferences
@@ -141,6 +146,88 @@ class NavigationTests(unittest.TestCase):
         self.assertIsNone(actions[2].play.audio)
         marks, _ = _page_targets(buttons, [], [], chapters=chapters)
         self.assertEqual([m for _, m in marks], [("00002", 2)])
+
+    def test_episode_shortcuts_require_matching_pop_up_chapter_ranges(self):
+        buttons = [dict(x=0, y=i * 40, size=(240, 40), chapter=("00008", mark))
+                   for i, mark in enumerate((0, 3))]
+        top = dict(bogs=[dict(buttons=buttons)], lines=[Line("EP4 Arrival", .99, 2, 2, 200, 30),
+                                                       Line("EP5 Departure", .99, 2, 42, 200, 70)])
+        pages = []
+        for i, group in enumerate(((0, 1, 2), (3, 4))):
+            jumps = [dict(id=j, x=0, y=j * 40, size=(120, 40),
+                          commands=instruction(0x50400001, 5, mark) + instruction(0x21810000, 1))
+                     for j, mark in enumerate(group)]
+            pages.append(dict(id=i, popup=True, source=True, bogs=[dict(buttons=jumps)],
+                              lines=[Line(text, .99, 3, j * 40 + 2, 90, j * 40 + 30)
+                                     for j, text in enumerate(("OP", "A Part", "ED"))]))
+        vm = HDMV([0, 1], [b"", instruction(0x42820000, 8, 5)])
+        playlist = SimpleNamespace(subpaths=[(3, ())])
+        chapter = SimpleNamespace(timeline=SimpleNamespace(marks=range(5)))
+        with (
+            patch("src.bdmv.navigation._menu_items", return_value=[dict(graphics=True)]),
+            patch("src.bdmv.navigation._menu_pages", return_value=pages),
+        ):
+            def index():
+                return _popup_episode_index(None, {"00008": playlist}, [top], vm, 0, None, None, {"00008": chapter}, [])
+
+            self.assertEqual([(t.episode, t.start, t.end) for t in index()], [(4, 1, 4), (5, 4, 6)])
+            jumps[-1]["commands"] = instruction(0x42c20000, 8, 2)
+            self.assertFalse(index())
+
+        candidates = [PlaylistCandidate(f"{n:05d}.mpls", seconds, {}, seconds * 45000, score)
+                      for n, seconds, score in [(2, 3000, 8), (4, 1430, 9), (8, 1440, 2)]]
+        nav = Navigation(feature="00008", episode_index="00008", groups=(("00002", "00004"),))
+        self.assertEqual(select_main_playlists(candidates, nav, False, 1440), ["00008.mpls"])
+
+    def test_audio_dramas_require_complete_episode_and_chapter_matches(self):
+        a = playlist("00045", duration=1400, clip="00002")
+        b = playlist("00021", duration=1430, clip="00003")
+        main = replace(a, name="00090", items=(a.items[0], playlist("1", clip="00005").items[0],
+                                               b.items[0], playlist("2", clip="00006").items[0]))
+        marks = [0, 90 * 45000]
+        chapters = {name: SimpleNamespace(mark_info={0: marks}, angle_count=1) for name in (a.name, b.name)}
+        chapters[main.name] = SimpleNamespace(mark_info={0: marks, 1: [0], 2: marks, 3: [0]}, angle_count=1,
+                                              in_out_time=main.timeline)
+        titles = [MenuTitle(b.name, "EP11 Departure"), MenuTitle(a.name, "EP10 Arrival")]
+        extras = [MenuTitle(main.name, "Audio Drama EP10.10 One", 3, 4),
+                  MenuTitle(main.name, "Audio Drama EP11.10 Two", 6, 7)]
+
+        def verify(other=b, labels=extras):
+            return interleaved_episodes({p.name: p for p in (main, a, other)}, chapters, titles, labels)
+
+        pairs = verify()
+        projected = tuple(t for _, regular, extra in pairs for t in (regular, extra))
+        plan = episode_plan(PlaylistTimeline(chapters[main.name]), projected)
+        self.assertEqual([(w.first, w.after, w.seconds) for w in plan.windows], [(1, 3, 1400), (4, 6, 1430)])
+        self.assertEqual([t.episode for t in plan.titles if not t.audio_drama], [10, 11])
+        self.assertEqual([t.text for t in plan.titles if t.audio_drama], [t.text for t in extras])
+        self.assertFalse(verify(labels=extras[:1]))
+        self.assertFalse(verify(labels=[extras[0], replace(extras[1], text="Audio Drama EP12.10 Another")]))
+        for change in (dict(stc=1), dict(start=1), dict(tracks=b.items[0].tracks[:1])):
+            self.assertFalse(verify(replace(b, items=(replace(b.items[0], **change),))))
+        chapters[b.name].mark_info[0] = [0, 90 * 45000 + 1]
+        self.assertFalse(verify())
+
+    def test_commentary_switch_must_change_playback_for_every_episode(self):
+        def panel(page, target, label, slot):
+            switch = instruction(0x50400001, 4, slot) + instruction(0x51c00003, PSR, PSR + target)
+            x = 0 if label == "ON" else 110
+            buttons = [dict(id=0, x=x, y=30, size=(100, 25), commands=switch, page_link=target)]
+            for i in (1, 2):
+                play = instruction(0x51400001, 0x80040000) + instruction(0x22800000, i)
+                buttons.append(dict(id=i, x=0, y=60 * i, size=(100, 25), commands=play, destination=(f"{i:05d}",)))
+            return dict(id=page, bogs=[dict(buttons=buttons)],
+                        lines=[Line("Audio commentary", .99, 0, 0, 150, 25), Line(label, .99, x + 2, 32, x + 54, 51)])
+
+        sources = {n: playlist(n, (0x80, 0x80)) for n in ("00001", "00002")}
+        pairs = [(n, MenuTitle("00088", "", episode=i), None) for i, n in enumerate(sources, 10)]
+        pages = [panel(3, 6, "ON", 2), panel(6, 3, "OFF", 1)]
+        labels = episode_commentary_switch(pages, HDMV([], []), 0, {}, pairs, sources)
+        self.assertEqual([(n, slot, t.episodes) for n, slot, t in labels],
+                         [("00001", "A2", ()), ("00002", "A2", ()), ("00088", "A2", (10, 11))])
+        unchanged = instruction(0x51c00001, 0x80010000) + instruction(0x22800000, 2)
+        pages[1]["bogs"][0]["buttons"][-1]["commands"] = unchanged
+        self.assertFalse(episode_commentary_switch(pages, HDMV([], []), 0, {}, pairs, sources))
 
     def test_numbered_chapter_tiles_exclude_text_inside_movie_stills(self):
         page = {"lines": []}

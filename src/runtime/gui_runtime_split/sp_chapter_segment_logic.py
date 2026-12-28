@@ -68,6 +68,9 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         playlist = self._loaded_playlist(mpls_path)
         chapter = playlist.chapter if playlist else Chapter(mpls_path)
         timeline = chapter.timeline
+        source = self.table1.playlists(bdmv_index - 1)
+        titles = source.menu_titles.get(os.path.splitext(os.path.basename(mpls_path))[0], ())
+        dramas = {t.start for t in titles if t.audio_drama}
         stream_dir = self._get_stream_dir_for_bdmv_index(bdmv_index)
         has_media = playlist and any(t.get('codec_type') in ('video', 'audio') for t in playlist.tracks)
 
@@ -128,7 +131,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
         for row, checked in enumerate(states[:len(chapter_bounds)]):
             if checked:
                 continue
-            if segments and segments[-1][1] == row - 1:
+            # Keep each named drama independent when an adjacent chapter is excluded manually.
+            if segments and segments[-1][1] == row - 1 and row not in dramas and row + 1 not in dramas:
                 segments[-1] = (segments[-1][0], row)
             else:
                 segments.append((row, row))
@@ -187,9 +191,14 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     out_item = SpOutputNameItem('')
                     out_item.angle = chapter.angle
                     out_item.menu_chapters = (start_chapter, end_chapter)
-                    out_item.setData(Qt.ItemDataRole.UserRole + 3, segment)
+                    if start_chapter in dramas:
+                        out_item.drama_window = start_pts, end_pts
+                    else:
+                        out_item.setData(Qt.ItemDataRole.UserRole + 3, segment)
                     out_item.setData(SP_CHAPTER_WINDOW_ROLE, (start_pts, end_pts))
                     self.table3.setItem(row, out_col, out_item)
+                    if start_chapter in dramas:
+                        self._sync_sp_table_row_m2ts_column_from_detail(row)
 
                     # New chapter-derived SP rows should reuse main MPLS track config directly.
                     try:
@@ -237,6 +246,11 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             source = self.table1.disc_type(disc - 1)
             default, removed = confirmed_trim(timeline, bounds, source.edge_cards,
                                               self._app_config.remux.trim_opening_logos)
+            notice = source.disc.closing_notice
+            if (notice and os.path.basename(chapter.file_path) == notice.playlist + '.mpls'
+                    and default[1] == notice.window[1] and notice.window[0] - default[0] > 60 * PTS_HZ):
+                default = default[0], notice.window[0]
+                removed += ((timeline.items[-1].stem, notice.card),)
         key = (os.path.normcase(os.path.abspath(chapter.file_path)), movie, *bounds)
         adjustable = 'adjust_time' in labels
         adjustment = self._time_adjustments.get(key) if adjustable else None
@@ -885,6 +899,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
             discs = list(self.table1.selected_discs())
             disc_root_by_bdmv = {disc: root for disc, root, _ in discs}
             entries: list[dict[str, object]] = []
+            recordings = set()
             whole_main_track_info: dict[str, dict[str, object]] = {}
 
             def _register_whole_main_match_tracks(
@@ -919,6 +934,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                 selected_main_paths = [path for path in dict.fromkeys(main_paths) if disc_files.control_exists(path)]
                 main_names = {os.path.splitext(os.path.basename(path))[0] for path in selected_main_paths}
                 info = self.table1.playlists(bdmv_index - 1)
+                disc = self.table1.disc_type(bdmv_index - 1).disc
+                notice = disc.closing_notice
                 movie_mode = self._is_movie_mode(bdmv_index)
                 variant = getattr(info, 'episode_variant', None) if selected_main_paths and not movie_mode else None
                 whole_main_by_detail: dict[str, list[str]] = {}
@@ -960,6 +977,20 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                         entries.extend(_alternate_angles(ch, bdmv_index, playlist.stream_timings if playlist else None))
                     name = os.path.splitext(mpls_file)[0]
                     if name in main_names:
+                        if notice and name == notice.playlist:
+                            start, end = notice.window
+                            detail = BluraySubtitle.m2ts_file_detail_for_mpls_timeline_window(
+                                mpls_file_path, start / PTS_HZ, end / PTS_HZ, chapter=ch,
+                                stream_timings=playlist.stream_timings if playlist else None)
+                            group = disc.profile.series, notice.recording
+                            entries.append({
+                                'bdmv_index': bdmv_index, 'mpls_file': mpls_file,
+                                'm2ts_files': ch.timeline.m2ts_files(start, end), 'm2ts_file_detail': detail,
+                                'duration': (end - start) / PTS_HZ, 'category': 'segment', 'notice': notice,
+                                'exclusion': ('A matching copyright notice is already listed.'
+                                              if group in recordings else ''),
+                            })
+                            recordings.add(group)
                         continue
                     # Only trim when the other version is selected. A standalone playlist
                     # must remain available in full if the user deselects both mains.
@@ -1086,8 +1117,9 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     m2ts_item = self.table3.item(r, m2ts_col)
                     type_item = self.table3.item(r, type_col)
                     source_name = (mpls_item.text() if mpls_item else '') or (m2ts_item.text() if m2ts_item else '')
-                    key = (sel_item.disc_root, source_name, getattr(out_item, 'variant', None),
-                           getattr(out_item, 'angle', 1), getattr(out_item, 'angle_part', None))
+                    key = (sel_item.disc_root, source_name, hasattr(out_item, 'notice'),
+                           getattr(out_item, 'variant', None), getattr(out_item, 'angle', 1),
+                           getattr(out_item, 'angle_part', None))
                     if out_item and (edited := out_item.data(Qt.ItemDataRole.UserRole)) and edited.strip():
                         self.table1.sp_name_edits[key] = edited
                     content = getattr(out_item, 'content', None)
@@ -1116,7 +1148,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     sel_item.exclusion = e.get('exclusion', '')
                     sel_item.effective_seconds = e.get('effective_seconds')
                     sel_item.clip_tracks = e.get('clip_tracks')
-                    key = (sel_item.disc_root, mpls_file or m2ts_text, e.get('variant'),
+                    key = (sel_item.disc_root, mpls_file or m2ts_text, bool(e.get('notice')), e.get('variant'),
                            e.get('angle', 1), e.get('angle_part'))
                     previous = row_cache.get(key, {})
                     options = self._app_config.disc_selection
@@ -1167,6 +1199,9 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     self.table3.setItem(i, dur_col, QTableWidgetItem(get_time_str(dur)))
                     out_item = SpOutputNameItem(str(previous.get('output_text') or ''))
                     out_item.angle = e.get('angle', 1)
+                    if e.get('notice'):
+                        out_item.notice = e['notice']
+                        out_item.setData(SP_CHAPTER_WINDOW_ROLE, out_item.notice.window)
                     if 'angle_part' in e:
                         out_item.angle_part = e['angle_part']
                         out_item.setData(SP_CHAPTER_WINDOW_ROLE, e['angle_window'])

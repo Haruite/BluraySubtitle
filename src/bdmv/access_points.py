@@ -15,6 +15,9 @@ from .m2ts import M2TS
 from src.core.i18n import translate_text
 
 
+VIDEO_FRAME_RATES = {1: 24000 / 1001, 2: 24, 3: 25, 4: 30000 / 1001, 6: 50, 7: 60000 / 1001}
+
+
 @dataclass(frozen=True)
 class ClipVideo:
     path: str
@@ -40,12 +43,11 @@ def clip_video(playlist: str, stem: str, stc_id: int = 0) -> ClipVideo:
     if video is None:
         raise ValueError(translate_text("No video in {file}").format(file=path.name))
     coding = video["StreamCodingInfo"]
-    fps = {1: 24000 / 1001, 2: 24, 3: 25, 4: 30000 / 1001, 6: 50, 7: 60000 / 1001}
     source = str(disc / "STREAM" / f"{stem}.m2ts")
     origin = None if first else M2TS(source).get_first_pts(m2ts=True, max_bytes=1024 * 1024)
     if origin is None:
         origin = info.clock(stc_id)["PresentationStartTime"] * 2
-    return ClipVideo(source, video["StreamPID"], coding["StreamCodingType"], fps[coding["FrameRate"]],
+    return ClipVideo(source, video["StreamPID"], coding["StreamCodingType"], VIDEO_FRAME_RATES[coding["FrameRate"]],
                      origin, info, first, after)
 
 

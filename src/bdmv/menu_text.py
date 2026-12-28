@@ -579,6 +579,14 @@ def _outlined_heading(line, ocr):
         return replace(line, preview=caption_preview([line])), ordinal[1], title[0].text, title[0].score, ordinal[4]
 
 
+def episode_button(button, lines, ocr):
+    """The highlighted area can be narrower than the printed title."""
+    x, y = button["x"], button["y"]
+    w, h = button["size"]
+    boxes = [b for b in lines if x <= (b.left + b.right) / 2 < x + w and y <= (b.top + b.bottom) / 2 < y + h]
+    return item_heading(boxes, index=True, ocr=ocr)
+
+
 def item_heading(boxes, *, index=False, linked=None, ocr=None):
     """Read one isolated heading after its chapter controls have been matched to a PlayItem."""
     if not boxes:

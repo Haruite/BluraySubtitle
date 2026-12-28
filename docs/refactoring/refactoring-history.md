@@ -1960,3 +1960,7 @@ On Windows, a two-volume folder and a single UHD movie verified task grouping. S
 ## Blu-ray source intervals and standalone stream scanning
 
 Main playlist ranking and SP duration filtering now merge overlapping ranges by clip and clock using the same calculation. The background scanner and SP table rebuild share track probing, timing and selection evidence for standalone M2TS files. The redundant playlist search for unreferenced clips was removed.
+
+## HDMV episode boundaries and SP selection
+
+The reader checks menu jumps against chapter marks and source intervals to identify episodes while preserving playback order across playlists. Remux and Encode attach uniquely matched commentary tracks to their episodes and list alternate picture cuts, interleaved audio dramas and verified voiced copyright notices as separate SPs. Output plans were verified on nine discs across two series.

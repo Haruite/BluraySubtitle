@@ -213,8 +213,9 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             m2ts_files_unique = list(dict.fromkeys([os.path.basename(x) for x in m2ts_files if x]))
             m2ts_paths = [os.path.normpath(os.path.join(stream_dir, f)) for f in
                           m2ts_files_unique] if stream_dir else []
+            output = self.table3.item(r, ENCODE_SP_LABELS.index('output_name'))
             entry = {'bdmv_index': bdmv_index, 'mpls_file': mpls_file, 'm2ts_file': ','.join(m2ts_files),
-                     'output_name': ''}
+                     'output_name': '', 'notice': hasattr(output, 'notice')}
             sp_key = SpEntry.from_mapping(entry).track_key
             sel_item = self.table3.item(r, ENCODE_SP_LABELS.index('select'))
             force_disabled = not sel_item or sel_item.scan_disabled
@@ -224,13 +225,13 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             source = self.table1.playlists(bdmv_index - 1)
             name = os.path.splitext(mpls_file)[0]
             note = getattr(source, 'playlist_notes', {}).get(mpls_file)
-            output = self.table3.item(r, ENCODE_SP_LABELS.index('output_name'))
             duration = self.table3.item(r, ENCODE_SP_LABELS.index('duration'))
             seconds = parse_time_to_seconds(duration.text()) if duration else 0
             # Explicit menu titles, chapter windows and track attachments take
             # precedence over generic video samples and startup heuristics.
             protected = bool(getattr(output, 'variant', None) or hasattr(output, 'menu_chapters')
-                             or hasattr(output, 'angle_part') or note and note.has_sp_metadata)
+                             or hasattr(output, 'notice') or hasattr(output, 'angle_part')
+                             or note and note.has_sp_metadata)
             duplicate = bool(note and note.identical_to)
             startup = name in getattr(source, 'first_play', ()) and 0 < seconds <= 60
             row = {'row': r, 'm2ts_paths': m2ts_paths, 'mpls_path': mpls_path, 'sp_key': sp_key,
@@ -361,8 +362,8 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                 category = bonus_category(
                     note, payload.get('content'), special, payload.get('classified_type') or m2ts_type,
                     variant=getattr(out_item, 'variant', None),
-                    segment=hasattr(out_item, 'menu_chapters'), startup=payload.get('startup'),
-                    threshold=self.table1.ocr_threshold,
+                    segment=hasattr(out_item, 'menu_chapters') or hasattr(out_item, 'notice'),
+                    startup=payload.get('startup'), threshold=self.table1.ocr_threshold,
                 )
                 if hasattr(out_item, 'angle_part'):
                     category = ''
@@ -417,6 +418,10 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                     available_snapshot = {kind: list(ids) for kind, ids in available_tracks.items()}
                     available_config[sp_key] = available_snapshot
                     path = os.path.normcase(os.path.abspath(payload['source_path']))
+                    if hasattr(out_item, 'notice'):
+                        # The feature's subtitles can be absent, or contain just a clear event on this card.
+                        path = (path, 'notice')
+                        tracks_payload = dict(tracks_payload, subtitle=[])
                     manual = self._manual_sp_tracks.get(path)
                     if manual:
                         previous, languages, conversion, delays = manual

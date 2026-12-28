@@ -1,10 +1,113 @@
-"""Match a disc's credit selector to the exact replacement episode on its playlist clock."""
+"""Match episode presentations to their authored source intervals and menu controls."""
 
 from dataclasses import dataclass, replace
+import re
 import struct
+from unicodedata import normalize
 
 from .chapter import PTS_HZ
-from .menu_text import credit_controls
+from .menu_text import _episode_number, credit_controls, menu_vocabulary
+from .track_names import commentary
+
+
+def interleaved_episodes(playlists, chapters, titles, captions):
+    """Verify a play-all list alternating numbered episodes and named audio dramas."""
+    vocab = menu_vocabulary()
+    drama, episode = vocab.get("audio_drama"), vocab.get("episode")
+    if not drama or not episode:
+        return ()
+    extras = [t for t in captions if t.usable and re.match(drama, normalize("NFKC", t.text), re.I)]
+    if len(extras) < 2 or len({t.playlist for t in extras}) != 1:
+        return ()
+    name = extras[0].playlist
+    main = playlists.get(name)
+    if not main or name not in chapters or chapters[name].angle_count != 1:
+        return ()
+    chapter = chapters[name]
+    count = len(extras) * 2
+    tail = main.items[count:]
+    # A final unmarked notice belongs to the last chapter until the edge probe verifies it.
+    if (len(main.items) < count or sum(p.end - p.start for p in tail) > 30 * 45000
+            or any(i >= count for i in chapter.mark_info)):
+        return ()
+
+    def identity(item):
+        # The pop-up graphics can differ even when the program streams are identical.
+        return (item.clip, item.stc, item.start, item.end,
+                tuple(t for t in item.tracks if not t.slot.startswith("IG")))
+
+    singles = {}
+    for title in titles:
+        pl = playlists.get(title.playlist)
+        if (title.start or not title.usable or not pl or len(pl.items) != 1
+                or pl.name not in chapters or chapters[pl.name].angle_count != 1):
+            continue
+        match = re.fullmatch(episode, title.text, re.I)
+        if not match or not match[3] or commentary(title.text):
+            continue
+        number = _episode_number(match[1] or match[2])
+        if number:
+            singles.setdefault(identity(pl.items[0]), []).append(replace(
+                title, text=match[3], episode=number, episode_label=title.text[:match.start(3)].strip()))
+
+    pairs = []
+    first = 1
+    for i, extra in enumerate(sorted(extras, key=lambda t: t.start)):
+        regular, bonus = main.items[2 * i:2 * i + 2]
+        matches = singles.get(identity(regular), ())
+        if len(matches) != 1:
+            return ()
+        single = matches[0]
+        marks = chapter.mark_info.get(2 * i, [])
+        if (len(marks) < 2 or marks[0] != regular.start or marks != chapters[single.playlist].mark_info.get(0)
+                or chapter.mark_info.get(2 * i + 1) != [bonus.start] or extra.start != first + len(marks)
+                or extra.end != extra.start + 1):
+            return ()
+        if pairs and single.episode != pairs[-1][1].episode + 1:
+            return ()
+        # Match the printed parent number without converting the fractional suffix to a float.
+        label = re.sub(drama, "", normalize("NFKC", extra.text), flags=re.I)
+        match = re.fullmatch(episode, label, re.I)
+        if not match or _episode_number((match[1] or match[2]).partition(".")[0]) != single.episode:
+            return ()
+        original = [t for t in titles if t.playlist == name and t.start == first and t.usable and t.episode]
+        if any(t.episode != single.episode or t.end != extra.start for t in original):
+            return ()
+        projected = replace(single, playlist=name, start=first, end=extra.start)
+        pairs.append((single.playlist, projected, replace(extra, audio_drama=True)))
+        first = extra.end
+    return tuple(pairs)
+
+
+def clean_episode_versions(index, titles, chapters):
+    """Distinguish a full episode with uncredited sequences from a standalone OP or ED."""
+    vocabulary = menu_vocabulary()
+    pattern = vocabulary.get("episode")
+    credits = [v for k, v in vocabulary.get("bonus_categories", {}).items() if k in ("opening", "ending")]
+    if not pattern or not credits:
+        return
+    timeline = chapters[index[0].playlist].timeline
+    episodes = {}
+    for entry in index:
+        start, end = timeline.chapter_range(entry.start, entry.end)
+        episodes[entry.episode] = entry.text, end - start
+    for title in titles:
+        if title.start or not title.usable or title.playlist not in chapters:
+            continue
+        text = normalize("NFKC", title.text)
+        match = re.fullmatch(pattern, text, re.I)
+        if not match or commentary(text) or not any(re.search(p, text, re.I) for p in credits):
+            continue
+        name, length = episodes.get(_episode_number(match[1] or match[2]), ("", 0))
+        if not length or abs(chapters[title.playlist].timeline.duration - length) > length * .1:
+            continue
+        # OCR can confuse single and double closing quotes. Repair only a
+        # quoted title confirmed independently by the numbered episode menu.
+        caption = title.text
+        if name:
+            caption = caption.replace(f"\u300c{name}\u300f", f"\u300c{name}\u300d")
+            caption = caption.replace(f"\u300e{name}\u300d", f"\u300e{name}\u300f")
+        yield title, replace(title, text=caption)
 
 
 @dataclass(frozen=True)
