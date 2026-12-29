@@ -13,7 +13,7 @@ from src.core.media_language import normalize_track_language
 from src.core.media_naming import technical_fields
 from .hdmv import PSR
 from .menu_ocr import caption_preview, numbered_preview
-from .menu_text import _read_strip, button_lines, chapter_button_text, menu_vocabulary, text_rows
+from .menu_text import _read_strip, button_lines, chapter_button_text, menu_vocabulary, recheck_caption, text_rows
 from .structures import STNTable
 
 
@@ -205,14 +205,15 @@ def _set_stream(button):
             targets.add(f"PG{n}")
         if arg & 0xc000 == 0x8000:
             hidden = True
-    if not any(slot.startswith("A") for slot in targets):
-        if button.get("slot", "").startswith("A"):
-            return button["slot"]
-        # The off state can restore a forced-only track. Its caption names
-        # the subtitle being turned off, not the restored one.
-        if hidden:
-            return ""
-    return next(iter(targets)) if len(targets) == 1 else button.get("slot", "") if not targets else ""
+    slot = button.get("slot", "")
+    has_audio = any(t.startswith("A") for t in targets)
+    if slot.startswith("A") and (len(targets) != 1 or not has_audio):
+        return slot
+    # The off state can restore a forced-only track. Its caption names
+    # the subtitle being turned off, not the restored one.
+    if hidden and not has_audio:
+        return ""
+    return next(iter(targets)) if len(targets) == 1 else slot if not targets else ""
 
 
 def menu_track_buttons(pages, ocr):
@@ -227,7 +228,7 @@ def menu_track_buttons(pages, ocr):
         for group in page["bogs"]:
             for button in group["buttons"]:
                 slot = _set_stream(button)
-                key = page["id"], button["x"], button["y"], slot, bytes(button["commands"])
+                key = page.get("menu_item"), page["id"], button["x"], button["y"], slot, bytes(button["commands"])
                 if not slot or key in seen or not button.get("size"):
                     continue
                 seen.add(key)
@@ -254,7 +255,10 @@ def menu_track_buttons(pages, ocr):
                 if not result:
                     continue
                 text, score, preview = result
-                text = " ".join(text.split())
+                if len(boxes) == 1 and text == boxes[0].text:
+                    line = recheck_caption(boxes[0], ocr)
+                    text, score = line.text, max(score, line.score)
+                text = re.sub(r"^(?:[\u25cb\u3007\u25ef]|[Oo]\s+)\s*", "", " ".join(text.split()))
                 if not text or re.fullmatch(vocabulary.get("track_none", ""), text, re.I):
                     continue
                 if not (commentary(text) or _language(text) or
@@ -314,7 +318,15 @@ def _compatible(text, stream):
     lang = _language(text)
     actual = normalize_track_language(stream.language)
     if lang and actual not in ("", "und", lang):
-        return False
+        # A song's language need not be the language of the dialogue.
+        # Keep any separate audio language and all technical checks.
+        song = menu_vocabulary().get("track_song")
+        if stream.coding in (0x90, 0x92) or not song:
+            return False
+        language = menu_vocabulary()["track_languages"][lang]
+        spoken = re.sub(rf"(?:{language})\s*(?:{song})|(?:{song})\s*(?:{language})", " ", text, flags=re.I)
+        if _language(spoken) not in ("", actual):
+            return False
     if stream.coding in (0x90, 0x92):
         return True
     if re.search(r"\b(?:L?PCM|LINEAR PCM)\b", text, re.I) and stream.coding != 0x80:

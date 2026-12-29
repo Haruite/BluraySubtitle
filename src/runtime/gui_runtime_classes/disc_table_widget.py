@@ -10,7 +10,7 @@ from statistics import median
 from PyQt6.QtCore import QEvent, QPersistentModelIndex, QPoint, QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QCursor, QPainter, QPalette, QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QAbstractItemView, QLabel, QStyle, QVBoxLayout, QStyleOptionViewItem, QTableWidget,
+    QApplication, QAbstractItemView, QLabel, QPushButton, QStyle, QVBoxLayout, QStyleOptionViewItem, QTableWidget,
     QTableWidgetItem, QToolButton, QToolTip, QWidget,
 )
 
@@ -460,6 +460,12 @@ class DiscTypeWidget(QWidget):
         self.combo.activated.connect(self._choose)
         layout.addWidget(self.combo)
         self.disc = disc
+        self.menu_warning = None
+        if disc.navigation.info.missing_menu_files:
+            self.menu_warning = QPushButton(self)
+            self.menu_warning.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning))
+            self.menu_warning.clicked.connect(self._show_missing_menu_files)
+            layout.addWidget(self.menu_warning)
         if disc.mgvc:
             self.mgvc_label = QLabel(gui.t("MGVC"), self)
             self.mgvc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -514,6 +520,14 @@ class DiscTypeWidget(QWidget):
         dialog.exec()
         dialog.deleteLater()
 
+    def _show_missing_menu_files(self):
+        self.gui._show_task_summary(
+            self.menu_warning.text(), "\n".join(self.disc.navigation.info.missing_menu_files),
+            hint=self.root + "\n" + self.gui.t(
+                "Some chapter and bonus titles may be unavailable. Add these files to BDMV/STREAM and reload the disc."
+            ),
+        )
+
     def apply_bonus_episodes(self, as_sp):
         changed = False
         for row in range(self.info.rowCount()):
@@ -534,6 +548,10 @@ class DiscTypeWidget(QWidget):
         self.gui._apply_episode_mode_to_table2(self.root)
 
     def refresh(self):
+        if self.menu_warning is not None:
+            files = self.disc.navigation.info.missing_menu_files
+            self.menu_warning.setText(self.gui.t("Missing menu files ({count})").format(count=len(files)))
+            self.menu_warning.setToolTip("\n".join(files[:12]) + ("\n\u2026" if len(files) > 12 else ""))
         if self.disc.mgvc:
             self.mgvc_label.setToolTip(self.gui.t(
                 "Only the AVC base layer is used. The MGVC enhancement data is omitted from the output."

@@ -242,7 +242,7 @@ def _binary_role(title, playlist):
         return "Dub credits"
     if re.search(r"\blogo\b", key) and "black for logo" not in key:
         return "Distributor logo"
-    if re.match(r"(?:int )?(?:fbi|ipr|private use|interpol warning|vam disclaimer)\b", key):
+    if re.match(r"(?:int )?(?:fbi|ipr|private use|interpol warning)\b", key):
         return "Copyright notice"
     if notice or key.startswith("ml audio comm"):
         return "Playback notice"
@@ -283,7 +283,14 @@ def _binary(project, source, data, playlists, chapters, check):
                     project.conflicts.append((name, source, "Track mismatch", conflict))
                 if labels and tag != "Narrative":
                     layout[name] = labels
-        role = "" if reason else _binary_role(title, playlist)
+        # A shorter re-encode of a named studio card still has the same
+        # purpose. The authored timing discrepancy stays in the report.
+        role = _binary_role(title, playlist) if playlist else ""
+        if (reason == "Duration mismatch" and seconds <= 90 and playlist.duration <= 90 * 45000
+                and role in ("Distributor logo", "Copyright notice", "Playback notice")):
+            reason = ""
+        if reason:
+            role = ""
         if tag is not None and (not reason or not playlists):
             project.branches.append((name, tag))
         if tag is not None and tag != "Narrative" and name in chapters and playlist:

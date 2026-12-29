@@ -324,6 +324,24 @@ def gallery_heading(source, ocr, threshold):
     return ""
 
 
+def _thumbnail_end(image):
+    """Locate a solid picture separated from the lettering below by transparent rows."""
+    mask = image.getchannel("A").point(lambda v: 255 if v >= 128 else 0)
+    rows = mask.getprojection()[1]
+    if 1 not in rows:
+        return
+    top = rows.index(1)
+    if 0 not in rows[top:]:
+        return
+    end = rows.index(0, top)
+    if end - top < image.height / 3 or 1 not in rows[end:]:
+        return
+    band = mask.crop((0, top, image.width, end))
+    tile = band.crop(band.getbbox())
+    if tile.width > tile.height and tile.histogram()[255] > tile.width * tile.height * .9:
+        return end
+
+
 def page_lines(page, pictures, palettes, ocr, size):
     """A heading can straddle several buttons. Preserve the authored page coordinates."""
     if find_spec("PIL") is None:
@@ -360,6 +378,8 @@ def page_lines(page, pictures, palettes, ocr, size):
             bitmap.putpalette(palette, rawmode="RGBA")
             normal = bitmap.convert("RGBA")
             canvas.alpha_composite(normal, pos)
+            if ocr.enabled and button["commands"] and (end := _thumbnail_end(normal)):
+                button["caption_top"] = pos[1] + end
             # A button can paint part of the shared header as well as its
             # own caption. A text-only color change isolates the actual label.
             focus = pictures.get(button["states"]["selected"]["start"])

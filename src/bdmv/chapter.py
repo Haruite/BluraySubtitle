@@ -182,6 +182,20 @@ class Chapter:
                     and self.in_out_time[ref][1] <= pts <= self.in_out_time[ref][2]):
                 self.mark_info.setdefault(ref, []).append(pts)
 
+    def limit_clip_end(self, index: int, end: int) -> None:
+        """Apply a verified physical end without changing the authored chapter numbers."""
+        stem, start, stop = self.in_out_time[index]
+        if not start < end < stop or any(mark >= end for mark in self.mark_info.get(index, ())):
+            return
+        self.in_out_time[index] = stem, start, end
+        self._play_item_file_ranges_cache = None
+        self.__dict__.pop("mark_chapters", None)
+        self.__dict__.pop("timeline", None)
+        if self.blank_end:
+            # The hidden mark is relative to the playlist, not its source clip.
+            shift = (stop - end) * 2
+            self.blank_end = self.blank_end[0] - shift, self.blank_end[1] - shift
+
     def omit_blank_end(self, interval: tuple[int, int]) -> None:
         """Remove only a verified final entry. Keep the original playback extent and navigation indices."""
         timeline = self.timeline

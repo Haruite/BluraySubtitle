@@ -14,10 +14,12 @@ from types import MappingProxyType
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from src.bdmv import Chapter
+from src.bdmv.chapter import PTS_HZ
 from src.bdmv.auto_selection import movie_programs, series_programs
 from src.runtime.sp_scan import StandaloneStream, prepare_tracks, standalone_streams
 from src.bdmv.scan_cache import disc_scan
 from src.bdmv.audio_roles import AudioRole, playlist_audio_roles
+from src.bdmv.clpi import read_clip
 from src.bdmv.closing_notice import ClosingNotice, closing_notice
 from src.bdmv.disc import Playlist, has_mgvc, mvc_files, playlist_metadata, popup_free_copies
 from src.bdmv.extra_content import EdgeCards, filter_blank_end_chapters, inspect_edges
@@ -33,6 +35,7 @@ from src.core.i18n import translate_text
 from src.exports.utils import get_folder_size
 from src.runtime import TaskCancelled
 from src.runtime.services import BluraySubtitle
+from src.runtime.services_split.media_info_and_track_mapping import _read_m2ts_timing
 from src.runtime.sp import SpSource
 
 
@@ -201,8 +204,7 @@ class DiscScanWorker(QThread):
                 self.check_canceled()
                 if disc_files.isfile(os.path.join(stream_dir, clip + '.m2ts')):
                     available_clips.add(clip)
-        metadata_only = self.function_id in (3, 4) and not available_clips
-        use_playlist_only = metadata_only or (self.function_id in (1, 2) and (loose or clips != available_clips))
+        use_playlist_only = loose or clips != available_clips
         # Frame navigation also needs the clip clock and video PID from CLIPINF.
         preview_clips = {clip for clip in available_clips
                          if disc_files.control_exists(bdmv / 'CLIPINF' / (clip + '.clpi'))}
@@ -215,6 +217,29 @@ class DiscScanWorker(QThread):
         stage('Reading disc menus and navigation')
         navigation = read_navigation(bdmv, self.check_canceled, ocr=ocr,
                                      playlists=structures, chapters=by_name, preferences=self.player)
+        # Retain the original MPLS and its validation finding. Only the
+        # playback timeline should stop at the verified physical end.
+        stream_timings: dict[str, M2TSTiming | None] = {}
+        for issue in navigation.info.validation:
+            fields = issue.details
+            if 'clipEnd' not in fields or fields['playlistOut'] - fields['clipEnd'] < PTS_HZ:
+                continue
+            item_index = fields['playItem']
+            item = structures[issue.playlist].items[item_index]
+            if item.angles or item.still or item.clip not in available_clips or item.start * 2 < fields['clipStart']:
+                continue
+            filename = item.clip + '.m2ts'
+            path = bdmv / 'STREAM' / filename
+            clip = read_clip(bdmv / 'CLIPINF' / (item.clip + '.clpi'))
+            # A stale CLPI or a partial copy is not evidence for clipping.
+            if (clip.data['NumberOfSourcePackets'] * 192 != disc_files.getsize(path)
+                    or sum(len(a['STCSequences']) for a in clip.data['SequenceInfo']['ATCSequences']) != 1):
+                continue
+            if filename not in stream_timings:
+                stream_timings[filename] = _read_m2ts_timing(str(path), check_canceled=self.check_canceled)
+            origin, duration = stream_timings[filename] or (None, None)
+            if origin is not None and duration and abs(origin + duration - fields['clipEnd']) < PTS_HZ:
+                by_name[issue.playlist].limit_clip_end(item_index, fields['clipEnd'] // 2)
         stage('Identifying main playlists and episodes')
         candidates = service.playlist_candidates(root, use_playlist_only, navigation, chapters, self.check_canceled)
         metadata = None
@@ -227,10 +252,7 @@ class DiscScanWorker(QThread):
 
         profile, main = plan_disc(primary_title, root, by_name, navigation, candidates,
                                   self.mode, self.episode_seconds, self.check_canceled)
-        if metadata_only:
-            # A menu-only copy can identify the disc, but has no media to preselect for output.
-            main = []
-        elif len(main) == 1 and profile.kind == 'movie' and self.mode != 'series':
+        if len(main) == 1 and profile.kind == 'movie' and self.mode != 'series':
             main, navigation = movie_programs(main, navigation, by_name, tracks)
         elif profile.kind == 'series' and self.mode != 'movie':
             main, navigation = series_programs(main, navigation, by_name, structures, tracks)
@@ -249,6 +271,11 @@ class DiscScanWorker(QThread):
         track_names = {}
         if self.function_id in (3, 4):
             track_names = playlist_track_names(navigation, structures, main_names, roles)
+            if use_playlist_only:
+                # Menu labels still belong to the authored feature. Only
+                # preselect and probe outputs whose video clips are available.
+                main = [p for p in main if all(clip in available_clips for clip, _, _ in chapters[p].in_out_time)]
+                main_names = {Path(p).stem for p in main}
             prepare_tracks(service, stream_dir, tracks, by_name, main_names, roles, track_names, navigation,
                            self.cancel_event, naming_details=self.naming_details)
         stage('Comparing playlist versions')
@@ -277,7 +304,7 @@ class DiscScanWorker(QThread):
                              extras, mgvc=not loose and has_mgvc(Path(root)), closing_notice=notice)
         stage('Reading M2TS timestamps' if self.function_id in (3, 4) else 'Preparing playlist details')
         self.playlists_ready.emit(index - 1, disc)
-        playlists = self._read_playlists(chapters, tracks, preview_clips)
+        playlists = self._read_playlists(chapters, tracks, preview_clips, stream_timings)
         standalone = {}
         if self.function_id in (3, 4):
             stage('Checking standalone M2TS files')
@@ -290,9 +317,9 @@ class DiscScanWorker(QThread):
                     sp_sources[name] = source
         self.discs[os.path.normpath(root)] = DiscInventory(playlists, standalone, sp_sources)
 
-    def _read_playlists(self, chapters: dict[str, Chapter], tracks, preview_clips) -> dict[str, PlaylistInventory]:
+    def _read_playlists(self, chapters: dict[str, Chapter], tracks, preview_clips,
+                        stream_timings) -> dict[str, PlaylistInventory]:
         playlists = {}
-        stream_timings: dict[str, M2TSTiming | None] = {}
         timings_view = MappingProxyType(stream_timings)
         for path, chapter in chapters.items():
             self.check_canceled()

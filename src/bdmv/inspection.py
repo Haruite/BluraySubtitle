@@ -72,6 +72,12 @@ class MenuAction:
     play: Playback | None
     slot: str
     target_page: int | None
+    source_item: int | None = None
+
+    @property
+    def page_label(self):
+        # Page and button IDs are local to each interactive graphics stream.
+        return str(self.page) if self.source_item is None else f"PI {self.source_item + 1} · {self.page}"
 
 
 @dataclass(frozen=True)
@@ -105,6 +111,7 @@ class DiscInfo:
     clip_properties: dict = field(default_factory=dict, compare=False, repr=False)
     provider: str = ""
     disc_type: int = 0
+    missing_menu_files: tuple[str, ...] = ()
 
 
 def playlist_checks(bdmv, playlists, chapters, check, *, inventory=None, backups=None, properties=None):
@@ -228,8 +235,10 @@ def navigation_checks(bdmv, info, playlists, chapters, check, *, inventory=None,
                 yield f"#{title.number}", play, dict(title=title.number)
         for action in info.buttons:
             if action.play:
-                yield f"{action.playlist} · {action.page}/{action.button}", action.play, dict(
-                    menu=action.playlist, page=action.page, button=action.button)
+                origin = dict(menu=action.playlist, page=action.page, button=action.button)
+                if action.source_item is not None:
+                    origin["menuPlayItem"] = action.source_item
+                yield f"{action.playlist} · {action.page_label}/{action.button}", action.play, origin
 
     for label, play, origin in destinations():
         name = play.playlist
@@ -364,6 +373,7 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
         project = MenuProject()
     quality = {name: _quality(p) for name, p in playlists.items()}
     missing = ()
+    missing_menu_files = ()
     streams = bdmv / "STREAM"
     if playlists:
         try:
@@ -375,7 +385,16 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
         referenced.update(clip + ".m2ts" for p in playlists.values() for path in p.sub_items
                           for item in path for clip, _ in item.clips)
         missing = tuple(sorted(referenced - present))
+        if missing:
+            # IG may share a video clip or use a separate presentation
+            # SubPath (type 3). A missing background alone is not a missing menu.
+            menu_clips = {clip for p in playlists.values() for item in p.items
+                          for track in item.tracks if track.slot.startswith("IG") for clip in track.sources}
+            menu_clips.update(clip for p in playlists.values() for (kind, _), path in zip(p.subpaths, p.sub_items)
+                              if kind == 3 for item in path for clip, _ in item.clips)
+            missing_menu_files = tuple(name for name in missing if name.removesuffix(".m2ts") in menu_clips)
     info = DiscInfo(catalog, preferences, version, video >> 4, video & 15, flags, tuple(entries),
                     tuple(java.values()), tuple(project.resources), sounds, tuple(backups), tuple(issues), quality,
-                    missing, project=project, provider=provider, disc_type=disc_type)
+                    missing, project=project, provider=provider, disc_type=disc_type,
+                    missing_menu_files=missing_menu_files)
     return info, first, titles, objects, vm

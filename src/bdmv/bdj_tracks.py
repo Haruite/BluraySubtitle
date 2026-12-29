@@ -77,6 +77,7 @@ def _button_layout(raw, images, groups):
     """
     pool, body = _constants(raw)
     refs = []
+    captions = set()
     for match in re.finditer(rb"(?=" + _LITERAL + rb")", body, re.S):
         operand = match[1]
         index = pool.get(int.from_bytes(operand[1:], "big"))
@@ -95,17 +96,23 @@ def _button_layout(raw, images, groups):
             elif key in images:
                 refs.append(key)
         elif pos >= 4 and body[pos - 4] == 0xbb and body[pos - 1] == 0x59:
-            # new, dup, button identifier and the authored width/height.
-            if refs and re.match(_PUSH * 2, body[after:after + 6], re.S):
-                yield text, tuple(refs)
+            # A text layer loads its caption and font before its dimensions.
+            # The enclosing widget loads its ID and dimensions directly.
+            if re.match(_LITERAL + rb"\xb8.." + _PUSH * 2 + rb"\xb7", body[after:after + 13], re.S):
+                captions.add(" ".join(text.split()))
+            elif re.match(_PUSH * 2, body[after:after + 6], re.S):
+                # Normal, focused and activated states can repeat the same text.
+                if refs or len(captions) == 1:
+                    yield text, tuple(refs), next(iter(captions)) if len(captions) == 1 else ""
+                captions.clear()
             refs.clear()
 
 
 def menu_layouts(folder, images, groups, check):
     """Read only classes referring to this atlas, without running disc code."""
-    menus, sliders = [], {}
+    menus, sliders, text_pages = [], {}, []
     if not (images or groups):
-        return menus, sliders
+        return menus, sliders, text_pages
     for _, classes in _archives(folder, check):
         for raw in classes:
             try:
@@ -114,11 +121,13 @@ def menu_layouts(folder, images, groups, check):
                         sliders.setdefault(slot, value)
                 if b"\xb8" in raw and b"\xbb" in raw:
                     buttons = list(_button_layout(raw, images, groups))
-                    if buttons:
-                        menus.append(buttons)
+                    if pictures := [(key, refs) for key, refs, _ in buttons if refs]:
+                        menus.append(pictures)
+                    if captions := [(key, text) for key, _, text in buttons if text]:
+                        text_pages.append(captions)
             except (IndexError, ValueError, struct.error):
                 continue
-    return menus, sliders
+    return menus, sliders, text_pages
 
 
 def button_id(value):

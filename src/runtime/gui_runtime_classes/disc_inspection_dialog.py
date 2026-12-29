@@ -123,8 +123,12 @@ def _summary(disc, t, display):
         yield t("Menu sound") + f" {idx + 1}", f"LPCM 48 kHz · {channels} ch · {samples / 48:.1f} ms"
     for path in info.backups:
         yield t("Read from BACKUP"), path
+    menu_files = set(info.missing_menu_files)
+    for name in info.missing_menu_files:
+        yield t("Missing interactive menu file"), name
     for name in info.missing:
-        yield t("Missing media file"), name
+        if name not in menu_files:
+            yield t("Missing media file"), name
     for name in info.issues:
         yield t("Unreadable control file"), name
 
@@ -289,7 +293,7 @@ class DiscInspectionDialog(MediaDetailsDialog):
         self._tab(t("Disc navigation"), [t("Title number"), t("Object"), t("Title"), t("First destination"), t("Access")],
                   _titles(info, t, display), 3)
         self._tab(t("Menu buttons"), ["MPLS", t("Page"), t("Button"), t("Target"), t("Track")],
-                  ((b.playlist, str(b.page), str(b.button), playback_target(b.play, t) if b.play else t("Page") + f" {b.target_page}"
+                  ((b.playlist, b.page_label, str(b.button), playback_target(b.play, t) if b.play else t("Page") + f" {b.target_page}"
                     if b.target_page is not None else "", b.slot) for b in info.buttons), 3)
         self._tab("BD-J", [t("Source"), t("Field"), t("Value")], _java(info, t, display), 2)
         self._tab(t("Playlist sources"), ["MPLS", t("Title"), t("Purpose"), t("Source"), t("Validation")],

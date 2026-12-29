@@ -40,7 +40,9 @@ A title entry starts an HDMV or BD-J object, which selects a playlist; each play
 
 ## Files to keep in a reduced disc copy
 
-To add chapters to an existing BDRip, you can skip most of the disc download. The `.m2ts` files needed to identify menus and chapter names are usually **5 MB or smaller** each. Exclude large `.m2ts` files and files outside the `BDMV` structure. Keep the original directory layout for each volume.
+To add chapters to an existing BDRip, you can skip most of the disc download. The `.m2ts` files needed to identify menus and chapter names are usually **10 MB or smaller** each. You can initially skip larger `.m2ts` files and files outside `BDMV`. Keep the original directory layout for each volume.
+
+Some discs store interactive menus and background video together in a large file. If **Missing menu files** appears below the disc type, click it to view and copy the filenames for that volume. Add the files to its `BDMV/STREAM` directory and reload the disc.
 
 For chapter times alone, download only the `.mpls` files in `BDMV/PLAYLIST`.
 

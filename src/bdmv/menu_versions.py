@@ -84,22 +84,35 @@ def chapter_table(pages, info, chapters):
         return evidence[0]
 
 
-def episode_edits(chapters, jumps):
+def episode_edits(chapters, jumps, groups):
     """Match play-all cuts that skip portions of the same episodes in the same order."""
     versions = {}
-    for name, marks in jumps.items():
+    # A shortened play-all may have only one menu button beside the
+    # regular version's episode index. Check its actual source joins.
+    related = {n for group in groups if jumps.keys() & set(group) for n in group}
+    for name in sorted(jumps.keys() | related):
         if name not in chapters:
             continue
         timeline = chapters[name].timeline
-        # A cut may split an episode into several PlayItems on one clip clock.
         items = source_ranges(chapters[name])
+        if not items:
+            continue
+        # Ignore a short closing card after the last episode.
+        _, end = timeline.trim_edges(0, timeline.duration)
+        if end < timeline.duration:
+            items = [item for item, interval in zip(items, timeline.items) if interval.start < end]
+        # A cut may split an episode into several PlayItems on one clip clock.
         joins = [i for i, (clip, _, _) in enumerate(items) if not i or clip != items[i - 1][0]]
         clips = tuple(items[i][0] for i in joins)
-        if len(set(clips)) != len(joins) or len(joins) != len(marks):
+        if len(set(clips)) != len(joins) or len(clips) < 2:
             continue
-        starts = {timeline.marks[i] for i in marks if 0 <= i < len(timeline.marks)}
-        if starts == {timeline.items[i].start for i in joins}:
-            versions.setdefault(clips, {})[name] = items
+        starts = {timeline.items[i].start for i in joins}
+        if name in jumps:
+            if starts != {timeline.marks[i] for i in jumps[name] if 0 <= i < len(timeline.marks)}:
+                continue
+        elif not starts.issubset(timeline.marks):
+            continue
+        versions.setdefault(clips, {})[name] = items
     for clips, cuts in versions.items():
         if len(cuts) < 2:
             continue
@@ -108,8 +121,12 @@ def episode_edits(chapters, jumps):
         if len(complete) != 1:
             continue
         regular, = complete
+        if regular not in jumps:
+            continue
         full = {clip: (start, end) for clip, start, end in cuts[regular]}
         for other, parts in cuts.items():
+            if other not in jumps and not any(regular in group and other in group for group in groups):
+                continue
             if (chapters[other].timeline.duration < longest
                     and all(full[clip][0] <= start < end <= full[clip][1] for clip, start, end in parts)):
                 yield regular, other

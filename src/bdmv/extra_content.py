@@ -24,6 +24,9 @@ from .menu_ocr import _preview_png, caption_preview
 from .menu_text import menu_vocabulary
 
 
+MAX_SP_PROBE_BYTES = 192 * 1024 * 1024
+
+
 @dataclass(frozen=True)
 class ExtraContent:
     label: str = ""
@@ -548,6 +551,8 @@ async def inspect_extra(path, seconds, streams, ocr, *, still, startup, cancel, 
             fractions += (0,)
         visible = None
         incomplete = False
+        video_only = all(s.get("codec_type") == "video" for s in streams)
+        logos = []
         for index, fraction in enumerate(fractions):
             if fraction == 0 and visible is not None:
                 break
@@ -570,12 +575,26 @@ async def inspect_extra(path, seconds, streams, ocr, *, still, startup, cancel, 
             lines = ocr.read(image)
             if label := notice_label(lines, card=still or 0 < seconds <= 15):
                 return ExtraContent(label, True, _preview_png(image))
+            if video_only and len(lines) == 2:
+                # A moving studio logo can repeat with the same smaller
+                # company credit. A single credit frame is not enough.
+                name, credit = sorted(lines, key=lambda line: line.top)
+                if (min(name.score, credit.score) >= .9 and name.bottom < credit.top
+                        and name.bottom - name.top > 2 * (credit.bottom - credit.top)):
+                    words = "".join(credit.text.casefold().split())
+                    if words.startswith("a") and words.endswith("company"):
+                        logos.append((name.text.casefold(), words))
             if visible is None:
                 visible = image
         # A failed timestamp may contain the only warning. Retry on the next scan.
         if incomplete:
             return ExtraContent()
+        if len(logos) >= 2 and len(set(logos)) == 1:
+            return ExtraContent("Distributor logo", True, _preview_png(visible))
         if visible is None:
+            # Three dark samples never justify a full decode of a large clip.
+            if disc_files.getsize(path) > MAX_SP_PROBE_BYTES:
+                return ExtraContent()
             subtitles = [s for s in streams if s.get("codec_type") == "subtitle"]
             if subtitles and not await decode(_empty_pgs, path, subtitles, check_canceled):
                 return ExtraContent()

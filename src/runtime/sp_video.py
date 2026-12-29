@@ -10,7 +10,7 @@ import struct
 import subprocess
 
 from src.bdmv import M2TS
-from src.bdmv.extra_content import ExtraContent, extra_content, inspect_extra, _frame
+from src.bdmv.extra_content import MAX_SP_PROBE_BYTES, ExtraContent, extra_content, inspect_extra, _frame
 from src.core import disc_files
 from src.core.disc_stream import media_input
 from src.core.tool_paths import tool_path
@@ -68,8 +68,7 @@ def _decode(request, cancel):
     path = request.path
     picture = Picture()
     try:
-        inspect = request.recognize and disc_files.getsize(path) <= 192 * 1024 * 1024
-        if not inspect and not request.still_check:
+        if not request.recognize and not request.still_check:
             return picture
         parser = M2TS(path)
         streams = request.streams or tuple(parser.get_tracks_info())
@@ -88,7 +87,11 @@ def _decode(request, cancel):
                     picture.black = not picture.sample.translate(None, bytes(range(13)))
             elif count < 1:
                 picture.complete = False
-        if not inspect or picture.black:
+        if not request.recognize or picture.black:
+            return picture
+        # High-bitrate logo reels can be large. Only sample those when the
+        # physical stream table confirms there is no audio or subtitle track.
+        if len(streams) != len(videos) and disc_files.getsize(path) > MAX_SP_PROBE_BYTES:
             return picture
         # Dolby Vision carries its enhancement layer alongside the base picture.
         if len(videos) != 1 and not (len(videos) == 2 and all(s.get("codec_name") == "hevc" for s in videos)

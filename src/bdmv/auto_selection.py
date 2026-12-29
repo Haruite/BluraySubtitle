@@ -14,12 +14,16 @@ from .track_names import commentary, slot_id
 
 def compilation_parts(groups, playlists, buttons=()):
     """Match a menu play-all to its ordered buttons, including songs split within a clip."""
+    # A pop-up IG track can be absent on the play-all tail.
+    def media(item):
+        return replace(item, tracks=tuple(t for t in item.tracks if not t.slot.startswith("IG")))
+
     matches = {}
     pages = {}
     for action in buttons:
         play = action.play
         if play and play.mark is None and play.item is None:
-            pages.setdefault((action.playlist, action.page), []).append(play.playlist)
+            pages.setdefault((action.playlist, action.source_item, action.page), []).append(play.playlist)
     for group in (*groups, *pages.values()):
         if len(group) < 3 or len(set(group)) != len(group) or not all(n in playlists for n in group):
             continue
@@ -28,16 +32,17 @@ def compilation_parts(groups, playlists, buttons=()):
         if any(not playlists[n].items or playlists[n].subpaths != playlists[whole].subpaths for n in group):
             continue
         # Individual entries may each end on the same short silent video
-        # while Play All includes it only once. Keep the last copy for comparison.
+        # while Play All includes it only once. Compare the programs without it.
         tail = playlists[whole].items[-1]
         shared_tail = (0 < tail.end - tail.start <= 2 * 45000 and not tail.still and not tail.angles
                        and playlists[whole].items.count(tail) == 1
                        and not any(t.slot.startswith("A") for t in tail.tracks)
-                       and all(len(playlists[n].items) > 1 and playlists[n].items[-1] == tail for n in parts))
+                       and all(len(playlists[n].items) > 1 and media(playlists[n].items[-1]) == media(tail)
+                               for n in parts))
         queue = iter(item for name in parts for item in (
-            playlists[name].items[:-1] if shared_tail and name != parts[-1] else playlists[name].items))
+            playlists[name].items[:-1] if shared_tail else playlists[name].items))
         piece = next(queue)
-        for item in playlists[whole].items:
+        for item in (playlists[whole].items[:-1] if shared_tail else playlists[whole].items):
             position = item.start
             while piece and piece.clip == item.clip and piece.stc == item.stc and piece.tracks == item.tracks:
                 # Authoring can omit a couple of frames between adjacent song buttons.

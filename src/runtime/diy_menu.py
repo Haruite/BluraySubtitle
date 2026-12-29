@@ -18,8 +18,8 @@ def menu_references(navigation):
         for play in title.route.plays:
             playback(play, f"HDMV #{title.number}" + (" ?" if title.route.uncertain else ""))
     for action in navigation.info.buttons:
-        origin = f"IG {action.playlist} · {action.page}/{action.button}"
-        if action.play:
+        origin = f"IG {action.playlist} · {action.page_label}/{action.button}"
+        if action.play and action.play.playlist != action.playlist:
             playback(action.play, origin)
         if action.slot:
             name = action.play.playlist if action.play else ""

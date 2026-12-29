@@ -303,6 +303,10 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                 # Allow for the drop-down arrow and the themed field margins at the current font size.
                 choices = ('Auto · Series', 'Auto · Movie', 'Series mode', 'Movie mode', 'Bonus disc')
                 width = max(minimum, max(cell_metrics.horizontalAdvance(self.t(name)) for name in choices) + 50)
+                for row in range(table.rowCount()):
+                    source = table.cellWidget(row, column)
+                    if source is not None and source.menu_warning is not None:
+                        width = max(width, source.sizeHint().width() + 2)
             elif disc_table and key == 'title':
                 width = max(minimum, min(320, max(215, cell_metrics.horizontalAdvance('0') * 28)))
             elif disc_table and key == 'cover':

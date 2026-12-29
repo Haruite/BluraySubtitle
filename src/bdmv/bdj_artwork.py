@@ -19,6 +19,7 @@ from .bdj_tracks import (
 from .catalog import language
 from .chapter import PTS_HZ
 from .menu_ocr import _preview_png
+from .menu_text import menu_vocabulary
 from .project_resources import ResourceTitle, properties
 from .scan_cache import jar_entries
 from .track_names import TrackName
@@ -509,8 +510,55 @@ def _bonus_buttons(project, directory, images, menus, playlists, chapters, prefe
     return tiles, chapter_links, segment_links
 
 
+def _text_extras(project, directory, pages, playlists, chapters, chapter_links):
+    """Bind printed text by the widget's project ID, independently of the authored timing."""
+    if not pages:
+        return {}
+    actions = defaultdict(set)
+    for entry in project.resources:
+        if (entry.source.partition("/")[0] == directory and entry.name in playlists
+                and entry.role in ("", "Image gallery") and entry.text):
+            # A re-authored stream can change duration or add credits to
+            # Play All. Keep those findings, but the button still names the MPLS.
+            actions[entry.text].add(entry.name)
+    titles = defaultdict(set)
+    targets = {key: next(iter(names)) for key, names in actions.items() if len(names) == 1}
+    vocabulary = menu_vocabulary()
+    featurettes = vocabulary.get("bonus_categories", {}).get("featurette")
+    for page in pages:
+        controls = [(targets[key], text) for key, text in page if key in targets]
+        if not controls:
+            continue
+        headers = {text for key, text in page if key not in actions}
+        heading = headers.pop() if len(headers) == 1 else ""
+        behind_scenes = featurettes and re.search(featurettes, heading, re.I)
+        for name, text in controls:
+            if "".join(text.upper().split()) not in vocabulary.get("play_all", ()):
+                titles[name].add(text)
+                if behind_scenes:
+                    project.bonus_kinds.setdefault(name, "featurette")
+                continue
+            if heading:
+                titles[name].add(f"{heading} - {text}")
+            if name not in chapters or len(controls) < 3:
+                continue
+            # A play-all with its own closing credits is not redundant.
+            # Name each matching chapter without discarding unmatched content.
+            group = tuple(n for n, _ in controls)
+            project.bonus_kinds.update(compilation_parts((group,), playlists))
+            parts = {playlists[n].items[0]: n for n in group if n != name and len(playlists[n].items) == 1}
+            if len(parts) != len(group) - 1:
+                continue
+            timeline = chapters[name].timeline
+            numbers = {tick: i for i, tick in enumerate(timeline.marks, 1)}
+            for item, span in zip(playlists[name].items, timeline.items):
+                if item in parts and span.start in numbers:
+                    chapter_links[name, numbers[span.start]] = parts[item]
+    return {name: next(iter(values)) for name, values in titles.items() if len(values) == 1}
+
+
 def _populate(project, directory, images, groups, menus, features, layouts, chapters, ocr, check, preferred,
-              buttons=(), sliders=None, extras=None):
+              buttons=(), sliders=None, extras=None, texts=None):
     scenes, captions, labels = defaultdict(list), defaultdict(list), defaultdict(list)
     by_count = defaultdict(list)
     for name in features:
@@ -563,9 +611,19 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
             for i, key in enumerate(keys, 1):
                 if key in chapter_images:
                     target[key].extend((name, i) for name in names if i <= len(chapters[name].timeline.marks))
+    # An unusually wide glyph can stand for an entire word in the menu font.
+    # Read it once even when several captions use the same symbol.
+    texts = texts or {}
+    glyphs = {char for text in texts.values() for char in text
+              if char in images and images[char][1][2] > images[char][1][3]}
+    words = {}
     recognized = {}
     tiles = {k: images[k] for k in (*scenes, *captions, *labels, *bonus)}
+    if recognize:
+        tiles.update((k, images[k]) for k in glyphs)
     for key, image in read_tiles(directory, tiles, check):
+        if key in glyphs and recognize and (word := _menu_caption(image, ocr)):
+            words[key] = word
         if key in bonus:
             if title := _menu_caption(image, ocr):
                 project.playlist_titles[bonus[key]] = title
@@ -592,6 +650,13 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
                         not label.uncertain, label.confidence or 0):
                     continue
                 recognized[name, slot] = replace(label, text=label.text + suffix) if label.text else label
+    for name, text in texts.items():
+        used = glyphs.intersection(text)
+        if not used.issubset(words):
+            continue
+        caption = "".join(words[c].text if c in used else c for c in text)
+        confidence = min((words[c].confidence for c in used), default=None)
+        project.playlist_titles[name] = TrackName(caption, "BD-J menu", confidence)
     for (name, slot), label in recognized.items():
         if not name:
             project.global_tracks[slot] = label
@@ -651,11 +716,12 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
             images.update(tiles)
             groups.update(arrays)
         features, layouts = bindings.get(directory, (candidates, {}))
-        menus, sliders = menu_layouts(folder, images, groups, check)
+        menus, sliders, text_pages = menu_layouts(folder, images, groups, check)
         bonus, chapter_links, segment_links = _bonus_buttons(
             project, directory, images, menus, playlists, chapters, preferred)
+        texts = _text_extras(project, directory, text_pages, playlists, chapters, chapter_links)
         _populate(project, folder / directory, images, groups.values(), menus, features, layouts, chapters, ocr, check,
-                  preferred, sliders=sliders, extras=bonus)
+                  preferred, sliders=sliders, extras=bonus, texts=texts)
         for key, name in chapter_links.items():
             if name in project.playlist_titles:
                 project.scene_titles.setdefault(key, project.playlist_titles[name])

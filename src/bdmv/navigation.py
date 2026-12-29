@@ -311,6 +311,11 @@ def _linked_headings(pages, ocr=None):
                 dst = links.pop()
                 lines = button_lines(button, page.get("lines", ()))
                 headings = list(episode_headings(lines, in_button=True, ocr=ocr))
+                if not headings and len(lines) == 2:
+                    upper, lower = sorted(lines, key=lambda line: line.top)
+                    ordinal = ordinal_heading(upper)
+                    if ordinal and upper.bottom <= lower.top and not numbered_caption(lower.text):
+                        headings = [counter_heading(upper, ordinal[1], lower)]
                 if not headings and counters and (heading := tab_heading(button, page, lines, counters, ocr)):
                     headings = [heading]
                 if not headings and len(lines) <= 1:
@@ -421,6 +426,13 @@ def _item_chapters(lines, marks, chapters, assigned, linked, ocr):
                 rows = list(text_rows([b for b in lines if low <= (b.top + b.bottom) / 2 < high
                                        and left - 32 <= (b.left + b.right) / 2 < right + 32]))
                 heading = item_heading(rows[-1], linked=linked, ocr=ocr) if rows else None
+                if vertical and not heading and len(targets) == after - first:
+                    # A vertical chapter list can share its top boundary
+                    # with the episode heading over the adjacent picture.
+                    above = [b for b in lines if b.left >= right and top - 2 * height <= b.top < b.bottom <= top
+                             and b.bottom - b.top >= height / 2 and b.right - b.left > 2 * height]
+                    if len(above) == 1:
+                        heading = item_heading(above, ocr=ocr)
             if heading:
                 # Two adjacent items only trigger a second OCR pass. Never
                 # assign a new episode number from position alone.
@@ -715,7 +727,7 @@ def _episode_shortcuts(buttons, chapters, titles):
     return titles
 
 
-def _shared_episode_titles(titles, chapters):
+def _shared_episode_titles(titles, chapters, program_groups=()):
     """Project separate episode buttons onto an identical play-all sequence."""
     clips = {}
     sequences = {}
@@ -723,8 +735,12 @@ def _shared_episode_titles(titles, chapters):
     def signature(chapter):
         return tuple((span, tuple(chapter.mark_info.get(i, ()))) for i, span in enumerate(source_ranges(chapter)))
 
-    for title in titles:
-        if title.start or not title.text or title.playlist not in chapters:
+    # Even an unreadable menu can prove the cuts: the same page must
+    # offer the full list and all its multi-clip episodes as separate jumps.
+    named = {t.playlist for t in titles if not t.start and t.text}
+    unnamed = {n for group in program_groups for n in group if n not in named}
+    for title in (*titles, *(MenuTitle(n, "", usable=False, indexed=True) for n in unnamed)):
+        if title.start or not (title.text or title.indexed) or title.playlist not in chapters:
             continue
         chapter = chapters[title.playlist]
         timeline = chapter.timeline
@@ -732,6 +748,8 @@ def _shared_episode_titles(titles, chapters):
                 and len(timeline.marks) >= 2 and timeline.marks[0] == 0 and chapter.angle_count == 1):
             key = signature(chapter)
             sequences.setdefault(key[0], []).append((key, title))
+        if not title.text:
+            continue
         start, end = timeline.trim_edges(0, timeline.duration)
         for clip, part in zip(chapter.in_out_time, timeline.items):
             if (part.start, part.end) == (start, end) and end - start >= 600 * PTS_HZ:
@@ -746,6 +764,7 @@ def _shared_episode_titles(titles, chapters):
         if len(sequences) >= 2 and len(chapter.in_out_time) >= 4 and chapter.angle_count == 1:
             items = signature(chapter)
             parts = []
+            sources = {name}
             pos, first = 0, 1
             while pos < len(items):
                 matches = [(key, title) for key, title in sequences.get(items[pos], ())
@@ -753,11 +772,18 @@ def _shared_episode_titles(titles, chapters):
                 if len(matches) != 1:
                     break
                 key, title = matches[0]
+                sources.add(title.playlist)
                 after = first + sum(len(marks) for _, marks in key)
                 parts.append(replace(title, playlist=name, start=first, end=after))
                 pos += len(key)
                 first = after
-            if pos == len(items) and len(parts) >= 2 and len({t.heading for t in parts}) == len(parts):
+            if pos == len(items) and len(parts) >= 2:
+                if len({t.heading for t in parts}) != len(parts) or not all(t.text for t in parts):
+                    if len(sources) == len(parts) + 1 and any(sources <= group for group in program_groups):
+                        lengths = [chapters[n].timeline.duration for n in sources if n != name]
+                        if max(lengths) <= min(lengths) * 1.25:
+                            yield from (replace(t, indexed=True) for t in parts)
+                    continue
                 # Keep specials in place without inventing a regular episode number for them.
                 readings = [numbered_caption(t.text) for t in parts]
                 numbered = [r[0] for r in readings if r]
@@ -1029,6 +1055,59 @@ def _menu_items(bdmv, name, playlists):
         result.append(dict(ClipInformationFileName=item["ClipInformationFileName"], INTime=item["INTime"],
                            OUTTime=item["OUTTime"], graphics=graphics))
     return result
+
+
+def _menu_state(entry, menu, page):
+    # PSR6 and PSR7 identify the playlist and the active PlayItem.
+    state = entry.registers | {PSR + 6: int(menu)}
+    if "menu_item" in page:
+        state[PSR + 7] = page["menu_item"]
+    return state
+
+
+def _menu_links(vm, menu, pages, entry):
+    """Follow JumpTitle and JumpObject across menus, including returns via Top Menu."""
+    for page in pages:
+        initial = _menu_state(entry, menu, page)
+        for group in page["bogs"]:
+            for button in group["buttons"]:
+                commands = button["commands"]
+                if (button["id"] in entry.disabled or len(commands) < 12
+                        or commands[-12:-8] not in (b"\x21\x80\0\0", b"\x21\x81\0\0")):
+                    continue
+                route = vm.trace(commands, title=0, initial=initial, page=page["id"],
+                                 button=button["id"], first=True)
+                if not route.uncertain and len(route.names) == 1:
+                    yield route.names[0], route
+
+
+def _menu_screens(bdmv, items, check_canceled, ocr, language, missing, vm, entry):
+    """Read each distinct IG source once, including menus that page by PlayItem."""
+    seen = set()
+    changing = len({tuple(item["graphics"]) for item in items if item["graphics"]}) > 1
+    for index, item in enumerate(items):
+        graphics = tuple(row for row in item["graphics"] if row[0] + ".m2ts" not in missing)
+        if not graphics or graphics in seen:
+            continue
+        seen.add(graphics)
+        try:
+            screens = list(_menu_pages(bdmv, items, dict(item, graphics=graphics), check_canceled, ocr, language))
+        except OSError:
+            continue
+        if changing and len(screens) > 1:
+            # Several streams may share all commands but paint different
+            # episodes. The startup button selects the page via PSR7.
+            init = [b for group in screens[0]["bogs"] for b in group["buttons"]]
+            if len(init) == 1 and any(dst == PSR + 7 for _, dst, _ in struct.iter_unpack(">III", init[0]["commands"])):
+                route = vm.trace(init[0]["commands"], initial=entry.registers | {PSR + 7: index},
+                                 page=screens[0]["id"], button=init[0]["id"])
+                active = [p for p in screens if p["id"] == route.registers.get(PSR + 11)]
+                if not route.uncertain and active:
+                    screens = active
+        for page in screens:
+            if changing:
+                page["menu_item"] = index
+            yield page
 
 
 def _menu_pages(bdmv, items, item, check_canceled, ocr, language=""):
@@ -1492,24 +1571,42 @@ def _popup_titles(bdmv, playlists, known, titles, objects, check_canceled, ocr, 
                 groups.setdefault(windows[0][0], set()).add(name)
     candidates = set().union(*groups.values()) - known
     for names in groups.values():
+        dedicated = len(names) == 1
         missing = names - known
         if not missing:
             continue
         owner = min(missing)
-        dedicated = len(names) == 1
+        targets = jumps.get(owner)
+        panels = ()
         if dedicated and not missing_menu:
-            # Adjacent chapter controls cannot form the multi-chapter shortcuts below.
-            targets = jumps.get(owner)
-            if not targets or any(mark + 1 in targets for mark in targets):
+            if not targets:
                 continue
+            if any(mark + 1 in targets for mark in targets):
+                # A separate pop-up can name each episode above a page
+                # of jumps that exactly repeats the top menu.
+                panels = _episode_items(chapters[owner].timeline)
+                if not panels or targets != set(range(len(chapters[owner].timeline.marks))):
+                    continue
         if check_canceled:
             check_canceled()
         try:
             main = _menu_items(bdmv, owner, playlists)
             pages = list(_menu_pages(bdmv, main, main[0], check_canceled, ocr))
+            linked = _linked_headings(pages, ocr) if panels else {}
             for page in pages:
                 buttons = [b for g in page["bogs"] for b in g["buttons"]]
                 marks, starts = _page_targets(buttons, titles, objects, chapters=chapters)
+                if panels:
+                    heading = linked.get(page["id"])
+                    if not page["popup"] or not heading or not heading[2] or not marks:
+                        continue
+                    hits = {target for _, target in marks}
+                    first, after = min(hits)[1], max(hits)[1] + 1
+                    if (first, after) in panels and hits == {(owner, n) for n in range(first, after)}:
+                        line, number, text, score, label = heading
+                        chapter_buttons.extend(_chapter_buttons(page, marks, chapters, ocr))
+                        yield MenuTitle.from_ocr(owner, text, score, line.preview, first + 1, after + 1, number, label)
+                    continue
                 if dedicated and missing_menu:
                     # Reduced copies may retain the pop-up IG but omit a video with
                     # the top menu. Use only jumps to the pop-up's own playlist.
@@ -1751,7 +1848,6 @@ def _unique_caption(values):
 def _trace_buttons(vm, pages, top, entry, menu, chapters):
     """Each button starts in the same menu state. Never carry its choices over to another button."""
     actions = []
-    state = entry.registers | {PSR + 6: int(menu)}
     # Some menus save the audio choice for the playback object and update
     # only subtitles while the menu is open. Locate its SetStream operand.
     audio_registers = set()
@@ -1762,6 +1858,7 @@ def _trace_buttons(vm, pages, top, entry, menu, chapters):
             if opcode == 0x51 and action == 1 and not flags & 128 and dst & PSR:
                 audio_registers.add(dst >> 16 & 4095)
     for page in pages:
+        state = _menu_state(entry, menu, page)
         for group in page["bogs"]:
             focused = {}
             for button in group["buttons"]:
@@ -1789,15 +1886,30 @@ def _trace_buttons(vm, pages, top, entry, menu, chapters):
                         button["chapter"] = name, mark
                 slots = set()
                 saved_audio = set()
+                assigned = {}
+                audio_choices = set()
+                audio_operands = set()
                 for op, dst, src in struct.iter_unpack(">III", button["commands"]):
-                    if op == 0x50400001 and dst in audio_registers:
-                        saved_audio.add((dst, src))
+                    if op == 0x50400001:
+                        assigned[dst] = src
+                        if dst in audio_registers:
+                            saved_audio.add((dst, src))
                     if op & 0xff00001f != 0x51000001:
                         continue
                     if dst & PSR:
                         slots.add(("A", PSR + 1))
+                        audio = dst >> 16 & 4095
+                        audio_choices.add(audio if op & 0x800000 else assigned.get(audio))
+                        audio_operands.add(PSR + 1 if op & 0x800000 else audio)
                     if dst & 0xc000 == 0xc000:
                         slots.add(("PG", PSR + 2))
+                # An audio button can restore whichever subtitle was active.
+                # The fixed operand identifies the selected audio in every branch.
+                if len(slots) > 1 and len(audio_choices) == 1 and None not in audio_choices:
+                    if route.registers.get(PSR + 1) in audio_choices:
+                        slots = {("A", PSR + 1)}
+                    elif len(audio_operands) == 1 and route.registers.get(key := audio_operands.pop()) in audio_choices:
+                        slots = {("A", key)}
                 if (len(saved_audio) == 1 and len(audio_registers) == 1 and not route.uncertain
                         and not route.plays and slots == {("PG", PSR + 2)}):
                     key, number = saved_audio.pop()
@@ -1820,8 +1932,14 @@ def _trace_buttons(vm, pages, top, entry, menu, chapters):
                         button["page_link"] = target
                     if play and len(route.names) == 1 and play.item in (None, 0) and play.mark in (None, 0):
                         button["whole_title"] = play.playlist
+                    # LinkPI can change the entire IG screen within one menu
+                    # playlist. Keep the jump out of the feature and SP choices.
+                    if (not play and "menu_item" in page and route.plays
+                            and route.plays[0].item is not None and route.plays[0].item != page["menu_item"]):
+                        play = route.plays[0]
                 if play or target is not None or button.get("slot"):
-                    actions.append(MenuAction(menu, page["id"], button["id"], play, button.get("slot", ""), target))
+                    actions.append(MenuAction(menu, page["id"], button["id"], play, button.get("slot", ""),
+                                              target, page.get("menu_item")))
             for button in group["buttons"]:
                 if button.get("chapter") and button["id"] in focused:
                     button["selector"] = focused[button["id"]]
@@ -1901,12 +2019,18 @@ def _merge_metadata(nav, info, chapters, playlists):
                 if previous is None or previous.confidence_percent is not None or not previous.text:
                     names[key, number] = MenuTitle(key, text, number, number + 1,
                                                    preview=previous.preview if previous else "")
+
+    def project_title(name, caption, start=0, end=0):
+        # Literal menu text has no OCR confidence. A title using a bitmap
+        # glyph inherits the confidence of its weakest recognized word.
+        return MenuTitle(name, caption.text, start, end, usable=caption.accepted(92),
+                         preview=caption.preview, confidence_percent=caption.confidence)
+
     for (name, number), caption in info.project.scene_titles.items():
         key = name, number
         prior = names.get(key)
         if prior is None or not prior.text:
-            names[key] = MenuTitle.from_ocr(name, caption.text, caption.confidence / 100,
-                                            caption.preview, number, number + 1)
+            names[key] = project_title(name, caption, number, number + 1)
     for name, images in info.project.scenes.items():
         for number, image in images.items():
             key = name, number
@@ -1941,7 +2065,7 @@ def _merge_metadata(nav, info, chapters, playlists):
             sequences = (info.project.episodes,)
     for name, caption in info.project.playlist_titles.items():
         if name not in known:
-            titles.append(MenuTitle.from_ocr(name, caption.text, caption.confidence / 100, caption.preview))
+            titles.append(project_title(name, caption))
     buttons = tuple((name, slot, label) for (name, slot), label in info.project.tracks.items())
     buttons += tuple(("", slot, label) for slot, label in info.project.global_tracks.items())
     return replace(nav, menu=menu, feature=feature, first_play=first, info=info, menu_basis=basis, sequences=sequences,
@@ -2045,14 +2169,7 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
                 # Use a representative only to parse buttons. No single choice is the default.
                 menu = random_menus[0]
         main = _menu_items(bdmv, menu, playlists)
-        pages = []
-        for item in main:
-            if missing:
-                item["graphics"] = [r for r in item["graphics"] if r[0] + ".m2ts" not in missing]
-            if item["graphics"]:
-                pages = list(_menu_pages(bdmv, main, item, check_canceled, ocr, info.preferences.menu))
-                if pages:
-                    break
+        pages = list(_menu_screens(bdmv, main, check_canceled, ocr, info.preferences.menu, missing, vm, entry))
         actions = _trace_buttons(vm, pages, top, entry, menu, chapters)
         direct = False
         # A menu-less disc can forward Top Menu and First Playback to the very
@@ -2073,51 +2190,39 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
         artwork = {}
         grids = []
         programs = []
+        program_groups = []
         chapter_buttons = []
         jumps = {}
-        linked_menus = set()
-        if branches and not (basis or random_menus or direct or switch):
-            # Returning to Top Menu with a changed GPR can select a separate
-            # chapter or bonus playlist. Trace only explicit JumpTitle(0) buttons.
-            for page in pages:
-                for group in page["bogs"]:
-                    for button in group["buttons"]:
-                        if not button.get("size") or not button["commands"].endswith(struct.pack(">III", 0x21810000, 0, 0)):
-                            continue
-                        route = vm.trace(button["commands"], title=0, initial=entry.registers | {PSR + 6: int(menu)},
-                                         page=page["id"], button=button["id"], first=True)
-                        if not route.uncertain and len(route.names) == 1 and route.names[0] in branches:
-                            linked_menus.add(route.names[0])
-        if basis or random_menus or linked_menus:
-            # Some authoring tools make an entire chapter panel a separate menu
-            # playlist. Keep page numbers local to their original background.
-            for branch in branches:
-                if branch == menu or linked_menus and branch not in linked_menus:
-                    continue
+        linked_panels = []
+        if branches and not (direct or switch):
+            def branch_pages(branch, route):
                 try:
-                    other = _menu_items(bdmv, branch, playlists)
-                    item = next((i for i in other if i["graphics"]), None)
-                    if item is None:
+                    items = _menu_items(bdmv, branch, playlists)
+                    return list(_menu_screens(bdmv, items, check_canceled, ocr,
+                                              info.preferences.menu, missing, vm, route))
+                except CONTROL_ERRORS:
+                    return []
+
+            pending = [(menu, pages, entry)]
+            seen = {menu}
+            for source, screens, state in pending:
+                for branch, route in _menu_links(vm, source, screens, state):
+                    if branch not in branches or branch in seen:
                         continue
-                    panels = list(_menu_pages(bdmv, other, item, check_canceled, ocr, info.preferences.menu))
+                    seen.add(branch)
+                    panels = branch_pages(branch, route)
+                    actions += _trace_buttons(vm, panels, top, route, branch, chapters)
+                    pending.append((branch, panels, route))
+                    linked_panels.extend(panels)
+            if basis or random_menus:
+                # Alternate startup branches may have the only chapter captions.
+                for branch in sorted(branches.keys() - seen):
+                    panels = branch_pages(branch, entry)
                     actions += _trace_buttons(vm, panels, top, entry, branch, chapters)
                     for panel in panels:
                         buttons = [b for bog in panel["bogs"] for b in bog["buttons"]]
                         marks, _ = _page_targets(buttons, titles, objects, switch, chapters)
                         chapter_buttons.extend(_chapter_buttons(panel, marks, chapters, ocr))
-                        if branch in linked_menus:
-                            for button in buttons:
-                                targets = button.get("destination", ())
-                                if len(targets) != 1 or button.get("chapter") or targets[0] in branches:
-                                    continue
-                                text, label, score = button_text(button, panel.get("lines", ()), ocr=ocr)
-                                if label:
-                                    labels.setdefault(targets[0], set()).add(label)
-                                if text:
-                                    title = MenuTitle.from_ocr(targets[0], text, score, button_preview(button, panel))
-                                    captions.setdefault((targets[0], 0), set()).add(title)
-                except CONTROL_ERRORS:
-                    continue
 
         def remember(caption):
             key = caption.playlist, caption.start
@@ -2126,10 +2231,39 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
             elif caption.preview:
                 artwork.setdefault(key, {})[caption.preview] = caption
 
+        for page in linked_panels:
+            # Page identifiers are local to the menu stream.
+            buttons = [b for group in page["bogs"] for b in group["buttons"]]
+            marks, _ = _page_targets(buttons, titles, objects, chapters=chapters)
+            marks = [(b, m) for b, m in marks if m[0] not in branches]
+            chapter_buttons.extend(_chapter_buttons(page, marks, chapters, ocr))
+            if len(marks) > 1 and len({m[0] for _, m in marks}) == 1:
+                name = marks[0][1][0]
+                # One complete chapter panel can identify one PlayItem.
+                if (name in chapters and len({b["x"] for b, _ in marks}) == 1
+                        and _contiguous({m for _, m in marks})):
+                    for caption in _item_chapters(page.get("lines", ()), marks, chapters, set(), None, ocr):
+                        remember(caption)
+            extra_rows = extra_button_rows(page, buttons, ocr)
+            for button in buttons:
+                targets = button.get("destination", ())
+                if len(targets) != 1 or button.get("chapter") or targets[0] in branches:
+                    continue
+                if button["id"] in extra_rows:
+                    text, label, score, preview = extra_rows[button["id"]]
+                else:
+                    text, label, score = button_text(button, page.get("lines", ()), ocr=ocr)
+                    preview = button_preview(button, page) if text else ""
+                if label:
+                    labels.setdefault(targets[0], set()).add(label)
+                if text:
+                    remember(MenuTitle.from_ocr(targets[0], text, score, preview))
         for page in pages:
             choices = []
             buttons = [button for bog in page["bogs"] for button in bog["buttons"]]
             marks, starts = _page_targets(buttons, titles, objects, switch, chapters)
+            if len(starts) >= 3:
+                program_groups.append(set(starts.values()))
             headings = chapter_headings(page, marks, ocr) if marks and not direct else None
             for _, (name, mark) in marks:
                 jumps.setdefault(name, set()).add(mark)
@@ -2192,8 +2326,9 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
                             and any(b.get("destination") and b["destination"] != (name,) for b in buttons)):
                         # A bonus episode can explicitly start at mark zero on a mixed extras page.
                         text, _, score = button_text(button, page.get("lines", ()))
-                        pattern = menu_vocabulary().get("bonus_categories", {}).get("episode")
-                        if score >= .92 and pattern and re.search(pattern, text, re.I):
+                        categories = menu_vocabulary().get("bonus_categories", {})
+                        if score >= .92 and (content_label([text]) or any(
+                                re.search(pattern, text, re.I) for pattern in categories.values())):
                             mark = None
                     text, label, score = button_text(
                         button, page.get("lines", ()), mark[1] if mark else None, ocr=ocr)
@@ -2237,7 +2372,7 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
                 groups.append(tuple(dict.fromkeys(name for _, _, name in choices)))
         # A SetStream followed by JumpTitle addresses that playlist, not necessarily the main one.
         selections = []
-        for button, slot, label in menu_track_buttons(pages, ocr):
+        for button, slot, label in menu_track_buttons((*pages, *linked_panels), ocr):
             route = follow(_route(button["commands"], titles), {top}) or button.get("destination", ())
             if len(route) == 1:
                 selections.append((route[0], slot, label))
@@ -2281,8 +2416,15 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
                                                      chapter_buttons, check_canceled, ocr):
                     remember(caption)
                     known.add(caption.playlist)
-            for caption in _popup_titles(bdmv, playlists, known, titles, objects, check_canceled, ocr, chapters,
-                                         chapter_buttons, jumps, follow, missing_menu=not pages):
+            # An ordinal by itself is still eligible for a matching pop-up title.
+            unnamed = {name for name in jumps if name != menu and not any(
+                t.text for (k, _), values in captions.items() if k == name for t in values)}
+            for caption in _popup_titles(bdmv, playlists, known - unnamed, titles, objects, check_canceled, ocr,
+                                         chapters, chapter_buttons, jumps, follow, missing_menu=not pages):
+                if caption.start and caption.text:
+                    key = caption.playlist, caption.start
+                    if key in captions and all(t.episode == caption.episode and not t.text for t in captions[key]):
+                        captions.pop(key)
                 remember(caption)
         # Shared pop-ups can contain clean lettering where the top menu shows
         # only selection highlights or an artist credit over a video background.
@@ -2304,8 +2446,8 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
         # An extras page may be the only group of unconditional playlist jumps.
         # Prefer the unique target of the episode headings in that case.
         authored = {c.playlist for c in menu_titles if c.start and (c.usable or c.indexed)}
-        if not switch and not index and len(jumps) > 1:
-            for regular, cut in episode_edits(chapters, jumps):
+        if not switch and not index and jumps:
+            for regular, cut in episode_edits(chapters, jumps, groups):
                 authored.discard(cut)
                 authored.add(regular)
                 labels.setdefault(cut, {"Alternate feature version"})
@@ -2318,7 +2460,7 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
             if len({(t.playlist, t.start) for t in choices}) == len(choices):
                 menu_titles += choices
         if chapters:
-            menu_titles += tuple(_shared_episode_titles(menu_titles, chapters))
+            menu_titles += tuple(_shared_episode_titles(menu_titles, chapters, program_groups))
         variant = (replacement_episode(switch, menu_titles, chapters or {}, playlists or {})
                    if switch and switch.episode else None)
         # A preview without text must never drive selection, NC extraction or naming.
