@@ -342,6 +342,39 @@ def _extra_buttons(classes, images, extras):
     return {name: key for name, keys in bindings.items() if len(keys) == 1 for key in keys if uses[key] == 1}
 
 
+def interactive_pages(classes, playlists):
+    """Find page transitions that switch a BD-J application's background playlist."""
+    if not any(b"org/bluray/media/PlayListChangeControl" in raw for raw in classes):
+        return
+    # A transition constructs (destination page, playlist, item, return control[, flag]).
+    # Several localized applications can share a page while using different playlists.
+    row = rb"\xbb(..)\x59\xb2.." + _PUSH * 2 + _LITERAL + rb"[\x03\x04]?\xb7(..)\xb6"
+    targets = defaultdict(set)
+    for raw in classes:
+        if b"PlaybackMarkEvent" not in raw:
+            continue
+        try:
+            pool, body = _constants(raw)
+            for match in re.finditer(row, body, re.S):
+                owner, method = _field(pool, match[5])
+                if method != "<init>" or owner != pool[pool[int.from_bytes(match[1], "big")]]:
+                    continue
+                name = f"{_number(match[2]):05d}"
+                if name in playlists:
+                    targets[name].add(_literal(pool, match[4]).casefold())
+        except (IndexError, KeyError, TypeError, ValueError, struct.error):
+            continue
+    if len(targets) < 2:
+        return
+    galleries = {name for name, links in targets.items() if any("gallery" in key for key in links)}
+    for name in targets:
+        items = playlists[name].items
+        # The return screen itself is a control page, not one of the picture collections.
+        pictures = (galleries and name not in galleries and len(items) > 1
+                    and all(t.slot.startswith("V") for item in items for t in item.tracks))
+        yield name, bool(pictures)
+
+
 def compiled_programs(classes, playlists):
     """Read typed playlist tables in compiled menus with no exported project XML."""
     from .project_resources import menu_background

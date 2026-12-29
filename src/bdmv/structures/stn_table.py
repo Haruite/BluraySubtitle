@@ -48,12 +48,22 @@ class STNTable(InfoDict):
                 # separate reference lists for secondary audio and PiP subtitles.
                 start = read_index
                 refs = []
-                for _ in range(references.get(name, 0)):
+                for group in range(references.get(name, 0)):
                     count = unpack_bytes(data, read_index, 1)
-                    refs.append(tuple(data[read_index + 2:read_index + 2 + count]))
-                    read_index += 2 + count + count % 2
+                    offset = read_index + 2
+                    read_index = offset + count + count % 2
                     if read_index > len(data):
                         raise ValueError("Truncated secondary stream reference list")
+                    ids = tuple(data[offset:offset + count])
+                    # PiP subtitles follow primary PG in the physical table. Some discs
+                    # reference that combined table, others number the PiP entries locally.
+                    if group == 1 and ids:
+                        base = self["NumberOfPrimaryPGStreamEntries"]
+                        size = self["NumberOfSecondaryPGStreamEntries"]
+                        if max(ids) >= size and all(base <= n < base + size for n in ids):
+                            info_pair["CombinedPGOffset"] = offset - start
+                            ids = tuple(n - base for n in ids)
+                    refs.append(ids)
                 if read_index != start:
                     info_pair["References"] = data[start:read_index]
                     info_pair["StreamReferences"] = tuple(refs)
@@ -88,7 +98,13 @@ class STNTable(InfoDict):
             for i in self[name]:
                 data += i["StreamEntry"].to_bytes()
                 data += i["StreamAttributes"].to_bytes()
-                data += i.get("References", b"")
+                refs = i.get("References", b"")
+                if "CombinedPGOffset" in i:
+                    # Adding or removing a primary subtitle moves the PiP entries.
+                    offset = i["CombinedPGOffset"]
+                    ids = bytes(len(self["PrimaryPGStreamEntries"]) + n for n in i["StreamReferences"][1])
+                    refs = refs[:offset] + ids + refs[offset + len(ids):]
+                data += refs
         return data
 
 

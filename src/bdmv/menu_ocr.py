@@ -328,7 +328,7 @@ def page_lines(page, pictures, palettes, ocr, size):
     """A heading can straddle several buttons. Preserve the authored page coordinates."""
     if find_spec("PIL") is None:
         return []
-    from PIL import Image
+    from PIL import Image, ImageChops
 
     palette = palettes.get(page["palette"])
     if not palette:
@@ -336,7 +336,15 @@ def page_lines(page, pictures, palettes, ocr, size):
     canvas = None
     seen = set()
     for bog in page["bogs"]:
-        for button in bog["buttons"]:
+        buttons = bog["buttons"]
+        # A scene selector can swap an entire stack of thumbnails in one
+        # position. Keep the alternatives until the chapter jumps are known.
+        if (ocr.enabled and len(buttons) >= 3 and not any(b["commands"] for b in buttons)
+                and len({(b["x"], b["y"], b.get("size")) for b in buttons}) == 1):
+            cards = [pictures.get(b["states"]["normal"]["start"]) for b in buttons]
+            if all(cards):
+                page.setdefault("cards", []).append((palette, cards))
+        for button in buttons:
             obj = pictures.get(button["states"]["normal"]["start"])
             if not obj:
                 continue
@@ -350,7 +358,20 @@ def page_lines(page, pictures, palettes, ocr, size):
                 canvas = Image.new("RGBA", size)
             bitmap = Image.frombytes("P", (width, height), data)
             bitmap.putpalette(palette, rawmode="RGBA")
-            canvas.alpha_composite(bitmap.convert("RGBA"), pos)
+            normal = bitmap.convert("RGBA")
+            canvas.alpha_composite(normal, pos)
+            # A button can paint part of the shared header as well as its
+            # own caption. A text-only color change isolates the actual label.
+            focus = pictures.get(button["states"]["selected"]["start"])
+            if focus and focus is not obj and focus[:2] == obj[:2] and button["commands"]:
+                active = Image.frombytes("P", (width, height), focus[2])
+                active.putpalette(palette, rawmode="RGBA")
+                delta = ImageChops.difference(normal.convert("RGB"), active.convert("RGB"))
+                bounds = delta.convert("L").point(lambda v: 255 if v > 32 else 0).getbbox()
+                if bounds:
+                    left, top, right, bottom = bounds
+                    if 8 <= bottom - top < height * .75 and right - left > bottom - top:
+                        button["ink"] = left + pos[0], top + pos[1], right + pos[0], bottom + pos[1]
     if canvas is None or not (box := canvas.getbbox()):
         return []
     crop = canvas.crop(box)

@@ -1,17 +1,21 @@
 """Interpret authored BD-J project playlists and track tables without executing a JAR."""
 
 from collections import defaultdict
+import csv
 from dataclasses import dataclass, field, replace
+from hashlib import sha256
+from io import StringIO
 import math
 import re
 import struct
 
 import pycountry
 
+from src.core import disc_files
 from src.core.media_language import normalize_track_language
 from .control_data import Reader
 from .project_resources import (
-    ResourceTitle, feature_tag, label_role, menu_background, playlist_resources, project_files,
+    ResourceTitle, feature_tag, label_role, menu_background, playlist_resources, project_documents, project_files,
     project_marks, project_records, properties,
 )
 from .track_names import TrackName, _compatible, _language
@@ -394,8 +398,155 @@ def _onq_tracks(project, features, playlists, tables):
                 project.add_track(name, slot, next(iter(labels)))
 
 
-def _xml_metadata(project, files, playlists, chapters, tables):
-    records = playlist_resources(files, playlists)
+def _menu_dictionary(raw, preferred):
+    """Read localized button text, including quoted cells that span multiple lines."""
+    rows = csv.reader(StringIO(raw.decode("utf-8-sig", "replace")), delimiter="\t")
+    try:
+        header = next(rows, [])
+        languages = [normalize_track_language(v.strip()) for v in header[1:]]
+        if not languages:
+            return {}
+        column = 1 + min(range(len(languages)), key=lambda i: (languages[i] != preferred, languages[i] != "eng"))
+        labels = {}
+        for row in rows:
+            if len(row) <= column:
+                continue
+            text = " ".join(row[column].split())
+            # A second line can reference a custom font glyph rather than Unicode.
+            first, separator, local = text.partition("/")
+            if separator and not any(c.isalpha() for c in local):
+                text = first.rstrip()
+            labels[row[0].strip()] = text
+        return labels
+    except csv.Error:
+        return {}
+
+
+def _stream_tracks(project, playlist, streams, template, labels):
+    """Follow button IDs to stream numbers in STN order, independently of PID order."""
+    def values(node, path):
+        text = node.findtext(path) or ""
+        return [v.strip() for v in text.split(",")] if text.strip() else []
+
+    def captions(page):
+        return [labels.get(key.rstrip("*"), "") for key in values(template, page + "/button-text")]
+
+    actions = values(template, "special_features/button")
+    commentary = {key.casefold().replace("_", ""): text for key, text in
+                  zip(actions, captions("special_features")) if key.casefold().startswith("commentary")}
+    actual = {t.slot: t.stream for item in playlist.items for t in item.tracks if t.subpath is None}
+    for kind, prefix in (("audio", "A"), ("subtitle", "PG")):
+        tokens = values(streams, f"feature/{kind}-streams")
+        numbers = values(streams, f"feature/{kind}-stream-numbers")
+        buttons = iter(captions(kind))
+        comments = values(streams, f"buttons/commentary-{kind}-streams")
+        off = int(bool(tokens) and tokens[0].casefold() == "off")
+        for i, token in enumerate(tokens):
+            code = normalize_track_language(token[:3])
+            role = token[3:].casefold()
+            if token in comments and role.startswith("comm"):
+                index = role.removeprefix("comm")
+                title = commentary.get("commentary" + index, "")
+                if kind == "subtitle":
+                    names = captions("commentary_subtitle_" + index)
+                    pos = comments.index(token)
+                    language = names[pos] if pos < len(names) else ""
+                    title = " ".join(filter(None, (language, title)))
+            else:
+                title = next(buttons, "")
+            if not title or token.casefold() == "off":
+                continue
+            if numbers:
+                if i >= len(numbers) or not numbers[i].isdecimal():
+                    continue
+                slot = prefix + numbers[i].lstrip("0")
+            else:
+                slot = prefix + str(i + 1 - off)
+            stream = actual.get(slot)
+            if stream and normalize_track_language(stream.language) == code and _compatible(title, stream):
+                project.add_track(playlist.name, slot, TrackName(title, "BD-J menu"))
+
+
+def _notice_copies(bdmv, playlists, entries, check):
+    """A regional table can reference only one of several copies of the same warning."""
+    groups = defaultdict(list)
+    for name, playlist in playlists.items():
+        if name in entries and entries[name][2] != "Playback notice":
+            continue
+        if (playlist.subpaths or len(playlist.clips) != 1
+                or any(t.slot != "V1" for item in playlist.items for t in item.tracks)):
+            continue
+        path = bdmv / "STREAM" / (playlist.items[0].clip + ".m2ts")
+        try:
+            size = disc_files.getsize(path)
+        except OSError:
+            continue
+        if 0 < size <= 2 * 1024 * 1024:
+            windows = tuple((it.stc, it.start, it.end) for it in playlist.items)
+            groups[size, windows].append((name, path))
+    for group in groups.values():
+        if not any(n in entries for n, _ in group) or all(n in entries for n, _ in group):
+            continue
+        # Same timing alone is common across different translations and title cards.
+        copies = defaultdict(list)
+        for name, path in group:
+            if check:
+                check()
+            try:
+                copies[sha256(disc_files.read_bytes(path)).digest()].append(name)
+            except OSError:
+                continue
+        for names in copies.values():
+            original = next((entries[n] for n in names if n in entries), None)
+            if original:
+                for name in names:
+                    entries.setdefault(name, original)
+
+
+def _stream_menus(project, bdmv, files, documents, playlists, preferred, check):
+    """Match stream definitions, menu templates and warning lists within a single project."""
+    groups = defaultdict(dict)
+    for path, node in documents.items():
+        if node.tag in ("streams", "template", "warnings"):
+            groups[path.rpartition("/")[0]][node.tag] = path, node
+    roles = {"feature": "Main feature", "menu": "Top menu", "start": "First play",
+             "menu-first-play": "Interactive menu", "testpattern": "Test patterns",
+             "region": "Playback notice", "parental": "Playback notice"}
+    for directory, group in groups.items():
+        if "streams" not in group:
+            continue
+        source, streams = group["streams"]
+        table = streams.find("playlist")
+        if table is None:
+            continue
+        entries = {}
+        for key, role in roles.items():
+            for value in (table.findtext(key) or "").split(","):
+                if value.strip().isdecimal():
+                    entries.setdefault(value.strip().zfill(5), (key, source, role))
+        for node in table.findall("dub-credits/*"):
+            if node.text and node.text.strip().isdecimal():
+                entries.setdefault(node.text.strip().zfill(5), (node.tag, source, "Dub credits"))
+        if "warnings" in group:
+            path, warnings = group["warnings"]
+            for node in warnings:
+                if node.tag.startswith("play-") or not node.text:
+                    continue
+                for value in node.text.split(","):
+                    if value.strip().isdecimal():
+                        entries.setdefault(value.strip().zfill(5), (node.tag, path, "Playback notice"))
+            _notice_copies(bdmv, playlists, entries, check)
+        for name, (key, path, role) in entries.items():
+            if name not in playlists:
+                continue
+            project.resources.append(ResourceTitle(name, key, path, role, caption=""))
+            if role == "Main feature" and "template" in group:
+                labels = _menu_dictionary(files.get(directory + "/dictionary.txt", b""), preferred)
+                _stream_tracks(project, playlists[name], streams, group["template"][1], labels)
+
+
+def _xml_metadata(project, files, playlists, chapters, tables, documents):
+    records = playlist_resources(files, playlists, documents)
     roots = {r.source.split("/")[0].removesuffix(".jar") for r, _ in records
              if r.source.lower().endswith("/playlists.xml")}
     tables = tables.get(roots.pop(), {}) if len(roots) == 1 else {}
@@ -488,10 +639,14 @@ def _states(project, files, playlists):
         states = properties(raw)
         for field, value in states.items():
             state, _, key = field.partition(".")
-            if not key.startswith("playlistids"):
+            if not key.startswith(("playlistids", "streamids")) and key != "warningcards":
                 continue
             kind = states.get(state + ".class", "").split(".")[-1].lower()
-            if kind == "mainmoviestate":
+            if key == "warningcards" or kind == "aftermoviestate":
+                role = "Playback notice"
+            elif kind == "blankstate":
+                role = "Black screen"
+            elif kind == "mainmoviestate":
                 role = "Main feature"
             elif "dubcredit" in kind:
                 role = "Dub credits"
@@ -546,6 +701,16 @@ def _segments(project, playlists):
                 positions.add((number, item.clip, item.stc, item.angles, item.angle_stcs, item.end - item.start))
             elif entry.role == "Top menu":
                 menus.add(_window(item))
+    if menus:
+        # Other entrances can prepend a different intro to the same authored loop.
+        known = {e.name for e in project.resources if not e.reason}
+        for name, playlist in playlists.items():
+            if name not in known and menu_background(playlist) and _window(playlist.items[-1]) in menus:
+                menus.add(_window(playlist.items[0]))
+                project.resources.append(ResourceTitle(name, "", "", "Interactive menu", caption=""))
+        for name, playlist in playlists.items():
+            if name not in known and len(playlist.items) == 1 and _window(playlist.items[0]) in menus:
+                project.resources.append(ResourceTitle(name, "", "", "Interactive menu", caption=""))
     for index, entry in enumerate(project.resources):
         if entry.reason or entry.role or entry.name not in playlists:
             continue
@@ -585,8 +750,10 @@ def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred=""):
             except (ValueError, struct.error):
                 continue
     _states(project, files, playlists)
+    documents = dict(project_documents(files))
+    _stream_menus(project, bdmv, files, documents, playlists, preferred, check)
     _xml_metadata(project, files, playlists, chapters,
-                  {k: {name: rows for name, (_, rows) in t.items()} for k, t in tables.items()})
+                  {k: {name: rows for name, (_, rows) in t.items()} for k, t in tables.items()}, documents)
     for source, data in files.items():
         if source.lower().endswith("/bluray_project.bin"):
             features, layout = _binary(project, source, data, playlists, chapters, check)
@@ -609,6 +776,6 @@ def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred=""):
                         lang = pycountry.languages.get(alpha_3=code)
                         if suffix and lang:
                             project.add_track(name, slot, TrackName(f"{lang.name} {suffix}", "BD-J menu"))
-    project_artwork(project, folder, files, bindings, playlists, chapters, ocr, check, preferred)
+    project_artwork(project, folder, files, bindings, playlists, chapters, ocr, check, preferred, documents)
     _segments(project, playlists)
     return project

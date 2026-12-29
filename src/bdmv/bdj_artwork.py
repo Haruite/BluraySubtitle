@@ -1,5 +1,6 @@
 """Follow BD-J menu controls into their packed images without executing Java."""
 
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import replace
 from itertools import groupby, zip_longest
@@ -13,16 +14,106 @@ from src.core.media_language import normalize_track_language
 from .auto_selection import compilation_parts
 from .bdj_tracks import (
     _archives, button_id, button_images, button_label, compiled_programs, compiled_tiles, menu_layouts,
-    read_tiles, track_images,
+    interactive_pages, read_tiles, track_images,
 )
 from .catalog import language
+from .chapter import PTS_HZ
 from .menu_ocr import _preview_png
 from .project_resources import ResourceTitle, properties
 from .scan_cache import jar_entries
 from .track_names import TrackName
 
 
-def _state_buttons(project, folder, files, chapters, ocr, check):
+def _panel_buttons(fields, boxes):
+    """Map focus-only controls onto lettering printed on a shared menu panel."""
+    children = {key[:-9]: [v.strip().lower() for v in value.split(",")] for key, value in fields.items()
+                if key.endswith(".children")}
+    positions = {}
+    for key, value in fields.items():
+        if key.endswith(".position"):
+            try:
+                x, y = map(int, value.split(","))
+            except ValueError:
+                continue
+            positions[key[:-9]] = x, y
+    for controls in children.values():
+        panels = []
+        buttons = {}
+        for group in controls:
+            if group not in positions:
+                continue
+            x, y = positions[group]
+            image = fields.get(group + ".image", "").split(",")[0].strip()
+            if image in boxes and fields.get(group + ".type", "").lower() == "menu":
+                panels.append((x, y, boxes[image]))
+            for key in children.get(group, [group]):
+                icons = fields.get(key + ".image", "").split(",")
+                if icons[0] or len(icons) < 2 or icons[1] not in boxes:
+                    continue
+                dx, dy = positions.get(key, (0, 0)) if key != group else (0, 0)
+                buttons[key] = x + dx, y + dy, *boxes[icons[1]][1][2:]
+        if not buttons:
+            continue
+        # A radio glyph is already printed on the panel. Keep it out of track names.
+        inset = min(h for _, _, _, h in buttons.values())
+        for key, (x, y, w, h) in buttons.items():
+            right, bottom = x + w, y + h
+            if key + ".videostream" in fields:
+                # A video control can draw only a bullet beside a multi-line title.
+                right = min((a for a, _, _, _ in buttons.values() if a > x + w), default=None)
+                bottom = min([y + 7 * h // 4, *(b for a, b, _, _ in buttons.values() if a == x and b > y)])
+            elif w > 2 * inset:
+                x += inset
+            matches = []
+            for left, top, (filename, (sx, sy, width, height)) in panels:
+                if not (left <= x + w // 2 < left + width and top <= y + h // 2 < top + height):
+                    continue
+                x0, y0 = max(left, x), max(top, y)
+                x1, y1 = min(left + width, right or left + width), min(top + height, bottom)
+                matches.append((filename, (sx + x0 - left, sy + y0 - top, x1 - x0, y1 - y0)))
+            if len(matches) == 1:
+                yield key, matches[0]
+
+
+def _state_clips(project, chapters, clips):
+    """Associate timed bonus buttons with the same source chapters in a play-all cut."""
+    def source(timeline, number):
+        span = timeline.chapter_range(number, number + 1)
+        return tuple((item.stem, item.stc, begin, end) for item, begin, end in timeline.m2ts_ranges(*span))
+
+    for name, entries in clips.items():
+        timeline = chapters[name].timeline
+        labels = {}
+        for start, end, caption in entries:
+            # The menu timecode is frame-based and can exclude a short lead-in.
+            # Use the middle of the selection to identify its chapter, never to cut it.
+            point = (start + end) * PTS_HZ // 2
+            number = bisect_right(timeline.marks, point)
+            if not number or point >= timeline.duration or number in labels:
+                continue
+            labels[number] = caption
+            project.scene_titles[name, number] = caption
+        if len(labels) < 2:
+            continue
+        # A playback menu may insert the same pause between clips. Only mark
+        # it redundant if the play-all chapters cover every other source window.
+        ordered = sorted(labels)
+        windows = [source(timeline, n) for n in ordered]
+        gaps = {source(timeline, n) for n in range(1, _scene_count(chapters[name]) + 1) if n not in labels}
+        for other in project.playlist_titles.keys() & chapters.keys():
+            target = chapters[other].timeline
+            if len(labels) != _scene_count(chapters[other]) or target.duration >= timeline.duration:
+                continue
+            numbers = range(1, len(labels) + 1)
+            if windows != [source(target, n) for n in numbers]:
+                continue
+            if len(gaps) == 1:
+                project.bonus_kinds[name] = "compilation"
+            for n, original in zip(numbers, ordered):
+                project.scene_titles[other, n] = labels[original]
+
+
+def _state_buttons(project, folder, files, chapters, ocr, check, preferred):
     """Read the actual selection commands and inclusive atlas coordinates."""
     mains = {r.name for r in project.resources if r.role == "Main feature" and not r.reason}
     if len(mains) != 1:
@@ -30,6 +121,7 @@ def _state_buttons(project, folder, files, chapters, ocr, check):
     name, = mains
     if name not in chapters:
         return
+    sheets = []
     for source, data in files.items():
         directory, _, leaf = source.rpartition("/")
         if leaf.lower() != "images.txt" or not directory.isdecimal():
@@ -40,33 +132,78 @@ def _state_buttons(project, folder, files, chapters, ocr, check):
             if len(row) == 6 and all(v.isdecimal() and len(v) < 6 for v in row[2:]):
                 x, y, right, bottom = map(int, row[2:])
                 boxes[row[0]] = row[1], (x, y, right - x + 1, bottom - y + 1)
+        rank = min((_language_rank(file, preferred) for file in {b[0] for b in boxes.values()}), default=3)
+        sheets.append((rank, directory, boxes))
+    for _, directory, boxes in sorted(sheets):
         tiles = {}
         for path, raw in files.items():
             if not (path.startswith(directory + "/") and path.endswith(".prop")):
                 continue
             fields = properties(raw)
+            panels = dict(_panel_buttons(fields, boxes))
             for field, value in fields.items():
-                if not field.endswith(".onenterpressed"):
+                control, _, prop = field.rpartition(".")
+                if prop not in ("onenterpressed", "class", "audiostream", "subtitlestream", "videostream"):
                     continue
-                control = field.rpartition(".")[0]
+                image = fields.get(control + ".images", fields.get(control + ".image", "")).split(",")[0].strip()
+                tile = boxes.get(image) or panels.get(control)
+                if not tile:
+                    continue
                 command, _, args = value.partition(",")
                 action = command.split(".")[-1].lower()
                 ordinal = args.split(",")[0].strip()
+                if prop == "videostream":
+                    helper = fields.get(control + ".class", "").split(",")[0].split(".")[-1]
+                    # Title jumps and on/off toggles use the same field with different semantics.
+                    if helper.lower() != "specialfeatureclipbuttonhelper" or not ocr or not ocr.enabled:
+                        continue
+                    playlist, *times = command.split("-")
+                    target = playlist.strip().zfill(5)
+                    if target not in chapters or target == name:
+                        continue
+                    if times:
+                        try:
+                            start, end = (sum(int(v) * scale for v, scale in zip(t.split(":"), (3600, 60, 1)))
+                                          for t in times)
+                        except ValueError:
+                            continue
+                        tiles[target, start, end] = tile
+                    else:
+                        tiles[target, 0, 0] = tile
+                    continue
+                if prop in ("audiostream", "subtitlestream"):
+                    action = "selectaudio" if prop == "audiostream" else "selectsubtitle"
+                    ordinal = command.strip()
                 if not ordinal.isdecimal() or len(ordinal) > 5 or not int(ordinal):
                     continue
-                image = fields.get(control + ".images", "").split(",")[0].strip()
-                if image not in boxes:
-                    continue
-                if action == "jumpchapter" and int(ordinal) <= len(chapters[name].timeline.marks):
-                    tiles[int(ordinal)] = boxes[image]
+                if action == "sceneselectionbuttonhelper":
+                    # The helper counts every mark, including non-chapter link marks.
+                    marks = chapters[name].mark_chapters
+                    if int(ordinal) <= len(marks) and (index := marks[int(ordinal) - 1]) is not None:
+                        tiles[index + 1] = tile
+                elif action == "jumpchapter" and int(ordinal) <= len(chapters[name].timeline.marks):
+                    tiles[int(ordinal)] = tile
                 elif action in ("selectaudio", "selectsubtitle") and ocr and ocr.enabled:
                     slot = ("A" if action == "selectaudio" else "PG") + ordinal
-                    tiles[slot] = boxes[image]
+                    tiles[slot] = tile
+        clips = defaultdict(list)
+        loaded = False
         for key, image in read_tiles(folder / directory, tiles, check):
+            loaded = True
             if isinstance(key, int):
                 project.scenes.setdefault(name, {})[key] = _preview_png(image)
+            elif isinstance(key, tuple):
+                target, start, end = key
+                if caption := _menu_caption(image, ocr):
+                    if end:
+                        clips[target].append((start, end, caption))
+                    else:
+                        project.playlist_titles[target] = caption
             elif label := button_label(image, ocr, "BD-J menu"):
                 project.add_track(name, key, label)
+        if loaded:
+            _state_clips(project, chapters, clips)
+            break
 
 
 def _chapter_buttons(menu):
@@ -85,7 +222,7 @@ def _chapter_buttons(menu):
     return commands
 
 
-def _chapter_sheets(project, folder, files, candidates, chapters, check):
+def _chapter_sheets(project, folder, files, candidates, chapters, check, documents):
     # Link source and action across pages. A chapter list may span multiple
     # images and a pop-up may use a second set of smaller thumbnails.
     commands = defaultdict(set)
@@ -93,26 +230,38 @@ def _chapter_sheets(project, folder, files, candidates, chapters, check):
         if path.lower().endswith(".properties") and b"activate" in raw.lower():
             for source, numbers in _chapter_buttons(raw).items():
                 commands[source].update(numbers)
-    if not commands:
+    # A dynamic scene menu indexes one texture array instead of giving each
+    # chapter its own command. The rectangle file can be in any packing order.
+    arrays = defaultdict(lambda: defaultdict(set))
+    for path, root in documents.items():
+        for texture in root.iter("texture"):
+            if not any(word in texture.get("id", "").casefold() for word in ("preview", "scene", "chapter")):
+                continue
+            for number, item in enumerate(texture.findall("array/texture"), 1):
+                ref = (item.findtext("ref") or "").strip().casefold().removesuffix(".png")
+                if ref:
+                    arrays[path.rpartition("/")[0]][ref].add(number)
+    if not commands and not arrays:
         return
     pages = defaultdict(dict)
     for path, raw in files.items():
-        directory, _, leaf = path.partition("/")
-        if not directory.isdecimal() or "/" in leaf or not leaf.lower().endswith(".txt"):
+        directory, _, leaf = path.rpartition("/")
+        if not directory.partition("/")[0].isdecimal() or not leaf.lower().endswith(".txt"):
             continue
-        for part in raw.decode("utf-8", "replace").split(";"):
+        buttons = arrays.get(directory) or commands
+        for part in raw.decode("utf-8-sig", "replace").replace(";", "\n").splitlines():
             fields = part.strip().rsplit(",", 4)
             if len(fields) != 5:
                 continue
             image = fields[0].casefold().removesuffix(".png")
-            source = image if image in commands else re.split(r"[._ -][^._ -]+$", image, 1)[0]
-            if not source or len(commands.get(source, ())) != 1:
+            source = image if image in buttons else re.split(r"[._ -][^._ -]+$", image, 1)[0]
+            if not source or len(buttons.get(source, ())) != 1:
                 continue
             try:
                 box = tuple(map(int, fields[1:]))
             except ValueError:
                 continue
-            number = next(iter(commands[source]))
+            number = next(iter(buttons[source]))
             normal = image == source or image[len(source) + 1:] in ("n", "normal")
             score = normal, box[2] * box[3]
             if number not in pages[directory] or score > pages[directory][number][0]:
@@ -121,7 +270,7 @@ def _chapter_sheets(project, folder, files, candidates, chapters, check):
         start = int(0 in entries)
         targets = [n for n in candidates if _scene_count(chapters[n]) == max(entries) + start]
         if len(targets) == 1:
-            tiles = {i + start: value for i, (_, value) in entries.items()}
+            tiles = {i + start: entries[i][1] for i in sorted(entries)}
             for number, image in read_tiles(folder / directory, tiles, check):
                 project.scenes.setdefault(targets[0], {})[number] = _preview_png(image)
 
@@ -458,7 +607,7 @@ def _scene_count(chapter):
     return len(marks) - int(bool(marks) and 0 < timeline.duration - marks[-1] <= 2 * 90000)
 
 
-def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, check, preferred):
+def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, check, preferred, documents):
     """Use action tables, XML image maps or compiled rectangles from the disc."""
     if not disc_files.isdir(folder):
         return
@@ -469,8 +618,20 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
         return
     if candidates:
         _onq_buttons(project, folder, files, ocr, check, preferred)
-        _state_buttons(project, folder, files, chapters, ocr, check)
-        _chapter_sheets(project, folder, files, candidates, chapters, check)
+        _state_buttons(project, folder, files, chapters, ocr, check, preferred)
+        if any(b"SpecialFeatureTitleJumpButtonHelper" in data for path, data in files.items()
+               if path.endswith(".prop")):
+            known = {entry.name for entry in project.resources} | project.playlist_titles.keys()
+            for archive, classes in _archives(folder, check):
+                for name, pictures in interactive_pages(classes, playlists):
+                    if name in known:
+                        continue
+                    known.add(name)
+                    if pictures:
+                        project.bonus_kinds[name] = "gallery"
+                    else:
+                        project.resources.append(ResourceTitle(name, "", archive, "Interactive menu", caption=""))
+        _chapter_sheets(project, folder, files, candidates, chapters, check, documents)
     atlases = defaultdict(list)
     for path, data in files.items():
         directory = path.partition("/")[0]

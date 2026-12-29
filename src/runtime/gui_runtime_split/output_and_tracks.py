@@ -1006,7 +1006,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                         duration_item = self.table3.item(r, dur_col)
                         seconds = parse_time_to_seconds(duration_item.text()) if duration_item else 0
                         label = 'Video only' if video_only else 'Short clip' if 0 < seconds < 30 else 'Video clip'
-                if category in ('part', 'compilation') and (not note or not note.text()):
+                if category in ('part', 'compilation', 'gallery') and (not note or not note.text()):
                     label = SP_CATEGORIES[category]
                 if (category in ('loop', 'music', 'featurette', 'opening', 'ending', 'trailer', 'episode', 'recap')
                         and not (note and note.menu) and not (caption and caption.heading and note and note.text())):

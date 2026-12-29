@@ -209,7 +209,7 @@ def _loose_descriptors(folder, check):
             if not disc_files.image_path(child) and child.is_symlink():
                 continue
             if (leaf.lower().endswith((".xml", ".properties", ".prop", ".qct", ".qcd"))
-                    or leaf.lower() in ("bluray_project.bin", "images.txt", "language_streams.txt")
+                    or leaf.lower() in ("bluray_project.bin", "images.txt", "language_streams.txt", "dictionary.txt")
                     or leaf.lower().endswith(".txt") and leaf[:-4].casefold() in pictures) and disc_files.isfile(child):
                 yield child
             elif depth < 3 and disc_files.isdir(child):
@@ -240,7 +240,7 @@ def project_files(folder, objects, check):
                 with disc_files.open_binary(path) as stream, ZipFile(stream) as jar:
                     for entry in jar.infolist():
                         if entry.flag_bits & 1 or not entry.filename.lower().endswith(
-                                (".xml", ".properties", "bluray_project.bin", ".qct", ".qcd")):
+                                (".xml", ".properties", "bluray_project.bin", ".qct", ".qcd", "dictionary.txt")):
                             continue
                         if not 0 < entry.file_size <= min(limit, remaining):
                             continue
@@ -262,18 +262,33 @@ def properties(raw):
     return fields
 
 
-def _records(name, raw):
-    if name.lower().endswith(".properties"):
+def project_documents(files):
+    """Share parsed XML between playlist, track and scene-button readers."""
+    for path, data in files.items():
+        if not path.lower().endswith(".xml"):
+            continue
+        # Some authoring tools put a comment block before the XML declaration.
+        # Keep the declaration's encoding and let the parser ignore commented-out data.
+        start = data.find(b"<?xml ")
+        if start > 0 and data[:start].rstrip().endswith(b"-->"):
+            data = data[start:]
+        try:
+            yield path, ET.fromstring(data)
+        except (ET.ParseError, ValueError, LookupError):
+            continue
+
+
+def _records(document):
+    if isinstance(document, bytes):
         grouped = defaultdict(dict)
-        for line in raw.decode("utf-8", "replace").splitlines():
+        for line in document.decode("utf-8", "replace").splitlines():
             match = re.fullmatch(r"\s*(?:playlist|mpls)[._](\d{1,5})[._](\w+)\s*[:=]\s*(.+)", line, re.I)
             if match:
                 grouped[match[1]][match[2].lower()] = match[3].strip()
         for key, values in grouped.items():
             yield dict(values, id=key), ()
         return
-    root = ET.fromstring(raw)
-    for element in root.iter():
+    for element in document.iter():
         if element.tag.rsplit("}", 1)[-1].lower() not in ("playlist", "mpls"):
             continue
         attrs = {k.lower(): v.strip() for k, v in element.attrib.items()}
@@ -338,16 +353,16 @@ def _validate(record, playlist, clips, role):
     return ""
 
 
-def playlist_resources(files, playlists):
+def playlist_resources(files, playlists, documents):
     """Keep the original properties of validated XML entries for matching button tables."""
     result = []
     seen = set()
     for source, raw in files.items():
-        if not source.lower().endswith((".xml", ".properties")) or raw in seen:
+        if (source not in documents and not source.lower().endswith(".properties")) or raw in seen:
             continue
         seen.add(raw)
         try:
-            for record, clips in _records(source, raw):
+            for record, clips in _records(documents.get(source, raw)):
                 number = (record.get("id") or record.get("value") or record.get("number")
                           or record.get("playlistid") or record.get("file", ""))
                 text = record.get("name") or record.get("key") or record.get("title", "")

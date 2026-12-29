@@ -201,7 +201,8 @@ class DiscScanWorker(QThread):
                 self.check_canceled()
                 if disc_files.isfile(os.path.join(stream_dir, clip + '.m2ts')):
                     available_clips.add(clip)
-        use_playlist_only = self.function_id in (1, 2) and (loose or clips != available_clips)
+        metadata_only = self.function_id in (3, 4) and not available_clips
+        use_playlist_only = metadata_only or (self.function_id in (1, 2) and (loose or clips != available_clips))
         # Frame navigation also needs the clip clock and video PID from CLIPINF.
         preview_clips = {clip for clip in available_clips
                          if disc_files.control_exists(bdmv / 'CLIPINF' / (clip + '.clpi'))}
@@ -226,7 +227,10 @@ class DiscScanWorker(QThread):
 
         profile, main = plan_disc(primary_title, root, by_name, navigation, candidates,
                                   self.mode, self.episode_seconds, self.check_canceled)
-        if len(main) == 1 and profile.kind == 'movie' and self.mode != 'series':
+        if metadata_only:
+            # A menu-only copy can identify the disc, but has no media to preselect for output.
+            main = []
+        elif len(main) == 1 and profile.kind == 'movie' and self.mode != 'series':
             main, navigation = movie_programs(main, navigation, by_name, tracks)
         elif profile.kind == 'series' and self.mode != 'movie':
             main, navigation = series_programs(main, navigation, by_name, structures, tracks)

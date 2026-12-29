@@ -27,7 +27,15 @@ def compilation_parts(groups, playlists, buttons=()):
         parts = [name for name in group if name != whole]
         if any(not playlists[n].items or playlists[n].subpaths != playlists[whole].subpaths for n in group):
             continue
-        queue = iter(item for name in parts for item in playlists[name].items)
+        # Individual entries may each end on the same short silent video
+        # while Play All includes it only once. Keep the last copy for comparison.
+        tail = playlists[whole].items[-1]
+        shared_tail = (0 < tail.end - tail.start <= 2 * 45000 and not tail.still and not tail.angles
+                       and playlists[whole].items.count(tail) == 1
+                       and not any(t.slot.startswith("A") for t in tail.tracks)
+                       and all(len(playlists[n].items) > 1 and playlists[n].items[-1] == tail for n in parts))
+        queue = iter(item for name in parts for item in (
+            playlists[name].items[:-1] if shared_tail and name != parts[-1] else playlists[name].items))
         piece = next(queue)
         for item in playlists[whole].items:
             position = item.start
@@ -102,8 +110,31 @@ def movie_programs(main, navigation, chapters, tracks):
 
 
 def series_programs(main, navigation, chapters, playlists, tracks):
-    """Use authored individual programs when every episode has an incompatible audio join."""
+    """Prefer authored individual programs when a play-all cannot be cut at its joins."""
     names = tuple(Path(path).stem for path in main)
+    if len(names) == 1 and names[0] in playlists:
+        name, = names
+        combined = playlists[name]
+        timeline = chapters[name].timeline
+        # A chapter may start inside the next episode. Never move that mark
+        # or use it to cut a piece off one episode and append it to another.
+        marks = set(timeline.marks)
+        if not combined.pip and any(item.start not in marks for item in timeline.items[1:]):
+            # Use real chapter destinations even if the menu lettering is unreadable.
+            targets = {a.play.playlist for a in navigation.info.buttons if a.play and a.play.mark}
+            links = {}
+            for target in targets:
+                part = playlists.get(target)
+                if (target in chapters and part and len(part.items) == 1 and not part.pip
+                        and part.hdr == combined.hdr and part.subpaths == combined.subpaths):
+                    links.setdefault(replace(part.items[0], connection=0), []).append(target)
+            choices = [links.get(replace(item, connection=0), ()) for item in combined.items]
+            order = tuple(c[0] for c in choices if len(c) == 1)
+            if len(set(order)) == len(choices):
+                labels = dict(navigation.menu_labels)
+                labels[name] = 'Combined program'
+                return [chapters[n].file_path for n in order], replace(
+                    navigation, sequences=navigation.sequences + (order,), menu_labels=tuple(labels.items()))
     if len(names) < 2 or names not in navigation.sequences or len(set(names)) != len(names):
         return main, navigation
     for path in main:
@@ -331,7 +362,7 @@ _BONUS_LABELS = {
     'Interactive menu': 'interactive', 'OVA': 'episode', 'Audio commentary': 'commentary',
     'Alternate menu version': 'variant', 'Separate program': 'program',
     'Copyright notice': 'notice', 'Playback notice': 'notice', 'Distributor logo': 'notice',
-    'Dub credits': 'credits', 'Test patterns': 'test', 'Black screen': 'black',
+    'Dub credits': 'credits', 'Test patterns': 'test', 'Black screen': 'black', 'First play': 'startup',
     'Bonus title card': 'part', 'Bonus source clip': 'part',
     'Main feature segment': 'feature_segment', 'Alternate feature version': 'feature_version',
     'Interviews and behind the scenes': 'featurette'

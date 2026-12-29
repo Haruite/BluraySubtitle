@@ -6,7 +6,7 @@ import re
 import struct
 from unicodedata import normalize
 
-from .chapter import PTS_HZ
+from .chapter import PTS_HZ, source_ranges
 from .hdmv import PSR
 from .menu_text import _episode_number, credit_controls, menu_vocabulary
 from .track_names import commentary
@@ -82,6 +82,80 @@ def chapter_table(pages, info, chapters):
                     evidence.append((name, page, tuple(zip(bounds, choices))))
     if len(evidence) == 1:
         return evidence[0]
+
+
+def episode_edits(chapters, jumps):
+    """Match play-all cuts that skip portions of the same episodes in the same order."""
+    versions = {}
+    for name, marks in jumps.items():
+        if name not in chapters:
+            continue
+        timeline = chapters[name].timeline
+        # A cut may split an episode into several PlayItems on one clip clock.
+        items = source_ranges(chapters[name])
+        joins = [i for i, (clip, _, _) in enumerate(items) if not i or clip != items[i - 1][0]]
+        clips = tuple(items[i][0] for i in joins)
+        if len(set(clips)) != len(joins) or len(joins) != len(marks):
+            continue
+        starts = {timeline.marks[i] for i in marks if 0 <= i < len(timeline.marks)}
+        if starts == {timeline.items[i].start for i in joins}:
+            versions.setdefault(clips, {})[name] = items
+    for clips, cuts in versions.items():
+        if len(cuts) < 2:
+            continue
+        longest = max(chapters[n].timeline.duration for n in cuts)
+        complete = [n for n in cuts if chapters[n].timeline.duration == longest and len(cuts[n]) == len(clips)]
+        if len(complete) != 1:
+            continue
+        regular, = complete
+        full = {clip: (start, end) for clip, start, end in cuts[regular]}
+        for other, parts in cuts.items():
+            if (chapters[other].timeline.duration < longest
+                    and all(full[clip][0] <= start < end <= full[clip][1] for clip, start, end in parts)):
+                yield regular, other
+
+
+def switched_playlist(pages, vm, top, initial, chapters, feature):
+    """A menu setting can redirect every chapter button to a different video cut."""
+    choices = {}
+    jumps = []
+    for page in pages:
+        for group in page["bogs"]:
+            for button in group["buttons"]:
+                chapter = button.get("chapter")
+                if chapter and chapter[0] == feature:
+                    jumps.append((page["id"], button, chapter[1]))
+                elif not button.get("destination") and button.get("size"):
+                    for op, register, value in struct.iter_unpack(">III", button["commands"]):
+                        if op == 0x50400001 and register < PSR:
+                            choices.setdefault(register, set()).add(value)
+    if len({mark for _, _, mark in jumps}) < 2:
+        return ""
+    # Only try settings tested by the jump itself, with values supplied by the disc.
+    registers = {reg for op, reg, _ in struct.iter_unpack(">III", jumps[0][1]["commands"])
+                 if op >> 24 & 31 == 8 and reg in choices and len(choices[reg]) == 2}
+    targets = set()
+    timeline = chapters[feature].timeline
+    for reg in registers:
+        for value in choices[reg]:
+            other = ""
+            for page, button, mark in jumps:
+                route = vm.trace(button["commands"], title=0, initial=initial | {reg: value},
+                                 page=page, button=button["id"], stop=top, first=True)
+                if route.uncertain or len(route.plays) != 1:
+                    break
+                play, = route.plays
+                if play.playlist == feature or play.playlist not in chapters or other and other != play.playlist:
+                    break
+                other = play.playlist
+                mapping = chapters[other].mark_chapters
+                if play.mark is None or not 0 <= play.mark < len(mapping) or mapping[play.mark] != mark:
+                    break
+            else:
+                alternate = chapters[other].timeline
+                if alternate.duration == timeline.duration and alternate.marks == timeline.marks:
+                    targets.add(other)
+    return targets.pop() if len(targets) == 1 else ""
 
 
 def interleaved_episodes(playlists, chapters, titles, captions):

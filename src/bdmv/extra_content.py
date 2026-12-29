@@ -89,6 +89,28 @@ def _frame(path, seconds, cancel, fraction=.4):
         return image.convert("RGB")
 
 
+def _empty_pgs(path, subtitles, check_canceled):
+    """A black video can carry dubbing credits entirely in PG objects."""
+    if any(s.get("codec_name") != "pgs" or not s.get("pid") for s in subtitles):
+        return False
+    size = disc_files.getsize(path)
+    if size > 10 * 1024 * 1024:
+        return False
+    pids = {s["pid"] for s in subtitles}
+    empty = set()
+
+    with disc_files.open_binary(path) as stream:
+        for pid, kind, body in M2TS.iter_igs_segments(
+                stream, pids, m2ts=True, max_bytes=size, check_canceled=check_canceled):
+            if kind == 0x16:
+                if len(body) != 11 or body[10]:
+                    return False
+                empty.add(pid)
+            elif kind not in (0x14, 0x17, 0x80):
+                return False
+    return empty == pids
+
+
 def _black_and_silent(path, audio_count, cancel):
     # Check every decoded frame and every audio stream. A fade to black, an
     # audio presentation, or an incomplete probe must not suppress an extra.
@@ -512,7 +534,7 @@ def _still_heading(lines, width, height):
         return line
 
 
-async def inspect_extra(path, seconds, streams, ocr, *, still, startup, cancel, sample, initial, decode):
+async def inspect_extra(path, seconds, streams, ocr, *, still, startup, cancel, sample, initial, decode, check_canceled):
     """Use the prefetched first picture, decoding later positions only when needed."""
     try:
         # Rights cards and logos can share a clip even when the startup route is unknown.
@@ -554,10 +576,11 @@ async def inspect_extra(path, seconds, streams, ocr, *, still, startup, cancel, 
         if incomplete:
             return ExtraContent()
         if visible is None:
-            if any(s.get("codec_type") == "subtitle" for s in streams):
+            subtitles = [s for s in streams if s.get("codec_type") == "subtitle"]
+            if subtitles and not await decode(_empty_pgs, path, subtitles, check_canceled):
                 return ExtraContent()
             audio = sum(s.get("codec_type") == "audio" for s in streams)
-            if (still and not audio) or await decode(_black_and_silent, path, audio, cancel):
+            if (still and not audio and not subtitles) or await decode(_black_and_silent, path, audio, cancel):
                 return ExtraContent("Black screen", True)
             return ExtraContent()
         if still and (line := _still_heading(lines, *visible.size)):

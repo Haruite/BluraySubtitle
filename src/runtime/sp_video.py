@@ -176,7 +176,8 @@ def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
         elif picture.streams and (picture.sample or 0 < request.seconds <= 75):
             content = await inspect_extra(request.path, request.seconds, picture.streams, ocr,
                                           still=picture.still, startup=request.startup, cancel=cancel,
-                                          sample=picture.sample, initial=picture.frame, decode=decode)
+                                          sample=picture.sample, initial=picture.frame, decode=decode,
+                                          check_canceled=check)
             if not content.preview and not content.label:
                 picture.complete = False
         check()

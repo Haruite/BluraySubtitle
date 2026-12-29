@@ -195,6 +195,7 @@ def _language(text):
 def _set_stream(button):
     """Prefer immediate assignments, then a verified register-based stream choice."""
     targets = set()
+    hidden = False
     for op, arg, _ in struct.iter_unpack(">III", button["commands"]):
         if op not in (0x51800001, 0x51c00001):
             continue
@@ -202,6 +203,15 @@ def _set_stream(button):
             targets.add(f"A{n}")
         if arg & 0xc000 == 0xc000 and (n := arg & 0xfff):
             targets.add(f"PG{n}")
+        if arg & 0xc000 == 0x8000:
+            hidden = True
+    if not any(slot.startswith("A") for slot in targets):
+        if button.get("slot", "").startswith("A"):
+            return button["slot"]
+        # The off state can restore a forced-only track. Its caption names
+        # the subtitle being turned off, not the restored one.
+        if hidden:
+            return ""
     return next(iter(targets)) if len(targets) == 1 else button.get("slot", "") if not targets else ""
 
 
