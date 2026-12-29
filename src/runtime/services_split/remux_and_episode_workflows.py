@@ -38,7 +38,8 @@ from src.runtime.audio_conversion import (
     mux_with_audio_conversion,
 )
 from src.runtime.matroska_input import prepare_mp4_input, signature
-from src.runtime.ordered_chapters import NS, prepare_edition
+from src.runtime.mvc import MvcSequence
+from src.runtime.ordered_chapters import NS, EditionProgress, prepare_edition
 from src.runtime.edition_subtitles import EditionSubtitles
 from src.runtime.output_files import copy_path_atomically, validate_output_directory
 from src.runtime.remux import RemuxMainJob, RemuxRequest, main_windows, disc_output_name, validate_remux_tools
@@ -638,28 +639,31 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     progress(index, 1)
                     return
                 subtitle, language = subtitle_by_output.get(name, ('', ''))
+                stereo_layout = 'native' if request.preserve_mvc else '2d'
                 if name in editions:
                     captions = EditionSubtitles(subtitle, 'soft', editions[name].editions, cancel_event) if subtitle else None
 
-                    def render(part, job, folder, settings, raw):
-                        progress(index, part / len(editions[name].jobs), extracting)
+                    def render(part, job, folder, settings, raw, phase):
                         prepared = prepare_disc(
-                            job, reader, folder, settings, primary=raw,
+                            job, reader, folder, settings, primary=raw, stereo_layout=stereo_layout,
                             lossless=request.convert_lossless_audio_to_flac,
-                            immersive=request.convert_immersive_audio_to_flac, progress_name=progress_name,
+                            immersive=request.convert_immersive_audio_to_flac, progress_name=phase.name,
                         )
                         self.remux_warnings.extend(prepared.warnings)
                         text = captions.render(folder, {str(part): 0}) if captions else ''
+                        mux = phase.section(0.5, 1)
+                        mux.stage(self.t('Muxing Matroska'))
                         mux_disc(prepared, job.output, folder, subtitle_file=text, subtitle_language=language,
-                                 compress_pgs=request.compress_pgs, cancel_event=cancel_event)
+                                 compress_pgs=request.compress_pgs, cancel_event=cancel_event, mux_progress=mux.tool)
                         return prepared.shift, prepared.timestamp_scale
 
-                    render_group(editions[name], work, request.audio_encoding, reader, render, primary)
+                    remaining = EditionProgress(progress, index, progress_name, extraction_share)
+                    render_group(editions[name], work, request.audio_encoding, reader, render, remaining, primary)
                     progress(index, 1)
                     return
                 media = prepare_disc(
                     plan, reader, work, request.audio_encoding, primary=primary,
-                    demux=request.demux, stereo_layout='native' if request.preserve_mvc else '2d',
+                    demux=request.demux, stereo_layout=stereo_layout,
                     lossless=request.convert_lossless_audio_to_flac,
                     immersive=request.convert_immersive_audio_to_flac, progress_name=progress_name,
                     extraction_progress=lambda value: progress(
@@ -1039,12 +1043,21 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 disc_media: Optional[DiscMedia] = None,
                 *, position: int = 0, count: int = 1, enhancement: str = '',
                 final_output: tuple[str, int] | None = None,
+                edition_progress: EditionProgress | None = None,
+                mvc_sequence: MvcSequence | None = None,
         ) -> None:
+            phase = edition_progress or EditionProgress(progress, row_index, progress_name)
+            frames = phase.section(position / count, (position + 1) / count)
+            mux_progress = None
+            if edition_progress:
+                mux_progress = frames.section(0.95, 1).tool
+                frames = frames.section(0, 0.95)
+
             def frame_progress(current: int, total: int) -> None:
                 message = self.t('Encoding video: {name} ({current}/{total} frames)').format(
                     name=progress_name, current=current, total=total,
                 )
-                progress(row_index, (position + current / total) / count, message)
+                frames.update(current / total, message)
 
             choice = row.video_encode or cpu_choice
             parameters = choice.parameters if row.encoder_parameters is None else row.encoder_parameters
@@ -1084,6 +1097,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 disc_media=disc_media,
                 enhancement_file=enhancement,
                 stereo_layout=request.settings.stereo_layout,
+                mvc_sequence=mvc_sequence,
                 frame_check_output=final_output,
                 getnative_max_height=request.settings.getnative_max_height if request.settings.use_getnative else None,
                 auto_crop_black_borders=request.settings.auto_crop_black_borders,
@@ -1104,6 +1118,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                 ),
                 progress_name=progress_name,
                 frame_progress=frame_progress,
+                mux_progress=mux_progress,
                 cancel_event=cancel_event,
             )
             actual = row.output_path
@@ -1325,6 +1340,9 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             os.makedirs(os.path.dirname(row.output_path), exist_ok=True)
             work = None
             disc_media = None
+            edition_progress = None
+            final_mux_progress = None
+            mvc_sequences = {}
             replacements = {}
             subtitle_mode = request.settings.subtitle_mode
             soft_subtitle = row.subtitle_path if subtitle_mode == 'soft' else ''
@@ -1332,11 +1350,20 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
             try:
                 if row.presentation:
                     work = Path(tempfile.mkdtemp(prefix='.editions-', dir=os.path.dirname(row.output_path)))
-                    self._progress(text=self.t('Preparing MKV editions · {name}').format(name=progress_name))
+                    phases = EditionProgress(progress, row_index, progress_name)
+                    phases.update(0, self.t('Preparing MKV editions · {name}').format(name=progress_name))
+                    prepare = len(row.presentation.files) > 1 or row.presentation.selected is not None
+                    prepared_at = 0.1 if prepare else 0
                     captions = (EditionSubtitles(row.subtitle_path, subtitle_mode, row.presentation.editions, cancel_event)
                                 if row.presentation.selected is None and row.subtitle_path else None)
-                    source_path, chapters, starts = prepare_edition(
-                        source_path, row.presentation, work, cancel_event, row.subtitle_tracks)
+                    stereo_tracks = (row.video_tracks or ('0',)) if video and request.settings.stereo_layout != '2d' else ()
+                    source_path, chapters, starts, mvc_sequences = prepare_edition(
+                        source_path, row.presentation, work, cancel_event,
+                        phases.section(0, prepared_at), row.subtitle_tracks, stereo_tracks,
+                    )
+                    edition_progress = phases.section(prepared_at, 1)
+                    if not video:
+                        final_mux_progress = edition_progress.tool
                     if captions and subtitle_mode != 'external':
                         row = replace(row, subtitle_path=captions.render(work, starts))
                         soft_subtitle = row.subtitle_path if subtitle_mode == 'soft' else ''
@@ -1363,11 +1390,11 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                         captions = (EditionSubtitles(row.subtitle_path, subtitle_mode, group.editions, cancel_event)
                                     if row.subtitle_path else None)
 
-                        def render(part, piece, folder, settings, raw):
+                        def render(part, piece, folder, settings, raw, phase):
                             prepared = prepare_disc(
                                 piece, reader, folder, settings, primary=raw, encode=True,
-                                keep_dv=request.keep_dolby_vision,
-                                progress_name=progress_name,
+                                stereo_layout=request.settings.stereo_layout,
+                                keep_dv=request.keep_dolby_vision, progress_name=phase.name,
                             )
                             row_service.encode_warnings.extend(prepared.warnings)
                             text = ''
@@ -1379,15 +1406,15 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                             target = replace(row, output_path=piece.output, subtitle_path=text)
                             diagnostic = (row.output_path, part)
                             with track_script(target) as scripted:
-                                execute_video_row(row_service, row_index, scripted, prepared.video, progress_name,
-                                                  prepared, position=part, count=len(group.jobs),
-                                                  final_output=diagnostic)
+                                execute_video_row(row_service, row_index, scripted, prepared.video, phase.name,
+                                                  prepared, edition_progress=phase, final_output=diagnostic)
                             if part == 0:
                                 write_comparison_images_or_warn(row_service, target, prepared.video,
                                                                 row_index + 1, progress_name, diagnostic)
                             return prepared.shift, prepared.timestamp_scale
 
-                        render_group(group, work, request.settings.audio_encoding, reader, render)
+                        render_group(group, work, request.settings.audio_encoding, reader, render,
+                                     EditionProgress(progress, row_index, progress_name), encode=True)
                     elif job.image:
                         target = work / Path(row.output_path).name
                         row_service._export_sp_images(job.image, str(target), cancel_event=cancel_event)
@@ -1408,6 +1435,9 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                     videos = [t for t in disc_media.tracks if t.kind == 'video'] if disc_media else []
                     separate = (len(videos) > 1 if disc_media else
                                 len(row.source_video_ids) > 1 or len(row.video_tracks or ()) > 1)
+                    if separate and edition_progress:
+                        final_mux_progress = edition_progress.section(0.95, 1).tool
+                        edition_progress = edition_progress.section(0, 0.95)
                     if separate and not work:
                         work = Path(tempfile.mkdtemp(prefix='.video-', dir=os.path.dirname(row.output_path)))
                     ids = tuple(map(str, range(len(videos)))) if videos else row.video_tracks or ('0',)
@@ -1438,6 +1468,8 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                                 execute_video_row(
                                     row_service, row_index, scripted, source, name, media, position=position,
                                     count=len(ids), enhancement=enhancement, final_output=diagnostic,
+                                    edition_progress=edition_progress,
+                                    mvc_sequence=mvc_sequences.get(track_id),
                                 )
                             if target.output_path in row_service.mp4_fallbacks:
                                 row = target = replace(target, output_path=str(Path(target.output_path).with_suffix('.mkv')))
@@ -1468,6 +1500,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                             audio_encoding=request.settings.audio_encoding,
                             preserve_failure_artifacts=True,
                             warning_callback=row_service.encode_warnings.append,
+                            mux_progress=final_mux_progress,
                             progress_callback=lambda operation: self._progress(text=self.t('{operation}: {name}').format(
                                 operation=operation, name=progress_name,
                             )),

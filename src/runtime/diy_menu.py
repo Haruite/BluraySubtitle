@@ -25,7 +25,8 @@ def menu_references(navigation):
             name = action.play.playlist if action.play else ""
             refs[name, action.slot].append(origin + ("" if name else " ?"))
     for name, slot, label in navigation.track_buttons:
-        refs[name, slot].append(label.text + (" ?" if not name or label.uncertain else ""))
+        if label.text:
+            refs[name, slot].append(label.text + (" ?" if not name or label.uncertain else ""))
     return {key: tuple(dict.fromkeys(labels)) for key, labels in refs.items()}
 
 

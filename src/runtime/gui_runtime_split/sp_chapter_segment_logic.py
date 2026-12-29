@@ -849,7 +849,6 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     alternates = [s for s in info['streams'] if s.get('_whole_main_alternate_track')]
                     info['streams'] = self._main_mpls_track_rows(main_path) + alternates
             visible_streams = list(info['streams']) if info else self._main_mpls_track_rows(main_path)
-            visible_streams.sort(key=lambda row: int(row.get('pid') or 0))
             main_key = media_track_key('main', main_path)
             available_tracks = self._cache_available_track_ids(main_key, visible_streams)
             select_all_tracks = bool(

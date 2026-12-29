@@ -90,13 +90,10 @@ def _application(reader):
 def parse_bdjo(data, name):
     if data[:4] != b"BDJO" or len(data) < 48:
         raise ValueError("Invalid BDJO header")
-    offsets = struct.unpack_from(">6I", data, 8)
-    if offsets[0] < 48 or list(offsets) != sorted(offsets):
-        raise ValueError("Invalid BDJO address table")
-    sections = []
-    for start, end in zip(offsets[:4], offsets[1:]):
-        section = Reader(data[start:end])
-        sections.append(Reader(section.take(section.number(4))))
+    # libbluray reads the sections consecutively. Some reauthored objects
+    # keep stale addresses even though their length-delimited data is intact.
+    data_reader = Reader(data, 48)
+    sections = [Reader(data_reader.take(data_reader.number(4))) for _ in range(4)]
     terminal, cache, access, table = sections
     font = terminal.text(5)
     flags = terminal.number()
@@ -105,14 +102,13 @@ def parse_bdjo(data, name):
                       for kind, ref, lang in (struct.unpack(">B5s3s3x", cache.take(12)) for _ in range(count)))
     playlist_flags = access.number(4)
     playlists = tuple(access.take(6)[:5].decode("ascii") for _ in range(playlist_flags >> 21))
-    if any(not pl.isdigit() for pl in playlists):
-        raise ValueError("Invalid BDJO playlist reference")
+    auto_start = bool(playlist_flags & 0x80000 and playlists and playlists[0].isdigit())
+    playlists = tuple(pl for pl in playlists if pl.isdigit())
     apps = tuple(_application(table) for _ in range(table.number(2) >> 8))
-    keys = Reader(data, offsets[4]).number(4) >> 21
-    paths = Reader(data, offsets[5])
+    keys = data_reader.number(4) >> 21
     return JavaObject(name, data[4:8].decode("ascii"), font, flags >> 4, bool(flags & 8), bool(flags & 4),
-                      resources, bool(playlist_flags & 0x100000), bool(playlist_flags & 0x80000), playlists,
-                      apps, keys, paths.text(paths.number(2)))
+                      resources, bool(playlist_flags & 0x100000), auto_start, playlists,
+                      apps, keys, data_reader.text(data_reader.number(2)))
 
 
 def extensions(raw, offset=0):

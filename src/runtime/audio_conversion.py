@@ -28,6 +28,7 @@ from src.exports.utils import (
     parse_time_to_seconds,
     mkv_codec_id_is_dts_family,
     run_command,
+    run_mkvmerge_with_progress,
 )
 from src.runtime import TaskCancelled
 from src.runtime.encode_source import SourceColorMetadata, matroska_static_hdr_arguments
@@ -1422,6 +1423,7 @@ def mux_with_audio_conversion(
         audio_encoding: AudioEncodingSettings = AudioEncodingSettings(),
         preserve_failure_artifacts: bool = False,
         progress_callback: Optional[Callable[[str], None]] = None,
+        mux_progress: Callable[[int], None] | None = None,
         warning_callback: Callable[[str], None] | None = None,
         container_edits: ContainerEdits = ContainerEdits(),
         cancel_event=None,
@@ -1855,7 +1857,10 @@ def mux_with_audio_conversion(
         ])
         mux_command.extend(input_arguments)
         report_progress('Muxing final Matroska output')
-        mux_result = run_command(mux_command, log_template='Mux command: {command}')
+        if mux_progress is not None:
+            mux_result = run_mkvmerge_with_progress(mux_command, mux_progress, cancel_event)
+        else:
+            mux_result = run_command(mux_command, log_template='Mux command: {command}')
 
         if mux_result.returncode not in (0, 1) or not (
                 os.path.isfile(temporary_output) and os.path.getsize(temporary_output) > 0

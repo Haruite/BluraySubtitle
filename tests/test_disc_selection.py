@@ -50,11 +50,11 @@ class DiscSelectionTests(unittest.TestCase):
     def test_track_names_require_agreement_with_menu_and_stream(self):
         tracks = tuple(Track(f'A{index}', 4351 + index, Stream(0x81, 'eng', 3), ('00001',), None)
                        for index in range(1, 4))
-        main = SimpleNamespace(name='00001', items=[SimpleNamespace(tracks=tracks)])
+        main = SimpleNamespace(name='00001', items=[SimpleNamespace(tracks=tracks, start=0, end=90000)])
         label = TrackName('English 2.0', 'Menu stream command', 95)
         nav = Navigation(track_buttons=(('', 'A1', label), ('', 'A2', replace(label, text='French 2.0')),
                                         ('', 'A3', label), ('', 'A3', replace(label, text='Commentary'))))
-        names = playlist_track_names(None, nav, {main.name: main}, {main.name}, {}, None)[main.name]
+        names = playlist_track_names(nav, {main.name: main}, {main.name}, {})[main.name]
         self.assertTrue(names['A1'].accepted(95))
         self.assertFalse(names['A1'].accepted(96))
         self.assertFalse(names['A2'].accepted(0))

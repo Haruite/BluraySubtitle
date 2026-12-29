@@ -244,7 +244,7 @@ class DiscScanWorker(QThread):
                                      by_name, self.check_canceled)
         track_names = {}
         if self.function_id in (3, 4):
-            track_names = playlist_track_names(Path(root) / 'BDMV', navigation, structures, main_names, roles, ocr)
+            track_names = playlist_track_names(navigation, structures, main_names, roles)
             prepare_tracks(service, stream_dir, tracks, by_name, main_names, roles, track_names, navigation,
                            self.cancel_event, naming_details=self.naming_details)
         stage('Comparing playlist versions')

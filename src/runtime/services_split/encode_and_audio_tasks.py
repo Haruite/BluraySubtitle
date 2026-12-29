@@ -71,7 +71,7 @@ from src.runtime.hardware_encode import (
 from src.runtime.frame_check import run_full_frame_check
 from src.runtime.disc_demux import DiscMedia
 from src.runtime.disc_pipeline import mux_disc
-from src.runtime.mvc import extract_mvc_track, stereo_vpy
+from src.runtime.mvc import MvcSequence, extract_mvc_track, stereo_vpy
 from src.runtime.video_timeline import (
     VideoTimeline,
     VPY_HARDSUB_CALL,
@@ -1494,6 +1494,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             disc_media: Optional[DiscMedia] = None,
             enhancement_file: str = '',
             stereo_layout: str = '2d',
+            mvc_sequence: MvcSequence | None = None,
             frame_check_output: tuple[str, int] | None = None,
             getnative_max_height: int | None = None,
             auto_crop_black_borders: bool = False,
@@ -1508,6 +1509,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             frame_check_chroma_psnr_threshold_db: float = 30.0,
             progress_name: str = '',
             frame_progress: Callable[[int, int], None] | None = None,
+            mux_progress: Callable[[int], None] | None = None,
             cancel_event: Optional[threading.Event] = None,
             hardware_device: GpuEncodeDevice | None = None,
             cpu_command: CpuEncodeCommand | None = None,
@@ -1915,6 +1917,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
             if stereo_layout != '2d':
                 view_source = dependent = ''
                 count = 0
+                clips = ()
                 if disc_media:
                     video = next(track for track in disc_media.tracks if track.kind == 'video')
                     if video.mvc_path:
@@ -1926,20 +1929,24 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                         source_info = MediaInfoTrackMappingMixin._mkvmerge_identify_json(source_media)
                     video = next(t for t in source_info['tracks'] if t['type'] == 'video')
                     props = video['properties']
-                    if is_mvc_video(props):
+                    if mvc_sequence:
+                        rate, right, clips = mvc_sequence.rate, mvc_sequence.right, mvc_sequence.clips
+                        count = int(props.get('tag_number_of_frames') or 0)
+                    elif is_mvc_video(props):
                         mvc_work = tempfile.TemporaryDirectory(prefix='.mvc-', dir=output_folder)
                         view_source = extract_mvc_track(source_media, video, mvc_work.name, cancel_event)
                         right = props['stereo_mode'] == 14
-                if view_source:
+                if view_source or clips:
                     if source_probe is None:
                         source_probe = probe_actual_encode_source(source_media, cancel_event=cancel_event)
                     stream = source_probe.stream
                     width, height = int(stream['width']), int(stream['height'])
-                    if not disc_media:
+                    if not disc_media and not clips:
                         duration = props.get('default_duration')
                         rate = (Fraction(1_000_000_000, duration).limit_denominator(1001) if duration
                                 else Fraction(str(stream['r_frame_rate'])))
-                    filtered = stereo_vpy(filtered, view_source, dependent, right, stereo_layout, rate, width, height, count)
+                    filtered = stereo_vpy(filtered, view_source, dependent, right, stereo_layout, rate, width, height,
+                                          count, clips)
                     stereo_mode = 1 if stereo_layout == 'sbs' else 3
             script.write_text(filtered, encoding='utf-8', newline='\r\n')
 
@@ -2284,9 +2291,11 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
 
             if disc_media is not None:
                 report_track_progress(self.t('Muxing MP4') if output_file.lower().endswith('.mp4')
+                                      else self.t('Muxing Matroska') if disc_media.edition_part
                                       else self.t('Muxing final Matroska output'))
                 reason = mux_disc(
                     disc_media, output_file, Path(disc_media.work_folder), verify_mp4=verify_mp4,
+                    mux_progress=mux_progress,
                     encoded_video_file=encoded_path, video_timestamps_file=output_timestamps_path,
                     encoded_video_hdr=expected_final_video_metadata if hardware_device else None,
                     encoded_video_bt709=encoded_video_bt709, subtitle_file=soft_subtitle,
@@ -2313,6 +2322,7 @@ class EncodeAudioTasksMixin(BluraySubtitleServiceBase):
                     audio_encoding=audio_encoding,
                     preserve_failure_artifacts=True,
                     progress_callback=report_track_progress,
+                    mux_progress=mux_progress,
                     warning_callback=self.encode_warnings.append,
                 )
             if reason and output_file.lower().endswith('.mp4'):

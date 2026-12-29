@@ -2583,3 +2583,9 @@ MP4 可保留一张无描述的封面，文件名为 cover.jpg、cover.jpeg 或 
 各版本时间轴不同，请选择一个版本或移除共用字幕 · {path}
 多版本共用字幕须为 SRT、ASS 或 SSA 格式 · {path}
 杜比视界 Profile 7 建议使用片段链接。部分播放器在同一文件内跳转时可能跳帧。
+片段 {current}/{total} · {name}
+正在提取多版本 MKV 片段
+正在混流 MKV
+正在拼接 MKV 片段
+正在拼接 FLAC 音轨
+正在写入并校验 MKV 版本信息

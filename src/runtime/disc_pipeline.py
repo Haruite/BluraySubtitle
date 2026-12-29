@@ -19,7 +19,7 @@ from src.core import disc_files
 from src.core.i18n import translate_text
 from src.core.media_language import normalize_track_language
 from src.core.tool_paths import require_tool_path
-from src.exports.utils import run_command, run_command_with_progress
+from src.exports.utils import run_command, run_mkvmerge_with_progress
 from src.runtime import mp4
 from src.runtime.chapter_files import ChapterEntries, chapter_document, chapter_entries
 from src.runtime.audio_conversion import (
@@ -435,9 +435,6 @@ def _join_pgs(track: Track, path: Path) -> Piece:
 
 
 def _mux(command: list[str], path: Path, cancel_event, progress: Callable[[int], None] | None = None) -> None:
-    if progress is not None:
-        # GUI mode distinguishes actual mux progress from localized input preparation messages.
-        command = [command[0], '--gui-mode', '--output-charset', 'UTF-8', *command[1:]]
     # Long fallback playlists can exceed the Windows command line length.
     if sum(len(arg) + 3 for arg in command) > 28000:
         options = path.with_suffix('.options.json')
@@ -446,11 +443,7 @@ def _mux(command: list[str], path: Path, cancel_event, progress: Callable[[int],
     if progress is None:
         result = run_command(command, cancel_event=cancel_event, log_template='Mux command: {command}')
     else:
-        result = run_command_with_progress(
-            command, progress_pattern=r'#GUI#progress\s+(\d{1,3})%', progress=progress,
-            progress_template=translate_text('Progress: {percent}%'),
-            cancel_event=cancel_event, log_template='Mux command: {command}',
-        )
+        result = run_mkvmerge_with_progress(command, progress, cancel_event)
     if result.returncode not in (0, 1) or not path.is_file() or not path.stat().st_size:
         raise RuntimeError(translate_text('mkvmerge failed for: {path}').format(path=path))
 

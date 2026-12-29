@@ -1,3 +1,4 @@
+from collections import Counter
 import os
 from struct import pack
 from typing import Optional
@@ -170,14 +171,15 @@ class MPLS:
                 continue
             first = present[0]
             codec_type = str(first["codec_type"])
-            language = next(
-                (
-                    str(occurrence.get("language") or "und").strip()
-                    for occurrence in present
-                    if str(occurrence.get("language") or "und").strip().lower() != "und"
-                ),
-                "und",
-            )
+            # A localized insert or a short logo can carry a different tag.
+            # Use the language covering most of the actual playback window.
+            languages = Counter()
+            for occurrence in present:
+                code = occurrence["language"]
+                if code.lower() != "und":
+                    item = play_items[occurrence["play_item_index"]]
+                    languages[code] += max(0, item.get("OUTTime", 0) - item.get("INTime", 0))
+            language = max(languages, key=languages.get, default="und")
             incompatible_fields: list[str] = []
             for field in self._TRACK_PARAMETER_FIELDS.get(codec_type, ("StreamCodingType",)):
                 values = {
@@ -222,7 +224,9 @@ class MPLS:
                 "_mpls_incompatible_fields": tuple(incompatible_fields),
                 "_mpls_unsupported_reason": unsupported_reason,
             })
-        tracks.sort(key=lambda track: int(track["pid"]))
+        # A player selects a one-based position in each STN group. PIDs can
+        # be permuted between clips or a slot can first appear after an intro.
+        tracks.sort(key=lambda t: (STNTable.stream_names.index(t["_mpls_bucket"]), t["_mpls_slot_index"]))
         return tracks
 
     @staticmethod

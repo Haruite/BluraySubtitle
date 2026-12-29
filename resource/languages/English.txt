@@ -2583,3 +2583,9 @@ Disable audio gap export for multi-edition MKV.
 Editions have different timelines. Choose one edition or remove the shared subtitle · {path}
 Shared subtitles for multiple editions must be SRT, ASS or SSA · {path}
 Linked segments are recommended for Dolby Vision Profile 7. Some players skip frames on in-file jumps.
+Segment {current}/{total} · {name}
+Extracting MKV edition segments
+Muxing Matroska
+Joining MKV segments
+Joining FLAC tracks
+Writing and verifying MKV editions

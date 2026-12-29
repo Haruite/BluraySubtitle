@@ -1976,3 +1976,7 @@ Remux and Encode share a container selector with MKV as the default. Each video 
 ## Ordered chapters and shared video editions
 
 Remux and Encode automatically group authored playlist versions and camera angles by physical clip and clock. Ordered Matroska editions can share footage in one file or use Segment UID links. Encode can expand one edition or retain the set. A full creditless episode expanded to the same 34,312 video frames as the standalone playlist. Two episodes also shared LPCM commentary after checks of the chapter clocks and decoded program samples. FLAC packet boundaries follow the video frame grid where the sample rate permits it to avoid losing audio on ordered seeks. Shared text subtitles are mapped between playback and storage times. Expanding one edition also clips embedded text cues at scene boundaries. Linked Profile 7 samples retained both angles and all video frames across the tested joins.
+
+## BD-J menu artwork and playback tracks
+
+The scanner follows menu actions, Java image arrays and atlas rectangles to associate chapter captions and track labels with playback positions. It shares the image reader across layouts. Individual track comparisons replace whole-table rejection when a disc has been reauthored. Navigation tests cover missing images and reordered streams. Scans covered 23 local BD-J inputs, with audio and subtitle PIDs checked against mpv for two reauthored films. See [Menus and track names](../wiki/Blu-ray-Disc-Structure.md#menus-and-track-names).

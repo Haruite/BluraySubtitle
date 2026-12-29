@@ -621,6 +621,16 @@ def run_command_with_progress(
     return subprocess.CompletedProcess(command, result.returncode, ''.join(messages))
 
 
+def run_mkvmerge_with_progress(command: list[str], progress: Callable[[int], None], cancel_event):
+    # GUI mode distinguishes mux progress from localized input preparation messages.
+    return run_command_with_progress(
+        [command[0], '--gui-mode', '--output-charset', 'UTF-8', *command[1:]],
+        progress_pattern=r'#GUI#progress\s+(\d{1,3})%', progress=progress,
+        progress_template=translate_text('Progress: {percent}%'),
+        cancel_event=cancel_event, log_template='Mux command: {command}',
+    )
+
+
 def print_terminal_line(message: str, *, translate: bool = True) -> None:
     print(translate_text(message) if translate else message, file=_terminal_err_stream(), flush=True)
 

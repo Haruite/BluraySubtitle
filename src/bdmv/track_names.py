@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
+from difflib import SequenceMatcher
 import os
 from pathlib import Path
 import re
@@ -271,6 +272,32 @@ def menu_track_buttons(pages, ocr):
                                               episodes=episodes)
 
 
+def _menu_spelling(text, coding):
+    """Recover a printed format suffix only when the playback codec supports it."""
+    formats = {
+        0x81: ("Dolby Digital",),
+        0x83: ("Dolby TrueHD", "Dolby Atmos"),
+        0x84: ("Dolby Digital Plus", "Dolby Atmos"),
+        0x86: ("DTS-HD Master Audio",),
+    }
+    best = .86
+    result = text
+    for name in formats.get(coding, ()):
+        expected = re.sub("[^a-z]", "", name.lower())
+        for word in re.finditer(r"(?<!\w)[a-zA-Z]+", text):
+            tail = text[word.start():]
+            if any(c.isdecimal() for c in tail):
+                continue
+            letters = re.sub("[^a-z]", "", tail.lower())
+            if letters == expected and " " in tail:
+                return text
+            score = SequenceMatcher(None, letters, expected).ratio()
+            if score > best:
+                best = score
+                result = text[:word.start()] + (name.upper() if tail.isupper() else name)
+    return result
+
+
 def _compatible(text, stream):
     """A reauthored menu may still contain the old studio's language or codec labels."""
     text = normalize("NFKC", text)
@@ -303,7 +330,7 @@ def _combine(values):
     return best
 
 
-def playlist_track_names(bdmv, nav, playlists, mains, roles, ocr):
+def playlist_track_names(nav, playlists, mains, roles):
     """Scope global menu buttons to one feature. A separate commentary keeps its own provider."""
     result = defaultdict(dict)
     primary = [playlists[name] for name in mains if name in playlists and playlists[name].items]
@@ -313,29 +340,24 @@ def playlist_track_names(bdmv, nav, playlists, mains, roles, ocr):
             by_playlist[target].append((slot, label))
         elif not target and len(primary) == 1:
             by_playlist[primary[0].name].append((slot, label))
-    if (len(primary) == 1 and ocr and ocr.enabled and not nav.menu
-            and primary[0].name not in by_playlist
-            and not any(n == primary[0].name and reason == "Track mismatch"
-                        for n, _, reason, _ in nav.info.project.conflicts)):
-        from .bdj_tracks import bdj_track_buttons
-        main = primary[0]
-        descriptions = {slot for slot, role in roles.get(main.name, {}).items() if role.label == "Audio description"}
-        by_playlist[main.name].extend(bdj_track_buttons(bdmv, main, descriptions, ocr))
     for name, buttons in by_playlist.items():
         main = playlists[name]
         candidates = defaultdict(list)
-        slots = defaultdict(list)
+        slots = defaultdict(Counter)
         for item in main.items:
+            duration = max(1, item.end - item.start)
             for track in item.tracks:
                 if track.subpath is None:
-                    slots[track.slot].append(track.stream)
+                    slots[track.slot][track.stream] += duration
         for slot, label in buttons:
             if slot not in slots:
                 continue
             # One incorrect language tag in a seamless branch must not change an entire title.
-            counts = Counter(slots[slot])
-            stream, n = counts.most_common(1)[0]
-            if n * 2 <= len(slots[slot]) or not _compatible(label.text, stream):
+            counts = slots[slot]
+            stream, duration = counts.most_common(1)[0]
+            if label.preview and label.evidence == "BD-J menu":
+                label = replace(label, text=_menu_spelling(label.text, stream.coding))
+            if duration * 2 <= sum(counts.values()) or not _compatible(label.text, stream):
                 label = replace(label, uncertain=True)
             candidates[slot].append(label)
         for slot, values in candidates.items():

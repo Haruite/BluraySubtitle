@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from bisect import bisect_right
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 from struct import pack
@@ -264,7 +264,30 @@ def extract_mvc_track(source, video, folder, cancel):
     return str(path)
 
 
-def stereo_vpy(script, source, dependent, right, layout, rate, width, height, frames):
+def view_copy_args(index, filename, timestamps):
+    """Keep MVC NALs and the seek's actual packet clock in the same demux pass."""
+    return ["-avoid_negative_ts", "disabled", "-map", f"0:{index}", "-c:v", "copy",
+            "-bsf:v", "h264_mp4toannexb", "-f", "tee", f"[f=h264]{filename}|[f=framecrc]{timestamps}"]
+
+
+def first_view_pts(lines):
+    scale = None
+    for line in lines:
+        if line.startswith("#tb 0:"):
+            scale = Fraction(line.partition(":")[2].strip())
+        elif line.startswith("0,") and scale:
+            return int(line.split(",")[2]) * scale
+    raise ValueError(translate_text("The MVC decoder did not return the expected stereo picture pairs."))
+
+
+@dataclass(frozen=True)
+class MvcSequence:
+    rate: Fraction
+    right: bool
+    clips: tuple[tuple[str, int, int], ...]
+
+
+def stereo_vpy(script, source, dependent, right, layout, rate, width, height, frames, clips=()):
     """Filter each eye independently, then pack the two outputs on their common frame clock."""
     source_calls = 0
 
@@ -293,8 +316,20 @@ if os.path.isdir(plugins):
     core.std.LoadAllPlugins(plugins)
 if not hasattr(core, "mvc"):
     raise RuntimeError({missing!r})
-views = core.mvc.Source({source!r}, dependent={dependent or None!r}, stack="sbs", swaplr={right!r},
-                        fpsnum={rate.numerator}, fpsden={rate.denominator}, showprogress=False)
+def load_views(path, dependent=None):
+    return core.mvc.Source(path, dependent=dependent, stack="sbs", swaplr={right!r},
+                           fpsnum={rate.numerator}, fpsden={rate.denominator}, showprogress=False)
+clips = {clips!r}
+if clips:
+    parts = []
+    for path, start, end in clips:
+        pair = load_views(path)
+        if not 0 <= start < end <= pair.num_frames:
+            raise ValueError({mismatch!r})
+        parts.append(pair[start:end])
+    views = core.std.Splice(parts)
+else:
+    views = load_views({source!r}, {dependent or None!r})
 if views.width != {2 * width} or views.height != {height} or ({frames} and views.num_frames != {frames}):
     raise ValueError({mismatch!r})
 filters = compile({filters!r}, __file__, 'exec')

@@ -358,7 +358,7 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
             route = Route(route.plays, uncertain=route.uncertain)
         entries.append(Title(number, target, access, playback, toc.get(number, ""), route))
     try:
-        project = read_project(bdmv, java.values(), playlists, chapters, ocr, check)
+        project = read_project(bdmv, java.values(), playlists, chapters, ocr, check, preferences.menu)
     except CONTROL_ERRORS:
         issues.append("JAR")
         project = MenuProject()

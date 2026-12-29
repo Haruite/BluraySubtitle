@@ -9,7 +9,9 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from src.bdmv.auto_selection import series_programs
+from src.bdmv.bdj_artwork import _chapter_tiles, atlas_index
 from src.bdmv.bdj_project import MenuProject, _onq_tracks
+from src.bdmv.bdj_tracks import track_images
 from src.bdmv.chapter import Chapter, PlaylistTimeline
 from src.bdmv.clpi import CLPI
 from src.bdmv.control_data import parse_bdjo, playlist_extensions, sound_index
@@ -20,6 +22,7 @@ from src.bdmv.inspection import DiscInfo, Title, navigation_checks
 from src.bdmv.structures.sub_path import SubPath
 from src.runtime.subpath_export import candidates, export_subpaths, plan_exports
 from threading import Event
+from src.bdmv.mpls import MPLS
 from src.bdmv.menu_ocr import Line
 from src.bdmv.menu_text import button_lines, chapter_label_areas
 from src.bdmv.menu_versions import chapter_table, interleaved_episodes
@@ -405,6 +408,37 @@ class NavigationTests(unittest.TestCase):
             self.assertFalse(changed.info.project.descriptions)
             self.assertEqual(changed.info.project.conflicts[0][2], "Track mismatch")
 
+    def test_menu_images_follow_controls_and_preserve_missing_positions(self):
+        # Atlas packing order is unrelated to scene order. The middle image
+        # is missing but the third title must still belong to chapter three.
+        images, groups = atlas_index(b'<sheet xmlns="urn:test"><composite name="x">'
+                                    b'<image name="last" x="0" y="0" width="200" height="101"/>'
+                                    b'<image name="first" x="200" y="0" width="201" height="100"/>'
+                                    b'<group name="words"><image name="a" x="0" y="101" width="87" height="20"/>'
+                                    b'<image name="b"/><image name="c" x="87" y="101" width="95" height="20"/>'
+                                    b'</group></composite></sheet>')
+        buttons = [[("red", ("first",)), ("blue", ("missing",)), ("green", ("last",))]]
+        pictures, captions = _chapter_tiles(images, groups.values(), buttons, 3, "eng")
+        self.assertEqual(pictures, ("first", "missing", "last"))
+        self.assertEqual(captions, ("a", "b", "c"))
+
+    def test_playback_slots_survive_reordered_buttons_and_changed_pids(self):
+        def item(duration, *streams):
+            audio = [{"StreamEntry": {"RefToStreamPID": pid},
+                      "StreamAttributes": {"StreamCodingType": 0x81, "LanguageCode": lang}}
+                     for pid, lang in streams]
+            return {"INTime": 0, "OUTTime": duration, "STNTable": {"PrimaryAudioStreamEntries": audio}}
+
+        mpls = MPLS()
+        mpls.data = {"PlayList": {"PlayItems": [item(30, (0x1103, "fra")),
+                                               item(900, (0x1102, "eng"), (0x1100, "zho"))]}}
+        rows = mpls.get_tracks_info()
+        self.assertEqual([(t["language"], t["_mpls_pid_by_play_item"]) for t in rows],
+                         [("eng", (0x1103, 0x1102)), ("zho", (None, 0x1100))])
+        layout = {"A1": ("Original", "eng"), "A2": ("Local Dub", "fra")}
+        buttons = [[("LOCAL_dub", ("dot", "one")), ("Original", ("dot", "two"))]]
+        self.assertEqual(dict(track_images(buttons, layout)), {"A2": ("one",), "A1": ("two",)})
+
     def test_menu_subtitles_follow_physical_tracks_across_slots(self):
         def version(name, pids):
             base = playlist(name)
@@ -470,6 +504,7 @@ class NavigationTests(unittest.TestCase):
 
     def test_bdjo_cache_application_and_truncation(self):
         obj = parse_bdjo(bdjo(), "00000")
+        self.assertEqual(parse_bdjo(bdjo()[:8] + bytes(24) + bdjo()[32:], "00000"), obj)
         self.assertEqual(obj.cache, ((1, "00000", "eng"),))
         self.assertTrue(obj.auto_start)
         self.assertFalse(obj.access_all)

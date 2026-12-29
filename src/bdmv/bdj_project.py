@@ -10,21 +10,26 @@ import pycountry
 
 from src.core.media_language import normalize_track_language
 from .control_data import Reader
-from .project_resources import ResourceTitle, _binary_menu, menu_background, playlist_resources, project_files, project_marks
-from .track_names import TrackName, _compatible
+from .project_resources import (
+    ResourceTitle, feature_tag, label_role, menu_background, playlist_resources, project_files,
+    project_marks, project_records,
+)
+from .track_names import TrackName, _compatible, _language
 
 
 @dataclass
 class MenuProject:
     resources: list[ResourceTitle] = field(default_factory=list)
     tracks: dict[tuple[str, str], TrackName] = field(default_factory=dict)
+    global_tracks: dict[str, TrackName] = field(default_factory=dict)
+    description_menu: bool = False
     descriptions: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     scenes: dict[str, dict[int, str]] = field(default_factory=dict, repr=False)
+    scene_titles: dict[tuple[str, int], TrackName] = field(default_factory=dict, repr=False)
     conflicts: list[tuple[str, str, str, str]] = field(default_factory=list)
     credits: list[str] = field(default_factory=list)
     subtitle_hints: list[tuple[str, str, str]] = field(default_factory=list)
     branches: list[tuple[str, str]] = field(default_factory=list)
-    rejected: set[tuple[str, str]] = field(default_factory=set)
 
     def add_track(self, name, slot, label):
         previous = self.tracks.get((name, slot))
@@ -38,65 +43,45 @@ class MenuProject:
         if not keys:
             return
         languages = {clip: dict(p.languages) for clip, p in properties.items() if p.languages}
-        invalid = {(issue.playlist, issue.details["slot"]) for issue in issues if "slot" in issue.details}
-        conflicts = {name for name, _, reason, _ in self.conflicts if reason == "Track mismatch"}
+        invalid = {(issue.playlist, issue.details.get("playItem"), issue.details["slot"])
+                   for issue in issues if "slot" in issue.details}
+
+        def usable(name, slot, index, track):
+            if (name, index, slot) in invalid or (name, None, slot) in invalid:
+                return False
+            expected = normalize_track_language(track.stream.language)
+            for clip in track.sources:
+                media = transport.get(clip, {}).get(track.pid)
+                if clip in transport and (not media or media.coding != track.stream.coding):
+                    return False
+                for source, language in (("CLPI", languages.get(clip, {}).get(track.pid)),
+                                         ("PMT", media.language if media else "")):
+                    if not language or expected == "und" or normalize_track_language(language) in ("und", expected):
+                        continue
+                    detail = f"PI {index + 1} · {slot} · {clip} · 0x{track.pid:04X} · {expected} → {language}"
+                    self.conflicts.append((name, f"STN → {source}", "Track mismatch", detail))
+                    return False
+            return True
+
         for name, slot in sorted(keys):
             label = self.tracks.get((name, slot))
-            if name in conflicts or (name, slot) in invalid:
-                self.rejected.add((name, slot))
-                continue
+            total = supported = 0
             for i, item in enumerate(playlists[name].items):
                 track = next((t for t in item.tracks if t.slot == slot and t.subpath is None), None)
                 if not track or not track.sources:
-                    self.rejected.add((name, slot))
-                    break
-                if label and not _compatible(label.text, track.stream):
-                    if label.confidence is None:
-                        self.conflicts.append((name, "BD-J", "Track mismatch", f"PI {i + 1} · {slot} · {label.text}"))
-                    self.rejected.add((name, slot))
-                    break
-                for clip in track.sources:
-                    media = transport.get(clip, {}).get(track.pid)
-                    if clip in transport and (not media or media.coding != track.stream.coding):
-                        # Already reported by PMT/CLPI validation.
-                        self.rejected.add((name, slot))
-                        break
-                    expected = normalize_track_language(track.stream.language)
-                    for source, language in (("CLPI", languages.get(clip, {}).get(track.pid)),
-                                             ("PMT", media.language if media else "")):
-                        if not language or expected == "und" or normalize_track_language(language) in ("und", expected):
-                            continue
-                        detail = f"PI {i + 1} · {slot} · {clip} · 0x{track.pid:04X} · {expected} → {language}"
-                        self.conflicts.append((name, f"STN → {source}", "Track mismatch", detail))
-                        self.rejected.add((name, slot))
-                        break
-                    if (name, slot) in self.rejected:
-                        break
-                if (name, slot) in self.rejected:
-                    break
-        for name, slot in self.rejected:
-            self.tracks.pop((name, slot), None)
-            self.descriptions.get(name, set()).discard(slot)
+                    continue
+                duration = max(1, item.end - item.start)
+                total += duration
+                if usable(name, slot, i, track) and (not label or _compatible(label.text, track.stream)):
+                    supported += duration
+            if supported * 2 <= total:
+                if label and label.confidence is None and total:
+                    self.conflicts.append((name, "BD-J", "Track mismatch", f"{slot} · {label.text}"))
+                self.tracks.pop((name, slot), None)
+                self.descriptions.get(name, set()).discard(slot)
 
 
-def _project_records(data):
-    # Older projects omit the reserved word and the explicit 2D/3D string.
-    for match in re.finditer(rb"\x00([\x01-\x7f])(?=[ -~])", data):
-        start = match.end()
-        end = start + match[1][0]
-        title = data[start:end]
-        if end + 26 > len(data) or not re.fullmatch(rb"[ -~]+", title):
-            continue
-        typed = data[end + 6:end + 10] in (b"\x00\x022D", b"\x00\x023D")
-        pos = end + (10 if typed else 4)
-        number = int.from_bytes(data[end:end + (6 if typed else 4)], "big")
-        rate, seconds, count, first = struct.unpack_from(">ffII", data, pos)
-        if number > 99999 or not 1 <= rate <= 120 or not 0 < seconds < math.inf or not 1 <= count <= 65535 or first:
-            continue
-        yield f"{number:05d}", title.decode("ascii"), seconds, count, typed, pos + 12
-
-
-def _streams(reader, typed, index, item):
+def _streams(reader, typed, index):
     def string():
         length = reader.number(2)
         if length > 512:
@@ -106,24 +91,25 @@ def _streams(reader, typed, index, item):
     if reader.number(6 if typed else 4) != index:
         raise ValueError("Invalid project item")
     begin, end = struct.unpack(">ff", reader.take(8))
-    if not math.isfinite(end - begin) or abs(end - begin - (item.end - item.start) / 45000) > .1:
+    if not math.isfinite(end - begin):
         raise ValueError("Invalid project window")
     reader.take(8 if typed else 4)
-    if reader.number(4) != 1:
-        raise ValueError("Unsupported video table")
-    string()
-    reader.take(18 if typed else 16)
-    string()
-    if typed:
+    video_count = reader.number(4)
+    if video_count > 255:
+        raise ValueError("Invalid project track count")
+    for _ in range(video_count):
         string()
+        reader.take(18 if typed else 16)
+        string()
+        if typed:
+            string()
     for prefix in ("A", "PG"):
         count = reader.number(4)
         if count > 255:
             raise ValueError("Invalid project track count")
-        for number in range(1, count + 1):
+        for _ in range(count):
             label = string()
-            if reader.number(6 if typed else 4) != number:
-                raise ValueError("Invalid project track number")
+            number = reader.number(6 if typed else 4)
             if prefix == "PG":
                 if typed:
                     string()
@@ -132,19 +118,34 @@ def _streams(reader, typed, index, item):
             language = string()
             if typed:
                 string()
-            yield f"{prefix}{number}", label, language
+            if 0 < number <= 255:
+                yield f"{prefix}{number}", label, language
     reader.take(8)
 
 
-def _binary_tracks(data, position, typed, playlist):
+def _binary_tracks(data, position, typed, count, items):
     reader = Reader(data, position)
     labels = defaultdict(set)
     mismatch = ""
-    for index, item in enumerate(playlist.items):
-        actual = {t.slot: t.stream.language for t in item.tracks if t.slot.startswith(("A", "PG"))}
-        tracks = list(_streams(reader, typed, index, item))
-        expected = {slot: lang for slot, _, lang in tracks}
+    # A project can describe a whole feature as one item even when the disc
+    # has several seamless clips. Never synthesize PlayItems from its times.
+    actual = {}
+    if count != len(items):
+        for item in items:
+            for track in item.tracks:
+                if track.slot.startswith(("A", "PG")):
+                    actual.setdefault(track.slot, track.stream.language)
+    for index in range(count):
+        if count == len(items):
+            actual = {t.slot: t.stream.language for t in items[index].tracks if t.slot.startswith(("A", "PG"))}
+        try:
+            tracks = list(_streams(reader, typed, index))
+        except (ValueError, struct.error):
+            # A damaged later item cannot invalidate an earlier button binding.
+            reader = None
+            break
         if not mismatch:
+            expected = {slot: lang for slot, _, lang in tracks}
             changes = [f"{slot} {expected.get(slot) or '—'} → {actual.get(slot) or '—'}"
                        for slot in dict.fromkeys((*expected, *actual))
                        if slot not in expected or slot not in actual or
@@ -157,11 +158,18 @@ def _binary_tracks(data, position, typed, playlist):
                     if before != after:
                         counts.append(f"{prefix} × {before} → {after}")
                 mismatch = f"PI {index + 1} · " + ", ".join(counts + changes)
-        for slot, label, _ in tracks:
-            if not re.fullmatch(r"(?:PG|Audio) Stream \d+", label):
-                labels[slot].add(label)
-    # Generic stream numbers in another PlayItem are not alternative names.
-    return reader, mismatch, {s: next(iter(v)) for s, v in labels.items() if len(v) == 1}
+        # The original identifiers still bind Java buttons after reauthoring.
+        # They never replace the language, codec or PID from the actual playlist.
+        for slot, label, lang in tracks:
+            if slot in actual:
+                labels[slot].add((label, lang))
+    bindings = {}
+    for slot, values in labels.items():
+        # A later PlayItem can repeat the same slot as a generic stream number.
+        named = {(label, lang) for label, lang in values if not label.casefold().startswith(("audio stream ", "pg stream "))}
+        if len(named or values) == 1:
+            bindings[slot] = next(iter(named or values))
+    return reader, mismatch, bindings
 
 
 def _entry_times(chapter):
@@ -189,13 +197,14 @@ def _chapter_match(reader, position, typed, chapter):
 
 
 def _binary_role(title, playlist):
-    key = re.sub(r"[_ -]+", " ", title).strip().casefold()
-    if key == "tmpl main menu":
+    key = " ".join(re.findall(r"[^\W_]+", title.casefold()))
+    if key.removeprefix("tmpl ").replace(" ", "") in ("mainmenu", "topmenu"):
         return "Top menu" if menu_background(playlist) else ""
-    if key == "fpl mainfeature":
+    tag = feature_tag(title)
+    if tag == "":
         return "Main feature"
-    if re.fullmatch(r"(?:mc )?fpl mainfeature(?: [a-z]{3})?", key):
-        return "Alternate feature version"
+    if tag is not None or feature_tag(key.removeprefix("mc ")) is not None:
+        return "Alternate feature version" if tag != "Narrative" else ""
     if key == "parental warning" and playlist.duration <= 90 * 45000:
         return "Playback notice"
     if key.startswith(("sf gallery ", "sf gal inst ")):
@@ -203,69 +212,71 @@ def _binary_role(title, playlist):
     if key.startswith(("seg menuselectorpage", "seg ultraplaypage", "seg resume ", "menuselectorpage",
                        "ultraplaypage", "resumepage", "tmpl splash", "tmpl loop")):
         return "Interactive menu"
+    if "screensaver" in key.replace(" ", "") and len({item.clip for item in playlist.items}) == 1:
+        return "Interactive menu"
     if playlist.duration > 90 * 45000:
         return ""
-    if re.fullmatch(r"dub [a-z]{3}", key):
+    if key.startswith(("dub ", "dubbing card", "dub credit")):
         return "Dub credits"
     if re.search(r"\blogo\b", key) and "black for logo" not in key:
         return "Distributor logo"
-    if re.match(r"(?:seg )?(?:studio|audio comm|hdr disclaimer|3d warning|dutch age cert|german fsk|mpaa)\b", key):
-        return "Playback notice"
     if re.match(r"(?:int )?(?:fbi|ipr|private use|interpol warning|vam disclaimer)\b", key):
         return "Copyright notice"
-    return ""
+    if "disclaimer" in key or "warning" in key or key.startswith("ml audio comm"):
+        return "Playback notice"
+    if key.removeprefix("seg ").startswith(("studio", "audio comm", "dutch age cert", "german fsk", "mpaa")):
+        return "Playback notice"
+    return label_role(key) if not key.startswith("seg ") else ""
 
 
 def _binary(project, source, data, playlists, chapters, check):
-    validated = {}
+    features = set()
     layout = {}
-    for name, title, seconds, count, typed, position in _project_records(data):
+    for name, title, seconds, count, typed, position in project_records(data):
         if check:
             check()
         playlist = playlists.get(name)
         reason = ""
+        tag = feature_tag(title)
+        reader = None
         if not playlist or not playlist.items:
             reason = "Missing playlist"
+        elif not count:
+            if tag is None and not menu_background(playlist):
+                reason = "Unverified reference"
         else:
             items = playlist.items
             # Some authoring programs add one more copy of the final menu loop.
-            if (count == len(items) - 1 and title in ("TMPL Main Menu", "SEG Loop") and
-                    menu_background(playlist) and items[-1] == items[-2]):
+            if count == len(items) - 1 and items[-1] == items[-2] and "Repeated clips" in playlist.features:
                 items = items[:-1]
-            if count != len(items):
+            if count != len(items) and not (count == 1 and tag is not None):
                 reason = "Clip mismatch"
             elif abs(seconds - sum(p.end - p.start for p in items) / 45000) > .1:
                 reason = "Duration mismatch"
-            else:
-                try:
-                    reader, conflict, labels = _binary_tracks(data, position, typed, replace(playlist, items=items))
-                except (ValueError, struct.error):
-                    reason = "Unverified reference"
-                else:
-                    if conflict:
-                        project.conflicts.append((name, source, "Track mismatch", conflict))
-                    elif labels and re.fullmatch(r"FPL_MainFeature(?:_[a-z]{3})?", title):
-                        layout[name] = labels
+            if reason:
+                project.conflicts.append((name, source, reason, title))
+            if tag is not None:
+                reader, conflict, labels = _binary_tracks(data, position, typed, count, items)
+                if conflict:
+                    project.conflicts.append((name, source, "Track mismatch", conflict))
+                if labels and tag != "Narrative":
+                    layout[name] = labels
         role = "" if reason else _binary_role(title, playlist)
-        if reason in ("Clip mismatch", "Duration mismatch"):
-            project.conflicts.append((name, source, reason, title))
-        if match := re.fullmatch(r"FPL_MainFeature(?:_([a-z]{3}|Narrative))?", title):
-            if not reason or not playlists:
-                project.branches.append((name, match[1] or ""))
-        if not reason and re.fullmatch(r"FPL_MainFeature(?:_[a-z]{3})?", title):
+        if tag is not None and (not reason or not playlists):
+            project.branches.append((name, tag))
+        if tag is not None and tag != "Narrative" and name in chapters and playlist:
+            # Chapter controls select ordinals. Report stale timestamps separately
+            # without using them to shift or discard the disc's entry marks.
+            features.add(name)
             try:
-                if name in chapters and _chapter_match(reader, position, typed, chapters[name]):
-                    validated[name] = title
-                elif name in chapters:
+                if reader and not _chapter_match(reader, position, typed, chapters[name]):
                     project.conflicts.append((name, source, "Chapter mismatch", title))
             except (ValueError, struct.error):
                 pass
         project.resources.append(ResourceTitle(name, title, source, role, reason, ""))
         if len(project.resources) >= 4096:
             break
-    if not any(r.source == source for r in project.resources):
-        project.resources.extend(_binary_menu(source, data, playlists))
-    return validated, layout
+    return features, layout
 
 
 def _qct(raw):
@@ -297,16 +308,13 @@ def _qct(raw):
 def _buttons(table):
     buttons = {}
     for key, (text, remap) in table.items():
-        if match := re.fullmatch(r"BUTTON_(\d{1,5})", key):
+        if match := re.fullmatch(r"button[\W_]*(\d{1,5})", key, re.I):
             index = int(match[1]) if remap == -1 else remap
-            if index in buttons or not text:
-                return []
-            # A slash can introduce a second language drawn in a proprietary font.
-            text = text.split("/", 1)[0].strip()
-            if not text:
-                return []
-            buttons[index] = text
-    return [buttons[i] for i in range(len(buttons))] if set(buttons) == set(range(len(buttons))) else []
+            if 0 <= index < 4096:
+                # A missing entry must leave a hole, not renumber later controls.
+                value = text.split("/", 1)[0].strip()
+                buttons[index] = value if buttons.get(index, value) == value else ""
+    return [buttons.get(i, "") for i in range(max(buttons, default=-1) + 1)]
 
 
 def _onq_tracks(project, features, playlists, tables):
@@ -317,37 +325,42 @@ def _onq_tracks(project, features, playlists, tables):
         if not buttons:
             continue
         for name, record in features.items():
-            langs = record.get("aud" if prefix == "A" else "sub", "").split(",")
-            if len(langs) != len(buttons):
-                # An extra forced subtitle can follow the entire visible menu.
-                flags = record.get("forced_sub", "").split(",")
-                if not (prefix == "PG" and len(flags) == len(langs) > len(buttons)
-                        and all(v.isdecimal() and len(v) <= 5 and int(v) for v in flags[len(buttons):])):
-                    continue
-            mapped = {}
+            languages = [v for v in record.get("aud" if prefix == "A" else "sub", "").split(",") if v]
+            flags = record.get("forced_sub", "").split(",")
+            # A forced tail need not be present in the menu. When the ordinal
+            # mapping is incomplete, only unique languages can identify a slot.
+            indexed = len(languages) == len(buttons) or (
+                prefix == "PG" and len(flags) == len(languages) > len(buttons)
+                and all(v.isdecimal() and v.strip("0") for v in flags[len(buttons):]))
+            actual = {t.slot: t.stream for item in playlists[name].items for t in item.tracks
+                      if t.slot.startswith(prefix) and t.subpath is None}
             for n, text in enumerate(buttons, 1):
-                language = pycountry.languages.get(name=text.split()[0])
-                if not language or language.alpha_3 != normalize_track_language(langs[n - 1]):
-                    break
+                if not text:
+                    continue
                 slot = f"{prefix}{n}"
-                if text.endswith(" Audio Descriptive Service"):
-                    mapped[slot] = None
+                language = _language(text)
+                if not language and (lang := pycountry.languages.get(name=text.split()[0])):
+                    language = lang.alpha_3
+                if not indexed:
+                    matches = [s for s, stream in actual.items() if normalize_track_language(stream.language) == language]
+                    if len(matches) != 1:
+                        continue
+                    slot = matches[0]
+                if slot not in actual or not _compatible(text, actual[slot]):
+                    continue
+                if language and normalize_track_language(actual[slot].language) not in (language, "und"):
+                    continue
+                if prefix == "A" and "audio descriptive" in text.casefold():
+                    project.descriptions[name].add(slot)
                 else:
-                    mapped[slot] = TrackName(text, "BD-J menu")
-            else:
-                for slot, label in mapped.items():
-                    if label is None:
-                        project.descriptions[name].add(slot)
-                    else:
-                        tracks[name, slot] = label
+                    tracks[name, slot] = TrackName(text, "BD-J menu")
 
     def identity(playlist, slot):
         items = []
         for item in playlist.items:
             track = next((t for t in item.tracks if t.slot == slot and t.subpath is None), None)
-            if not track:
-                return None
-            items.append((track.sources, item.stc, item.angle_stcs, item.start, item.end, track.pid, track.stream))
+            if track:
+                items.append((track.sources, item.stc, item.angle_stcs, item.start, item.end, track.pid, track.stream))
         return tuple(items)
 
     verified = defaultdict(set)
@@ -357,10 +370,10 @@ def _onq_tracks(project, features, playlists, tables):
             verified[key].add(label)
     for name in features:
         playlist = playlists[name]
-        for track in playlist.items[0].tracks:
-            labels = verified.get(identity(playlist, track.slot))
+        for slot in dict.fromkeys(t.slot for item in playlist.items for t in item.tracks):
+            labels = verified.get(identity(playlist, slot))
             if labels and len(labels) == 1:
-                project.add_track(name, track.slot, next(iter(labels)))
+                project.add_track(name, slot, next(iter(labels)))
 
 
 def _xml_metadata(project, files, playlists, chapters, tables):
@@ -387,11 +400,11 @@ def _xml_metadata(project, files, playlists, chapters, tables):
                 actual = len(_entry_times(chapters[name]))
                 if actual != int(count):
                     project.conflicts.append((name, entry.source, "Chapter mismatch", f"{text} · {count} → {actual}"))
-        elif entry.source.lower().endswith("/playlists.xml"):
+        if entry.reason in ("", "Track mismatch") and entry.source.lower().endswith("/playlists.xml"):
             playlist = playlists[name]
             chapter = chapters.get(name)
-            if re.fullmatch(r"Feature(?:_[A-Z])?", text):
-                if text != "Feature":
+            if re.match(r"feature(?:[\W_]|$)", text, re.I) or feature_tag(text) is not None:
+                if text.casefold() != "feature" and feature_tag(text) != "":
                     entry = replace(entry, role="Alternate feature version", caption="")
                 features[name] = attrs
                 flags = attrs.get("forced_sub", "").split(",")
@@ -466,37 +479,52 @@ def _segments(project, playlists):
                 project.resources[index] = replace(entry, role="Main feature segment")
 
 
-def read_project(bdmv, objects, playlists, chapters, ocr, check):
+def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred=""):
     from .bdj_artwork import project_artwork
 
     project = MenuProject()
     folder = bdmv / "JAR"
     files = dict(project_files(folder, objects, check))
     tables = defaultdict(dict)
+    bindings = {}
+    preferred = normalize_track_language(preferred) if preferred else "eng"
     for path, data in files.items():
-        if (match := re.fullmatch(r"(\d{5})\.jar/(?:eng|common)/([\w]+\.qct)", path)) and len(data) <= 65535:
+        if not path.lower().endswith(".qct") or len(data) > 65535:
+            continue
+        directory, *parts, table = path.split("/")
+        language = normalize_track_language(parts[-1]) if parts else "und"
+        rank = (language != preferred, language != "eng", language != "common")
+        key = directory.removesuffix(".jar")
+        if table not in tables[key] or rank < tables[key][table][0]:
             try:
-                tables[match[1]][match[2]] = _qct(data)
+                if values := _qct(data):
+                    tables[key][table] = rank, values
             except (ValueError, struct.error):
                 continue
-    _xml_metadata(project, files, playlists, chapters, tables)
+    _xml_metadata(project, files, playlists, chapters,
+                  {k: {name: rows for name, (_, rows) in t.items()} for k, t in tables.items()})
     for source, data in files.items():
-        if source.endswith("/bluray_project.bin"):
-            validated, layout = _binary(project, source, data, playlists, chapters, check)
+        if source.lower().endswith("/bluray_project.bin"):
+            features, layout = _binary(project, source, data, playlists, chapters, check)
+            bindings[source.split("/")[0].removesuffix(".jar")] = features, layout
             for name, labels in layout.items():
-                for slot, value in labels.items():
-                    if match := re.fullmatch(r"([a-z]{3})_(SDH|DUB|TXT_FOR|ADES)_?", value):
-                        lang = pycountry.languages.get(alpha_3=match[1])
-                        track = next((t for t in playlists[name].items[0].tracks if t.slot == slot), None)
-                        if not lang or not track or match[1] != normalize_track_language(track.stream.language):
-                            continue
-                        if slot.startswith("A") and match[2] == "ADES":
-                            project.descriptions[name].add(slot)
-                        elif slot.startswith("PG") and match[2] != "ADES":
-                            suffix = {"SDH": "SDH", "DUB": "Dub", "TXT_FOR": "Forced"}[match[2]]
+                actual = {t.slot: normalize_track_language(t.stream.language)
+                          for item in playlists[name].items for t in item.tracks}
+                for slot, (value, language) in labels.items():
+                    code = normalize_track_language(language)
+                    if actual.get(slot) != code:
+                        continue
+                    fields = re.findall(r"[a-z0-9]+", value.casefold())
+                    if not fields or normalize_track_language(fields[0]) != code:
+                        continue
+                    role = "".join(fields[1:])
+                    if slot.startswith("A") and role in ("ades", "audiodescription", "descriptiveaudio"):
+                        project.descriptions[name].add(slot)
+                    elif slot.startswith("PG"):
+                        suffix = {"sdh": "SDH", "dub": "Dub", "txtfor": "Forced", "forced": "Forced"}.get(role)
+                        lang = pycountry.languages.get(alpha_3=code)
+                        if suffix and lang:
                             project.add_track(name, slot, TrackName(f"{lang.name} {suffix}", "BD-J menu"))
-            project_artwork(project, folder, files, source, validated, layout, playlists, chapters, ocr, check)
-        elif source.endswith("/thumbnails_tm.txt"):
-            project_artwork(project, folder, files, source, {}, {}, playlists, chapters, ocr, check)
+    project_artwork(project, folder, files, bindings, playlists, chapters, ocr, check, preferred)
     _segments(project, playlists)
     return project

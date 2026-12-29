@@ -14,7 +14,6 @@ from PyQt6.QtWidgets import QDialog, QVBoxLayout, QWidget, QHBoxLayout, QPushBut
 from src.bdmv.chapter import Chapter, PTS_HZ
 from src.bdmv.auto_selection import select_tracks
 from src.bdmv.mpls import tracks_for_windows
-from src.bdmv.structures import STNTable
 from src.bdmv.track_names import OutputTrackName, formatted_track_name, playlist_key, slot_id
 from src.runtime.gui_runtime_classes.media_names import DiscMediaNames
 from src.runtime.gui_runtime_classes.sp_table_items import SP_STANDALONE_TRACKS_ROLE
@@ -521,7 +520,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                         name_cells.append((item, edits_for_slot, slot, initial))
                         if label:
                             value = self.t(label.text) if label.evidence == 'Audio description playlist' else label.text
-                            details = [value, self.t(label.evidence)]
+                            details = [value, self.t(label.evidence)] if value else [self.t(label.evidence)]
                             if label.confidence is not None:
                                 details.append(f'OCR {label.confidence:.2f}%')
                             if label.episodes:
@@ -1014,8 +1013,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 mpls_path = track_owner(self, mpls_path)
             if self.get_selected_function_id() == 5:
                 # Inspect only this source playlist, in original STN order.
-                streams = sorted(self._read_mpls_track_info(mpls_path), key=lambda row: (
-                    STNTable.stream_names.index(row['_mpls_bucket']), row['_mpls_slot_index']))
+                streams = self._read_mpls_track_info(mpls_path)
                 self._show_tracks_dialog(f"{self.t('view tracks')} · {mpls_path}", streams, read_only=True)
                 return
             self._ensure_default_track_config_for_main(mpls_path)
@@ -1030,7 +1028,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             )
             if alternate_info.get('streams'):
                 streams = [dict(stream) for stream in alternate_info['streams']]
-                streams.sort(key=lambda stream: int(stream.get('pid') or 0))
             pid_lang = self._pid_lang_from_streams(streams)
             key = media_track_key('main', mpls_path)
             self._cache_available_track_ids(key, streams)

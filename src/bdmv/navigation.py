@@ -1450,28 +1450,7 @@ def _popup_titles(bdmv, playlists, known, titles, objects, check_canceled, ocr, 
             continue
 
 
-def _quick_start_description(titles, commands_by_object):
-    # In this Quick Start template the accessibility button launches a dedicated
-    # HDMV title. SetStream selects its audio slot, even when the disc was reauthored.
-    objects = {title for title in titles if isinstance(title, int)}
-    choices = set()
-    for number, commands in enumerate(commands_by_object):
-        if number not in objects or len(commands) != 36:
-            continue
-        select, play, jump = struct.iter_unpack(">III", commands)
-        if (select[0] != 0x51c00001 or not select[1] & 0x80000000 or
-                play[0] != 0x22800000 or jump != (0x20810000, 0, 0)):
-            continue
-        ordinal = (select[1] >> 16) & 0xfff
-        if ordinal:
-            choices.add((f"{play[1]:05d}", f"A{ordinal}"))
-    if len(choices) == 1:
-        name, slot = choices.pop()
-        return Navigation(audio_description=name, description_slot=slot)
-    return Navigation()
-
-
-def _bdj_feature(bdmv, titles, check_canceled, objects, info):
+def _bdj_feature(bdmv, check_canceled, info):
     # The menu names the default feature separately from localized picture
     # branches. Audio track order and the release market cannot identify them.
     folder = bdmv / "JAR"
@@ -1480,14 +1459,14 @@ def _bdj_feature(bdmv, titles, check_canceled, objects, info):
     descriptions = set()
     branches = info.project.branches
     # The header-only fallback is needed for projects without a supported PlayItem table.
-    if not any(r.source.endswith("/bluray_project.bin") for r in info.resources):
+    if not any(r.source.lower().endswith("/bluray_project.bin") for r in info.resources):
         branches = [(name, tag) for name, tag, _ in bdj_features(folder, check_canceled)]
     for playlist, tag in branches:
         if tag == "Narrative":
             descriptions.add(playlist)
         elif not tag:
             features.add(playlist)
-        else:
+        elif tag not in ("hdr", "sdr", "ext"):
             language = normalize_track_language(tag)
             if language not in ("und", "mul", "mis", "zxx") and pycountry.languages.get(alpha_3=language):
                 languages.setdefault(playlist, set()).add(language)
@@ -1495,11 +1474,16 @@ def _bdj_feature(bdmv, titles, check_canceled, objects, info):
     pictures = tuple((name, next(iter(tags))) for name, tags in languages.items() if len(tags) == 1)
     descriptions.difference_update(features, languages)
     description = next(iter(descriptions)) if len(descriptions) == 1 else ""
-    if not (features or languages or descriptions):
-        menu = folder / "00001"
-        if disc_files.isdir(menu) and any(name.endswith("_QuickStart_Composite1_bt2020_HDR.png")
-                                        for name in disc_files.listdir(menu)):
-            return _quick_start_description(titles, objects)
+    # A BD-J accessibility control can launch an HDMV title. Use the
+    # resolved selection even if it passes through registers or extra commands.
+    if info.project.description_menu and not descriptions:
+        routes = {(play.playlist, play.audio) for title in info.titles
+                  if title.number > 0 and not title.route.uncertain and len(title.route.plays) == 1
+                  for play in title.route.plays if play.audio}
+        if len(routes) == 1:
+            name, slot = routes.pop()
+            return Navigation(feature=feature, picture_languages=pictures,
+                              audio_description=name, description_slot=f"A{slot}")
     return Navigation(feature=feature, picture_languages=pictures, audio_description=description)
 
 
@@ -1760,18 +1744,34 @@ def _merge_metadata(nav, info, chapters, playlists):
             titles.append(MenuTitle(name, text))
     names = {(t.playlist, t.start): t for t in nav.chapter_titles}
     preferred = info.preferences.menu
-    for key, _, texts in sorted(info.catalog.chapters, key=lambda x: (x[1] != preferred, x[1] != "eng")):
-        if key not in chapters:
-            continue
+    tables = {}
+    for key, lang, texts in info.catalog.chapters:
+        if key in chapters:
+            tables.setdefault(key, []).append((lang, texts))
+    for key, choices in tables.items():
+        # Prefer a complete translation. An omitted terminal stop is harmless.
+        # libbluray uses the original chapter index even with a short META/TN.
         marks = list(chapters[key].visible_marks())
-        if len(texts) != len(marks):
-            continue
-        for (number, _, _), text in zip(marks, texts):
+        required = marks[-1][0] if marks else 0
+        timeline = getattr(chapters[key], "timeline", None)
+        if marks and timeline and timeline.duration - marks[-1][1] <= 2 * PTS_HZ:
+            required -= 1
+        _, texts = min(choices, key=lambda t: (len(t[1]) < required, t[0] != preferred, t[0] != "eng"))
+        for number, _, _ in marks:
+            if number > len(texts):
+                continue
+            text = texts[number - 1]
             if text:
                 previous = names.get((key, number))
                 if previous is None or previous.confidence_percent is not None or not previous.text:
                     names[key, number] = MenuTitle(key, text, number, number + 1,
                                                    preview=previous.preview if previous else "")
+    for (name, number), caption in info.project.scene_titles.items():
+        key = name, number
+        prior = names.get(key)
+        if prior is None or not prior.text:
+            names[key] = MenuTitle.from_ocr(name, caption.text, caption.confidence / 100,
+                                            caption.preview, number, number + 1)
     for name, images in info.project.scenes.items():
         for number, image in images.items():
             key = name, number
@@ -1797,6 +1797,7 @@ def _merge_metadata(nav, info, chapters, playlists):
         if start not in (menu, feature) and start in playlists and playlists[start].duration <= 90 * PTS_HZ:
             first = (start,)
     buttons = tuple((name, slot, label) for (name, slot), label in info.project.tracks.items())
+    buttons += tuple(("", slot, label) for slot, label in info.project.global_tracks.items())
     return replace(nav, menu=menu, feature=feature, first_play=first, info=info, menu_basis=basis,
                    track_buttons=nav.track_buttons + buttons, menu_labels=tuple(labels.items()),
                    menu_titles=tuple(titles), chapter_titles=tuple(names.values()))
@@ -1816,7 +1817,7 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
             info = nav.info
     if any(isinstance(target, str) for target in (first, *titles)):
         try:
-            java = _bdj_feature(bdmv, titles, check_canceled, objects, info)
+            java = _bdj_feature(bdmv, check_canceled, info)
             available = set(chapters) | set(playlists)
             nav = replace(nav, feature=nav.feature or (java.feature if not available or java.feature in available else ""),
                           picture_languages=tuple((k, lang) for k, lang in java.picture_languages

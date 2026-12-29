@@ -66,12 +66,46 @@ def menu_background(playlist):
                and not item.angles for item in playlist.items[1:])
 
 
-# The tag is a length-prefixed project name, followed by a reserved word,
-# playlist number and a length-prefixed 2D/3D type.
-_FEATURE = re.compile(
-    rb"\x00(?:\x0fFPL_MainFeature|\x13FPL_MainFeature_([a-z]{3})|\x19FPL_MainFeature_(Narrative))"
-    rb"\x00\x00(.{4})\x00\x02[23]D", re.DOTALL,
-)
+def feature_tag(title):
+    """Separate a project branch from the localized title and artwork identifiers."""
+    key = re.sub(r"[^a-z0-9]", "", title.casefold())
+    for prefix in ("fplmainfeature", "mainfeature", "mainmovie"):
+        if key.startswith(prefix):
+            suffix = key[len(prefix):]
+            if suffix == "narrative":
+                return "Narrative"
+            return suffix
+    return None
+
+
+def project_records(data):
+    """Read typed and legacy headers, including references with no PlayItem table."""
+    for match in re.finditer(rb"\x00([^\x00])(?=[^\x00-\x1f])", data):
+        start = match.end()
+        end = start + match[1][0]
+        if end + 4 > len(data):
+            continue
+        typed = data[end + 6:end + 10] in (b"\x00\x022D", b"\x00\x023D")
+        pos = end + (10 if typed else 4)
+        number = int.from_bytes(data[end:end + (6 if typed else 4)], "big")
+        if number > 99999:
+            continue
+        try:
+            title = data[start:end].decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if not title.isprintable():
+            continue
+        rate, seconds = struct.unpack_from(">ff", data, pos) if pos + 8 <= len(data) else (0, 0)
+        count, first = struct.unpack_from(">II", data, pos + 8) if pos + 16 <= len(data) else (0, 0)
+        timed = 1 <= rate <= 120 and 0 < seconds < math.inf
+        if not (timed and 1 <= count <= 65535 and not first):
+            # A branch reference can stand alone. It carries no usable clock.
+            if not (typed and feature_tag(title) is not None or
+                    timed and label_role(re.sub(r"^tmpl[\W_]*", "", title, flags=re.I)) == "Top menu"):
+                continue
+            count = 0
+        yield f"{number:05d}", title, seconds, count, typed, pos + 12
 
 
 @dataclass(frozen=True)
@@ -82,11 +116,12 @@ class FeatureMarks:
     marks: tuple[tuple[int, float], ...]
 
 
-def _feature_marks(data, start, end):
+def _feature_marks(data, start, end, typed):
     """Read a complete, indexed table on the project's floating-point clock."""
     if end - start < 22:
         return None
-    rate, duration, items, first_item, _, origin = struct.unpack_from(">ffIIHf", data, start)
+    rate, duration, items, first_item = struct.unpack_from(">ffII", data, start)
+    origin = struct.unpack_from(">f", data, start + (18 if typed else 16))[0]
     if not (1 <= rate <= 120 and 0 < duration < math.inf and items and first_item == 0 and math.isfinite(origin)):
         return None
     pos = data.find(b"\x00\x00\x00\x00\x00\x0aentry-mark", start + 22, end)
@@ -119,15 +154,13 @@ def _project_bytes(path, signature):
 def _read_features(path, signature):
     """Share parsed metadata across playlists, invalidating it with the file or ISO."""
     data = _project_bytes(path, signature)
-    headers = list(_FEATURE.finditer(data))
+    headers = list(project_records(data))
     records = []
-    for i, header in enumerate(headers):
-        number = int.from_bytes(header[3], "big")
-        if number > 99999:
-            continue
-        end = headers[i + 1].start() if i + 1 < len(headers) else len(data)
-        tag = (header[1] or header[2] or b"").decode("ascii")
-        records.append((f"{number:05d}", tag, _feature_marks(data, header.end(), end)))
+    for i, (name, title, _, count, typed, pos) in enumerate(headers):
+        tag = feature_tag(title)
+        if tag is not None:
+            end = headers[i + 1][-1] - 12 if i + 1 < len(headers) else len(data)
+            records.append((name, tag, _feature_marks(data, pos - 12, end, typed) if count else None))
     return tuple(records)
 
 
@@ -151,27 +184,6 @@ def bdj_features(folder, check=None):
     return result
 
 
-def _binary_menu(source, raw, playlists):
-    """The typed layout includes an extra reserved word and a length-prefixed 2D/3D field."""
-    tag = b"\x00\x0eTMPL Main Menu"
-    for match in re.finditer(tag, raw):
-        tail = raw[match.end():match.end() + 18]
-        if len(tail) < 12:
-            continue
-        typed = tail[:2] == bytes(2) and tail[6:10] in (b"\0\x022D", b"\0\x023D")
-        value = int.from_bytes(tail[2:6] if typed else tail[:4], "big")
-        offset = 10 if typed else 4
-        if value > 99999 or len(tail) < offset + 8:
-            continue
-        rate, seconds = struct.unpack_from(">ff", tail, offset)
-        if not (1 <= rate <= 120 and math.isfinite(seconds) and seconds > 0):
-            continue
-        name = f"{value:05d}"
-        playlist = playlists.get(name)
-        reason = "" if menu_background(playlist) else "Unverified reference" if playlist else "Missing playlist"
-        yield ResourceTitle(name, "TMPL Main Menu", source, "Top menu", reason)
-
-
 def _loose_descriptors(folder, check):
     """Visit resource directories, including in ISO images, without following disc-supplied paths."""
     pending = [(folder, 0)]
@@ -181,16 +193,18 @@ def _loose_descriptors(folder, check):
         path, depth = pending.pop()
         if check:
             check()
-        for leaf in sorted(disc_files.listdir(path)):
-            if leaf in (".", "..") or not re.fullmatch(r"[\w .-]+", leaf):
+        entries = sorted(disc_files.listdir(path))
+        pictures = {name[:-4].casefold() for name in entries if name.lower().endswith(".png")}
+        for leaf in entries:
+            if leaf in (".", "..") or any(c in leaf for c in "/\\:\0"):
                 continue
             child = path / leaf
             if not disc_files.image_path(child) and child.is_symlink():
                 continue
-            if (leaf.lower().endswith((".xml", ".properties")) or
-                    leaf in ("bluray_project.bin", "thumbnails_tm.txt")) and disc_files.isfile(child):
+            if (leaf.lower().endswith((".xml", ".properties", ".qct")) or leaf.lower() == "bluray_project.bin"
+                    or leaf.lower().endswith(".txt") and leaf[:-4].casefold() in pictures) and disc_files.isfile(child):
                 yield child
-            elif depth < 3 and "." not in leaf and disc_files.isdir(child):
+            elif depth < 3 and disc_files.isdir(child):
                 pending.append((child, depth + 1))
 
 
@@ -209,7 +223,7 @@ def project_files(folder, objects, check):
         try:
             if disc_files.isdir(path):
                 for file in _loose_descriptors(path, check):
-                    binary = file.name == "bluray_project.bin"
+                    binary = file.name.lower() == "bluray_project.bin"
                     if 0 < disc_files.getsize(file) <= min(2 * limit if binary else limit, remaining):
                         raw = _project_bytes(file, disc_files.signature(file)) if binary else disc_files.read_bytes(file)
                         remaining -= len(raw)
@@ -217,10 +231,8 @@ def project_files(folder, objects, check):
             elif name.lower().endswith(".jar") and disc_files.getsize(path) <= 32 * 1024 * 1024:
                 with disc_files.open_binary(path) as stream, ZipFile(stream) as jar:
                     for entry in jar.infolist():
-                        if entry.flag_bits & 1 or not (entry.filename.lower().endswith(
-                                (".xml", ".properties", "bluray_project.bin")) or entry.filename in (
-                                "eng/tblAudio_res.qct", "eng/tblSubtitles_res.qct", "eng/tblMoments_res.qct",
-                                "eng/tblCastCrew_res.qct", "eng/tblMain_res.qct", "common/playlist_warns_res.qct")):
+                        if entry.flag_bits & 1 or not entry.filename.lower().endswith(
+                                (".xml", ".properties", "bluray_project.bin", ".qct")):
                             continue
                         if not 0 < entry.file_size <= min(limit, remaining):
                             continue

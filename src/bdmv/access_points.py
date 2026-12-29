@@ -56,23 +56,28 @@ def _picture_header(stream: BinaryIO, video: ClipVideo, packet_number: int) -> t
     stream.seek(packet_number * M2TS.frame_size)
     pts = None
     data = bytearray()
-    for _ in range(128):
-        count = 8
-        if video.after_packet is not None:
-            count = min(count, video.after_packet - stream.tell() // M2TS.frame_size)
-            if count <= 0:
-                break
+    # Usually the first few packets suffice. A burst of interleaved PGS and
+    # audio can separate the video parameter sets from the first slice.
+    remaining = (1024 * 1024) // M2TS.frame_size
+    if video.after_packet is not None:
+        remaining = min(remaining, video.after_packet - packet_number)
+    count = 8
+    while remaining > 0:
+        count = min(count, remaining)
         block = stream.read(count * M2TS.frame_size)
         if not block:
             break
+        remaining -= count
+        count = 128
         for offset in range(0, len(block), M2TS.frame_size):
             payload, pid, first = M2TS._ts_payload(block[offset + 4:offset + M2TS.frame_size])
             if pid != video.pid or not payload:
                 continue
             if first:
-                if pts is not None:
-                    break
-                if len(payload) < 14 or not payload.startswith(b'\x00\x00\x01') or not payload[7] & 128:
+                if (pts is not None or len(payload) < 14 or not payload.startswith(b'\x00\x00\x01')
+                        or not payload[7] & 128):
+                    # Only classify the indexed PES, never a picture in the following one.
+                    remaining = 0
                     break
                 pts = M2TS._pts_from_pes_header(payload[9:14])
                 if video.coding not in (0x1b, 0x24):

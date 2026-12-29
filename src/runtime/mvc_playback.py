@@ -23,7 +23,7 @@ from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path, tool_path
 from src.exports.utils import print_terminal_line, run_command
 from src.runtime import TaskCancelled
-from src.runtime.mvc import transport_pictures
+from src.runtime.mvc import first_view_pts, transport_pictures, view_copy_args
 
 _WINDOW = 4
 
@@ -118,22 +118,14 @@ class MatroskaViews:
         start = max(0, frame / rate - 1)
         result = run_command(
             [require_tool_path("FFMPEG_PATH"), "-nostdin", "-v", "error", "-ss", f"{float(start):.6f}",
-             "-i", self.source, "-t", str(_WINDOW + 2), "-avoid_negative_ts", "disabled", "-map", f"0:{self.index}",
-             "-c:v", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "tee", "[f=h264]views.264|[f=framecrc]pipe:1"],
+             "-i", self.source, "-t", str(_WINDOW + 2), *view_copy_args(self.index, "views.264", "pipe:1")],
             cwd=str(folder), capture_output=True, text=True, encoding="utf-8", errors="replace", cancel_event=stop,
         )
         file = folder / "views.264"
         if result.returncode or not file.is_file():
             raise ValueError("Cannot extract the indexed Matroska view")
-        scale = None
-        for line in result.stdout.splitlines():
-            if line.startswith("#tb 0:"):
-                scale = Fraction(line.partition(":")[2].strip())
-            elif line.startswith("0,") and scale:
-                pts = int(line.split(",")[2])
-                first = round((start + pts * scale) * rate)
-                return file, None, first, frame + round(rate * _WINDOW)
-        raise ValueError("Missing Matroska packet clock")
+        first = round((start + first_view_pts(result.stdout.splitlines())) * rate)
+        return file, None, first, frame + round(rate * _WINDOW)
 
 
 class StereoVideo:

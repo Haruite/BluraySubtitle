@@ -17,7 +17,7 @@ from src.runtime import TaskCancelled
 from .chapter_files import chapter_document, chapter_entries
 from .edition_subtitles import validate_subtitle
 from .ordered_chapters import (
-    NS, Edition, Span, apply_editions, concatenate, ordered_document, verify_layout,
+    NS, Edition, Span, apply_editions, concatenate, identify_layout, ordered_document, video_cues,
 )
 
 if TYPE_CHECKING:
@@ -360,55 +360,78 @@ def _commentary_part(source, original, raw, selected, folder, cancel):
     return replace(raw, tracks=tuple(tracks))
 
 
-def _extract_group(plan, reader, work, primary):
-    yield primary
+def _extract_group(plan, reader, work, primary, progress, extraction_share):
     # tsMuxer reads all non-overlapping ranges on a playlist in one pass.
-    sources = (job.sources[0] for job in plan.jobs[1:])
-    for index, (_, batch) in enumerate(groupby(sources, key=lambda source: source.selection())):
-        yield from reader.extract_ranges(tuple(batch), work / f'ranges-{index}')
+    sources = [job.sources[0] for job in plan.jobs]
+    total = sum(s.end - s.start for s in sources)
+    done = 0
+    for index, (_, group) in enumerate(groupby(sources, key=lambda source: source.selection())):
+        batch = tuple(group)
+        duration = sum(s.end - s.start for s in batch)
+        phase = progress.section(done / total, (done + duration) / total)
+        if index == 0 and primary is not None:
+            results = (primary,)
+        else:
+            scan = phase.section(0, extraction_share)
+            scan.stage(tr('Extracting MKV edition segments'))
+            results = reader.extract_ranges(batch, work / f'ranges-{index}', scan.tool)
+            phase = phase.section(extraction_share, 1)
+        offset = 0
+        for source, raw in zip(batch, results, strict=True):
+            end = offset + source.end - source.start
+            yield raw, phase.section(offset / duration, end / duration)
+            offset = end
+        done += duration
 
 
-def render_group(plan, work, settings, reader, render, primary=None):
+def render_group(plan, work, settings, reader, render, progress, primary=None, *, encode=False):
     """Materialize the default version once, then only runs missing from all previous versions."""
-    from .matroska_input import identify
-
     cancel = reader.cancel
     parts, shifts, clocks = [], [], {}
     settings = replace(settings, remove_silent_tracks=False, remove_duplicate_tracks=False)
-    main = plan.jobs[0].sources[0]
-    commentary = tuple(s for s in main.slots if s.get('_episode_commentary'))
-    if commentary and primary is None:
-        primary, = reader.extract_ranges((main,), work / 'main')
-    extracted = _extract_group(plan, reader, work, primary)
-    for i, (job, raw) in enumerate(zip(plan.jobs, extracted, strict=True)):
+    commentary = tuple(s for s in plan.jobs[0].sources[0].slots if s.get('_episode_commentary'))
+    first = int(plan.linked)
+    # Only the non-linked layout has to remux the whole default version again.
+    verify_start = 0.98
+    join_start = verify_start
+    if len(plan.jobs) - first > 1:
+        join_start = 0.94 if encode else (0.85 if plan.linked else 0.65)
+    extracted = _extract_group(plan, reader, work, primary, progress.section(0, join_start), 0.05 if encode else 0.5)
+    for i, (job, (raw, phase)) in enumerate(zip(plan.jobs, extracted, strict=True)):
         if cancel and cancel.is_set():
             raise TaskCancelled()
+        if i == 0:
+            primary = raw
+        phase = replace(phase, name=tr('Segment {current}/{total} · {name}').format(
+            current=i + 1, total=len(plan.jobs), name=progress.name))
         folder = work / f'version-{i}'
         folder.mkdir()
         target = folder / 'part.mkv'
         if i and commentary:
+            phase.stage(tr('Processing tracks'))
             source, = job.sources
             raw = _commentary_part(source, primary, raw, commentary, folder, cancel)
             job = replace(job, sources=(replace(source, slots=source.slots + commentary),))
-        shift, scale = render(i, replace(job, output=str(target)), folder, settings, raw)
+        shift, scale = render(i, replace(job, output=str(target)), folder, settings, raw, phase)
         parts.append(target)
         shifts.append(_ns(shift))
         clocks[str(i)] = shifts[-1], scale
     output = plan.jobs[0].output
     files = []
-    first = int(plan.linked)
     main = parts[0] if plan.linked else work / 'complete.mkv'
     body = work / 'segments.mkv' if plan.linked else main
     if len(parts[first:]) == 1:
         body, starts = parts[first], (0,)
     else:
-        starts = concatenate(parts[first:], body, cancel, markers=True)
+        starts = concatenate(parts[first:], body, cancel, progress.section(join_start, verify_start), markers=True)
+    progress.section(verify_start, 1).stage(tr('Writing and verifying MKV editions'))
     uid = ''
-    properties = identify(body, cancel)['container']['properties']
+    paths = (main, body) if plan.linked else (body,)
+    info = identify_layout(paths, cancel, linked=plan.linked)
+    properties = info[-1]['container']['properties']
     bounds = (*starts[1:], properties['duration'])
     if plan.linked:
-        verify_layout((main, body), cancel)
-        bounds = (identify(main, cancel)['container']['properties']['duration'], *bounds)
+        bounds = (info[0]['container']['properties']['duration'], *bounds)
         uid = properties['segment_uid']
         files.append((body, companion(output)))
     layout = {'0': (shifts[0], '')}
@@ -419,6 +442,11 @@ def render_group(plan, work, settings, reader, render, primary=None):
             if layout[span.path][0] + span.end > bounds[int(span.path)] + 1_000_000:
                 raise ValueError(tr('Invalid chapter time range in edition {name} · {path}').format(
                     name=edition.name, path=output))
-    apply_editions(main, ordered_document(plan.editions, layout, clocks=clocks), work, cancel)
+    cues = {}
+    if any(len(e.spans) > 1 for e in plan.editions):
+        for path, metadata in zip(paths, info):
+            cues['' if path == main else uid] = video_cues(path, metadata, work, cancel)
+    document = ordered_document(plan.editions, layout, clocks=clocks, cues=cues)
+    apply_editions(main, document, work, cancel)
     files.append((main, output))
     _publish(files, cancel)

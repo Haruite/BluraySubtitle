@@ -608,7 +608,7 @@ Select only video to export a silent clip. If an SP row is unavailable because n
 
 The **Prompt** column shows the available menu title, type and playlist relationship. Both the disc and SP tables identify identical MPLS files and show the on-screen text language when known. Playlists with the same timeline can still differ in tracks or chapters. Hover over it to see playlist details and any available image, including on unchecked rows. Hover over the checkbox in **Select** to see the default state and its reason.
 
-Verified menu titles and purposes take priority and skip frame sampling for content recognition. When a submenu’s Play buttons all lead to a single playlist, the reader can use the parent button’s title. Scene thumbnails in the chapter window serve only as previews and supply no chapter names.
+Verified menu titles and purposes take priority and skip frame sampling for content recognition. When a submenu’s Play buttons all lead to one playlist, the parent button can supply its title. For BD-J chapter menus, the reader follows jumps and image arrays to match artwork to chapter numbers. A scene thumbnail supplies a preview. A separate caption can supply a chapter name through OCR.
 
 When several category buttons jump to different positions in the same gallery, the reader looks above the buttons for a gallery heading to name the folder. During export, it reads the heading at the top of each image separately. The category, caption and issue number can form one title on a single line. Images below the OCR confidence threshold use the template for missing titles.
 
@@ -678,7 +678,7 @@ Some discs append a short clip to each episode and switch codecs on every audio 
 
 **Track details** initially samples a long clip in the selected range. Switch PlayItems to check differences in PID, language and encoding parameters. The panel shows the source before conversion. A short PGS sample can confirm a forced subtitle object. Its absence leaves the forced status unknown.
 
-An HDMV button can select an audio or subtitle stream directly or select a stream before jumping to another playlist. For supported BD-J layouts, the reader inspects button layouts, text tables and image regions without running the disc application. The menu language may differ from the audio or subtitle language. Subtitles tagged with the same language may have different scripts, regions or SDH labels. The reader checks menu labels against source clips, PIDs and track declarations. **Navigation checks** shows discrepancies. Conflicting labels are excluded from naming and automatic selection.
+The track table follows the playback order within each MPLS stream group. If a language tag changes between clips, the table shows the language covering the most playback time. HDMV commands and BD-J menu buttons can supply names for individual tracks, including regional dubs and subtitle variants. **Navigation checks** reports discrepancies with the source. An outdated menu entry does not invalidate labels on other tracks.
 
 In **Settings → Filenames**, set separate formats for Blu-ray video, audio and subtitle track names. For example, use `{language} · {title}` for audio and `{language} {codec}` as the fallback. `{language}` uses the output language. `{codec}` and `{pid}` use the source codec and hexadecimal PID. Use `{output_codec}` for the output codec or `{params}` for the current track’s parameters as configured in **Codecs and parameters**. The latter skips missing values. `{slot}` identifies the playlist slot, such as `A2`. `{role}` can identify confirmed audio description or commentary. Leave a format empty to omit the track name.
 
@@ -690,7 +690,7 @@ OCR confidence measures text recognition. A reauthored disc can retain obsolete 
 
 ### SP tracks and MPLS-hidden tracks
 
-An M2TS or CLPI can advertise more physical tracks than the MPLS Stream Number Table makes available for playback. PotPlayer, mpv, eac3to, and mkvmerge may therefore list two audio streams while BluraySubtitle displays only the one that the MPLS exposes. PowerDVD is a useful reference for the authored playback behavior: a track hidden by the MPLS is not offered during normal title playback.
+M2TS and CLPI can declare streams that the MPLS stream number table hides during title playback. Players and extraction tools can therefore list more streams than the playlist offers. Some players also list the AC-3 compatibility stream of a TrueHD track separately. When both share one PID and one playlist slot, BluraySubtitle shows one track.
 
 Matching considers all main rows on the same disc. Two identical ranges remain ambiguous even if only one is checked. When a match is unique and both rows are checked, the main file receives the selected additional audio and subtitles. If only the SP is checked or there is no unique match, it exports separately with its own timeline and filename. Changing the main checkmark preserves the SP selection.
 

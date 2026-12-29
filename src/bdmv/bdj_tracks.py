@@ -1,16 +1,13 @@
 """Read BD-J menu artwork and constant layout tables. No JVM or disc application is run."""
 
-from collections import defaultdict
-from dataclasses import replace
-from io import BytesIO
+from collections import Counter, defaultdict
 import re
 import struct
-from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 import zlib
 
 from src.core import disc_files
-from .menu_ocr import Line, caption_preview
+from .menu_ocr import caption_image, _preview_png
 from .menu_text import text_rows
 from .scan_cache import jar_entries
 from .track_names import TrackName, _language, commentary
@@ -69,9 +66,98 @@ def _number(operand):
 
 _PUSH = rb"([\x03-\x08]|\x10.|\x11..)"
 _LITERAL = rb"(\x12.|\x13..)"
-# getfield image, ldc name, four integer dimensions, rectangle constructor, putstatic button.
-_RECT = re.compile(rb"\xb4(..)" + _LITERAL + _PUSH * 4 + rb"\xb7..\xb3(..)", re.S)
-_BUTTON = re.compile(r"(?:button_)?set(Audio|Subs|SubTitle)_?(\d+)_", re.I)
+
+
+def _button_layout(raw, images, groups):
+    """Follow image loads and indexed group reads up to each widget constructor.
+
+    Resource keys are local to the disc. Java constant pool order and the
+    coordinates of packed images say nothing about where a button jumps.
+    """
+    pool, body = _constants(raw)
+    refs = []
+    for match in re.finditer(rb"(?=" + _LITERAL + rb")", body, re.S):
+        operand = match[1]
+        index = pool.get(int.from_bytes(operand[1:], "big"))
+        text = pool.get(index) if isinstance(index, int) else None
+        if not isinstance(text, str):
+            continue
+        pos = match.start()
+        after = pos + len(operand)
+        key = text.casefold()
+        # ldc/ldc_w, invokestatic. An array load selects a member by index.
+        if body[after:after + 1] == b"\xb8":
+            if key in groups and (item := re.match(_PUSH + rb"\x32", body[after + 3:after + 7], re.S)):
+                offset = _number(item[1])
+                if 0 <= offset < len(groups[key]):
+                    refs.append(groups[key][offset])
+            elif key in images:
+                refs.append(key)
+        elif pos >= 4 and body[pos - 4] == 0xbb and body[pos - 1] == 0x59:
+            # new, dup, button identifier and the authored width/height.
+            if refs and re.match(_PUSH * 2, body[after:after + 6], re.S):
+                yield text, tuple(refs)
+            refs.clear()
+
+
+def menu_layouts(folder, images, groups, check):
+    """Read only classes referring to this atlas, without running disc code."""
+    menus, sliders = [], {}
+    if not (images or groups):
+        return menus, sliders
+    for classes in _archives(folder, check):
+        for raw in classes:
+            try:
+                if b"slider" in raw.lower():
+                    for slot, value in _slider_rows(raw, images):
+                        sliders.setdefault(slot, value)
+                if b"\xb8" in raw and b"\xbb" in raw:
+                    buttons = list(_button_layout(raw, images, groups))
+                    if buttons:
+                        menus.append(buttons)
+            except (IndexError, ValueError, struct.error):
+                continue
+    return menus, sliders
+
+
+def _identifier(value):
+    return "".join(c for c in value.casefold() if c.isalnum())
+
+
+def track_images(buttons, layout):
+    """Resolve button actions to original STN slots, including reordered and partial lists."""
+    aliases = defaultdict(set)
+    for slot, (label, language) in layout.items():
+        name = _identifier(label)
+        if not name:
+            continue
+        code = language.casefold()
+        aliases[name].add(slot)
+        aliases[code + name].add(slot)
+        if name.startswith(("audiostream", "pgstream")):
+            aliases[code + ("audio" if slot.startswith("A") else "subtitle")].add(slot)
+    for entries in buttons:
+        actions = [aliases.get(_identifier(name), ()) for name, _ in entries]
+        # Some projects reuse an identifier for both a dub and a subtitle.
+        # Resolve that ambiguity only within a single-kind button list.
+        kinds = {s.rstrip("0123456789") for slots in actions if len(slots) == 1 for s in slots}
+        shared = Counter(key for _, keys in entries for key in set(keys))
+        previous = set()
+        for (_, refs), slots in zip(entries, actions):
+            if len(slots) > 1 and len(kinds) == 1:
+                slots = [s for s in slots if s.rstrip("0123456789") in kinds]
+            # Keep alternate states of this button together. Arrows and
+            # selection indicators are shared by many different controls.
+            choices = dict.fromkeys(key for key in refs if key not in previous)
+            previous = set(refs)
+            if len(slots) == 1 and choices:
+                uses = min(shared[key] for key in choices)
+                yield next(iter(slots)), tuple(key for key in choices if shared[key] == uses)
+
+
+# getfield image, ldc name, four integer dimensions, rectangle constructor, field store.
+_RECT = re.compile(rb"\xb4(..)" + _LITERAL + _PUSH * 4 + rb"\xb7..[\xb3\xb5](..)", re.S)
+_BUTTON = re.compile(r"set[\W_]*(audio|subtitles?|subs?)[\W_]*(\d{1,3})(?!\d)", re.I)
 
 
 def _rectangles(raw):
@@ -81,19 +167,18 @@ def _rectangles(raw):
     # A single menu can span several different composite PNGs.
     sheets = {m[2]: files[_number(m[1])] for m in re.finditer(
         _PUSH + rb"\x32\xb8..\xb5(..)", body, re.S) if _number(m[1]) in files}
+    # Some classes assign the loaded sheet directly instead of indexing an array.
+    for match in re.finditer(_LITERAL + rb"\xb8..\xb5(..)", body, re.S):
+        sheets[match[2]] = _literal(pool, match[1])
     for match in _RECT.finditer(body):
         name = _literal(pool, match[2])
-        if not re.search(r"_n(?:_|$)", name, re.I):
-            continue
-        if not (_BUTTON.match(name) or name.startswith(("su_lang_", "su_aud_", "su_subs_"))):
-            continue
         image = sheets.get(match[1])
         if image and image.lower().endswith(".png"):
             yield _field(pool, match[7]), name, image, tuple(map(_number, match.groups()[2:6]))
 
 
 def _ordered_fields(classes, wanted):
-    """Use complete, agreeing lists of normal-state images, not their packing order in the PNG."""
+    """Use the order of the normal-state array loads. Menus can expose only a subset."""
     orders = set()
     owner = next(iter(wanted))[0].encode("utf-8")
     for raw in classes:
@@ -106,28 +191,78 @@ def _ordered_fields(classes, wanted):
             key = _field(pool, match[1])
             if key in wanted:
                 order.setdefault(key, None)
-        if order.keys() == wanted.keys():
+        if order:
             orders.add(tuple(order))
-    return next(iter(orders)) if len(orders) == 1 else ()
+    if not orders:
+        return ()
+    longest = max(map(len, orders))
+    for column in zip(*(order for order in orders if len(order) == longest)):
+        yield column[0] if len(set(column)) == 1 else None
 
 
-def _java_buttons(classes):
+def _image_arrays(classes, fields):
+    """Read Java array initializers in index order, including unnamed image fields."""
+    if not fields:
+        return
+    item = re.compile(rb"\x59" + _PUSH + rb"\xb2(..)\x53", re.S)
     for raw in classes:
-        if b"Composite" not in raw or b".png" not in raw or b"Ljava/lang/String;IIII)V" not in raw:
+        if not item.search(raw):
             continue
-        if not any(key in raw for key in (b"setAudio", b"su_lang_", b"su_aud_")):
+        try:
+            pool, body = _constants(raw)
+            values = []
+            end = None
+            for match in item.finditer(body):
+                index = _number(match[1])
+                if match.start() != end or index != len(values):
+                    if len(values) >= 2:
+                        yield tuple(values)
+                    values = []
+                if index == len(values):
+                    key = _field(pool, match[2])
+                    values.append(fields.get(key))
+                end = match.end()
+            if len(values) >= 2:
+                yield tuple(values)
+        except (KeyError, IndexError, TypeError, ValueError, struct.error):
+            continue
+
+
+def compiled_tiles(classes, arrays):
+    """Return image rectangles, with a slot only where a menu assigns one."""
+    images = {}
+    for raw in classes:
+        if b".png" not in raw.lower() or not _RECT.search(raw):
             continue
         menus = defaultdict(dict)
-        for key, name, image, box in _rectangles(raw):
-            if match := _BUTTON.match(name):
+        try:
+            rectangles = list(_rectangles(raw))
+        except (KeyError, IndexError, TypeError, ValueError, struct.error):
+            continue
+        for key, name, image, box in rectangles:
+            images[key] = name.casefold()
+            yield name, image, box, ""
+            tokens = re.findall("[a-z0-9]+", name.casefold())
+            if match := _BUTTON.search(name):
                 group = "A" if match[1].lower() == "audio" else "PG"
-                yield group + str(int(match[2])), image, box, "Numbered menu button"
-            else:
-                group = "PG" if name.startswith("su_subs_") else "A"
-                menus[group][key] = (image, box)
+                yield name, image, box, group + str(int(match[2]))
+            elif "su" in tokens and not {"none", "off"} & set(tokens):
+                for token in tokens:
+                    if token in ("lang", "aud", "sub", "subs"):
+                        menus["PG" if token.startswith("sub") else "A"][key] = (name, image, box)
+                        break
         for group, fields in menus.items():
-            for index, key in enumerate(_ordered_fields(classes, fields), 1):
-                yield f"{group}{index}", *fields[key], "Menu track order"
+            try:
+                ordered = tuple(_ordered_fields(classes, fields))
+            except (KeyError, IndexError, TypeError, ValueError, struct.error):
+                continue
+            # A lone setup header in a localized class is not a stream list.
+            if len(ordered) < 2:
+                continue
+            for index, key in enumerate(ordered, 1):
+                if key:
+                    yield *fields[key], f"{group}{index}"
+    arrays.update(row for row in _image_arrays(classes, images) if any(row))
 
 
 def _read_button(image, ocr):
@@ -139,157 +274,111 @@ def _read_button(image, ocr):
     return text, min((b.score for b in lines), default=0)
 
 
-def _artwork(folder, entries, ocr):
-    from PIL import Image, ImageOps
+def read_tiles(folder, entries, check):
+    """Read each requested sheet once and isolate damaged or missing artwork."""
+    from PIL import Image
     groups = defaultdict(list)
-    for slot, filename, box, evidence in entries:
-        if re.fullmatch(r"[\w .-]+\.png", filename, re.I):
-            groups[filename].append((slot, box, evidence))
+    for key, (filename, box) in entries.items():
+        if filename.lower().endswith(".png") and not any(c in filename for c in "/\\:\0"):
+            groups[filename].append((key, box))
+    remaining = 64 * 1024 * 1024
     for filename, rectangles in groups.items():
+        if check:
+            check()
         path = folder / filename
-        if not disc_files.isfile(path) or disc_files.getsize(path) > 24 * 1024 * 1024:
+        if not disc_files.image_path(path) and path.is_symlink():
             continue
-        if ocr.check_canceled:
-            ocr.check_canceled()
-        with Image.open(BytesIO(disc_files.read_bytes(path))) as sheet:
-            if sheet.width * sheet.height > 4096 * 4096:
+        try:
+            size = disc_files.getsize(path)
+            if not 0 < size <= remaining:
                 continue
-            bitmap = sheet.convert("RGBA")
-        for slot, (x, y, w, h), evidence in rectangles:
-            if min(x, y) < 0 or not (0 < w <= 1500 and 0 < h <= 350 and
-                                      x + w <= bitmap.width and y + h <= bitmap.height):
-                continue
-            crop = bitmap.crop((x, y, x + w, y + h))
-            image = Image.new("RGB", crop.size, (30, 33, 38))
-            image.paste(crop, mask=crop.getchannel("A"))
-            text, score = _read_button(image, ocr)
-            if score < .95:
-                # Edge-to-edge lettering may need a little room for the first and last glyphs.
-                padded = ImageOps.expand(image, border=6, fill=(30, 33, 38))
-                other, confidence = _read_button(padded, ocr)
-                if confidence > score:
-                    text, score = other, confidence
-            if not text or len(text) > 120:
-                continue
-            preview = caption_preview([Line(text, score, 0, 0, w, h, (image, 0, 0))])
-            trusted = bool(_language(text) or commentary(text))
-            yield slot, TrackName(text, evidence, round(score * 100, 2), preview, not trusted)
-
-
-def _xml_buttons(folder, classes, main, descriptions, ocr):
-    """Some authoring systems store rectangles in XML and menu lists in class constants."""
-    path = folder / "resources.xml"
-    if not disc_files.isfile(path) or disc_files.getsize(path) > 2 * 1024 * 1024:
-        return
-    root = ElementTree.fromstring(disc_files.read_bytes(path))
-    images = {}
-    for atlas in root.findall("composite"):
-        filename = atlas.get("name", "") + ".png"
-        for image in atlas.iter("image"):
-            name = image.get("name", "")
-            if (len(name) == 1 and not name.isascii()) or re.search(r"_n(?:_bt\d+_hdr)?$", name, re.I):
-                box = tuple(int(image.attrib[k]) for k in ("x", "y", "width", "height"))
-                if len(name) == 1 and box[2] <= box[3]:
+            remaining -= size
+            with disc_files.open_binary(path) as stream, Image.open(stream) as sheet:
+                if sheet.format != "PNG" or sheet.width * sheet.height > 4096 * 4096:
                     continue
-                images.setdefault(name.lower() if len(name) > 1 else name, (filename, box))
-
-    slots = {kind: [t.slot for t in main.items[0].tracks if t.slot.startswith(kind)]
-             for kind in ("A", "PG")}
-    entries = set()
-    for raw in classes:
-        if not any(k in raw for k in (b"audiolist", b"subtitle_List", b"subtitleList")):
+                bitmap = sheet.convert("RGBA")
+        except (OSError, ValueError, Image.DecompressionBombError):
             continue
-        pool, body = _constants(raw)
-        # A constant pool is unordered. Only count actual string loads in the
-        # layouts for text, image lookups and slider entries, in display order.
-        literals = {}
-        for match in re.finditer(_LITERAL + rb"(?=[\x11\x12\x13\xb8])", body, re.S):
-            ref = pool.get(int.from_bytes(match[1][1:], "big"))
-            value = pool.get(ref) if isinstance(ref, int) else None
-            if isinstance(value, str):
-                literals.setdefault(value, None)
-        strings = list(literals)
-        if b"_Slider_" in raw:
-            # The lettering may itself be a custom font: a whole label is drawn by
-            # one glyph, followed by the channel count and format as plain text.
-            for kind, pattern in (("A", r"[a-z]{3}_(?:DTS|AC3)__Slider_"),
-                                  ("PG", r"[a-z]{3}_(?:SDLG.*|DUB|SDH|TXT)_Slider")):
-                ends = [i for i, v in enumerate(strings) if re.fullmatch(pattern, v)]
-                if not ends or len(ends) != len(slots[kind]):
-                    continue
-                for slot, start, end in zip(slots[kind], [0, *(e + 1 for e in ends)], ends):
-                    labels = [s for s in strings[start:end] if s and
-                              (s[0] in images or re.fullmatch(r"English(?: SDH| Dolby Atmos| 2.0 Dolby Digital)?", s))]
-                    if not labels:
-                        continue
-                    label = labels[-1]
-                    if label[0] in images:
-                        entries.add(((slot, label[1:]), *images[label[0]], "Menu track order"))
-                    else:
-                        yield slot, TrackName(label, "Menu text table")
+        for key, (x, y, w, h) in rectangles:
+            if check:
+                check()
+            if not (0 <= x < x + w <= bitmap.width and 0 <= y < y + h <= bitmap.height and w * h <= 1048576):
+                continue
+            image = caption_image((bitmap, 0, 0), x, y, x + w, y + h)
+            if image is not None:
+                yield key, image
+
+
+def button_label(image, ocr, evidence):
+    from PIL import ImageOps
+
+    text, score = _read_button(image, ocr)
+    if score < .95:
+        padded = ImageOps.expand(image, border=6, fill=image.getpixel((0, 0)))
+        other, confidence = _read_button(padded, ocr)
+        if confidence > score:
+            text, score = other, confidence
+    if len(text) <= 120 and sum(c.isalpha() for c in text) >= 2:
+        trusted = bool(_language(text) or commentary(text))
+        return TrackName(text, evidence, round(score * 100, 2), _preview_png(image), not trusted)
+    if image.width > image.height:
+        # A menu can use a script absent from the OCR model. Keep the
+        # original lettering for review without inventing a track name.
+        return TrackName("", evidence, preview=_preview_png(image), uncertain=True)
+
+
+def _slider_rows(raw, images):
+    """Follow the text or font glyph loaded for each item in a stream slider."""
+    pool, body = _constants(raw)
+    kind = ""
+    label = ""
+    ordinal = 0
+    for match in re.finditer(_LITERAL + rb"(?=[\x11\x12\x13\xb8])", body, re.S):
+        index = pool.get(int.from_bytes(match[1][1:], "big"))
+        value = pool.get(index) if isinstance(index, int) else None
+        if not isinstance(value, str) or not value:
             continue
-
-        for kind, prefix in (("A", "su_aud_"), ("PG", "su_subs_")):
-            # Require one continuous list with a recognizable audio or subtitle header.
-            names = [s.lower() for s in strings if s.lower() in images and len(s) > 1 and
-                     (s.lower().startswith(prefix) or re.fullmatch(r"[a-z]{2,3}\d*_n", s))]
-            if not names or not names[0].startswith(prefix):
-                continue
-            targets = slots[kind]
-            if kind == "A" and descriptions and len(targets) == len(names) + len(descriptions):
-                targets = [s for s in targets if s not in descriptions]
-                # A separate descriptive presentation can have its own quick-start artwork.
-                accessible = [key for key in images if re.match(r"su_aud_[a-z]{3}\d*da_n(?:_|$)", key)]
-                if len(descriptions) == len(accessible) == 1:
-                    entries.add(((next(iter(descriptions)), ""), *images[accessible[0]], "Audio description playlist"))
-            if len(names) != len(targets):
-                continue
-            for slot, name in zip(targets, names):
-                entries.add(((slot, ""), *images[name], "Menu track order"))
-    for (slot, suffix), result in _artwork(folder, sorted(entries), ocr):
-        yield slot, replace(result, text=result.text + suffix)
+        key = _identifier(value)
+        if "list" in key:
+            kind = {"audiolist": "A", "subslist": "PG", "subtitlelist": "PG"}.get(key, "")
+            ordinal = 0
+            label = ""
+        elif kind and key.endswith("slider"):
+            if key not in ("noneslider", "offslider"):
+                ordinal += 1
+                if label:
+                    yield f"{kind}{ordinal}", label
+            label = ""
+        elif kind:
+            # One glyph can represent an entire language, with plain text
+            # channel/codec details following it. Preserve case in glyph IDs.
+            if value[0] in images and images[value[0]][1][2] > images[value[0]][1][3]:
+                label = value
+            elif _language(value) or commentary(value):
+                label = value
 
 
-def _archives(folder, ocr):
+def _archives(folder, check):
     for name in jar_entries(folder):
         if not re.fullmatch(r"\d{5}\.jar", name, re.I):
             continue
         path = folder / name
-        if disc_files.getsize(path) > 32 * 1024 * 1024:
+        try:
+            if disc_files.getsize(path) > 32 * 1024 * 1024:
+                continue
+            with disc_files.open_binary(path) as stream, ZipFile(stream) as archive:
+                classes = []
+                size = 0
+                for info in archive.infolist():
+                    if not info.filename.endswith(".class") or info.file_size > 256 * 1024 or info.flag_bits & 1:
+                        continue
+                    size += info.file_size
+                    if size > 24 * 1024 * 1024:
+                        break
+                    if check:
+                        check()
+                    classes.append(archive.read(info))
+        except (OSError, ValueError, EOFError, NotImplementedError, BadZipFile, zlib.error):
             continue
-        with ZipFile(BytesIO(disc_files.read_bytes(path))) as archive:
-            classes = []
-            size = 0
-            for info in archive.infolist():
-                if not info.filename.endswith(".class") or info.file_size > 256 * 1024 or info.flag_bits & 1:
-                    continue
-                size += info.file_size
-                if size > 24 * 1024 * 1024:
-                    break
-                if ocr.check_canceled:
-                    ocr.check_canceled()
-                classes.append(archive.read(info))
-            else:
-                yield classes
-
-
-def bdj_track_buttons(bdmv, main, descriptions, ocr):
-    folder = bdmv / "JAR"
-    if not disc_files.isdir(folder):
-        return
-    # Optional artwork must never make the disc unreadable. Never unpack paths from a JAR.
-    try:
-        folders = [folder / name for name in jar_entries(folder)
-                   if re.fullmatch(r"\d{5}", name) and disc_files.isdir(folder / name)]
-        for classes in _archives(folder, ocr):
-            entries = list(_java_buttons(classes))
-            # Prefer one complete language layout over conflicting localized copies.
-            english = [entry for entry in entries if "_english_" in entry[1].lower()]
-            for path in folders:
-                if entries:
-                    yield from _artwork(path, english or entries, ocr)
-                elif any(b"_Slider_" in raw or b"su_aud_" in raw for raw in classes):
-                    yield from _xml_buttons(path, classes, main, descriptions, ocr)
-    except (OSError, ValueError, KeyError, TypeError, IndexError, EOFError, NotImplementedError,
-            struct.error, BadZipFile, zlib.error, ElementTree.ParseError):
-        return
+        if classes:
+            yield classes

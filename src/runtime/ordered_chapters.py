@@ -2,17 +2,43 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from pathlib import Path
+from typing import Callable
 from xml.etree import ElementTree as ET
 import json
 import os
 
 from src.core.i18n import translate_text as tr
 from src.core.tool_paths import require_tool_path
-from src.exports.utils import run_command
+from src.exports.utils import run_command, run_mkvmerge_with_progress
 from .matroska_chapters import NS, chapter_tree, chapter_xml, clock_ns, read_chapters, time_ns
+
+
+@dataclass(frozen=True)
+class EditionProgress:
+    """Map a phase of one output onto its share of the batch progress bar."""
+    report: Callable[[int, float, str | None], None]
+    row: int
+    name: str
+    start: float = 0
+    end: float = 1
+
+    def section(self, start, end):
+        length = self.end - self.start
+        return replace(self, start=self.start + length * start, end=self.start + length * end)
+
+    def update(self, fraction, text=None):
+        self.report(self.row, self.start + (self.end - self.start) * fraction, text)
+
+    def tool(self, value):
+        self.update(value / 1000)
+
+    def stage(self, operation):
+        self.update(0, tr('{operation}: {name}').format(operation=operation, name=self.name))
 
 
 @dataclass(frozen=True)
@@ -166,10 +192,14 @@ def edition_input(path, documents, files, names=None):
     return EditionInput(tuple(editions), tuple(used.items()))
 
 
-def _tool(args, cancel, *, edit=False):
+def _tool(args, cancel, progress=None, *, edit=False):
     exe = require_tool_path('MKV_PROP_EDIT_PATH' if edit else 'MKV_MERGE_PATH')
-    result = run_command([exe, *map(str, args)], capture_output=True, text=True, encoding='utf-8',
-                         errors='replace', cancel_event=cancel, log_template='Mux command: {command}')
+    command = [exe, *map(str, args)]
+    if progress is None:
+        result = run_command(command, capture_output=True, text=True, encoding='utf-8',
+                             errors='replace', cancel_event=cancel, log_template='Mux command: {command}')
+    else:
+        result = run_mkvmerge_with_progress(command, progress.tool, cancel)
     if result.returncode not in (0, 1):
         raise RuntimeError(result.stderr or result.stdout or tr('Matroska edition mux failed.'))
 
@@ -178,7 +208,7 @@ class _NonKeyframeCut(ValueError):
     pass
 
 
-def _parts(source, spans, work, number, cancel, flac, frame):
+def _parts(source, spans, work, number, cancel, flac, frame, progress):
     """One sequential read per file, even when a presentation jumps back to earlier ranges."""
     path = Path(source)
     slots = sorted(set((s.start, s.end) for s in spans if s.path == source))
@@ -197,7 +227,7 @@ def _parts(source, spans, work, number, cancel, flac, frame):
     folder.mkdir()
     target = folder / 'part.mkv'
     _tool(['-o', target, '--timestamp-scale', '10000', '--split', 'parts:' + ranges,
-           '--no-chapters', '-M', *(['-a', '!' + ','.join(map(str, flac))] if flac else []), path], cancel)
+           '--no-chapters', '-M', *(['-a', '!' + ','.join(map(str, flac))] if flac else []), path], cancel, progress)
     result = sorted(folder.glob('*.mkv'))
     if len(result) != len(intervals):
         raise _NonKeyframeCut(tr('The edition cuts do not match independently decodable frames · {path}').format(path=path))
@@ -213,17 +243,22 @@ def _parts(source, spans, work, number, cancel, flac, frame):
     return {(a, b): [piece for (x, y), piece in zip(intervals, result) if a <= x and y <= b] for a, b in slots}
 
 
-def verify_layout(paths, cancel):
+def identify_layout(paths, cancel, *, linked=False):
     from .matroska_input import identify
-    tracks = [identify(path, cancel)['tracks'] for path in paths]
+    files = [identify(path, cancel) for path in paths]
     keys = ('codec_id', 'audio_channels', 'audio_sampling_frequency', 'audio_bits_per_sample', 'pixel_dimensions')
+    if linked:
+        # A player follows TrackNumber across linked segments. Track UIDs and
+        # per-file FLAC stream lengths and checksums are allowed to differ.
+        keys += ('number',)
     expected = None
-    for path, group in zip(paths, tracks):
-        layout = [(t['type'], *(t['properties'].get(k) for k in keys)) for t in group]
+    for path, info in zip(paths, files):
+        layout = [(t['type'], t['properties'].get('stereo_mode', 0), *(t['properties'].get(k) for k in keys))
+                  for t in info['tracks']]
         if expected is not None and layout != expected:
             raise ValueError(tr('Incompatible tracks in linked MKV segment · {path}').format(path=path))
         expected = layout
-    return tracks
+    return files
 
 
 def flac_block_size(rate, frame_ns):
@@ -257,7 +292,7 @@ def flac_timestamps(path, work, index, frame_ns):
     return ['--timestamps', f'0:{times}']
 
 
-def _join_flac(paths, tracks, starts, core, target, flac, cancel, spans=(), *, ordered=False):
+def _join_flac(paths, tracks, starts, core, target, flac, cancel, progress, spans=(), *, ordered=False):
     """mkvmerge cannot append FLAC. Join decoded samples at the measured video boundaries."""
     # Read each input once, including when a commentary adds a second lossless stream.
     args = [require_tool_path('FFMPEG_PATH'), '-nostdin', '-v', 'error', '-n']
@@ -292,6 +327,7 @@ def _join_flac(paths, tracks, starts, core, target, flac, cancel, spans=(), *, o
         outputs.append(str(output))
         order.append(f'{flac.index(index) + 1}:0')
         extra.append((index, properties, output))
+    progress.stage(tr('Joining FLAC tracks'))
     result = run_command([*args, *outputs], capture_output=True, text=True, encoding='utf-8', errors='replace',
                          cancel_event=cancel)
     if result.returncode:
@@ -303,8 +339,10 @@ def _join_flac(paths, tracks, starts, core, target, flac, cancel, spans=(), *, o
         inputs.extend(['--language', '0:' + (properties.get('language_ietf') or properties.get('language', 'und')),
                        '--track-name', '0:' + properties.get('track_name', ''),
                        '--default-track-flag', '0:' + str(int(properties.get('default_track', False))), output])
+    mux = progress.section(0.5, 1)
+    mux.stage(tr('Muxing Matroska'))
     _tool(['-o', target, '--timestamp-scale', '10000', '--track-order', ','.join(order),
-           '--no-chapters', core, *inputs], cancel)
+           '--no-chapters', core, *inputs], cancel, mux)
     core.unlink()
 
 
@@ -335,8 +373,9 @@ def _splice_offsets(tracks):
             elapsed += time_ns(video['tag_duration'])
 
 
-def concatenate(paths, target, cancel, *, attachments=None, markers=False, text_tracks=None):
-    tracks = verify_layout(paths, cancel)
+def concatenate(paths, target, cancel, progress, *, attachments=None, markers=False, text_tracks=None):
+    progress.stage(tr('Joining MKV segments'))
+    tracks = [info['tracks'] for info in identify_layout(paths, cancel)]
     flac = [t['id'] for t in tracks[0] if t['properties']['codec_id'] == 'A_FLAC'] if len(paths) > 1 else []
     core = target.with_suffix('.core.mkv') if flac else target
     # A storage bank needs a common origin for every track. A flattened edit must not
@@ -380,7 +419,7 @@ def concatenate(paths, target, cancel, *, attachments=None, markers=False, text_
         if text_tracks:
             args += ['-s', '!' + ','.join(map(str, text_tracks))]
         args.extend(['--no-chapters', path])
-    _tool(args, cancel)
+    _tool(args, cancel, progress.section(0, 0.4) if flac else progress)
     if not markers and not flac:
         return ()
     entries = chapter_tree(read_chapters(core, cancel)).findall('EditionEntry/ChapterAtom')
@@ -388,13 +427,20 @@ def concatenate(paths, target, cancel, *, attachments=None, markers=False, text_
     if len(starts) != len(paths):
         raise RuntimeError(tr('Matroska edition mux failed.'))
     if flac:
-        _join_flac(paths, tracks, starts, core, target, flac, cancel, ordered=markers)
+        _join_flac(paths, tracks, starts, core, target, flac, cancel, progress.section(0.4, 1), ordered=markers)
     return starts
 
 
-def _decode_ranges(edition, tracks, work, cancel):
+def _decode_ranges(edition, tracks, work, cancel, stereo_tracks):
     """Only non-random-access cuts need decoded video. Keep compressed audio and subtitles."""
+    from .matroska_input import is_mvc_video
+    from .mvc import MvcSequence, first_view_pts, view_copy_args
+
     ranges = {}
+    mvc = {t['id']: t['properties'] for t in tracks
+           if str(t['id']) in stereo_tracks and is_mvc_video(t['properties'])}
+    clips = {index: {} for index in mvc}
+    rates = {}
     for span in edition.spans:
         if span in ranges:
             continue
@@ -405,11 +451,16 @@ def _decode_ranges(edition, tracks, work, cancel):
             if probe.returncode:
                 raise ValueError(probe.stderr)
             # Do not silently discard dynamic metadata when rendering a non-keyframe cut.
+            streams = json.loads(probe.stdout)['streams']
             if any(s.get('color_transfer') in ('smpte2084', 'arib-std-b67')
                    or any('DOVI' in d.get('side_data_type', '') for d in s.get('side_data_list', ()))
-                   for s in json.loads(probe.stdout)['streams']):
+                   for s in streams):
                 raise _NonKeyframeCut(tr('The edition cuts do not match independently decodable frames · {path}').format(
                     path=span.path))
+            for index, props in mvc.items():
+                duration = props.get('default_duration')
+                rates[index] = (Fraction(NS, duration).limit_denominator(1001) if duration else
+                                Fraction(next(s['r_frame_rate'] for s in streams if s['index'] == index)))
         target = work / f'decoded-{len(ranges)}.mkv'
         seek = max(0, span.start - 2 * NS)
         args = [require_tool_path('FFMPEG_PATH'), '-nostdin', '-v', 'error', '-n', '-ss', clock_ns(seek),
@@ -421,28 +472,44 @@ def _decode_ranges(edition, tracks, work, cancel):
             args.extend(['-map', f'0:{index}'])
             if track['properties']['codec_id'] == 'A_FLAC':
                 args.extend([f'-c:{index}', 'flac'])
-        result = run_command([*args, str(target)], capture_output=True, text=True, encoding='utf-8',
+        args.append(str(target))
+        # FFV1 carries the base view and mux timing only. Save the original
+        # stereo packets with their reference pictures and trim both eyes after decoding.
+        for index in mvc:
+            name = f'{target.stem}-{index}'
+            args.extend(['-t', clock_ns(span.end - seek + NS), *view_copy_args(index, name + '.264', name + '.pts')])
+        result = run_command(args, cwd=str(work) if mvc else None, capture_output=True, text=True, encoding='utf-8',
                              errors='replace', cancel_event=cancel)
         if result.returncode:
             raise RuntimeError(result.stderr or tr('Matroska edition mux failed.'))
+        for index in mvc:
+            base = work / f'{target.stem}-{index}'
+            with base.with_suffix('.pts').open(encoding='ascii') as lines:
+                origin = first_view_pts(lines) + Fraction(seek, NS)
+            start = round((Fraction(span.start, NS) - origin) * rates[index])
+            end = round((Fraction(span.end, NS) - origin) * rates[index])
+            clips[index][span] = str(base.with_suffix('.264')), start, end
         ranges[span] = target
-    return [ranges[s] for s in edition.spans]
+    sequences = {str(index): MvcSequence(rates[index], props['stereo_mode'] == 14,
+                                         tuple(clips[index][s] for s in edition.spans))
+                 for index, props in mvc.items()}
+    return [ranges[s] for s in edition.spans], sequences
 
 
-def prepare_edition(source, selection, work, cancel, subtitle_tracks=()):
-    """Return the encode input, chapter edits and physical file origins for shared subtitles."""
+def prepare_edition(source, selection, work, cancel, progress, subtitle_tracks=(), stereo_tracks=()):
+    """Return the encode input, chapter edits, subtitle origins and any separate MVC sequences."""
     selection.verify_sources()
     if selection.selected is None:
         if len(selection.files) == 1:
-            return source, None, {source: 0}
+            return source, None, {source: 0}, {}
         paths = [path for path, _ in selection.files]
         target = work / 'complete.mkv'
-        starts = concatenate(paths, target, cancel, markers=True)
+        starts = concatenate(paths, target, cancel, progress, markers=True)
         layout = {path: (start, '') for path, start in zip(paths, starts)}
-        return str(target), ordered_document(selection.editions, layout), dict(zip(paths, starts, strict=True))
+        return str(target), ordered_document(selection.editions, layout), dict(zip(paths, starts, strict=True)), {}
     edition = selection.current
     sources = list(dict.fromkeys([source, *(s.path for s in edition.spans)]))
-    layout = dict(zip(sources, verify_layout(sources, cancel)))
+    layout = {path: info['tracks'] for path, info in zip(sources, identify_layout(sources, cancel))}
     tracks = layout[source]
     if not any(t['type'] == 'video' for t in tracks):
         raise ValueError(tr('No video track found: {path}').format(path=source))
@@ -451,22 +518,27 @@ def prepare_edition(source, selection, work, cancel, subtitle_tracks=()):
     if len(edition.spans) == 1 and edition.spans[0].path == source and edition.spans[0].start == 0:
         from .matroska_input import identify
         if abs(identify(source, cancel)['container']['properties']['duration'] - edition.duration) <= 1_000_000:
-            return source, edition.chapters, {}
+            return source, edition.chapters, {}, {}
     from .edition_subtitles import expand_text_tracks
     text = expand_text_tracks(edition, layout, subtitle_tracks, work, cancel)
     frame = next((t['properties'].get('default_duration') for t in tracks if t['type'] == 'video'), None)
+    inputs = list(dict.fromkeys(s.path for s in edition.spans))
+    sequences = {}
+    split, progress = progress.section(0, 0.5), progress.section(0.5, 1)
     try:
-        by_source = {path: _parts(path, edition.spans, work, i, cancel, flac, frame or 2_000_000)
-                     for i, path in enumerate(dict.fromkeys(s.path for s in edition.spans))}
+        by_source = {path: _parts(path, edition.spans, work, i, cancel, flac, frame or 2_000_000,
+                                  split.section(i / len(inputs), (i + 1) / len(inputs)))
+                     for i, path in enumerate(inputs)}
     except _NonKeyframeCut:
-        parts = _decode_ranges(edition, tracks, work, cancel)
-        concatenate(parts, target, cancel, attachments=source, text_tracks=text)
+        parts, sequences = _decode_ranges(edition, tracks, work, cancel, stereo_tracks)
+        concatenate(parts, target, cancel, progress, attachments=source, text_tracks=text)
     else:
         parts = [piece for s in edition.spans for piece in by_source[s.path][s.start, s.end]]
         core = work / 'video.mkv' if flac else target
         # The split parts omit FLAC, so later track numbers have shifted.
         remapped = {key - sum(n < key for n in flac): value for key, value in text.items()}
-        concatenate(parts, core, cancel, attachments=source, text_tracks=remapped)
+        concatenate(parts, core, cancel, progress.section(0, 0.4) if flac else progress,
+                    attachments=source, text_tracks=remapped)
         if flac:
             starts = []
             offset = 0
@@ -474,11 +546,35 @@ def prepare_edition(source, selection, work, cancel, subtitle_tracks=()):
                 starts.append(offset)
                 offset += span.duration
             _join_flac([s.path for s in edition.spans], [layout[s.path] for s in edition.spans], starts, core, target,
-                       flac, cancel, edition.spans)
-    return str(target), edition.chapters, {}
+                       flac, cancel, progress.section(0.4, 1), edition.spans)
+    return str(target), edition.chapters, {}, sequences
 
 
-def ordered_document(editions, layout, *, clocks=None):
+def video_cues(path, info, work, cancel):
+    """Read the final video index once, after append and any FLAC remux."""
+    track = next((t['id'] for t in info['tracks'] if t['type'] == 'video'), None)
+    if track is None:
+        raise ValueError(tr('No video track found: {path}').format(path=path))
+    target = work / (path.name + '.cues')
+    result = run_command([require_tool_path('MKV_EXTRACT_PATH'), str(path), 'cues', f'{track}:{target}'],
+                         capture_output=True, text=True, encoding='utf-8', errors='replace', cancel_event=cancel)
+    if result.returncode not in (0, 1):
+        raise RuntimeError(result.stderr or result.stdout or tr('Matroska edition mux failed.'))
+    with target.open(encoding='utf-8-sig') as lines:
+        return sorted(time_ns(line.split()[0].removeprefix('timestamp='))
+                      for line in lines if line.startswith('timestamp='))
+
+
+def _cue_advance(cues, point):
+    # Chapter and packet timestamps can round differently in the player. Keep a
+    # microsecond of headroom, and never snap a cut to an unrelated earlier GOP.
+    index = bisect_right(cues, point + 1000)
+    if index and point - cues[index - 1] <= 1_000_000:
+        return min(point, 1_000_000, point - cues[index - 1] + 1000)
+    return 0
+
+
+def ordered_document(editions, layout, *, clocks=None, cues=None):
     """Split at storage boundaries and at real chapter marks. Hidden continuations still play."""
     root = ET.Element('Chapters')
     for i, edition in enumerate(editions, 1):
@@ -492,6 +588,7 @@ def ordered_document(editions, layout, *, clocks=None):
         marks = {time_ns(c.findtext('ChapterTimeStart')): c for c in
                  chapter_tree(edition.chapters).findall('EditionEntry/ChapterAtom')}
         elapsed = 0
+        previous = None
         for span in edition.spans:
             offset, uid = layout[span.path]
             if clocks:
@@ -506,17 +603,34 @@ def ordered_document(editions, layout, *, clocks=None):
                 if tick != after and abs(tick - after) <= len(edition.spans) and after not in marks:
                     marks[after] = marks.pop(tick)
             boundaries = [elapsed, *sorted(t for t in marks if elapsed < t < after), after]
+            origin = offset + span.start - elapsed
+            advance = 0
+            if cues and previous is None:
+                # An alternate edition can begin inside the appended storage bank.
+                start = elapsed + origin
+                origin -= _cue_advance(cues[uid], start)
+            elif cues:
+                # Move both sides of the splice equally so later chapter marks stay put.
+                stop, last_uid, end, duration = previous
+                start = elapsed + origin
+                advance = min(duration - 1, max(_cue_advance(cues[last_uid], end), _cue_advance(cues[uid], start)))
+                stop.text = clock_ns(end - advance)
+                # At file zero there is no preroll. Carry the difference forward
+                # instead of writing a negative timestamp or shortening the edition.
+                origin += max(0, advance - start)
             for a, b in zip(boundaries, boundaries[1:]):
                 atom = ET.SubElement(parent, 'ChapterAtom')
-                origin = offset + span.start - elapsed
-                ET.SubElement(atom, 'ChapterTimeStart').text = clock_ns(a + origin)
-                ET.SubElement(atom, 'ChapterTimeEnd').text = clock_ns(b + origin)
+                start = a + origin - (advance if a == elapsed else 0)
+                ET.SubElement(atom, 'ChapterTimeStart').text = clock_ns(start)
+                stop = ET.SubElement(atom, 'ChapterTimeEnd')
+                stop.text = clock_ns(b + origin)
                 if uid:
                     ET.SubElement(atom, 'ChapterSegmentUID', format='hex').text = uid
                 if a in marks:
                     atom.extend(deepcopy(marks[a].findall('ChapterDisplay')))
                 else:
                     ET.SubElement(atom, 'ChapterFlagHidden').text = '1'
+            previous = stop, uid, after + origin, after + origin - start
             elapsed = after
     return chapter_xml(root)
 
