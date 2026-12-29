@@ -1034,6 +1034,8 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     exclusion = ''
                     if note and note.identical_to:
                         exclusion = 'An identical playlist is already listed.'
+                    elif note and note.content in ('Bonus title card', 'Bonus source clip'):
+                        exclusion = 'This source clip belongs to a bonus feature.'
                     elif note and note.content == 'Combined program':
                         exclusion = 'Separate programs are available with compatible audio.'
                     elif len(matching_whole_main_paths) == 1:

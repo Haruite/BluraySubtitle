@@ -280,6 +280,12 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                 width = max(140, width + 18)
             elif key == 'episode':
                 width = max(100, width)
+                # All subtitle rows share the same choices, including unassigned cuts.
+                if keys == SUBTITLE_LABELS and table.rowCount():
+                    combo = table.cellWidget(0, column)
+                    if isinstance(combo, QComboBox):
+                        width = max(width, max((cell_metrics.horizontalAdvance(combo.itemText(i))
+                                                for i in range(combo.count())), default=0) + 50)
             elif key in ('path', 'sub_path'):
                 width = max(minimum, min(360, max(220, width)))
             elif key == 'vpy_path':

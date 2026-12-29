@@ -46,7 +46,7 @@ def episode_id(text: str) -> int | str | None:
     return int(whole)
 
 
-def episode_number(path: str) -> int | str | None:
+def episode_number(path: str, *, explicit_only: bool = False) -> int | str | None:
     stem = normalize('NFKC', Path(path).stem)
     stem = re.sub(r'[\[(][a-f0-9]{8}[\])]', '', stem, flags=re.I)
     stem = re.split(r'\s+\((?:U?HD|BD|HEVC|AVC|DVD)\b', stem, flags=re.I)[0]
@@ -56,12 +56,20 @@ def episode_number(path: str) -> int | str | None:
     # Do not treat a season, a resolution, or a year as an episode.
     for pattern in (_BRACKET, _LOOSE):
         for match in pattern.finditer(stem):
+            # Keep bare ordinals such as 02.chs, but ignore numbers at either
+            # end of a film title. They do not identify a particular cut.
+            if explicit_only and pattern is _LOOSE:
+                tail = stem[match.end():].split('.')
+                if match.start(1) or any(part and not _LANGUAGE.search(part) for part in tail):
+                    continue
             number = int(match[1].partition(".")[0])
             if number in (480, 576, 720, 1080, 1440, 1920, 2160, 3840) or 1900 <= number <= 2099:
                 continue
             if re.search(r'(?:season|vol(?:ume)?|disc|disk|bd|part)[ ._-]*$', stem[:match.start(1)], re.I):
                 continue
             return episode_id(match[1])
+    if explicit_only:
+        return None
     compact = re.search(r'([a-z]+)(\d{2,3})(?:v\d+)?(?:[.][a-z&_-]+)?$', stem, re.I)
     if compact and compact[1].lower() not in ('vol', 's', 'bd', 'disc', 'disk', 'part', 'x', 'h', 'flac'):
         return int(compact[2])

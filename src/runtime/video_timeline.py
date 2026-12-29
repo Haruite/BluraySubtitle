@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from threading import Event, Thread
 
+from src.bdmv.mpls import selectable_track
 from src.core.i18n import translate_text
 from src.core.tool_paths import tool_path
 from src.exports.utils import run_command
@@ -39,7 +40,7 @@ VPY_HARDSUB_PATTERN = (
 def main_video_track(streams):
     """Use the source's primary view as the clock, independent of track checkboxes."""
     videos = (s for s in streams if s.get('codec_type', s.get('type')) == 'video'
-              and s.get('_mpls_append_compatible') is not False
+              and selectable_track(s)
               and 'enhancement_for' not in s and 'dv_base_pid' not in s
               and s.get('_mpls_bucket') != 'DVStreamEntries')
     return min(videos, key=lambda s: (

@@ -8,8 +8,9 @@ from pathlib import Path
 from threading import Event
 from typing import Callable
 
-from src.bdmv.chapter import PTS_HZ, clip_file_range
+from src.bdmv.chapter import Chapter, PTS_HZ, clip_file_range
 from src.bdmv.m2ts import DISC_CODECS, M2TS
+from src.bdmv.mpls import parameter_boundaries, tracks_for_windows
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path, tool_path
 from src.exports.utils import run_command_with_progress
@@ -315,7 +316,7 @@ class DiscDemuxer:
                 path=source.path)) from error
         return target, rows, doc.get('durationEstimated', False)
 
-    def opening_times(self, sources: tuple[Source, ...], windows: tuple[tuple[int, int], ...], items):
+    def opening_times(self, sources: tuple[Source, ...], windows: tuple[tuple[int, int], ...], timeline):
         """Measure opening packets at each cut using the same decoder preroll as extraction."""
         starts = [{} for _ in windows]
         with tempfile.TemporaryDirectory(prefix='track-timing-') as tmp:
@@ -326,7 +327,7 @@ class DiscDemuxer:
                 for slot in source.slots:
                     entries = slot.get('_mpls_occurrences')
                     if entries and None in entries:
-                        active = [item for item, entry in zip(items, entries) if entry]
+                        active = [item for item, entry in zip(timeline.items, entries) if entry]
                         positions = tuple(next((max(a, item.start) for item in active
                                                 if item.end > a and item.start < b), None) for a, b in windows)
                     else:
@@ -336,13 +337,23 @@ class DiscDemuxer:
                     probes = [(index, pos, windows[index][1]) for index, pos in enumerate(positions) if pos is not None]
                     if not probes:
                         continue
-                    ranges = [(pos, min(end, pos + PTS_HZ // 4)) for _, pos, end in probes]
-                    _, rows, _ = self._request(source, slots, ranges, Path(tmp) / f'{i}-{j}')
-                    for row, (index, _, _) in zip(rows, probes, strict=True):
-                        for slot, track in zip(slots, row['tracks'], strict=True):
-                            offset = next((p['fileOffset'] for p in track['parts'] if 'fileOffset' in p), None)
-                            if offset is not None:
-                                starts[index][str(slot['index'])] = row['outputStart'] + offset - windows[index][0]
+                    # A short probe can start in a later format or straddle
+                    # the change itself. Request only the initial format.
+                    changes = any(slot.get('_mpls_incompatible_fields') for slot in slots)
+                    batches = ([p] for p in probes) if changes else (probes,)
+                    for part, batch in enumerate(batches):
+                        ranges = [(pos, min(end, pos + PTS_HZ // 4)) for _, pos, end in batch]
+                        selected = slots
+                        if changes:
+                            a, b = ranges[0]
+                            ranges = [(a, min(parameter_boundaries(slots, timeline, a, b), default=b))]
+                            selected = tracks_for_windows(slots, timeline, ranges)
+                        _, rows, _ = self._request(source, selected, ranges, Path(tmp) / f'{i}-{j}-{part}')
+                        for row, (index, _, _) in zip(rows, batch, strict=True):
+                            for slot, track in zip(selected, row['tracks'], strict=True):
+                                offset = next((p['fileOffset'] for p in track['parts'] if 'fileOffset' in p), None)
+                                if offset is not None:
+                                    starts[index][str(slot['index'])] = row['outputStart'] + offset - windows[index][0]
         video = main_video_track(slot for source in sources for slot in source.slots)
         reference = str(video['index']) if video else None
         return tuple(disc_delays_ms(times, times.get(reference)) if not video or reference in times else {}
@@ -356,6 +367,10 @@ class DiscDemuxer:
             if video is None:
                 return None
             end = min(source.end, source.start + PTS_HZ // 4)
+            if video.get('_mpls_incompatible_fields'):
+                timeline = Chapter(source.path).timeline
+                end = min(parameter_boundaries([video], timeline, source.start, end), default=end)
+                video, = tracks_for_windows([video], timeline, [(source.start, end)])
             _, (row,), _ = self._request(source, [dict(video, type='video')], [(source.start, end)], work)
             return row['outputStart'] - source.start
 

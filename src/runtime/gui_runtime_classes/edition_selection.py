@@ -11,11 +11,13 @@ from PyQt6.QtWidgets import (
 
 from src.bdmv.audio_roles import episode_commentary_window
 from src.bdmv.chapter import PTS_HZ
+from src.bdmv.mpls import parameter_boundaries
 from src.core.settings import MPLS_INFO_LABELS
 from src.runtime.disc_editions import (
-    DiscEditions, Version, aligned_episode, common_windows, episode_track_windows, match_tracks, windows,
+    DiscEditions, Version, aligned_episode, common_windows, episode_track_windows, match_tracks, reserve_segments, segment_paths, windows,
 )
 from src.runtime.sp import media_track_key
+from src.runtime.stream_naming import selected_streams
 from .widget_animations import AnimatedDialog
 
 
@@ -354,6 +356,51 @@ def synchronize(gui):
             chosen.setdefault(disc, []).append(option)
     if chosen:
         apply_choices(gui, chosen, None, automatic=True)
+
+
+def reserve_parameter_outputs(gui, request, entries, occupied):
+    """Catch companion collisions across the batch using the already scanned playlists."""
+    from src.runtime.remux import RemuxRequest, disc_output_name
+
+    if isinstance(request, RemuxRequest):
+        rows = ((config, os.path.join(request.output_folder, disc_output_name(name, i)))
+                for i, (config, name) in enumerate(zip(request.configuration.values(), request.episode_output_names), 1))
+    else:
+        rows = ((r.configuration, r.output_path) for r in request.main_rows)
+    cuts = {}
+    ranges = {}
+    changed = {}
+
+    def inspect(output, key, start, end, tracks=None):
+        if key not in changed:
+            streams = gui._streams_for_track_config_key(key) if tracks is None else tracks
+            candidates = [s for s in streams if s.get('_mpls_incompatible_fields')]
+            changed[key] = selected_streams(candidates, request.track_selection_config.get(key, {}))
+        for slot in changed[key]:
+            playlist = gui._loaded_playlist(slot['_mpls_source_path'])
+            if not playlist:
+                continue
+            points = parameter_boundaries([slot], playlist.chapter.timeline, start, end)
+            if points:
+                cuts.setdefault(output, set()).update(point - start for point in points)
+
+    for config, output in rows:
+        path = config['selected_mpls'] + '.mpls'
+        key = media_track_key('main', path)
+        start, end = config['cut_start_pts'], config['cut_end_pts']
+        ranges[output] = start, end
+        inspect(output, key, start, end)
+    for entry in entries:
+        if not entry.selected or not entry.mpls_file:
+            continue
+        playlist = gui._loaded_playlist(os.path.join(entry.bdmv_root, 'BDMV', 'PLAYLIST', entry.mpls_file))
+        if not playlist:
+            continue
+        output = entry.output_path(request.output_folder)
+        start, end = entry.chapter_window or ranges.get(output, (0, playlist.chapter.timeline.duration))
+        inspect(output, entry.track_key, start, end, playlist.tracks)
+    for output, points in cuts.items():
+        reserve_segments(request, output, segment_paths(output, len(points)), occupied)
 
 
 def capture(gui):

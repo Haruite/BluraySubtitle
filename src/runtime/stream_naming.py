@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import os
 
+from src.bdmv.mpls import selectable_track
 from src.core.media_naming import technical_fields
 from .audio_conversion import disc_audio_target, is_immersive_audio_codec, is_lossless_audio_codec
 from .hardware_encode import VideoEncodeChoice
@@ -78,7 +79,7 @@ def dv_selected(rows, primary):
     return None
 
 
-def selected_formats(streams, selection, formats, codecs=None, *, attached=False):
+def selected_streams(streams, selection):
     """Select each logical slot once, without treating an explicit empty selection as all tracks."""
     wanted = {kind: set(map(str, selection.get(kind, ()))) for kind in ("video", "audio", "subtitle")}
     rows = []
@@ -86,12 +87,17 @@ def selected_formats(streams, selection, formats, codecs=None, *, attached=False
         kind = stream.get("codec_type")
         if kind == "subtitles":
             kind = "subtitle"
-        if kind not in wanted or stream.get("_mpls_append_compatible") is False:
+        if kind not in wanted or not selectable_track(stream):
             continue
         key = str(stream.get("_mpls_selection_key") or stream.get("index"))
         if (key in wanted[kind] or str(stream.get("pid")) in wanted[kind]
                 or (kind == "video" and "video" not in selection)):
             rows.append(stream)
+    return rows
+
+
+def selected_formats(streams, selection, formats, codecs=None, *, attached=False):
+    rows = selected_streams(streams, selection)
     primary = None if attached else main_video_track(
         r for r in rows if r.get("_mpls_bucket") != "SecondaryVideoStreamEntries"
         and r.get("codec_name") != "mvc" and not r.get("_whole_main_alternate_track"))

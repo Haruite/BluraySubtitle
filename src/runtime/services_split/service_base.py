@@ -189,7 +189,7 @@ class BluraySubtitleServiceBase:
     def m2ts_file_detail_from_mpls_playlist(mpls_path: str, *, chapter: Chapter | None=None, check_canceled: Callable[[], None] | None=None, stream_timings: dict[str, M2TSTiming | None] | None=None) -> str:
         raise NotImplementedError
 
-    def merge_subtitles(self, assignments: tuple[tuple[str, str, str, str], ...], cancel_event: Optional[threading.Event]=None) -> list[str]:
+    def merge_subtitles(self, assignments: tuple[tuple[str, str, str, str], ...], cancel_event: Optional[threading.Event]=None, *, selected_mpls: tuple[tuple[str, str], ...]=()) -> list[str]:
         raise NotImplementedError
 
     @staticmethod

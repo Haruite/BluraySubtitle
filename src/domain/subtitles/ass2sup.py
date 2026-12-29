@@ -880,7 +880,7 @@ def _build_anchor_packets(
     presentation += struct.pack('>HBBHH', 0, 0, 0, 0, 0)
     window = bytes([1, 0]) + struct.pack('>HHHH', 0, 0, 1, 1)
     palette = bytes([0, 0, 0, 16, 128, 128, 0])
-    image_object = bytes([0, 0, 0xC0, 0, 0, 8, 0, 1, 0, 1, 0, 1, 0, 0])
+    image_object = struct.pack('>HBB', 0, 0, 0xC0) + bytes([0, 0, 8, 0, 1, 0, 1, 0, 1, 0, 0])
     dts = max(0, pts - 3750)
     end_pts = pts + _min_pts_interval_for_fps(fps)
     clear = struct.pack('>HHBHB', video_width, video_height, fps_id, (composition_number + 1) & 0xFFFF, 0) + b'\x00\x00\x00'

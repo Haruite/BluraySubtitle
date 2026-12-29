@@ -124,7 +124,28 @@ def _requests(row, disabled, payload, recognize):
     streams = tuple(row.get("clip_tracks") or ()) if len(paths) == 1 else ()
     return tuple(ClipRequest(p, still, inspect, durations.get(p, seconds) if inspect else 0,
                              inspect and bool(row.get("startup")), streams)
-                 for p in sorted(paths, key=lambda p: -durations.get(p, 0)))
+                 for p in (sorted(paths, key=lambda p: -durations.get(p, 0)) if inspect else paths))
+
+
+def _notice_reel(row, requests):
+    """Sample uniform short, silent cards distributed across a long language reel."""
+    if len(requests) < 8 or not requests[0].still_check or row.get("duplicate") or row.get("protected"):
+        return ()
+    if any(t.get("codec_type") in ("audio", "subtitle") for t in row.get("mpls_tracks", ())):
+        return ()
+    durations = row.get("durations", {})
+    pages = [(request, durations.get(request.path, 0)) for request in requests]
+    # The playlist may end on a single frame of padding. Never skip a longer intervening clip.
+    if 0 < pages[-1][1] < .5:
+        pages.pop()
+    lengths = [seconds for _, seconds in pages]
+    if min(lengths) < 1 or max(lengths) > 15 or max(lengths) - min(lengths) > .1:
+        return ()
+    samples = []
+    for i in (0, 4, 1, 2, 3):
+        page, seconds = pages[round((len(pages) - 1) * i / 4)]
+        samples.append(replace(page, recognize=True, seconds=seconds))
+    return tuple(samples)
 
 
 def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
@@ -186,9 +207,21 @@ def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
             completed[request] = loop.run_until_complete(inflight.pop(request))
         return completed[request]
 
-    def finish(index, disabled, payload, requests):
+    def finish(index, disabled, payload, requests, reel):
         check()
         special = ""
+        if reel:
+            # Both ends and at least one interior card must independently carry
+            # a notice. Unreadable translations in between cannot confirm one.
+            detected = []
+            for page in reel:
+                _, _, card = resolve(page)
+                if card.omit and card.label not in ("Black screen", "Distributor logo"):
+                    detected.append(card)
+                elif page in reel[:2]:
+                    break
+            if len(detected) >= 3:
+                payload["content"] = next((c for c in detected if c.label == "Copyright notice"), detected[0])
         if requests:
             first = requests[0]
             still = first.still_check
@@ -226,9 +259,10 @@ def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
             for row, disabled, payload in rows:
                 check()
                 requests = _requests(row, disabled, payload, recognize)
+                reel = _notice_reel(row, requests) if recognize and ocr.enabled else ()
                 if requests:
-                    submit(requests[0])
-                pending.append((int(row.get("row") or 0), disabled, payload, requests))
+                    submit((reel or requests)[0])
+                pending.append((int(row.get("row") or 0), disabled, payload, requests, reel))
                 if len(pending) >= workers * 2:
                     yield finish(*pending.popleft())
             while pending:

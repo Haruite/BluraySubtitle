@@ -1466,7 +1466,7 @@ def _bdj_feature(bdmv, check_canceled, info):
             descriptions.add(playlist)
         elif not tag:
             features.add(playlist)
-        elif tag not in ("hdr", "sdr", "ext"):
+        elif tag not in ("dv", "hdr", "sdr", "ext"):
             language = normalize_track_language(tag)
             if language not in ("und", "mul", "mis", "zxx") and pycountry.languages.get(alpha_3=language):
                 languages.setdefault(playlist, set()).add(language)
@@ -1742,6 +1742,7 @@ def _merge_metadata(nav, info, chapters, playlists):
                 and (name in published or role or (name in playlists and playlists[name].duration >= 30 * PTS_HZ
                               and (" " in text or not text.isascii())))):
             titles.append(MenuTitle(name, text))
+            known.add(name)
     names = {(t.playlist, t.start): t for t in nav.chapter_titles}
     preferred = info.preferences.menu
     tables = {}
@@ -1796,9 +1797,20 @@ def _merge_metadata(nav, info, chapters, playlists):
         start = info.titles[0].route.names[0]
         if start not in (menu, feature) and start in playlists and playlists[start].duration <= 90 * PTS_HZ:
             first = (start,)
+    sequences = nav.sequences
+    if info.project.episodes and not sequences:
+        # Numbered features alone may describe a collection of movies.
+        season = menu_vocabulary().get("season_label")
+        if (any(name in info.project.playlist_titles for name in info.project.episodes)
+                or season and any(re.search(season, label.name, re.I) for label in info.catalog.labels)
+                or any("episode" in r.text.casefold() for r in info.resources if not r.reason)):
+            sequences = (info.project.episodes,)
+    for name, caption in info.project.playlist_titles.items():
+        if name not in known:
+            titles.append(MenuTitle.from_ocr(name, caption.text, caption.confidence / 100, caption.preview))
     buttons = tuple((name, slot, label) for (name, slot), label in info.project.tracks.items())
     buttons += tuple(("", slot, label) for slot, label in info.project.global_tracks.items())
-    return replace(nav, menu=menu, feature=feature, first_play=first, info=info, menu_basis=basis,
+    return replace(nav, menu=menu, feature=feature, first_play=first, info=info, menu_basis=basis, sequences=sequences,
                    track_buttons=nav.track_buttons + buttons, menu_labels=tuple(labels.items()),
                    menu_titles=tuple(titles), chapter_titles=tuple(names.values()))
 

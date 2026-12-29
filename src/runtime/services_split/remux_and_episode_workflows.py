@@ -654,11 +654,13 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                         mux = phase.section(0.5, 1)
                         mux.stage(self.t('Muxing Matroska'))
                         mux_disc(prepared, job.output, folder, subtitle_file=text, subtitle_language=language,
-                                 compress_pgs=request.compress_pgs, cancel_event=cancel_event, mux_progress=mux.tool)
+                                 compress_pgs=request.compress_pgs, save_gaps=request.save_audio_gaps,
+                                 cancel_event=cancel_event, mux_progress=mux.tool)
                         return prepared.shift, prepared.timestamp_scale
 
                     remaining = EditionProgress(progress, index, progress_name, extraction_share)
-                    render_group(editions[name], work, request.audio_encoding, reader, render, remaining, primary)
+                    render_group(editions[name], work, request.audio_encoding, reader, render, remaining, primary,
+                                 save_gaps=request.save_audio_gaps, captions=captions)
                     progress(index, 1)
                     return
                 media = prepare_disc(
@@ -1414,7 +1416,7 @@ class RemuxEpisodeWorkflowsMixin(BluraySubtitleServiceBase):
                             return prepared.shift, prepared.timestamp_scale
 
                         render_group(group, work, request.settings.audio_encoding, reader, render,
-                                     EditionProgress(progress, row_index, progress_name), encode=True)
+                                     EditionProgress(progress, row_index, progress_name), encode=True, captions=captions)
                     elif job.image:
                         target = work / Path(row.output_path).name
                         row_service._export_sp_images(job.image, str(target), cancel_event=cancel_event)

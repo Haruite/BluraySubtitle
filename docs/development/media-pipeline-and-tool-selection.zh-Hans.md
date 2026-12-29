@@ -10,7 +10,7 @@
 
 ### 1. 程序内解析媒体信息
 
-载入原盘时，[MPLS 解析器](../../src/bdmv/mpls.py)读取整个播放列表的 PlayItem、章节和 STN。每条逻辑轨道由来源 MPLS、STN 类别及槽位确定，每个 PlayItem 单独记录实际 PID。用户可以区分同一槽位换 PID、某段没有声明和参数不兼容。提取器不支持的类型和参数冲突的行置灰，详见 [STN 表](../wiki/Blu-ray-Disc-Structure.zh-Hans.md#stn-表)。
+载入原盘时，[MPLS 解析器](../../src/bdmv/mpls.py)读取整个播放列表的 PlayItem、章节和 STN。每条逻辑轨道由来源 MPLS、STN 类别及槽位确定，每个 PlayItem 单独记录实际 PID。用户可以区分同一槽位换 PID、某段没有声明和参数不兼容。提取器不支持的轨道类型置灰，详见 [STN 表](../wiki/Blu-ray-Disc-Structure.zh-Hans.md#stn-表)。
 
 独立 M2TS 的选轨列表由 [M2TS 解析器](../../src/bdmv/m2ts.py)读取。提取时，tsMuxer 按 `--check-pmt` 检查 PAT/PMT 中声明的 PID 和码流类型，同一请求内复用每个文件的检查结果。
 

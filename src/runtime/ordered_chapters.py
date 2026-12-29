@@ -243,18 +243,21 @@ def _parts(source, spans, work, number, cancel, flac, frame, progress):
     return {(a, b): [piece for (x, y), piece in zip(intervals, result) if a <= x and y <= b] for a, b in slots}
 
 
-def identify_layout(paths, cancel, *, linked=False):
+def track_layout(info, *, linked=False, parameter_changes=False):
+    """Use TrackNumber for links. TrackUID and per-file FLAC checksums can differ."""
+    keys = ('number',) if linked else ()
+    if not parameter_changes:
+        keys += ('codec_id', 'audio_channels', 'audio_sampling_frequency', 'audio_bits_per_sample', 'pixel_dimensions')
+    return [(t['type'], t['properties'].get('stereo_mode', 0), *(t['properties'].get(k) for k in keys))
+            for t in info['tracks']]
+
+
+def identify_layout(paths, cancel, *, linked=False, parameter_changes=False):
     from .matroska_input import identify
     files = [identify(path, cancel) for path in paths]
-    keys = ('codec_id', 'audio_channels', 'audio_sampling_frequency', 'audio_bits_per_sample', 'pixel_dimensions')
-    if linked:
-        # A player follows TrackNumber across linked segments. Track UIDs and
-        # per-file FLAC stream lengths and checksums are allowed to differ.
-        keys += ('number',)
     expected = None
     for path, info in zip(paths, files):
-        layout = [(t['type'], t['properties'].get('stereo_mode', 0), *(t['properties'].get(k) for k in keys))
-                  for t in info['tracks']]
+        layout = track_layout(info, linked=linked, parameter_changes=parameter_changes)
         if expected is not None and layout != expected:
             raise ValueError(tr('Incompatible tracks in linked MKV segment · {path}').format(path=path))
         expected = layout
@@ -373,14 +376,14 @@ def _splice_offsets(tracks):
             elapsed += time_ns(video['tag_duration'])
 
 
-def concatenate(paths, target, cancel, progress, *, attachments=None, markers=False, text_tracks=None):
+def concatenate(paths, target, cancel, progress, *, attachments=None, markers=False, text_tracks=None, normalized=None):
     progress.stage(tr('Joining MKV segments'))
-    tracks = [info['tracks'] for info in identify_layout(paths, cancel)]
+    tracks = [info['tracks'] for info in normalized or identify_layout(paths, cancel)]
     flac = [t['id'] for t in tracks[0] if t['properties']['codec_id'] == 'A_FLAC'] if len(paths) > 1 else []
     core = target.with_suffix('.core.mkv') if flac else target
     # A storage bank needs a common origin for every track. A flattened edit must not
     # accumulate the last audio packet's overhang on its video clock at every splice.
-    mode = 'file' if markers else 'track'
+    mode = 'file' if markers and not normalized else 'track'
     args = ['-o', core, '--timestamp-scale', '10000', '--append-mode', mode]
     if markers or flac:
         args += ['--generate-chapters', 'when-appending']
@@ -406,7 +409,7 @@ def concatenate(paths, target, cancel, progress, *, attachments=None, markers=Fa
                      '--default-track-flag', f"0:{int(props.get('default_track', False))}",
                      '--forced-display-flag', f"0:{int(props.get('forced_track', False))}", text_tracks[index]]
         args += ['--track-order', ','.join(order)]
-    offsets = _splice_offsets(tracks) if not markers else None
+    offsets = _splice_offsets(tracks) if mode == 'track' else None
     for i, path in enumerate(paths):
         if i:
             args.append('+')

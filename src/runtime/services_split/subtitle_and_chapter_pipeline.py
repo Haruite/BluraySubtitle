@@ -33,6 +33,7 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
             self,
             assignments: tuple[tuple[str, str, str, str], ...],
             cancel_event: Optional[threading.Event] = None,
+            *, selected_mpls: tuple[tuple[str, str], ...] = (),
     ) -> list[str]:
         """Merge the selected subtitle rows and write every planned output without overwriting files."""
         subtitle_files = self.sub_files or []
@@ -55,7 +56,10 @@ class SubtitleChapterPipelineMixin(BluraySubtitleServiceBase):
         groups: dict[tuple[str, str, str], list[tuple[float, str]]] = {}
         for subtitle_path, (folder, playlist, offset, suffix) in zip(subtitle_files, assignments):
             groups.setdefault((folder, playlist, suffix), []).append((float(parse_time_to_seconds(offset)), subtitle_path))
-        playlist_counts = Counter(folder for folder, _ in {(folder, playlist) for folder, playlist, _ in groups})
+        # mpv treats an unnumbered sidecar as the default title. Keep the
+        # playlist ID even when only one of several selected cuts has subtitles.
+        playlists = set(selected_mpls) or {(folder, playlist) for folder, playlist, _ in groups}
+        playlist_counts = Counter(folder for folder, _ in playlists)
         processed = 0
         for (folder, playlist, suffix), rows in groups.items():
             merged_subtitle = None

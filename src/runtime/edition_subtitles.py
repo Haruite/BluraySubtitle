@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from copy import copy
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
+from src.bdmv.chapter import PTS_HZ
 from src.core.i18n import translate_text as tr
 from src.core.tool_paths import require_tool_path
 from src.domain.subtitles.subtitle import Subtitle
@@ -104,14 +106,55 @@ class _TextTrack:
         return str(target) + result.output_extension()
 
 
+class _PictureTrack:
+    """Carry a displayed PGS composition and its palette into the next segment."""
+
+    def __init__(self, path, cancel):
+        from struct import unpack_from
+        from src.domain.subtitles.ass2sup import FPS_PRESETS, fps_id_for
+        from src.domain.subtitles.disc_subtitles import _displays, _pictures
+
+        def check():
+            if cancel and cancel.is_set():
+                raise TaskCancelled()
+
+        data = Path(path).read_bytes()
+        pcs = next(_displays(data, check))[0][3]
+        if len(pcs) < 5:
+            raise ValueError(tr('Invalid {segment} in SUP.').format(segment='PCS'))
+        self.width, self.height, code = unpack_from('>HHB', pcs)
+        self.rate = next((rate[:2] for rate in FPS_PRESETS.values() if fps_id_for(rate[0] / rate[1]) == code), None)
+        if not self.rate:
+            raise ValueError(tr('Unsupported Blu-ray frame rate: {fps}').format(fps=code))
+        self.pictures = tuple(_pictures(data, self.width, self.height, check))
+
+    def project(self, events, start, end, destination):
+        a, b, base = (round(t * PTS_HZ / NS) for t in (start, end, destination))
+        for picture in self.pictures:
+            if picture.start >= b:
+                break
+            if picture.end > a:
+                events.append(replace(picture, start=base + max(0, picture.start - a),
+                                      end=base + min(b, picture.end) - a))
+
+    def write(self, events, target, *, burn=False):
+        from src.domain.subtitles.disc_subtitles import clip_sup
+        target = target.with_suffix('.sup')
+        target.write_bytes(clip_sup(events, self.width, self.height, self.rate))
+        return str(target)
+
+
 class EditionSubtitles:
     """Parse once and map a single user file from presentation time to each stored segment."""
 
     def __init__(self, path, mode, editions, cancel):
-        validate_subtitle(path, mode, [e.duration for e in editions])
+        if len(editions) == 1 and mode == 'soft' and Path(path).suffix.lower() == '.sup':
+            self.track = _PictureTrack(path, cancel)
+        else:
+            validate_subtitle(path, mode, [e.duration for e in editions])
+            self.track = _TextTrack(path, cancel) if mode != 'external' else None
         self.windows = subtitle_windows(editions, path)
         self.burn = mode == 'hard'
-        self.track = _TextTrack(path, cancel) if mode != 'external' else None
         self.cuts = {}
         if mode == 'soft':
             # A text cue already in progress needs a fresh start where another edition rejoins.

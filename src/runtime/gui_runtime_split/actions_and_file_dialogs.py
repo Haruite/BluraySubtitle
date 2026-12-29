@@ -1508,6 +1508,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     else:
                         request = validate_encode_request(self._capture_encode_request(entries), check_tools=True,
                                                           planned_outputs=planned_outputs)
+                    if discs:
+                        from src.runtime.gui_runtime_classes.edition_selection import reserve_parameter_outputs
+                        reserve_parameter_outputs(self, request, entries, planned_outputs)
                     requests.append(request)
                 except Exception as error:
                     if count == 1:

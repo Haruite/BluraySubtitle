@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import QDialog, QVBoxLayout, QWidget, QHBoxLayout, QPushBut
 
 from src.bdmv.chapter import Chapter, PTS_HZ
 from src.bdmv.auto_selection import select_tracks
-from src.bdmv.mpls import tracks_for_windows
+from src.bdmv.mpls import selectable_track, tracks_for_windows
 from src.bdmv.track_names import OutputTrackName, formatted_track_name, playlist_key, slot_id
 from src.runtime.gui_runtime_classes.media_names import DiscMediaNames
 from src.runtime.gui_runtime_classes.sp_table_items import SP_STANDALONE_TRACKS_ROLE
@@ -129,7 +129,7 @@ def _mpls_logical_track_presentation(stream: dict[str, object], translate, *, re
         status_parts.append(translate('Unsupported in Matroska') if stream.get('codec_name') == 'igs'
                             else translate('Unsupported by tsMuxer'))
     elif stream.get('_mpls_append_compatible') is False and not unsupported_reason:
-        status_parts.append(translate('Incompatible parameters'))
+        status_parts.append(translate('Automatic MKV segments' if selectable_track(stream) else 'Incompatible parameters'))
     status_label = translate('; ').join(status_parts) if status_parts else translate('Complete')
 
     detail_lines: list[str] = []
@@ -184,6 +184,10 @@ def _mpls_logical_track_presentation(stream: dict[str, object], translate, *, re
     if not read_only and stream.get('_mpls_append_compatible') is False:
         if unsupported_reason:
             detail_lines.extend(['', translate(unsupported_reason)])
+        elif selectable_track(stream):
+            detail_lines.extend(['', translate(
+                'MKV output links separate segments when the selected range crosses a change in {fields}.'
+            ).format(fields=incompatible_fields)])
         else:
             detail_lines.extend([
                 '',
@@ -453,7 +457,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
         for r, s in enumerate(streams):
             idx_text = str(s.get('index', ''))
             codec_type = str(s.get('codec_type') or '')
-            append_compatible = s.get('_mpls_append_compatible') is not False
+            selectable = selectable_track(s)
             # A combined main dialog can contain slots from several provider playlists.
             source = s.get('_mpls_source_path')
             note = providers.get(playlist_key(source)) if source else None
@@ -466,14 +470,14 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             if not read_only:
                 select_btn = QToolButton(table)
                 select_btn.setCheckable(True)
-                select_btn.setChecked(append_compatible and idx_text in selected)
-                select_btn.setEnabled(append_compatible)
+                select_btn.setChecked(selectable and idx_text in selected)
+                select_btn.setEnabled(selectable)
                 # Standalone M2TS rows have no status column for the disabled selection reason.
                 if not is_mpls_pid_rows and s.get('_mpls_unsupported_reason'):
                     select_btn.setToolTip(self.t(s['_mpls_unsupported_reason']))
                 select_btn.clicked.connect(lambda _, row=r: table.setCurrentCell(row, cols.index('select')))
                 table.setCellWidget(r, cols.index('select'), select_btn)
-            independent = append_compatible and not (
+            independent = selectable and not (
                 'enhancement_for' in s or s.get('_mpls_bucket') == 'DVStreamEntries' or 'dv_base_pid' in s)
             for c, key in enumerate(cols):
                 if key == 'select':
@@ -544,7 +548,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     cb.addItems(options)
                     if wanted and wanted in options:
                         cb.setCurrentText(wanted)
-                    cb.setEnabled(append_compatible)
+                    cb.setEnabled(selectable)
                     table.setCellWidget(r, c, cb)
                     continue
                 if key == 'extract':
@@ -599,13 +603,13 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 else:
                     v = s.get(key, '')
                 item = QTableWidgetItem('' if v is None else str(v))
-                if not read_only and not append_compatible:
+                if not read_only and not selectable:
                     # Keep the row inspectable even when the selection button is disabled.
                     item.setBackground(disabled_background)
                     item.setForeground(disabled_text)
                 if key == 'track_status' or (key == 'logical_track' and audio_role):
                     item.setToolTip(mpls_presentation['tooltip'])
-                table.setItem(r, c, item, editable=not read_only and append_compatible and key == 'language')
+                table.setItem(r, c, item, editable=not read_only and selectable and key == 'language')
 
 
         def refresh_name(item):
@@ -636,7 +640,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             table.itemChanged.connect(refresh_name)
         alternate_mpls_color = QColor('#28323d' if dark else '#edf6ff')
         for row in range(table.rowCount()):
-            if streams[row].get('_mpls_append_compatible') is False:
+            if not selectable_track(streams[row]):
                 continue
             if not bool(streams[row].get('_whole_main_alternate_track')):
                 continue
@@ -671,7 +675,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 if stream.get('_mpls_bucket') == 'DVStreamEntries':
                     base = primary.get((stream.get('_mpls_source_path'), stream.get('_mpls_slot_index')))
                 if ('enhancement_for' in stream or stream.get('_mpls_bucket') == 'DVStreamEntries') and (
-                        stream.get('_mpls_append_compatible') is not False):
+                        selectable_track(stream)):
                     button = buttons[str(stream['index'])]
                     button.setChecked(base in buttons and buttons[base].isChecked())
                     if base in buttons:
@@ -723,7 +727,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             if 'audio_convert' in cols:
                 lac = cols.index('audio_convert')
                 for r, st in enumerate(streams):
-                    if st.get('_mpls_append_compatible') is False:
+                    if not selectable_track(st):
                         continue
                     idx = str(st.get('index', ''))
                     cb = table.cellWidget(r, lac)
@@ -735,7 +739,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             if 'language' in cols:
                 lang_col_for_save = cols.index('language')
                 for r, st in enumerate(streams):
-                    if st.get('_mpls_append_compatible') is False:
+                    if not selectable_track(st):
                         continue
                     idx = str(st.get('index', ''))
                     it = table.item(r, lang_col_for_save)
@@ -781,7 +785,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 edits_for_slot[slot] = item.text()
         selected_after: set[str] = set()
         for r, s in enumerate(streams):
-            if s.get('_mpls_append_compatible') is False:
+            if not selectable_track(s):
                 continue
             idx_text = str(s.get('index', ''))
             btn = table.cellWidget(r, cols.index('select'))
@@ -1158,7 +1162,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                         str(stream.get('index', ''))
                         for stream in streams
                         if str(stream.get('codec_type') or '') == 'video'
-                        and stream.get('_mpls_append_compatible') is not False
+                        and selectable_track(stream)
                     ],
                     'audio': a,
                     'subtitle': s,

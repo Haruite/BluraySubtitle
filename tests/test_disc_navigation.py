@@ -384,6 +384,27 @@ class NavigationTests(unittest.TestCase):
             self.assertEqual([r.reason for r in nav.info.resources], ["Duration mismatch", "Clip mismatch", "", "", ""])
             self.assertFalse((bd / "JAR/untrusted.class").exists())
 
+    def test_numbered_episodes_keep_playback_order_and_exclude_base_layer_copies(self):
+        with TemporaryDirectory() as folder:
+            bd = Path(folder) / "BDMV"
+            index = bd / "JAR/00006/playlists.xml"
+            index.parent.mkdir(parents=True)
+            shows = [("00089", "Feature", 4100, "00012"), ("00052", "Feature02", 3400, "00004"),
+                     ("00091", "Feature02_Blo", 3400, "00004"), ("00042", "WRN_Europe", 310, "00008")]
+            entries = [f'<playlist id="{name}" name="{title}" duration="{seconds}"/>'
+                       for name, title, seconds, _ in shows]
+            pl = {n: playlist(n, clip=c, duration=d) for n, _, d, c in shows}
+            ranked = [PlaylistCandidate(n + ".mpls", d, {(c, 0): [(0, d)]}, d, d) for n, _, d, c in shows]
+            index.write_text("<disc>" + "".join(entries) + "</disc>", encoding="utf-8")
+            self.assertFalse(read_navigation(bd, playlists=pl).sequences)
+            pl["00045"] = playlist("00045", duration=35)
+            entries.append('<playlist id="45" name="Dub_Credit_AllEpisodes" duration="35"/>')
+            index.write_text("<disc>" + "".join(entries) + "</disc>", encoding="utf-8")
+            nav = read_navigation(bd, playlists=pl)
+            self.assertEqual(select_main_playlists(ranked, nav, False, 1440), ["00089.mpls", "00052.mpls"])
+            self.assertEqual(dict(nav.menu_labels)["00091"], "Alternate feature version")
+            self.assertEqual(dict(nav.menu_labels)["00042"], "Playback notice")
+
     def test_project_stream_language_is_checked_independently_of_feature_timing(self):
         def text(value):
             return struct.pack(">H", len(value)) + value

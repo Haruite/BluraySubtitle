@@ -127,6 +127,7 @@ def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled):
         # A complete chapter index rules out runtime guesses. An explicit
         # playback chain or menu group still supplies the other episodes.
         group = navigation.episode_sequence(primary.name)
+        numbered = group and group == navigation.info.project.episodes
         target = episode_seconds or DEFAULT_APPROX_EPISODE_DURATION_SECONDS
         infer = (not group and primary.name != navigation.episode_index
                  and 0.8 * target <= primary.duration <= 1.2 * target)
@@ -137,7 +138,8 @@ def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled):
                     check_canceled()
                 if candidate is primary or (group and candidate.name not in order):
                     continue
-                if abs(candidate.duration - primary.duration) > primary.duration * 0.1:
+                # Numbered BD-J episodes can have a longer premiere or finale.
+                if not numbered and abs(candidate.duration - primary.duration) > primary.duration * 0.1:
                     continue
                 if any(candidate.overlap(previous) >= 0.5 for previous in selected):
                     continue

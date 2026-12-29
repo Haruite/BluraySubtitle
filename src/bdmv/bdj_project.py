@@ -12,7 +12,7 @@ from src.core.media_language import normalize_track_language
 from .control_data import Reader
 from .project_resources import (
     ResourceTitle, feature_tag, label_role, menu_background, playlist_resources, project_files,
-    project_marks, project_records,
+    project_marks, project_records, properties,
 )
 from .track_names import TrackName, _compatible, _language
 
@@ -30,6 +30,9 @@ class MenuProject:
     credits: list[str] = field(default_factory=list)
     subtitle_hints: list[tuple[str, str, str]] = field(default_factory=list)
     branches: list[tuple[str, str]] = field(default_factory=list)
+    episodes: tuple[str, ...] = ()
+    playlist_titles: dict[str, TrackName] = field(default_factory=dict)
+    bonus_kinds: dict[str, str] = field(default_factory=dict)
 
     def add_track(self, name, slot, label):
         previous = self.tracks.get((name, slot))
@@ -205,8 +208,16 @@ def _binary_role(title, playlist):
         return "Main feature"
     if tag is not None or feature_tag(key.removeprefix("mc ")) is not None:
         return "Alternate feature version" if tag != "Narrative" else ""
-    if key == "parental warning" and playlist.duration <= 90 * 45000:
-        return "Playback notice"
+    if key.startswith("seg ") and playlist.duration <= 90 * 45000:
+        tokens = set(key.split())
+        if "slate" in tokens:
+            return "Bonus title card"
+        if "copyright" in tokens:
+            return "Copyright notice"
+        if "black" in tokens:
+            return "Black screen"
+        if "warn" in tokens:
+            return "Playback notice"
     if key.startswith(("sf gallery ", "sf gal inst ")):
         return "Image gallery"
     if key.startswith(("seg menuselectorpage", "seg ultraplaypage", "seg resume ", "menuselectorpage",
@@ -214,19 +225,26 @@ def _binary_role(title, playlist):
         return "Interactive menu"
     if "screensaver" in key.replace(" ", "") and len({item.clip for item in playlist.items}) == 1:
         return "Interactive menu"
+    role = label_role(key)
+    notice = role == "Playback notice" or "disclaimer" in key or "warning" in key
     if playlist.duration > 90 * 45000:
-        return ""
-    if key.startswith(("dub ", "dubbing card", "dub credit")):
+        # A warning reel can hold one short video-only PlayItem per language.
+        if not notice or any(item.end - item.start > 90 * 45000 or
+                             any(not t.slot.startswith(("V", "MVC", "DV")) for t in item.tracks)
+                             for item in playlist.items):
+            return ""
+    # A SEG can expose the same localized credits without the trailing pad.
+    if key.removeprefix("seg ").startswith(("dub ", "dubbing card", "dub credit")):
         return "Dub credits"
     if re.search(r"\blogo\b", key) and "black for logo" not in key:
         return "Distributor logo"
     if re.match(r"(?:int )?(?:fbi|ipr|private use|interpol warning|vam disclaimer)\b", key):
         return "Copyright notice"
-    if "disclaimer" in key or "warning" in key or key.startswith("ml audio comm"):
+    if notice or key.startswith("ml audio comm"):
         return "Playback notice"
     if key.removeprefix("seg ").startswith(("studio", "audio comm", "dutch age cert", "german fsk", "mpaa")):
         return "Playback notice"
-    return label_role(key) if not key.startswith("seg ") else ""
+    return role if not key.startswith("seg ") else ""
 
 
 def _binary(project, source, data, playlists, chapters, check):
@@ -382,6 +400,7 @@ def _xml_metadata(project, files, playlists, chapters, tables):
              if r.source.lower().endswith("/playlists.xml")}
     tables = tables.get(roots.pop(), {}) if len(roots) == 1 else {}
     features = {}
+    numbered = defaultdict(set)
     moments = _buttons(tables.get("tblMoments_res.qct", {}))
     buttons = _buttons(tables.get("tblMain_res.qct", {}))
     warnings = {key.replace("_", " ").casefold() for key in tables.get("playlist_warns_res.qct", {})}
@@ -403,8 +422,18 @@ def _xml_metadata(project, files, playlists, chapters, tables):
         if entry.reason in ("", "Track mismatch") and entry.source.lower().endswith("/playlists.xml"):
             playlist = playlists[name]
             chapter = chapters.get(name)
-            if re.match(r"feature(?:[\W_]|$)", text, re.I) or feature_tag(text) is not None:
-                if text.casefold() != "feature" and feature_tag(text) != "":
+            # OnQ numbers individual features in playback order. A suffix such
+            # as BLO identifies an alternative presentation of the same episode.
+            parts = re.findall(r"[a-z]+|\d+", text.casefold())
+            if entry.role in ("Interactive menu", "Dub credits", "Distributor logo", "Playback notice"):
+                entry = replace(entry, caption="")
+            if parts[:1] == ["feature"] or feature_tag(text) is not None:
+                if parts == ["feature"] or (len(parts) == 2 and parts[1].isdecimal()):
+                    number = int(parts[1]) if len(parts) == 2 else 1
+                    if not entry.reason:
+                        numbered[number].add(name)
+                    entry = replace(entry, caption="")
+                elif feature_tag(text) != "":
                     entry = replace(entry, role="Alternate feature version", caption="")
                 features[name] = attrs
                 flags = attrs.get("forced_sub", "").split(",")
@@ -442,9 +471,63 @@ def _xml_metadata(project, files, playlists, chapters, tables):
                     entry = replace(entry, role="Playback notice", caption="")
         project.resources.append(entry)
     if features:
+        if len(numbered) > 1 and all(len(names) == 1 for names in numbered.values()):
+            order = tuple(next(iter(numbered[i])) for i in sorted(numbered))
+            if len(set(order)) == len(order):
+                project.episodes = order
         _onq_tracks(project, features, playlists, tables)
         project.credits.extend(text for key, (text, _) in tables.get("tblCastCrew_res.qct", {}).items()
                                if key.startswith("BUTTON_") and text)
+
+
+def _states(project, files, playlists):
+    """Bind state-machine destinations and localized track roles to current STN slots."""
+    for source, raw in files.items():
+        if not source.lower().endswith("/states.prop"):
+            continue
+        states = properties(raw)
+        for field, value in states.items():
+            state, _, key = field.partition(".")
+            if not key.startswith("playlistids"):
+                continue
+            kind = states.get(state + ".class", "").split(".")[-1].lower()
+            if kind == "mainmoviestate":
+                role = "Main feature"
+            elif "dubcredit" in kind:
+                role = "Dub credits"
+            elif states.get(state + ".showmenuonstart") == "true":
+                role = "Top menu" if states.get(state + ".titlenumber") == "0" else "Interactive menu"
+            elif "warning" in state or "checkingstate" in kind or state.endswith(("fsk", "visa", "mpaa")):
+                role = "Playback notice"
+            else:
+                continue
+            for number in value.split(","):
+                number = number.strip()
+                if not number.isdecimal():
+                    continue
+                name = number.zfill(5)
+                if name in playlists:
+                    project.resources.append(ResourceTitle(name, state, source, role, caption=""))
+
+        table = files.get(source.rpartition("/")[0] + "/language_streams.txt", b"")
+        for line in table.decode("utf-8", "replace").splitlines():
+            fields = [v.strip().lower() for v in line.split(",")]
+            if len(fields) < 4 or not fields[0].isdigit() or not fields[2].isdigit():
+                continue
+            name = fields[0].zfill(5)
+            category, _, purpose = fields[1].partition("_")
+            if category not in ("audio", "subtitle") or name not in playlists:
+                continue
+            slot = ("A" if category == "audio" else "PG") + fields[2]
+            code = normalize_track_language(fields[3])
+            stream = next((t.stream for item in playlists[name].items for t in item.tracks if t.slot == slot), None)
+            if not stream or normalize_track_language(stream.language) != code:
+                # Re-authored discs may have replaced a descriptive or commentary track.
+                continue
+            if category == "audio" and fields[4:5] == ["eda"]:
+                project.descriptions[name].add(slot)
+            if purpose in ("commentary", "narrative") and (language := pycountry.languages.get(alpha_3=code)):
+                project.add_track(name, slot, TrackName(f"{language.name} {purpose.title()}", "BD-J menu"))
 
 
 def _window(item):
@@ -501,6 +584,7 @@ def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred=""):
                     tables[key][table] = rank, values
             except (ValueError, struct.error):
                 continue
+    _states(project, files, playlists)
     _xml_metadata(project, files, playlists, chapters,
                   {k: {name: rows for name, (_, rows) in t.items()} for k, t in tables.items()})
     for source, data in files.items():

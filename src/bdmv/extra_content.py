@@ -64,7 +64,7 @@ def notice_label(lines, *, card=False):
                 return "Legal notice"
         if matches("rights_card"):
             return "Copyright notice"
-        if matches("equipment_card"):
+        if matches("equipment_card") or ("3d" in compact and "2d" in compact and matches("stereo_equipment")):
             return "Playback notice"
         if matches("classification_card"):
             return "Rating notice"

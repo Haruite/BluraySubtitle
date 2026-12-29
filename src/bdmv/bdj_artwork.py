@@ -4,27 +4,79 @@ from collections import defaultdict
 from dataclasses import replace
 from itertools import groupby, zip_longest
 import re
+import struct
 from statistics import median
 from xml.etree import ElementTree as ET
 
 from src.core import disc_files
 from src.core.media_language import normalize_track_language
-from .bdj_tracks import _archives, button_label, compiled_tiles, menu_layouts, read_tiles, track_images
+from .auto_selection import compilation_parts
+from .bdj_tracks import (
+    _archives, button_id, button_images, button_label, compiled_programs, compiled_tiles, menu_layouts,
+    read_tiles, track_images,
+)
 from .catalog import language
 from .menu_ocr import _preview_png
+from .project_resources import ResourceTitle, properties
 from .scan_cache import jar_entries
 from .track_names import TrackName
+
+
+def _state_buttons(project, folder, files, chapters, ocr, check):
+    """Read the actual selection commands and inclusive atlas coordinates."""
+    mains = {r.name for r in project.resources if r.role == "Main feature" and not r.reason}
+    if len(mains) != 1:
+        return
+    name, = mains
+    if name not in chapters:
+        return
+    for source, data in files.items():
+        directory, _, leaf = source.rpartition("/")
+        if leaf.lower() != "images.txt" or not directory.isdecimal():
+            continue
+        boxes = {}
+        for line in data.decode("utf-8", "replace").splitlines():
+            row = [v.strip() for v in line.split(",")]
+            if len(row) == 6 and all(v.isdecimal() and len(v) < 6 for v in row[2:]):
+                x, y, right, bottom = map(int, row[2:])
+                boxes[row[0]] = row[1], (x, y, right - x + 1, bottom - y + 1)
+        tiles = {}
+        for path, raw in files.items():
+            if not (path.startswith(directory + "/") and path.endswith(".prop")):
+                continue
+            fields = properties(raw)
+            for field, value in fields.items():
+                if not field.endswith(".onenterpressed"):
+                    continue
+                control = field.rpartition(".")[0]
+                command, _, args = value.partition(",")
+                action = command.split(".")[-1].lower()
+                ordinal = args.split(",")[0].strip()
+                if not ordinal.isdecimal() or len(ordinal) > 5 or not int(ordinal):
+                    continue
+                image = fields.get(control + ".images", "").split(",")[0].strip()
+                if image not in boxes:
+                    continue
+                if action == "jumpchapter" and int(ordinal) <= len(chapters[name].timeline.marks):
+                    tiles[int(ordinal)] = boxes[image]
+                elif action in ("selectaudio", "selectsubtitle") and ocr and ocr.enabled:
+                    slot = ("A" if action == "selectaudio" else "PG") + ordinal
+                    tiles[slot] = boxes[image]
+        for key, image in read_tiles(folder / directory, tiles, check):
+            if isinstance(key, int):
+                project.scenes.setdefault(name, {})[key] = _preview_png(image)
+            elif label := button_label(image, ocr, "BD-J menu"):
+                project.add_track(name, key, label)
 
 
 def _chapter_buttons(menu):
     # A graphic and a jump are properties of the same control. Its name and
     # the name of the target PNG need not contain the chapter number.
     buttons = defaultdict(dict)
-    for line in menu.decode("utf-8", "replace").splitlines():
-        key, sep, value = line.partition("=")
-        control, _, field = key.strip().rpartition(".")
-        if sep and field.casefold() in ("source", "activate"):
-            buttons[control][field.casefold()] = value.strip()
+    for key, value in properties(menu).items():
+        control, _, field = key.rpartition(".")
+        if field in ("source", "activate"):
+            buttons[control][field] = value
     commands = defaultdict(set)
     for fields in buttons.values():
         action = fields.get("activate", "")
@@ -181,7 +233,7 @@ def _tile_rank(key, images, preferred):
     return language_rank, not normal
 
 
-def _chapter_caption(image, number, ocr):
+def _menu_caption(image, ocr, number=None):
     from .menu_text import text_rows
     lines = ocr.read(image)
     if not lines:
@@ -195,8 +247,121 @@ def _chapter_caption(image, number, ocr):
         return TrackName(text, "BD-J menu", round(min(b.score for b in lines) * 100, 2), _preview_png(image))
 
 
+def _onq_buttons(project, folder, files, ocr, check, preferred):
+    """Match localized OnQ resource rectangles to the verified playlist table."""
+    if not project.episodes or not ocr or not ocr.enabled:
+        return
+    # QCDF prefixes each image name and VFS URI with its rectangle and two offsets.
+    pattern = rb"\x10\0\0(.{24})(img[^\0]{1,160})\0file:///vfs/BDMV/JAR/([0-9]{5})/([^/\0]{1,160}\.png)\0"
+    for path in sorted(files, key=lambda p: _language_rank(p, preferred)):
+        if not path.lower().endswith(".qcd") or not files[path].startswith(b"QCDF"):
+            continue
+        tiles = defaultdict(dict)
+        episodes = defaultdict(dict)
+        for record in re.finditer(pattern, files[path], re.I | re.S):
+            parts = re.findall("[a-z]+|[0-9]+", record[2][3:].decode("ascii", "ignore").lower())
+            if not {"nor", "normal"}.intersection(parts):
+                continue
+            directory = record[3].decode("ascii")
+            tile = record[4].decode("utf-8", "replace"), struct.unpack_from(">4I", record[1])
+            for key, index in zip(parts, parts[1:]):
+                if key in ("aud", "audio", "sub", "subs", "subtitle") and index.isdecimal():
+                    slot = ("A" if key.startswith("a") else "PG") + str(int(index))
+                    tiles[directory][slot] = tile
+            if parts[0] in ("ep", "episode"):
+                numbers = [int(s) for s in parts if s.isdecimal()]
+                if numbers:
+                    episodes[directory, tuple(numbers[:-1])][numbers[-1]] = tile
+        # Other volumes' assets sometimes ship in the same archive.
+        choices = [(d, pages) for (d, _), pages in episodes.items()
+                   if set(pages) == set(range(1, len(project.episodes) + 1))]
+        if len(choices) == 1:
+            directory, pages = choices[0]
+            tiles[directory].update(pages)
+        for directory, entries in tiles.items():
+            for key, image in read_tiles(folder / directory, entries, check):
+                if isinstance(key, int):
+                    if title := _menu_caption(image, ocr, key):
+                        project.playlist_titles[project.episodes[key - 1]] = title
+                elif label := button_label(image, ocr, "BD-J menu"):
+                    for name in project.episodes:
+                        project.add_track(name, key, label)
+        if tiles:
+            return
+
+
+def _bonus_buttons(project, directory, images, menus, playlists, chapters, preferred):
+    """Link menu controls to verified project IDs and compare their actual playback windows."""
+    aliases = defaultdict(set)
+    padding = set()
+    segments = {}
+    for index, entry in enumerate(project.resources):
+        if entry.reason or entry.name not in playlists or entry.source.partition("/")[0] != directory:
+            continue
+        items = playlists[entry.name].items
+        if entry.role in ("Bonus title card", "Copyright notice", "Black screen") and len(items) == 1:
+            padding.add(items[0])
+        if entry.role:
+            continue
+        key = button_id(entry.text)
+        if key.startswith("seg"):
+            segments[index] = key[3:]
+        elif key:
+            aliases[key].add(entry.name)
+
+    choices = defaultdict(set)
+    chapter_links = {}
+    segment_links = {}
+    for page in menus:
+        controls = dict(button_images(page, aliases))
+        if not controls:
+            continue
+        # The play-all can insert title cards between features. Individual
+        # buttons can each add a common copyright tail. Keep all output cuts intact.
+        bodies = {name: replace(playlists[name], items=tuple(
+            item for item in playlists[name].items if item not in padding)) for name in controls}
+        kinds = compilation_parts((tuple(controls),), bodies)
+        project.bonus_kinds.update(kinds)
+        for whole, kind in kinds.items():
+            if kind != "compilation" or whole not in chapters:
+                continue
+            chapter = chapters[whole]
+            parts = [n for n in controls if kinds.get(n) == "part"]
+            # Link a chapter only when its actual program starts inside that
+            # chapter. An intro or a slate can precede the first content frame.
+            timeline = chapter.timeline
+            starts = [span.start for item, span in zip(playlists[whole].items, timeline.items)
+                      if item not in padding]
+            if len(starts) == len(parts) == _scene_count(chapter) and all(
+                    mark <= start < stop for mark, start, stop in
+                    zip(timeline.marks, starts, (*timeline.marks[1:], timeline.duration))):
+                chapter_links.update(((whole, i), n) for i, n in enumerate(parts, 1))
+        for name, refs in controls.items():
+            if kinds.get(name) == "compilation":
+                # Use the page heading instead of a generic Play All button.
+                refs = [key for _, keys in page for key in keys
+                        if "header" in key and not {"bg", "background"}.intersection(re.findall("[a-z]+", key))]
+            choices[name].update(key for key in refs if key in images)
+
+        for index, key in segments.items():
+            targets = aliases.get(key, ())
+            if len(targets) != 1:
+                continue
+            target, = targets
+            if target not in bodies:
+                continue
+            entry = project.resources[index]
+            source = playlists[entry.name]
+            if source.items == bodies[target].items and source.subpaths == bodies[target].subpaths:
+                project.resources[index] = replace(entry, role="Bonus source clip")
+                segment_links[entry.name] = target
+    tiles = {name: min(keys, key=lambda k: (_tile_rank(k, images, preferred), k))
+             for name, keys in choices.items() if keys}
+    return tiles, chapter_links, segment_links
+
+
 def _populate(project, directory, images, groups, menus, features, layouts, chapters, ocr, check, preferred,
-              buttons=(), sliders=None):
+              buttons=(), sliders=None, extras=None):
     scenes, captions, labels = defaultdict(list), defaultdict(list), defaultdict(list)
     by_count = defaultdict(list)
     for name in features:
@@ -232,7 +397,8 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
         for slot, options in buttons:
             key = min(options, key=lambda k: (_tile_rank(k, images, preferred), k))
             labels[key].append(("", slot, ""))
-    chapter_images = {k: tile for k, tile in images.items() if k not in track_keys}
+    bonus = {key: name for name, key in (extras or {}).items() if recognize and key in images}
+    chapter_images = {k: tile for k, tile in images.items() if k not in track_keys and k not in bonus}
     for count, names in by_count.items():
         photos, titles = _chapter_tiles(chapter_images, groups, menus, count, preferred)
         if not photos and not titles:
@@ -249,15 +415,19 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
                 if key in chapter_images:
                     target[key].extend((name, i) for name in names if i <= len(chapters[name].timeline.marks))
     recognized = {}
-    tiles = {k: images[k] for k in (*scenes, *captions, *labels)}
+    tiles = {k: images[k] for k in (*scenes, *captions, *labels, *bonus)}
     for key, image in read_tiles(directory, tiles, check):
+        if key in bonus:
+            if title := _menu_caption(image, ocr):
+                project.playlist_titles[bonus[key]] = title
+            continue
         if key in scenes:
             preview = _preview_png(image)
             for name, number in scenes[key]:
                 project.scenes.setdefault(name, {})[number] = preview
         if key in captions:
             number = captions[key][0][1]
-            if title := _chapter_caption(image, number, ocr):
+            if title := _menu_caption(image, ocr, number):
                 for name, index in captions[key]:
                     if index == number:
                         project.scene_titles[name, number] = title
@@ -298,6 +468,8 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
     if not candidates and not bindings:
         return
     if candidates:
+        _onq_buttons(project, folder, files, ocr, check, preferred)
+        _state_buttons(project, folder, files, chapters, ocr, check)
         _chapter_sheets(project, folder, files, candidates, chapters, check)
     atlases = defaultdict(list)
     for path, data in files.items():
@@ -319,8 +491,16 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
             groups.update(arrays)
         features, layouts = bindings.get(directory, (candidates, {}))
         menus, sliders = menu_layouts(folder, images, groups, check)
+        bonus, chapter_links, segment_links = _bonus_buttons(
+            project, directory, images, menus, playlists, chapters, preferred)
         _populate(project, folder / directory, images, groups.values(), menus, features, layouts, chapters, ocr, check,
-                  preferred, sliders=sliders)
+                  preferred, sliders=sliders, extras=bonus)
+        for key, name in chapter_links.items():
+            if name in project.playlist_titles:
+                project.scene_titles.setdefault(key, project.playlist_titles[name])
+        for key, name in segment_links.items():
+            if name in project.playlist_titles:
+                project.playlist_titles.setdefault(key, project.playlist_titles[name])
     if not candidates or atlases or project.scenes:
         return
     # Some applications compile all the rectangles directly into class fields.
@@ -336,10 +516,14 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
         return
     images, buttons = defaultdict(dict), defaultdict(lambda: defaultdict(set))
     arrays = set()
-    for classes in _archives(folder, check):
+    extras = {}
+    for archive, classes in _archives(folder, check):
+        credits, programs = compiled_programs(classes, playlists)
+        for name in credits:
+            project.resources.append(ResourceTitle(name, name + ".mpls", archive, "Dub credits", caption=""))
         if any(b"descriptive" in raw.lower() for raw in classes):
             project.description_menu = True
-        for name, filename, box, slot in compiled_tiles(classes, arrays):
+        for name, filename, box, slot in compiled_tiles(classes, arrays, programs, extras):
             matches = sheets.get(filename.casefold(), ())
             if len(matches) != 1:
                 continue
@@ -352,4 +536,4 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
                 buttons[directory][slot].add(key)
     for path, atlas in images.items():
         _populate(project, path, atlas, sorted(arrays, key=str), (), candidates, {}, chapters, ocr, check, preferred,
-                  buttons[path].items())
+                  buttons[path].items(), extras=extras)

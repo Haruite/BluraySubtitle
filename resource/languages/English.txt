@@ -372,7 +372,7 @@ Not forced
 Forced status unknown
 Bitrate unknown
 Outside main output
-Parameters agree in the main output. Other clips disable this track.
+
 Dolby Vision enhancement layer
 Reading stream parameters…
 Stream parameters unavailable
@@ -2589,3 +2589,11 @@ Muxing Matroska
 Joining MKV segments
 Joining FLAC tracks
 Writing and verifying MKV editions
+Automatic MKV segments
+MKV output links separate segments when the selected range crosses a change in {fields}.
+Track parameters change between clips · {fields}
+Track parameters change in this range. Select MKV output or adjust the range · {path}
+Cannot align track changes across playlists · {path}
+Bonus title card
+Bonus source clip
+This source clip belongs to a bonus feature.

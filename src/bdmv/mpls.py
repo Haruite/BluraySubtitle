@@ -12,6 +12,40 @@ from .structures.mpls_header import MPLSHeader
 from .structures.stn_table import STNTable
 
 
+def selectable_track(row):
+    """A supported STN slot can span several independently muxed MKV segments."""
+    if row.get('_mpls_append_compatible') is not False:
+        return True
+    if row.get('_mpls_unsupported_reason') or not row.get('_mpls_incompatible_fields'):
+        return False
+    occurrences = row.get('_mpls_occurrences')
+    return bool(occurrences) and all(
+        part.get('codec_type') == row.get('codec_type') and not unsupported_disc_stream(part['codec_name'])
+        for part in occurrences if part
+    )
+
+
+def parameter_boundaries(rows, timeline, start, end):
+    """Return PlayItem cuts only where a selected slot changes a known parameter."""
+    cuts = set()
+    for row in rows:
+        fields = row.get('_mpls_incompatible_fields')
+        if not fields:
+            continue
+        previous = {}
+        for item, occurrence in zip(timeline.items, row['_mpls_occurrences'], strict=True):
+            if not occurrence or item.end <= start or item.start >= end:
+                continue
+            for key in fields:
+                value = occurrence.get(key)
+                if value is None:
+                    continue
+                if key in previous and value != previous[key]:
+                    cuts.add(item.start)
+                previous[key] = value
+    return cuts
+
+
 def tracks_for_windows(rows, timeline, windows):
     """Preserve slot identity. Ignore format changes confined to excluded PlayItems."""
     if not windows or not any(row.get('_mpls_incompatible_fields') for row in rows):
@@ -25,11 +59,11 @@ def tracks_for_windows(rows, timeline, windows):
         if conflicts and len(occurrences) == len(timeline.items) and not row.get('_mpls_unsupported_reason'):
             parts = [[occurrences[i] for i in indices if occurrences[i]] for indices in groups]
             active = [item for part in parts for item in part]
-            # A single demux request uses one codec selector. PCM rates can differ between
-            # separate outputs but may never change inside an individual output.
+            # A single tsMuxer selector has one codec. Resolve it again after
+            # splitting the output at any remaining parameter changes.
             if active and len({s['codec_name'] for s in active}) == 1:
                 fields = tuple(key for key in conflicts
-                               if any(len({s.get(key) for s in part}) > 1 for part in parts))
+                               if any(len({s[key] for s in part if s.get(key) is not None}) > 1 for part in parts))
                 first = active[0]
                 codec = first['codec_name']
                 unsupported = unsupported_disc_stream(codec)

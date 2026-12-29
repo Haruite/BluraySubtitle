@@ -19,10 +19,10 @@ from src.bdmv.navigation import Navigation, read_navigation
 from src.bdmv.selection import plan_disc
 from src.runtime import TaskCancelled, mp4
 from src.runtime.disc_demux import DemuxError, DiscDemuxer, DiscMedia, Piece, Source, Track
-from src.runtime.disc_editions import DiscEditions, Version, aligned_episode, match_tracks, plan_group
+from src.runtime.disc_editions import DiscEditions, Version, aligned_episode, match_tracks, plan_editions, plan_group
 from src.runtime.disc_pipeline import DiscJob
 from src.runtime.encode_tracks import disc_video
-from src.runtime.matroska_chapters import NS, chapter_tree
+from src.runtime.matroska_chapters import NS, chapter_tree, time_ns
 from src.runtime.edition_subtitles import EditionSubtitles
 from src.runtime.ordered_chapters import Edition, Span, edition_input, ordered_document
 from src.runtime.remux import RemuxRequest, reserve_remux_outputs
@@ -265,6 +265,34 @@ class RemuxWorkflowTests(unittest.TestCase):
             episode_output_names=tuple(output_names),
             episode_subtitle_languages=tuple('eng' for _ in configuration),
         )
+
+    def test_parameter_segments_use_selected_slots_and_rebase_ordered_chapters(self):
+        timeline = PlaylistTimeline(SimpleNamespace(in_out_time=[(str(i), 0, 45000) for i in range(4)], mark_info={}))
+        pcm = dict(codec_type='audio', codec_name='pcm_bluray', stream_type=128, language='jpn', SampleRate=4)
+        audio = dict(_mpls_incompatible_fields=('SampleRate',), _mpls_append_compatible=False, language='eng',
+                     _mpls_occurrences=(pcm, dict(pcm, pid=4353), dict(pcm, SampleRate=1), pcm))
+        video = dict(type='video', codec_name='h264', language='und')
+        source = Source('show.mpls', (video, audio), 45000, 315000)
+        job = DiscJob((source,), 'show.mkv', ((0, 'First'), (180000, 'Second')))
+        request = self._request(Path('.'), {}, [], [])
+        jobs = {job.output: job}
+        with patch('src.runtime.disc_editions.Chapter', return_value=SimpleNamespace(timeline=timeline)), \
+                patch('src.runtime.disc_editions.require_tool_path'):
+            plan = plan_editions(request, jobs, {}, None)[job.output]
+            self.assertEqual(plan.segments, ('show.segments.01.mkv', 'show.segments.02.mkv'))
+            self.assertEqual([(p.sources[0].start, p.sources[0].end) for p in plan.jobs],
+                             [(45000, 180000), (180000, 270000), (270000, 315000)])
+            self.assertTrue(all(p.sources[0].slots[1]['_mpls_append_compatible'] for p in plan.jobs))
+            self.assertEqual(plan.editions[0].duration, 3 * NS)
+            doc = ordered_document(plan.editions, {'0': (0, ''), '1': (0, 'ab' * 16), '2': (0, 'cd' * 16)})
+            names = [(time_ns(n.findtext('ChapterTimeStart')), n.findtext('ChapterDisplay/ChapterString'))
+                     for n in chapter_tree(doc).findall('EditionEntry/ChapterAtom') if n.find('ChapterDisplay') is not None]
+            self.assertEqual(names, [(0, 'First'), (NS // 2, 'Second')])
+            for stable in (replace(source, slots=(video,)), replace(source, end=180000)):
+                single = {job.output: replace(job, sources=(stable,))}
+                self.assertFalse(plan_editions(request, single, {}, None))
+            with self.assertRaisesRegex(ValueError, 'Duplicate output path'):
+                plan_editions(request, {job.output: job, plan.segments[0]: DiscJob((), plan.segments[0])}, {}, None)
 
     def test_edition_plan_shares_subranges_and_reuses_another_alternates_scene(self):
         def chapter(*ranges):

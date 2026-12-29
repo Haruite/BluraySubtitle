@@ -26,7 +26,12 @@ class ResourceTitle:
 
 
 def label_role(text):
-    key = re.sub(r"^T\d+\s+|[_ -]", "", text, flags=re.I).casefold()
+    base = text.casefold().removesuffix("_blo")
+    key = re.sub(r"^t\d+\s+|[_ -]", "", base)
+    if key.startswith(("menubackplate", "langselectbg")):
+        return "Interactive menu"
+    if base.lstrip("_").startswith("wrn_") or ("player" in key and "display" in key and key.startswith("dw")):
+        return "Playback notice"
     if key in ("feature", "mainfeature", "mainmovie", "mainprogram"):
         return "Main feature"
     if key in ("topmenu", "mainmenu", "menuvid", "menuloop"):
@@ -37,7 +42,9 @@ def label_role(text):
         return "Clean ending"
     if "copyright" in key and ("warning" in key or "notice" in key):
         return "Copyright notice"
-    if key.endswith(("warning", "warnings", "disclaimer", "regionerror", "parentalnotice")):
+    # Equipment errors often carry a language and territory after the purpose.
+    if (key.endswith(("warning", "warnings", "disclaimer", "parentalnotice"))
+            or "error" in key and any(context in key for context in ("3d", "region", "player", "playback"))):
         return "Playback notice"
     if key.endswith("logo") or key == "logofirstplay":
         return "Distributor logo"
@@ -201,7 +208,8 @@ def _loose_descriptors(folder, check):
             child = path / leaf
             if not disc_files.image_path(child) and child.is_symlink():
                 continue
-            if (leaf.lower().endswith((".xml", ".properties", ".qct")) or leaf.lower() == "bluray_project.bin"
+            if (leaf.lower().endswith((".xml", ".properties", ".prop", ".qct", ".qcd"))
+                    or leaf.lower() in ("bluray_project.bin", "images.txt", "language_streams.txt")
                     or leaf.lower().endswith(".txt") and leaf[:-4].casefold() in pictures) and disc_files.isfile(child):
                 yield child
             elif depth < 3 and disc_files.isdir(child):
@@ -232,7 +240,7 @@ def project_files(folder, objects, check):
                 with disc_files.open_binary(path) as stream, ZipFile(stream) as jar:
                     for entry in jar.infolist():
                         if entry.flag_bits & 1 or not entry.filename.lower().endswith(
-                                (".xml", ".properties", "bluray_project.bin", ".qct")):
+                                (".xml", ".properties", "bluray_project.bin", ".qct", ".qcd")):
                             continue
                         if not 0 < entry.file_size <= min(limit, remaining):
                             continue
@@ -243,6 +251,15 @@ def project_files(folder, objects, check):
                         yield name + "/" + entry.filename, raw
         except (OSError, ValueError, BadZipFile, NotImplementedError, zlib.error, EOFError):
             continue
+
+
+def properties(raw):
+    fields = {}
+    for line in raw.decode("utf-8", "replace").splitlines():
+        field, sep, value = line.strip().partition("=")
+        if sep and not field.startswith(("#", "!")):
+            fields[field.strip().casefold()] = value.strip()
+    return fields
 
 
 def _records(name, raw):
@@ -283,7 +300,9 @@ def _validate(record, playlist, clips, role):
     if declared != count:
         # A menu manifest can omit the final loop. Verify the declared count
         # and exact duration of the remaining items before accepting it.
-        if not (time and role == "Top menu" and declared == count - 1 and menu_background(playlist)):
+        if not (time and declared == count - 1 and (
+                role == "Top menu" and menu_background(playlist) or
+                role == "Interactive menu" and count > 1 and playlist.items[-1] == playlist.items[-2])):
             return "Clip mismatch"
         last = playlist.items[-1]
         seconds -= (last.end - last.start) / 45000
@@ -300,7 +319,9 @@ def _validate(record, playlist, clips, role):
     if record.get("angles"):
         expected = [int(value) for value in record["angles"].split(",")]
         actual = [1 + len(i.angles) for i in playlist.items]
-        if expected != actual and expected != [max(actual)]:
+        # Menu descriptors can list angles once per authored item, before loop expansion.
+        if (expected != actual and expected != [max(actual)]
+                and not (role == "Interactive menu" and set(expected) == set(actual) == {1})):
             return "Angle mismatch"
     for field, prefix in (("aud", "A"), ("sub", "PG")):
         if not record.get(field):

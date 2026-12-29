@@ -58,6 +58,7 @@ class MergeWorker(QObject):
             service.merge_subtitles(
                 request.assignments,
                 cancel_event=self.cancel_event,
+                selected_mpls=request.selected_mpls,
             )
             service.completion()
             if self.cancel_event.is_set():

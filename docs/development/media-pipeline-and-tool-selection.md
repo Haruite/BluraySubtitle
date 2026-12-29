@@ -10,7 +10,7 @@ Blu-ray Remux and Encode share a cross-platform pipeline. Each output uses the t
 
 ### 1. In-process metadata parsing
 
-At load time, the [MPLS parser](../../src/bdmv/mpls.py) reads PlayItems, chapter marks and STN entries across the playlist. A logical track belongs to a playlist, an STN category and a slot. Its PID can vary by PlayItem. The editor shows changes and missing occurrences and disables unsupported types and incompatible entries. See the [STN model](../wiki/Blu-ray-Disc-Structure.md#stn-table).
+At load time, the [MPLS parser](../../src/bdmv/mpls.py) reads PlayItems, chapter marks and STN entries across the playlist. A logical track belongs to a playlist, an STN category and a slot. Its PID can vary by PlayItem. The editor shows changes and missing occurrences and disables unsupported stream types. See the [STN model](../wiki/Blu-ray-Disc-Structure.md#stn-table).
 
 The [M2TS parser](../../src/bdmv/m2ts.py) lists tracks for standalone M2TS files. At extraction time tsMuxer uses `--check-pmt` to check selected PIDs and stream types against the PAT/PMT. Each request reuses the results for a given file.
 

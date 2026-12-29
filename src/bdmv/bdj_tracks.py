@@ -7,6 +7,7 @@ from zipfile import BadZipFile, ZipFile
 import zlib
 
 from src.core import disc_files
+from .control_data import Reader
 from .menu_ocr import caption_image, _preview_png
 from .menu_text import text_rows
 from .scan_cache import jar_entries
@@ -105,7 +106,7 @@ def menu_layouts(folder, images, groups, check):
     menus, sliders = [], {}
     if not (images or groups):
         return menus, sliders
-    for classes in _archives(folder, check):
+    for _, classes in _archives(folder, check):
         for raw in classes:
             try:
                 if b"slider" in raw.lower():
@@ -120,7 +121,7 @@ def menu_layouts(folder, images, groups, check):
     return menus, sliders
 
 
-def _identifier(value):
+def button_id(value):
     return "".join(c for c in value.casefold() if c.isalnum())
 
 
@@ -128,31 +129,39 @@ def track_images(buttons, layout):
     """Resolve button actions to original STN slots, including reordered and partial lists."""
     aliases = defaultdict(set)
     for slot, (label, language) in layout.items():
-        name = _identifier(label)
+        name = button_id(label)
         if not name:
             continue
         code = language.casefold()
         aliases[name].add(slot)
         aliases[code + name].add(slot)
+        # A commentary toggle often puts the track title on a separate text
+        # control. The ON and OFF graphics are not the track name.
+        aliases[name + "containertext"].add(slot)
         if name.startswith(("audiostream", "pgstream")):
             aliases[code + ("audio" if slot.startswith("A") else "subtitle")].add(slot)
     for entries in buttons:
-        actions = [aliases.get(_identifier(name), ()) for name, _ in entries]
-        # Some projects reuse an identifier for both a dub and a subtitle.
-        # Resolve that ambiguity only within a single-kind button list.
-        kinds = {s.rstrip("0123456789") for slots in actions if len(slots) == 1 for s in slots}
-        shared = Counter(key for _, keys in entries for key in set(keys))
-        previous = set()
-        for (_, refs), slots in zip(entries, actions):
-            if len(slots) > 1 and len(kinds) == 1:
-                slots = [s for s in slots if s.rstrip("0123456789") in kinds]
-            # Keep alternate states of this button together. Arrows and
-            # selection indicators are shared by many different controls.
-            choices = dict.fromkeys(key for key in refs if key not in previous)
-            previous = set(refs)
-            if len(slots) == 1 and choices:
-                uses = min(shared[key] for key in choices)
-                yield next(iter(slots)), tuple(key for key in choices if shared[key] == uses)
+        yield from button_images(entries, aliases, tracks=True)
+
+
+def button_images(entries, aliases, *, tracks=False):
+    """Keep graphics specific to one control and discard shared menu decorations."""
+    actions = [aliases.get(button_id(name), ()) for name, _ in entries]
+    # Some projects reuse an identifier for both a dub and a subtitle.
+    # Resolve that ambiguity only within a single-kind button list.
+    kinds = {s.rstrip("0123456789") for slots in actions if len(slots) == 1 for s in slots}
+    shared = Counter(key for _, keys in entries for key in set(keys))
+    previous = set()
+    for (_, refs), slots in zip(entries, actions):
+        if tracks and len(slots) > 1 and len(kinds) == 1:
+            slots = [s for s in slots if s.rstrip("0123456789") in kinds]
+        # Keep alternate states of this button together. Arrows and
+        # selection indicators are shared by many different controls.
+        choices = dict.fromkeys(key for key in refs if key not in previous)
+        previous = set(refs)
+        if len(slots) == 1 and choices:
+            uses = min(shared[key] for key in choices)
+            yield next(iter(slots)), tuple(key for key in choices if shared[key] == uses)
 
 
 # getfield image, ldc name, four integer dimensions, rectangle constructor, field store.
@@ -177,6 +186,9 @@ def _rectangles(raw):
             yield _field(pool, match[7]), name, image, tuple(map(_number, match.groups()[2:6]))
 
 
+_DIRECT_IMAGE = rb"\xb2(..)" + _PUSH * 3 + rb"\xbc\x0a"
+
+
 def _ordered_fields(classes, wanted):
     """Use the order of the normal-state array loads. Menus can expose only a subset."""
     orders = set()
@@ -186,9 +198,10 @@ def _ordered_fields(classes, wanted):
             continue
         pool, body = _constants(raw)
         order = {}
-        # Each normal state is entry zero in a normal/selected/activated array.
-        for match in re.finditer(rb"\x03\xb2(..)\x53", body, re.S):
-            key = _field(pool, match[1])
+        # A normal image is either state zero in a button array or a direct
+        # constructor argument before its x/y coordinates and color table.
+        for match in re.finditer(rb"\x03\xb2(..)\x53|" + _DIRECT_IMAGE, body, re.S):
+            key = _field(pool, match[1] or match[2])
             if key in wanted:
                 order.setdefault(key, None)
         if order:
@@ -228,7 +241,144 @@ def _image_arrays(classes, fields):
             continue
 
 
-def compiled_tiles(classes, arrays):
+def _playlist_pages(pool, body, extras):
+    """Match each menu field's action array to the factory that creates its page."""
+    action = re.compile(rb"\x59" + _PUSH + rb"\xbb..\x59\x2a" + _PUSH + rb"\xb7..\x53", re.S)
+    fields = {}
+    for menu in re.finditer(rb"\xb4(..)\xc0.." + _PUSH + rb"\xbd..", body, re.S):
+        count = _number(menu[2])
+        pos = menu.end()
+        targets = {}
+        while item := action.match(body, pos):
+            targets[_number(item[1])] = f"{_number(item[2]):05d}"
+            pos = item.end()
+        if targets and len(targets) == count and extras.intersection(targets.values()):
+            fields[_field(pool, menu[1])] = targets
+    if not fields:
+        return
+    factories = {}
+    for init in re.finditer(rb"\x2a\xb7(..)\xb7..\xb5(..)", body, re.S):
+        field = _field(pool, init[2])
+        if field in fields:
+            factories[_field(pool, init[1])[1]] = fields[field]
+
+    # Skip interfaces and fields. Resolve each factory by its method name.
+    # The page constructor takes the layout index and initial focus.
+    reader = Reader(body, 6)
+    reader.take(reader.number(2) * 2)
+    for methods in (False, True):
+        for _ in range(reader.number(2)):
+            reader.take(2)
+            name = pool[reader.number(2)]
+            descriptor = pool[reader.number(2)]
+            for _ in range(reader.number(2)):
+                attribute = pool[reader.number(2)]
+                data = reader.take(reader.number(4))
+                if (not methods or name not in factories or attribute != "Code"
+                        or not isinstance(descriptor, str) or not descriptor.startswith("()")):
+                    continue
+                code = data[8:8 + int.from_bytes(data[4:8], "big")]
+                ctor = re.search(rb"\xb6.." + _PUSH * 2 + rb"\xb7..\xb0$", code, re.S)
+                if ctor:
+                    yield _number(ctor[1]), factories[name]
+
+
+def _page_buttons(pool, body, images, count):
+    """Follow constructed buttons through local variables into the ordered page array."""
+    local = {}
+    image = None
+    for m in re.finditer(_DIRECT_IMAGE + rb"|\xb7..\x3a(.)", body, re.S):
+        if m[1]:
+            image = images.get(_field(pool, m[1]))
+        else:
+            local[m[5]] = image
+            image = None
+    if not local:
+        return
+    item = re.compile(rb"\x59" + _PUSH + rb"\x19(.)\x53", re.S)
+    for array in re.finditer(_PUSH + rb"\xbd..", body, re.S):
+        if _number(array[1]) != count:
+            continue
+        pos = array.end()
+        buttons = {}
+        while m := item.match(body, pos):
+            buttons[_number(m[1])] = local.get(m[2])
+            pos = m.end()
+        if len(buttons) == count:
+            yield tuple(buttons.get(i) for i in range(count))
+
+
+def _extra_buttons(classes, images, extras):
+    """Join actions to image fields by page and button index within this archive."""
+    actions = []
+    layouts = defaultdict(set)
+    pages = {}
+    create = re.compile(rb"\x59" + _PUSH + rb"(\xbb..)\x59[\x2a-\x2d]+\xb7..\x53", re.S)
+    for raw in classes:
+        if not (b"\xbc\x0a" in raw or create.search(raw) or b"\x59\x2a" in raw and b"\xc0" in raw):
+            continue
+        try:
+            pool, body = _constants(raw)
+            if b"\xc0" in body:
+                actions.extend(_playlist_pages(pool, body, extras))
+            for m in create.finditer(body):
+                layouts[_number(m[1])].add(_literal(pool, m[2]))
+            if b"\xbc\x0a" in body:
+                pages[pool[pool[int.from_bytes(body[2:4], "big")]]] = pool, body
+        except (KeyError, IndexError, TypeError, ValueError, struct.error):
+            continue
+
+    bindings = defaultdict(set)
+    for index, targets in actions:
+        for page in layouts[index].intersection(pages):
+            try:
+                for buttons in _page_buttons(*pages[page], images, len(targets)):
+                    for i, image in enumerate(buttons):
+                        if image and targets.get(i) in extras:
+                            bindings[targets[i]].add(image)
+            except (KeyError, IndexError, ValueError, TypeError, struct.error):
+                continue
+    uses = Counter(key for keys in bindings.values() for key in keys)
+    return {name: key for name, keys in bindings.items() if len(keys) == 1 for key in keys if uses[key] == 1}
+
+
+def compiled_programs(classes, playlists):
+    """Read typed playlist tables in compiled menus with no exported project XML."""
+    from .project_resources import menu_background
+
+    credits, extras = set(), set()
+    # Each row constructs a record from the playlist number, role, optional
+    # flags, format, time and language. The numeric roles are application-local.
+    row = rb"\xbb(..)\x59" + _PUSH * 2 + rb"\x03?\xb2..\x14..\xb2.."
+    for raw in classes:
+        if b"org/bluray/ti/CodingType" not in raw:
+            continue
+        try:
+            _, body = _constants(raw)
+        except (IndexError, ValueError, struct.error):
+            continue
+        tables = defaultdict(lambda: defaultdict(set))
+        for match in re.finditer(row, body, re.S):
+            name = f"{_number(match[2]):05d}"
+            if name in playlists:
+                tables[match[1]][_number(match[3])].add(name)
+        for roles in tables.values():
+            # Confirm this table's feature and menu against the disc itself
+            # before using the bonus program (3) and localized dub-card (9) roles.
+            if not any(menu_background(playlists[n]) for n in roles[2]):
+                continue
+            if not any(playlists[n].duration >= 600 * 45000 for n in roles[1]):
+                continue
+            extras.update(roles[3])
+            for name in roles[9]:
+                pl = playlists[name]
+                if pl.items and pl.duration <= 90 * 45000 and all(
+                        t.slot.startswith(("V", "MVC", "DV")) for item in pl.items for t in item.tracks):
+                    credits.add(name)
+    return sorted(credits), extras
+
+
+def compiled_tiles(classes, arrays, extras, titles):
     """Return image rectangles, with a slot only where a menu assigns one."""
     images = {}
     for raw in classes:
@@ -246,7 +396,7 @@ def compiled_tiles(classes, arrays):
             if match := _BUTTON.search(name):
                 group = "A" if match[1].lower() == "audio" else "PG"
                 yield name, image, box, group + str(int(match[2]))
-            elif "su" in tokens and not {"none", "off"} & set(tokens):
+            elif {"su", "nor"}.intersection(tokens) and not {"none", "off"} & set(tokens):
                 for token in tokens:
                     if token in ("lang", "aud", "sub", "subs"):
                         menus["PG" if token.startswith("sub") else "A"][key] = (name, image, box)
@@ -263,6 +413,8 @@ def compiled_tiles(classes, arrays):
                 if key:
                     yield *fields[key], f"{group}{index}"
     arrays.update(row for row in _image_arrays(classes, images) if any(row))
+    if extras:
+        titles.update(_extra_buttons(classes, images, extras))
 
 
 def _read_button(image, ocr):
@@ -338,7 +490,7 @@ def _slider_rows(raw, images):
         value = pool.get(index) if isinstance(index, int) else None
         if not isinstance(value, str) or not value:
             continue
-        key = _identifier(value)
+        key = button_id(value)
         if "list" in key:
             kind = {"audiolist": "A", "subslist": "PG", "subtitlelist": "PG"}.get(key, "")
             ordinal = 0
@@ -381,4 +533,4 @@ def _archives(folder, check):
         except (OSError, ValueError, EOFError, NotImplementedError, BadZipFile, zlib.error):
             continue
         if classes:
-            yield classes
+            yield name, classes

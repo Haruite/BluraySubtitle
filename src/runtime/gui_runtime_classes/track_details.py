@@ -279,8 +279,8 @@ class TrackDetails(QWidget):
                     cache[key] = results
                 display(results or ({},), error)
 
-        items = tuple(chapter.timeline.items)
-        task = MediaReadTask(lambda cancel: DiscDemuxer(None, cancel).opening_times(sources, ranges, items), loaded)
+        timeline = chapter.timeline
+        task = MediaReadTask(lambda cancel: DiscDemuxer(None, cancel).opening_times(sources, ranges, timeline), loaded)
         dialog.finished.connect(lambda: task.cancel.set())
         QThreadPool.globalInstance().start(task)
 
@@ -332,14 +332,11 @@ class TrackDetails(QWidget):
         self.clips.clear()
         best, longest = 0, -1
         fields = row.get('_mpls_incompatible_fields', ())
-        active = []
         for i, occ in enumerate(row.get('_mpls_occurrences', ())):
             if not occ or not note:
                 continue
             item = note.chapter.timeline.items[i]
             duration = sum(max(0, min(item.end, b) - max(item.start, a)) for a, b in ranges) if ranges else item.end - item.start
-            if duration:
-                active.append(occ)
             if 'subpath' in occ:
                 self.extra.append(f"SubPath {occ['subpath']} · SubClip {occ['subclip']}")
 
@@ -355,8 +352,8 @@ class TrackDetails(QWidget):
                 self.clips.addItem(label, (str(path), pid))
         if row.get('_mpls_excluded_fields') and not fields:
             self.extra.insert(0, tr('Parameters are compatible within each selected output.'))
-        elif fields and ranges and active and all(len({occ.get(f) for occ in active}) == 1 for f in fields):
-            self.extra.insert(0, tr('Parameters agree in the main output. Other clips disable this track.'))
+        elif fields:
+            self.extra.insert(0, tr('Track parameters change between clips · {fields}').format(fields=', '.join(fields)))
         self.extra = list(dict.fromkeys(self.extra))
         if row.get('_mpls_bucket') == 'SecondaryVideoStreamEntries':
             self.extra.insert(0, tr('PiP video'))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -229,11 +230,24 @@ def automatic_matches(files, episodes, chapters):
     for episode in episodes:
         if episode.number is not None:
             numbers[episode.number].append(episode)
+    movie_subtitles = not chapters and all(ep.movie for ep in episodes)
     matches = []
     for file in files:
         match = None
         if not file.bonus and episodes:
-            choices = numbers.get(file.number, [])
+            number = file.number
+            if movie_subtitles:
+                # Both PLAYLIST/00800.chs.srt and Disc_00800.chs.srt identify
+                # the playlist directly. Never redirect a missing cut to another.
+                ids = set(re.findall(r"(?:^|[._ -])(?:mpls[._ -]*)?([0-9]{5})(?=$|[._ -])",
+                                     Path(file.label).stem, re.I))
+                if ids:
+                    targets = [ep for ep in episodes if Path(ep.playlist).name in ids]
+                    matches.append(targets[0] if len(ids) == len(targets) == 1 else None)
+                    continue
+                if number is not None:
+                    number = episode_number(file.label, explicit_only=True)
+            choices = numbers.get(number, [])
             if chapters and episodes[-1].ordinal == -1 and abs(episodes[-1].difference(file.seconds)) <= WHOLE_PLAYLIST_TOLERANCE:
                 match = episodes[-1]
             elif len(choices) == 1:
@@ -242,7 +256,7 @@ def automatic_matches(files, episodes, chapters):
                 close = [ep for ep in choices or episodes if abs(ep.difference(file.seconds)) <= 2]
                 if len(close) == 1:
                     match = close[0]
-            elif file.number is None and len(episodes) == 1 and episodes[0].movie:
+            elif number is None and len(episodes) == 1 and episodes[0].movie:
                 match = episodes[0]
             if match and chapters:
                 seconds = (match.window[1] - match.window[0]) / PTS_HZ

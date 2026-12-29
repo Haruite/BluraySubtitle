@@ -17,7 +17,7 @@ from typing import Callable, Optional
 import pycountry
 
 from src.bdmv import M2TS, MPLS, Chapter, pid_to_lang_from_m2ts_path
-from src.bdmv.mpls import tracks_for_windows
+from src.bdmv.mpls import selectable_track, tracks_for_windows
 from src.bdmv.m2ts import M2TSTiming, unsupported_disc_stream
 from src.core import disc_files
 from src.core.disc_stream import media_input
@@ -265,7 +265,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         # Track zero must remain selectable for audio-only and subtitle-only sources.
         streams = [
             {**stream, 'index': '' if stream.get('index') is None else str(stream['index'])}
-            for stream in (streams or []) if stream.get('_mpls_append_compatible') is not False
+            for stream in (streams or []) if selectable_track(stream)
         ]
         pid_lang = pid_to_lang or {}
 
@@ -314,8 +314,6 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         selected_zho_audio_track = ['', '']
         copy_sub_track: list[str] = []
         for stream_info in streams:
-            if stream_info.get('_mpls_append_compatible') is False:
-                continue
             codec_type = str(stream_info.get('codec_type') or '')
             if codec_type == 'audio':
                 codec_name = str(stream_info.get('codec_name') or '')
@@ -337,22 +335,16 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
                     copy_sub_track.append(str(stream_info.get('index') or ''))
         if not copy_sub_track:
             for stream_info in streams:
-                if stream_info.get('_mpls_append_compatible') is False:
-                    continue
                 if str(stream_info.get('codec_type') or '') in ('subtitle', 'subtitles'):
                     copy_sub_track.append(str(stream_info.get('index') or ''))
                     break
         if not selected_zho_audio_track[0] and not selected_eng_audio_track[0]:
             copy_audio_track: list[str] = []
             for stream_info in streams:
-                if stream_info.get('_mpls_append_compatible') is False:
-                    continue
                 if str(stream_info.get('codec_type') or '') == 'audio':
                     copy_audio_track.append(str(stream_info.get('index') or ''))
                     break
             for stream_info in streams:
-                if stream_info.get('_mpls_append_compatible') is False:
-                    continue
                 if str(stream_info.get('codec_type') or '') == 'audio':
                     lang = _get_lang(stream_info)
                     idx = str(stream_info.get('index') or '')
@@ -367,8 +359,6 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
                 copy_audio_track = [selected_eng_audio_track[0]]
             first_audio_index = 1
             for stream_info in streams:
-                if stream_info.get('_mpls_append_compatible') is False:
-                    continue
                 if str(stream_info.get('codec_type') or '') == 'audio':
                     first_audio_index = stream_info.get('index') or 1
                     break
@@ -854,7 +844,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
                 for row in mpls_rows
                 if str(row.get('codec_type') or '') == 'video'
                 and row['_mpls_source_path'] == os.path.normpath(mpls_path)
-                and row.get('_mpls_append_compatible') is not False
+                and selectable_track(row)
             ]
 
         # Reject stale or disabled selections before coalescing shared physical streams.
@@ -862,7 +852,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
             kind = 'subtitle' if name == 'subtitles' else name
             available = {
                 value for row in mpls_rows
-                if row.get('codec_type') in (kind, name) and row.get('_mpls_append_compatible') is not False
+                if row.get('codec_type') in (kind, name) and selectable_track(row)
                 for value in (row['_mpls_selection_key'], str(row.get('pid')))
             }
             missing = set(values) - available
@@ -874,7 +864,7 @@ class MediaInfoTrackMappingMixin(BluraySubtitleServiceBase):
         slots: list[dict[str, object]] = []
         consumed: set[tuple[str, str, int]] = set()
         for row in mpls_rows:
-            if row.get('_mpls_append_compatible') is False:
+            if not selectable_track(row):
                 continue
             track_type = str(row.get('codec_type') or '').strip().lower()
             if track_type == 'subtitle':

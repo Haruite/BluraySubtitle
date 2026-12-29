@@ -1980,3 +1980,11 @@ Remux and Encode automatically group authored playlist versions and camera angle
 ## BD-J menu artwork and playback tracks
 
 The scanner follows menu actions, Java image arrays and atlas rectangles to associate chapter captions and track labels with playback positions. It shares the image reader across layouts. Individual track comparisons replace whole-table rejection when a disc has been reauthored. Navigation tests cover missing images and reordered streams. Scans covered 23 local BD-J inputs, with audio and subtitle PIDs checked against mpv for two reauthored films. See [Menus and track names](../wiki/Blu-ray-Disc-Structure.md#menus-and-track-names).
+
+## Linked MKV segments for format changes
+
+Disc Remux and Encode share a planner that splits selected STN slots at format changes within each output. It reuses the ordered chapter and subtitle timelines across files, checks the rendered tracks before joining and reserves companion names before writing. Short extracts from five concert discs covered the 96 to 48 kHz LPCM transition. With one of these extracts, mpv kept the same selected audio track after both Remux and x264 encoding. Encoding to Opus produced a single 48 kHz MKV.
+
+## BD-J episode order and bonus classification
+
+The scanner uses numbered OnQ playlists and localized image resources for episode order and titles. Menu state files also supply playlist roles, chapter targets and track controls. A navigation test covers different episode lengths and duplicate base-layer versions. Disc scans confirmed four ordered episodes, localized credit sequences and equipment notices.

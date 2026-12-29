@@ -399,6 +399,9 @@ class FileMatching(QObject):
                     text = gui.t('Invalid episode number')
                 else:
                     text = 'EP' + (str(ep.number).zfill(2) if isinstance(ep.number, int) else ep.number)
+                if ep.movie and not self.chapters:
+                    duration = (ep.window[1] - ep.window[0]) / PTS_HZ
+                    text += f' · {Path(ep.playlist).name}.mpls · {get_time_str(duration)}'
                 if counts[ep.number] > 1:
                     text += f' · {ep.disc} / {i}'
             choices.append(text)

@@ -8,6 +8,7 @@ from src.core.disc_options import AUDIO_FORMATS, SUBTITLE_FORMATS, DiscSelection
 from src.core.media_language import normalize_track_language
 from .menu_text import content_label, menu_vocabulary
 from .project_resources import menu_background
+from .mpls import selectable_track
 from .track_names import commentary, slot_id
 
 
@@ -219,7 +220,7 @@ def available_track_ids(streams) -> dict[str, list[str]]:
     """Keep EL IDs for extraction while identifying which videos require an encoder."""
     result = {'video': [], 'audio': [], 'subtitle': []}
     for stream in streams or ():
-        if stream.get('_mpls_append_compatible') is False:
+        if not selectable_track(stream):
             continue
         key = str(stream.get('index', '')).strip()
         kind = str(stream.get('codec_type') or '')
@@ -240,7 +241,7 @@ def select_tracks(rows, options: DiscSelection, threshold):
         kind = row.get('codec_type')
         if kind == 'subtitles':
             kind = 'subtitle'
-        if kind not in allowed or row.get('_mpls_append_compatible') is False or row.get('_sp_excluded'):
+        if kind not in allowed or not selectable_track(row) or row.get('_sp_excluded'):
             continue
         if not getattr(options, kind + '_enabled'):
             continue
@@ -330,7 +331,8 @@ _BONUS_LABELS = {
     'Interactive menu': 'interactive', 'OVA': 'episode', 'Audio commentary': 'commentary',
     'Alternate menu version': 'variant', 'Separate program': 'program',
     'Copyright notice': 'notice', 'Playback notice': 'notice', 'Distributor logo': 'notice',
-    'Dub credits': 'credits', 'Test patterns': 'test',
+    'Dub credits': 'credits', 'Test patterns': 'test', 'Black screen': 'black',
+    'Bonus title card': 'part', 'Bonus source clip': 'part',
     'Main feature segment': 'feature_segment', 'Alternate feature version': 'feature_version',
     'Interviews and behind the scenes': 'featurette'
 }
@@ -393,6 +395,11 @@ def bonus_category(note, content, special, kind, *, variant, segment, startup, t
         cycle = note.chapter.loop_clip_count()
         if cycle and len(note.chapter.in_out_time) >= 8 * cycle:
             return 'loop'
+        if not cycle and note.playlist and "Repeated clips" in note.playlist.features:
+            # Looping backgrounds can be followed by held menu images and a short black tail.
+            windows = note.chapter.in_out_time
+            if len(windows) >= 8 and note.chapter.get_total_time_no_repeat() * 8 <= note.chapter.get_total_time():
+                return 'loop'
         if cycle == 1 and note.playlist and note.playlist.items and not any(
                 t.slot.startswith('A') for t in note.playlist.items[0].tracks):
             return 'loop'

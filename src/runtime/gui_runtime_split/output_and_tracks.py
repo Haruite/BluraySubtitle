@@ -13,6 +13,7 @@ from src.bdmv.audio_roles import episode_commentary_window
 from src.bdmv.chapter import PTS_HZ
 from src.bdmv.extra_content import confirmed_trim
 from src.bdmv.metadata import folder_name
+from src.bdmv.mpls import selectable_track
 from src.bdmv.navigation import MenuTitle
 from src.core import disc_files
 from src.bdmv.track_names import commentary
@@ -448,7 +449,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                               for pair in BluraySubtitle._mpls_track_mapping_signature(stream)}
                 for stream in self._main_mpls_track_rows(sp_mpls_path):
                     if (stream.get('codec_type') in ('audio', 'subtitle', 'subtitles')
-                            and stream.get('_mpls_append_compatible') is not False):
+                            and selectable_track(stream)):
                         pairs = BluraySubtitle._mpls_track_mapping_signature(stream)
                         if pairs and main_pairs.isdisjoint(pairs):
                             break
@@ -995,7 +996,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     label = note.content
                 if not menu_title and not caption and not variant and not hasattr(out_item, 'angle_part'):
                     menu_title = formats.sp_label(purpose, menu=is_menu)
-                if not label and special and not (caption and caption.heading and note and note.text()):
+                if not label and not purpose and special and not (caption and caption.heading and note and note.text()):
                     label = 'Still image' if special == 'single_frame' else 'Image gallery'
                 if not label and not (note and note.text()):
                     if m2ts_type in ('audio_only', 'subtitle_only', 'audio_with_subtitle'):
