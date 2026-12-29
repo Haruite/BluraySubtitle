@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from functools import cache
 from pathlib import Path
 from typing import Callable
@@ -25,6 +26,7 @@ from src.runtime.audio_conversion import (
     _identify_tracks, audio_gap_sidecar_path, pgs_compression_args, write_audio_gap_sidecar,
 )
 from src.runtime.disc_audio import prepare_audio
+from src.runtime.ordered_chapters import NS, flac_timestamps
 from src.runtime.disc_demux import DiscDemuxer, DiscMedia, Piece, Source, Track, disc_delays_ms
 from src.runtime.video_timeline import main_video_track
 from src.runtime.stream_naming import CONTAINER_SUFFIXES, OutputFormats, dv_selected
@@ -214,6 +216,10 @@ def plan_outputs(main_jobs, sp_jobs, *, main_rows=(), sp_rows=(), chapter_titles
                         raise ValueError(translate_text('SP row {row} has an invalid chapter range').format(
                             row=sp.entry_index))
                 attached, _, _ = sp_sources(sp, next_order, job.angle)
+                if sp.entry.episode_detail:
+                    for provider in attached:
+                        for slot in provider.slots:
+                            slot['_episode_commentary'] = True
                 sources.extend(attached)
                 next_order += len(sp.slots)
             output = row.output_path if row else name
@@ -330,7 +336,8 @@ def prepare_disc(job: DiscJob, reader: DiscDemuxer, work: Path, settings, *,
             shutil.copyfileobj(artwork, file)
         cover = str(local_cover)
     media = DiscMedia(tuple(tracks), duration, job.chapters, cover, fps, enhancement,
-                      work_folder=str(work), warnings=tuple(warnings), video_clips=video_clips, cover_name=job.cover_name)
+                      work_folder=str(work), warnings=tuple(warnings), video_clips=video_clips, cover_name=job.cover_name,
+                      edition_part=any(source.edition_part for source in sources))
     if enhancement and not encode:
         profile, layer = inspect_dolby_vision(enhancement, str(work / 'original.rpu'), check_cancel=reader.service._progress)
         mux_dolby_vision_layers(media.video, enhancement, convert_to_p81=profile == 7 and layer == 'MEL')
@@ -525,6 +532,8 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
         if not tracks:
             raise ValueError(translate_text('No tracks are selected for output: {path}').format(path=output))
         args = [require_tool_path('MKV_MERGE_PATH'), '-o', str(temporary)]
+        if media.edition_part:
+            args.extend(['--timestamp-scale', str(media.timestamp_scale)])
         chapter_file = media.chapter_file
         if chapter_file:
             if media.shift:
@@ -587,6 +596,9 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
                     inputs += ['--track-name', f'0:{track.name}']
                 if track.codec == 'pgs':
                     inputs.extend(pgs_compression_args(compress_pgs))
+                if (media.edition_part and track.codec == 'flac' and media.fps
+                        and len(parts) == 1 and piece.path.lower().endswith('.flac')):
+                    inputs.extend(flac_timestamps(piece.path, work, index, NS / Fraction(media.fps)))
                 if staged:
                     delay = 0
                 elif encoded:
@@ -626,7 +638,9 @@ def mux_disc(media: DiscMedia, output_file: str, work: Path, *, encoded_video_fi
             }.get(track.codec)
             if expected_codec and props.get('codec_id') != expected_codec:
                 raise RuntimeError(translate_text('Final track verification failed: {path}').format(path=output))
-            if any(str(props.get(k)) == '0' for k in ('tag_number_of_bytes', 'tag_number_of_frames')):
+            # A projected text track can deliberately contain only its header on a caption-free interval.
+            empty_text = media.edition_part and track.codec == 'external' and subtitle_file.endswith('.mks')
+            if not empty_text and any(str(props.get(k)) == '0' for k in ('tag_number_of_bytes', 'tag_number_of_frames')):
                 raise RuntimeError(translate_text('Final track verification failed: {path}').format(path=output))
         if save_gaps:
             duration = (media.duration + media.shift) / PTS_HZ

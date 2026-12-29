@@ -114,6 +114,24 @@ A single-track MKA can preserve gaps between audio segments. The filename delay 
 
 Track assembly and Encode with Demux input share a track table that recognizes common BluraySubtitle, eac3to and DGDemux filenames. It matches tracks, chapters and covers within each folder. Tracks with the same output name are muxed in table order. Output preserves relative paths, copies companion files and skips unchecked tracks.
 
+## Ordered chapters and editions
+
+A Matroska edition describes a playback sequence. Ordered chapters can jump to an earlier point in the same file or reference a segment in another MKV by its Segment UID. For example, two cuts can play A–B–C and A–D–C while storing A and C only once. The container duration can exceed the running time of either cut. Use a player with ordered chapter support, such as mpv, and select the edition there. Players that ignore the order may play the alternate scenes after the default cut.
+
+With disc input, choosing **Multi-edition MKV** in Remux or Encode groups recognized video versions automatically. This works before or after loading a disc. Automatic grouping looks for shared source intervals and different footage. When the disc menu identifies a whole alternate episode, the other episodes can establish the playlist match without contributing footage to that output. Each authored camera angle can supply an edition from the same playlist. The first main row supplies the filename and track selection. On multi-angle discs, the angle selected in the playlist table is the default. Open **Editions…** to exclude versions or change their names. A row without an alternate remains an ordinary MKV.
+
+Each edition keeps its own chapter marks. The default cut is stored in full. Additional cuts reuse matching M2TS intervals on the same source clock, including part of a longer clip. The remaining scenes usually go into the same file. When Remux includes a Dolby Vision enhancement layer, linking is enabled initially because some players skip frames during in-file Profile 7 jumps. You can change this in **Editions…**. Enabling segment linking puts them in one companion named `<stem>.segments.mkv`. Move the pair together. The main file plays the default edition. Opening the companion alone plays the stored differences in physical order.
+
+All editions need compatible tracks. Hover over the main filename to see which default tracks were excluded. If a manual track selection is incompatible, review **Editions…** before starting. Silent and duplicate track removal is disabled for grouped outputs because a short scene can contain silence in an otherwise active track. Turn off audio gap export before grouping.
+
+Embedded subtitle tracks follow the selected scenes. A single subtitle file can serve multiple editions if the durations match and every shared interval occupies the same playback time. Check that the dialogue and signs actually match both versions. For soft subtitles or burn-in, use SRT, ASS or SSA. Cues spanning a cut continue on the next scene. Timed effects in an ASS cue can restart at the cut. In external mode, Encode copies the subtitle once beside the main file. For different timelines, use the authored subtitle tracks or expand one edition at a time and supply its own file.
+
+When encoding from a disc, the default video and the remaining physical intervals are encoded separately with the same row settings. If a replacement uses a whole new clip, the entire clip is encoded. The application does not search for matching frames in different clips.
+
+A complete creditless episode can share commentary with the regular episode. Keep the matching commentary row checked in the SP table. Keep the LPCM program audio and LPCM commentary selected. The program checks the episode length, internal marks and positions of shared scenes, then compares the decoded program audio of each alternate scene with the same interval on the main timeline. The commentary samples for those intervals come from the original commentary track. A separate commentary that cannot be matched during planning stays an SP. If decoded audio fails the check during muxing, the output stops to prevent misplaced commentary. No opening or ending is substituted from a separate extra.
+
+When encoding an existing MKV, the reader resolves links within the same folder and checks the selected edition against the source files. A missing or ambiguous UID, incompatible tracks or a nested edition reference can prevent expansion. Standard MKV and MP4 use the selected playback order. Cuts between independently decodable frames can require a large temporary lossless SDR file. HDR and Dolby Vision cuts that would lose metadata stop with an error. Choose **Multi-edition MKV** to keep all editions and consolidate linked scenes into the output file.
+
 ## Subtitle models
 
 Subtitles fall into two broad models:

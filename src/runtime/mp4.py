@@ -27,8 +27,8 @@ def fallback_message(reason: str) -> str:
 
 
 def ordinary_cover(filename, mime, description=''):
-    return (not description and filename.lower() in ('cover.jpg', 'cover.jpeg', 'cover.png')
-            and mime in ('image/jpeg', 'image/png'))
+    return not description and (filename.lower(), mime) in (
+        ('cover.jpg', 'image/jpeg'), ('cover.jpeg', 'image/jpeg'), ('cover.png', 'image/png'))
 
 
 def incompatibility(*, videos=1, subtitles=False, attachments=False, stereo=False, gaps=False,
@@ -243,18 +243,32 @@ def disc_output(media, work, stage_video, cancel_event, *, encoded=False, timed=
                 packets=packets, cover=bool(media.cover), start=start)
 
 
-def simple_chapters(xml: str) -> bool:
-    editions = chapter_tree(xml).findall('EditionEntry')
+def simple_chapters(xml: str, duration_ns=None) -> bool:
+    return simple_chapter_tree(chapter_tree(xml), duration_ns)
+
+
+def simple_chapter_tree(root, duration_ns=None) -> bool:
+    editions = root.findall('EditionEntry')
     if len(editions) != 1:
         return False
     edition = editions[0]
+    atoms = edition.findall('ChapterAtom')
+    # FFmpeg materializes implicit MP4 chapter ends while staging the video in MKV.
+    for index, atom in enumerate(atoms):
+        if end := atom.findtext('ChapterTimeEnd'):
+            following = (time_ns(atoms[index + 1].findtext('ChapterTimeStart'))
+                         if index + 1 < len(atoms) else duration_ns)
+            if following is None or abs(time_ns(end) - following) > 1_000_000:
+                return False
     return (edition.findtext('EditionFlagOrdered', '0') == '0'
-            and edition.findtext('EditionFlagHidden', '0') == '0'
+            and edition.findtext('EditionFlagHidden', '0') == '0' and edition.find('EditionDisplay') is None
             and all(len(atom.findall('ChapterDisplay')) <= 1
                     and atom.find('ChapterAtom') is None and atom.find('ChapterSegmentUID') is None
+                    and atom.find('ChapterSegmentUUID') is None and atom.find('ChapterSegmentEditionUID') is None
+                    and atom.find('ChapProcess') is None and atom.find('ChapterTrack') is None
                     and atom.findtext('ChapterFlagHidden', '0') == '0'
                     and atom.findtext('ChapterFlagEnabled', '1') == '1'
-                    for atom in edition.findall('ChapterAtom')))
+                    for atom in atoms))
 
 
 def _truehd_clock(stream, props, offset):
@@ -289,7 +303,8 @@ def matroska_output(source, cancel_event, *, tracks, cover, original, passthroug
         args += ['-i', str(original)]
         originals = [s for s in _inspect(original, cancel_event)['streams'] if s['codec_type'] == 'audio']
     chapters = [(float(row['start_time']), row.get('tags', {}).get('title', '')) for row in info['chapters']]
-    if chapters and not simple_chapters(read_chapters(source, cancel_event)):
+    duration = video.get('tags', {}).get('DURATION')
+    if chapters and not simple_chapters(read_chapters(source, cancel_event), time_ns(duration) if duration else None):
         raise ValueError(translate_text('The selected video or chapter layout requires Matroska.'))
     if chapters and chapters[0][0] > 0:
         chapters.insert(0, (0, translate_text('Pre-roll')))

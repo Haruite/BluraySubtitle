@@ -29,6 +29,18 @@ def clock_ns(ns: int) -> str:
     return f'{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}.{digits}'
 
 
+def mp4_chapters(rows):
+    # MP4 presents a sequence of point chapters. Its inferred ends must follow edits to the next start.
+    root = chapter_tree('')
+    for chapter in rows:
+        atom = ET.SubElement(root[0], 'ChapterAtom')
+        ET.SubElement(atom, 'ChapterTimeStart').text = clock_ns(round(float(chapter['start_time']) * NS))
+        display = ET.SubElement(atom, 'ChapterDisplay')
+        ET.SubElement(display, 'ChapterString').text = chapter.get('tags', {}).get('title', '')
+        ET.SubElement(display, 'ChapterLanguage').text = 'und'
+    return chapter_xml(root)
+
+
 def read_chapters(path, cancel=None) -> str:
     if Path(path).suffix.lower() == '.mp4':
         result = run_command([require_tool_path('FFPROBE_PATH'), '-v', 'error', '-show_chapters',
@@ -36,14 +48,7 @@ def read_chapters(path, cancel=None) -> str:
                              cancel_event=cancel)
         if result.returncode:
             raise ValueError(result.stderr or tr('Chapter extraction failed'))
-        root = chapter_tree('')
-        for chapter in json.loads(result.stdout)['chapters']:
-            atom = ET.SubElement(root[0], 'ChapterAtom')
-            ET.SubElement(atom, 'ChapterTimeStart').text = clock_ns(round(float(chapter['start_time']) * NS))
-            display = ET.SubElement(atom, 'ChapterDisplay')
-            ET.SubElement(display, 'ChapterString').text = chapter.get('tags', {}).get('title', '')
-            ET.SubElement(display, 'ChapterLanguage').text = 'und'
-        return ET.tostring(root, encoding='unicode')
+        return mp4_chapters(json.loads(result.stdout)['chapters'])
     result = run_command([require_tool_path('MKV_EXTRACT_PATH'), str(path), 'chapters'],
                          capture_output=True, text=True, encoding='utf-8-sig', cancel_event=cancel)
     if result.returncode not in (0, 1) or not result.stdout.strip():

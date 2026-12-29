@@ -403,6 +403,16 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             item.setToolTip(path)
             table.setItem(row, columns['filename'], item)
             table.setItem(row, columns['ep_duration'], QTableWidgetItem(get_time_str(file.duration)))
+            editions = None
+            if file.presentation:
+                editions = StyledComboBox(table)
+                for entry in file.presentation.editions:
+                    editions.addItem(f'{entry.name} · {get_time_str(entry.duration / 1e9)}', entry.index)
+                editions.setCurrentIndex(editions.findData(file.presentation.current.index))
+                editions.setToolTip(self.t('Choose the edition to play or expand. Multi-edition MKV keeps all editions.'))
+                table.setCellWidget(row, columns['ep_duration'], editions)
+                from src.runtime.gui_runtime_classes.video_container import refresh_files
+                editions.currentIndexChanged.connect(lambda: refresh_files(self))
             output = RelativeOutputItem(os.path.basename(path), relative)
             output.setData(Qt.ItemDataRole.UserRole, path)
             table.setItem(row, columns['output_name'], output, editable=True)
@@ -413,8 +423,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 table.setCellWidget(row, columns['language'], language)
                 editor = EpisodeSubtitleEdit(self, (os.path.normcase(path), 0), row, columns['sub_path'], language, '')
                 table.setCellWidget(row, columns['sub_path'], editor)
-                player.clicked.connect(lambda _, path=path, field=editor:
-                                       self._play_video_file(path, episode_subtitle=field.item.text()))
+                player.clicked.connect(lambda _, path=path, field=editor, combo=editions:
+                                       self._play_video_file(path, episode_subtitle=field.item.text(),
+                                                             edition=combo.currentData() if combo else None))
                 self.ensure_encode_row_widgets(row, table)
             else:
                 player.clicked.connect(partial(self._play_video_file, path))
@@ -424,7 +435,14 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             button.clicked.connect(partial(self.on_edit_tracks_from_mkv_row, table, path))
             table.setCellWidget(row, columns['edit_tracks'], button)
             for field, editor in (('chapters', ChapterEditor), ('attachments', AttachmentEditor)):
-                table.setCellWidget(row, columns['edit_' + field], container_edit_button(self, file, field, editor))
+                if field == 'chapters' and editions:
+                    from src.runtime.gui_runtime_classes.video_container import show_edition
+                    view = QToolButton(table)
+                    view.setText(self.t('Chapters'))
+                    view.clicked.connect(partial(show_edition, self, file, editions))
+                    table.setCellWidget(row, columns['edit_chapters'], view)
+                else:
+                    table.setCellWidget(row, columns['edit_' + field], container_edit_button(self, file, field, editor))
             self._ensure_default_track_config_for_mkv(path)
         self._update_3d_controls()
         self._resize_table_columns_for_language(table)
@@ -873,8 +891,13 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                 video = bool(options['video_tracks'])
                 sub = self.table2.item(i, columns['sub_path'])
                 lang = self.table2.cellWidget(i, columns['language'])
+                presentation = file.presentation
+                if presentation and self.video_container_combo.currentData() != 'editions':
+                    combo = self.table2.cellWidget(i, columns['ep_duration'])
+                    presentation = replace(presentation, selected=combo.currentData())
                 main_rows.append(EncodeRow(
                     source_path=path, output_path=output_path, source_signature=file.signature,
+                    presentation=presentation,
                     vpy_path=self.get_vpy_path_from_row(i) if video else '', materialized_vpy=video,
                     subtitle_path=sub.text().strip() if sub else '',
                     subtitle_language=str(lang.currentData() or lang.currentText() or '') if lang else '',
@@ -1510,6 +1533,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
         controls = self.content_scroll.widget() if len(requests) > 1 else self.remux_mode_row
         controls.setEnabled(False)
         self.video_container_combo.setEnabled(False)
+        self.editions_button.setEnabled(False)
         worker.progress.connect(self._on_exe_button_progress_value)
         worker.label.connect(self._on_exe_button_progress_text)
 
@@ -1523,6 +1547,7 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
             self._encode_thread = None
             controls.setEnabled(True)
             self.video_container_combo.setEnabled(True)
+            self.editions_button.setEnabled(True)
             self._reset_exe_button()
             if self._close_pending:
                 return
@@ -1767,6 +1792,9 @@ class ActionsAndDialogsMixin(BluraySubtitleGuiBase):
                     isinstance(main_btn, QToolButton) and main_btn.isChecked())
                 if isinstance(main_btn, QToolButton):
                     main_btn.setChecked(checked)
+                    if not checked and getattr(info, 'edition_groups', None):
+                        from src.runtime.gui_runtime_classes.edition_selection import release_groups
+                        release_groups(self, row_mpls)
 
                 play_btn = info.cellWidget(mpls_index, MPLS_INFO_LABELS.index('play'))
                 if play_btn:

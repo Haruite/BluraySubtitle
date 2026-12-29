@@ -289,6 +289,10 @@ class DiscTasks(QWidget):
             gui._refresh_all_table_headers()
             gui._refresh_language_column_defaults()
             editor.language = gui._language_code
+        # A saved editor can outlive a change of the shared container choice.
+        from .edition_selection import enabled
+        if gui.table2.rowCount() and enabled(gui) != getattr(gui.table1, 'editions_active', False):
+            gui._recompute_sp_output_names()
         gui._refresh_table_descriptions()
         for table in (gui.table1, gui.table2, gui.table3):
             table.height_handle.fit_height()

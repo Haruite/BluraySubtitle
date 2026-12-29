@@ -2113,7 +2113,7 @@ Audio extraction failed for track {track}; keeping the original: {path} ({error}
 Could not detect audio timeline: {path}
 mkvextract did not create the Dolby Vision video track: {path}
 mkvmerge did not create the Dolby Vision base-layer MKV: {path}
-mkvextract not found
+
 Attachment extraction failed
 Track extraction failed
 Chapter extraction failed
@@ -2537,3 +2537,49 @@ MP4 video or track layout verification failed.
 MP4 audio timing or track metadata verification failed.
 MP4 chapter verification failed.
 Audio conversion failed. The original track was kept.
+Check alternate playlists to include them in one main output. Edit the edition names here.
+Check the main rows selected for multi-edition MKV.
+Choose the edition to play or expand. Multi-edition MKV keeps all editions.
+Default edition
+Default edition · {name}
+Edition name
+Editions…
+Empty MKV edition · {name}
+Included in {name}. Change it in Editions.
+Incompatible tracks in linked MKV segment · {path}
+Invalid chapter time range in edition {name} · {path}
+Keep linked files together. Silent and duplicate tracks are retained across editions.
+Matroska edition mux failed.
+Missing or ambiguous linked MKV segment {uid} in {path}
+Multi-edition MKV
+Multi-edition MKV requires one main playlist with its own video and tracks.
+Nested edition links or chapter commands cannot be expanded safely · {path}
+No alternate playlists with shared video were found for the checked main rows.
+No common video track for {name}.
+No distinct shared video version found in {name}.
+Playlist
+Preparing MKV editions · {name}
+
+Shared video
+Store alternate scenes in a linked .segments.mkv file
+The edition cuts do not match independently decodable frames · {path}
+The main selection or cut changed. Review Editions before starting.
+These tracks will be unchecked for the main playlist. All editions use its remaining tracks.
+Track {track} is not shared with {name}. Select common tracks.
+Tracks unavailable in other editions
+Use common tracks
+Wait for the disc scan to finish.
+
+Reopen this task tab to refresh its output rows after switching containers.
+All editions use the default edition’s track selection and output name.
+Some tracks are unavailable across editions. Review the main filename or Editions.
+Cannot align commentary with {name}.
+Extracting track…
+Export timed text as SRT. Styling may change.
+MP4 uses start times and titles. Each chapter ends at the next start or the end of the video. Drop XML or OGM text here to import.
+These chapter fields require MKV. The output will use MKV if you keep them.
+MP4 keeps one cover.jpg, cover.jpeg or cover.png without a description. Other attachments or a custom UID require MKV.
+Disable audio gap export for multi-edition MKV.
+Editions have different timelines. Choose one edition or remove the shared subtitle · {path}
+Shared subtitles for multiple editions must be SRT, ASS or SSA · {path}
+Linked segments are recommended for Dolby Vision Profile 7. Some players skip frames on in-file jumps.

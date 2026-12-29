@@ -1,16 +1,14 @@
 """Target module for track/chapter/attachment editing methods."""
 import os
-import shutil
-import tempfile
 import traceback
 from functools import partial
 from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QThreadPool, Qt
 from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import QDialog, QVBoxLayout, QWidget, QHBoxLayout, QPushButton, \
+from PyQt6.QtWidgets import QDialog, QVBoxLayout, QWidget, QHBoxLayout, QPushButton, QProgressDialog, \
     QLabel, QTableWidget, QTableWidgetItem, QToolButton, QHeaderView, QComboBox
 
 from src.bdmv.chapter import Chapter, PTS_HZ
@@ -22,12 +20,12 @@ from src.runtime.gui_runtime_classes.media_names import DiscMediaNames
 from src.runtime.gui_runtime_classes.sp_table_items import SP_STANDALONE_TRACKS_ROLE
 from src.runtime.stream_naming import dv_selected
 from src.core import disc_files
-from src.core import get_mkvtoolnix_ui_language, ENCODE_SP_LABELS
-from src.core.tool_paths import tool_path
-from src.exports.utils import run_command, mkv_codec_id_is_dts_family, print_terminal_line
+from src.core import ENCODE_SP_LABELS
+from src.exports.utils import print_terminal_line
 from src.runtime.audio_conversion import is_lossless_audio_codec
 from src.runtime.disc_demux import standalone_starts
-from src.runtime.matroska_input import ContainerEdits
+from src.runtime.matroska_input import ContainerEdits, extract_track
+from src.runtime.gui_runtime_classes.media_read_task import MediaReadTask
 from src.runtime.gui_runtime_classes.custom_table_widget import SelectionTableWidget, StyledComboBox
 from src.runtime.gui_runtime_classes.disc_table_widget import audio_role_detail
 from src.runtime.gui_runtime_classes.track_details import TrackDelayItem, TrackDetails, main_ranges
@@ -36,46 +34,6 @@ from src.runtime.services import BluraySubtitle
 from src.runtime.video_timeline import main_video_track
 from src.runtime.sp import SpEntry, media_track_key
 from .gui_base import BluraySubtitleGuiBase
-
-
-_MKV_CODEC_INFO: dict[str, tuple[str, str]] = {
-    'A_AAC': ('aac', '.aac'),
-    'A_AC3': ('ac3', '.ac3'),
-    'A_ALAC': ('', '.caf'),
-    'A_DTS': ('dts', '.dts'),
-    'A_EAC3': ('eac3', '.ac3'),
-    'A_FLAC': ('flac', '.flac'),
-    'A_MLP': ('truehd', '.thd'),
-    'A_MPEG/L2': ('mp2', '.mp2'),
-    'A_MPEG/L3': ('mp3', '.mp3'),
-    'A_OPUS': ('', '.opus'),
-    'A_PCM/INT/BIG': ('lpcm', '.wav'),
-    'A_PCM/INT/LIT': ('lpcm', '.wav'),
-    'A_TRUEHD': ('truehd', '.thd'),
-    'A_TTA1': ('', '.tta'),
-    'A_VORBIS': ('', '.ogg'),
-    'A_WAVPACK4': ('', '.wv'),
-    'S_ASS': ('', '.ass'),
-    'S_HDMV/PGS': ('', '.sup'),
-    'S_HDMV/TEXTST': ('', '.textst'),
-    'S_SSA': ('', '.ass'),
-    'S_TEXT/ASCII': ('', '.srt'),
-    'S_TEXT/ASS': ('', '.ass'),
-    'S_TEXT/SSA': ('', '.ass'),
-    'S_TEXT/USF': ('', '.usf'),
-    'S_TEXT/UTF8': ('', '.srt'),
-    'S_TEXT/WEBVTT': ('', '.vtt'),
-    'S_VOBSUB': ('', '.sub'),
-    'V_MPEG1': ('', '.mpg'),
-    'V_MPEG2': ('', '.mpg'),
-    'V_MPEG4/ISO/AVC': ('', '.h264'),
-    'V_MPEG4/ISO/HEVC': ('', '.h265'),
-    'V_MS/VFW/FOURCC': ('', '.avi'),
-    'V_REAL': ('', '.rm'),
-    'V_THEORA': ('', '.ogg'),
-    'V_VP8': ('', '.ivf'),
-    'V_VP9': ('', '.ivf'),
-}
 
 
 _MPLS_TRACK_LABELS = {
@@ -88,6 +46,29 @@ _MPLS_TRACK_LABELS = {
     'SecondaryPGStreamEntries': 'Secondary subtitle #{number}',
     'DVStreamEntries': 'Dolby Vision video #{number}',
 }
+
+
+def _extract_track(gui, parent, source, stream):
+    dialog = QProgressDialog(gui.t('Extracting track…'), gui.t('Cancel'), 0, 0, parent)
+    dialog.setWindowTitle(Path(source).name)
+    dialog.setMinimumDuration(0)
+
+    def complete(cancel, folder, error):
+        if not cancel.is_set():
+            dialog.accept()
+            if error:
+                gui._show_error_dialog(error)
+            else:
+                gui.open_folder_path(folder)
+
+    task = MediaReadTask(partial(extract_track, source, stream), complete)
+    dialog.canceled.connect(task.cancel.set)
+    QThreadPool.globalInstance().start(task)
+    try:
+        dialog.exec()
+    finally:
+        task.cancel.set()
+        dialog.deleteLater()
 
 
 def _mpls_logical_track_presentation(stream: dict[str, object], translate, *, read_only=False, audio_role=None) -> dict[str, str]:
@@ -306,34 +287,6 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
             cfg_out[str(key)] = m
         self._track_lossless_audio_config = cfg_out
         self._refresh_media_names()
-
-    def _extract_track_to_temp_and_open(self, mkv_path: str, track_id: int, codec_id: str):
-        if not tool_path("MKV_EXTRACT_PATH"):
-            AnimatedMessageBox.information(self, ' ', self.t('mkvextract not found'))
-            return
-        codec_id = str(codec_id or '').strip()
-        codec_key = 'A_DTS' if mkv_codec_id_is_dts_family(codec_id) else (
-            'A_AAC' if codec_id.startswith('A_AAC') else ('V_REAL' if codec_id.startswith('V_REAL/') else codec_id)
-        )
-        extension = (_MKV_CODEC_INFO.get(codec_key) or ('', '.bin'))[1]
-        temporary_directory = tempfile.mkdtemp(prefix='BluraySubtitle_extract_')
-        output_path = os.path.join(temporary_directory, f'track{track_id}{extension}')
-        try:
-            result = run_command(
-                [tool_path("MKV_EXTRACT_PATH"), '--ui-language', get_mkvtoolnix_ui_language(), mkv_path,
-                 'tracks', f'{track_id}:{output_path}'],
-                capture_output=True, text=True, encoding='utf-8', errors='ignore',
-            )
-        except Exception:
-            shutil.rmtree(temporary_directory, ignore_errors=True)
-            self._show_error_dialog(traceback.format_exc())
-            return
-        if result.returncode not in (0, 1) or not os.path.isfile(output_path):
-            output = ((result.stdout or '') + '\n' + (result.stderr or '')).strip()
-            shutil.rmtree(temporary_directory, ignore_errors=True)
-            self._show_error_dialog(output or self.t('Track extraction failed'))
-            return
-        self.open_folder_path(temporary_directory)
 
     def _parse_stream_pid(self, raw_id: object) -> Optional[int]:
         if isinstance(raw_id, int):
@@ -599,17 +552,12 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                     if source_mkv and is_mkvinfo and s.get('track_id') is not None:
                         btn = QToolButton(table)
                         btn.setText(self.t('extract'))
-                        btn.setToolTip(btn.text())
-                        try:
-                            tid = int(s['track_id'])
-                        except Exception:
-                            tid = -1
-                        cid = str(s.get('codec_id') or '')
-                        if tid >= 0:
-                            btn.clicked.connect(partial(self._extract_track_to_temp_and_open, source_mkv, tid, cid))
-                            table.setCellWidget(r, c, btn)
+                        if s.get('codec_name') == 'mov_text':
+                            btn.setToolTip(self.t('Export timed text as SRT. Styling may change.'))
                         else:
-                            table.setItem(r, c, QTableWidgetItem(''))
+                            btn.setToolTip(btn.text())
+                        btn.clicked.connect(partial(_extract_track, self, dlg, source_mkv, s))
+                        table.setCellWidget(r, c, btn)
                     else:
                         table.setItem(r, c, QTableWidgetItem(''))
                     continue
@@ -618,7 +566,7 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
                 elif key == 'track_type' and is_mkvinfo:
                     v = s.get('track_type', codec_type)
                 elif key == 'codec_id' and is_mkvinfo:
-                    v = s.get('codec_id', s.get('codec_name', ''))
+                    v = s.get('codec_id') or s.get('codec_name', '')
                 elif key == 'language':
                     if is_mkvinfo:
                         v = s.get('language', s.get('lang', 'und'))
@@ -1061,6 +1009,9 @@ class TrackAttachmentEditingMixin(BluraySubtitleGuiBase):
 
     def on_edit_tracks_from_mpls(self, mpls_path: str):
         try:
+            if self.get_selected_function_id() in (3, 4) and self.video_container_combo.currentData() == 'editions':
+                from src.runtime.gui_runtime_classes.edition_selection import track_owner
+                mpls_path = track_owner(self, mpls_path)
             if self.get_selected_function_id() == 5:
                 # Inspect only this source playlist, in original STN order.
                 streams = sorted(self._read_mpls_track_info(mpls_path), key=lambda row: (

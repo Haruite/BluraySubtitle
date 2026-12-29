@@ -533,7 +533,7 @@ def app_config_from_mapping(raw: dict[str, Any]) -> AppConfig:
             choices[key] = _number_value(disc, key, default, 0, 86400)
     remux = _object_section(raw, "remux")
     video_container = _string_value(remux, "video_container", "mkv")
-    if video_container not in ("mkv", "mp4"):
+    if video_container not in ("mkv", "mp4", "editions"):
         raise ValueError(translate_text("Unsupported video container · {value}").format(value=video_container))
     title_language = _string_value(remux, "disc_title_language", "auto")
     if title_language not in ("auto", "jpn", "eng", "zho"):

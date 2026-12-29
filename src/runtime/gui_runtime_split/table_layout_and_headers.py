@@ -264,6 +264,8 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
                 else:
                     # Native item painting needs room for its text margins as well as the timestamp.
                     width = max(width, text_width + 16)
+            elif key == 'ep_duration' and any(table.cellWidget(r, column) for r in range(table.rowCount())):
+                width = max(width, 210)
             elif key == 'path' and disc_table:
                 continue
             elif key == 'play' and disc_table:

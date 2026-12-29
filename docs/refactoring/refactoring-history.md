@@ -1972,3 +1972,7 @@ The reader now checks numbered jumps and menu chapter tables independently of Pl
 ## MP4 output for Remux and Encode
 
 Remux and Encode share a container selector with MKV as the default. Each video row reserves both destinations when MP4 is requested. MKVToolNix supplies the video timeline and FFmpeg writes a private MP4 for verification. A failed check retains MKV and reports the reason on the output filename. Encode also accepts MP4 as Remux input. Tests covered 138 disc inputs, paired AVC fields, delayed audio, chapters, Dolby Vision and fallback without overwriting existing files. See [MP4 muxing tests](../development/media-pipeline-and-tool-selection.md#mp4-muxing-tests).
+
+## Ordered chapters and shared video editions
+
+Remux and Encode automatically group authored playlist versions and camera angles by physical clip and clock. Ordered Matroska editions can share footage in one file or use Segment UID links. Encode can expand one edition or retain the set. A full creditless episode expanded to the same 34,312 video frames as the standalone playlist. Two episodes also shared LPCM commentary after checks of the chapter clocks and decoded program samples. FLAC packet boundaries follow the video frame grid where the sample rate permits it to avoid losing audio on ordered seeks. Shared text subtitles are mapped between playback and storage times. Expanding one edition also clips embedded text cues at scene boundaries. Linked Profile 7 samples retained both angles and all video frames across the tested joins.

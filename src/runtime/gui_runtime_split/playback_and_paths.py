@@ -330,8 +330,8 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
         except (ValueError, RuntimeError, OSError) as exc:
             self._show_error_dialog(str(exc))
 
-    def _play_video_file(self, path: str, *, episode_subtitle: str | None = None) -> None:
-        if self._app_config.ui.video_player == "system" and not disc_files.image_path(path):
+    def _play_video_file(self, path: str, *, episode_subtitle: str | None = None, edition: int | None = None) -> None:
+        if edition is None and self._app_config.ui.video_player == "system" and not disc_files.image_path(path):
             self.open_file_path(path)
             return
         if not disc_files.isfile(path):
@@ -339,6 +339,8 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
             return
         try:
             arguments = [f'--sub-file={episode_subtitle}'] if episode_subtitle else []
+            if edition is not None:
+                arguments.extend(['--ordered-chapters=yes', f'--edition={edition}'])
             if episode_subtitle is not None:
                 arguments.append('--sub-auto=no')
             self._start_mpv_playback(require_tool_path("MPV_PATH"), [*arguments, path], path)

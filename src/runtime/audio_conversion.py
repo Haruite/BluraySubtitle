@@ -40,6 +40,7 @@ class AudioEncodingSettings(AudioPreferences):
     """Audio encoder values captured from application settings at task launch."""
 
     standalone_m4a: bool = False
+    flac_block_size: int = 0
 
     @property
     def cleanup_enabled(self) -> bool:
@@ -775,6 +776,7 @@ def _encode_wave64_to_flac(
             flac_succeeded = run_command([
                 flac_encoder,
                 f'-{audio_encoding.flac_compression_level}',
+                *([f'--blocksize={audio_encoding.flac_block_size}'] if audio_encoding.flac_block_size else []),
                 '-j',
                 str(os.cpu_count() or 1),
                 '-f',
@@ -814,6 +816,8 @@ def _encode_wave64_to_flac(
             '-bits_per_raw_sample',
             '24',
         ])
+    if audio_encoding.flac_block_size:
+        conversion_command.extend(['-frame_size', str(audio_encoding.flac_block_size)])
     conversion_command.extend([
         '-compression_level',
         str(audio_encoding.ffmpeg_flac_compression_level),
@@ -1908,8 +1912,9 @@ def mux_with_audio_conversion(
 
             def export_mp4():
                 attachments = output_info.get('attachments', [])
-                if len(attachments) > 1 or any(not mp4.ordinary_cover(
-                        a.get('file_name', ''), a.get('content_type', ''), a.get('description')) for a in attachments):
+                if (len(attachments) > 1 or any(not mp4.ordinary_cover(
+                        a.get('file_name', ''), a.get('content_type', ''), a.get('description')) for a in attachments)
+                        or any(a.uid for a in container_edits.attachments or ())):
                     raise ValueError(mp4.incompatibility(attachments=True))
                 if stereo_mode or sum(t['type'] == 'video' for t in output_tracks) != 1:
                     raise ValueError(translate_text('The selected video or chapter layout requires Matroska.'))

@@ -946,6 +946,7 @@ class SettingsDialog(AnimatedDialog):
         self.video_container = QComboBox(mux_group)
         self.video_container.addItem("MKV", "mkv")
         self.video_container.addItem("MP4", "mp4")
+        self.video_container.addItem(self.t("Multi-edition MKV"), "editions")
         container_form.addRow(self.t("Default for Remux and Encode"), self.video_container)
         mux_layout.addLayout(container_form)
         self.compress_pgs_checkbox = QCheckBox(self.t("Compress PGS subtitles with zlib"), mux_group)

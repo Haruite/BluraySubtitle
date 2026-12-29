@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
 
 from src.bdmv.chapter import PTS_HZ
 from src.core.i18n import translate_text as tr
+from src.runtime import mp4
 from src.runtime.matroska_chapters import (
     NS, chapter_rows, chapter_tree, chapter_xml, check_chapter_file, clock_ns, display_language,
     edit_display, read_chapters, set_field, time_ns, validate_chapters,
@@ -60,6 +61,7 @@ class _Editor(MediaDetailsDialog):
         self.gui = gui
         self.file = file
         self.edits = edits
+        self.mp4_output = gui.video_container_combo.currentData() == 'mp4' and Path(file.path).suffix.lower() != '.mka'
         self.pending = None
         self.ready = True
         self.setWindowTitle(f'{title} · {Path(file.path).name}')
@@ -172,25 +174,39 @@ class ChapterEditor(_Editor):
         self.tools.addStretch(1)
         self.button(tr('Import'), self.browse)
         self.button(tr('Export'), self.export)
-        self.hint.setText(tr('Drop chapter XML or OGM text here to import. Leave the end blank for a point chapter.'))
         self.table.dropped.connect(self.load_files)
         self.table.itemChanged.connect(self.changed)
         self.original = None
         self.rows = []
-        if file.has_chapters:
+        if file.chapter_document:
+            self.loaded(file.chapter_document)
+        elif file.has_chapters:
             self.ready = False
             self.restore()
         else:
             self.loaded('')
 
     def loaded(self, xml):
-        original = chapter_xml(chapter_tree(xml))
-        self.load(original if self.edits.chapters is None else self.edits.chapters)
-        self.original = original
+        self.original = chapter_xml(chapter_tree(xml))
+        self.load(self.original if self.edits.chapters is None else self.edits.chapters)
         self.ready = True
 
     def load(self, xml):
         self.root = chapter_tree(xml)
+        points = self.mp4_output and mp4.simple_chapter_tree(self.root, self.duration)
+        self.table.setColumnHidden(self.END, points)
+        self.table.setColumnHidden(self.LANGUAGE, points)
+        if points:
+            for atom in self.root.findall('EditionEntry/ChapterAtom'):
+                if (end := atom.find('ChapterTimeEnd')) is not None:
+                    atom.remove(end)
+            self.hint.setText(tr('MP4 uses start times and titles. Each chapter ends at the next start or the end of the video. Drop XML or OGM text here to import.'))
+        elif self.mp4_output:
+            self.hint.setText(tr('These chapter fields require MKV. The output will use MKV if you keep them.'))
+        else:
+            self.hint.setText(tr('Drop chapter XML or OGM text here to import. Leave the end blank for a point chapter.'))
+        # Showing implicit MP4 ends as points must not by itself mark a row as edited.
+        self.original_view = chapter_xml(self.root) if xml == self.original else None
         with QSignalBlocker(self.editions):
             self.editions.clear()
             for i, edition in enumerate(self.root.findall('EditionEntry'), 1):
@@ -392,7 +408,7 @@ class ChapterEditor(_Editor):
         if self.pending or self.original is None:
             return
         xml = chapter_xml(self.root)
-        if xml == self.original:
+        if xml in (self.original, self.original_view):
             self.save(None)
         elif not xml:
             self.save('')
@@ -417,8 +433,11 @@ class AttachmentEditor(_Editor):
         self.delete_button = self.button(tr('Delete'), self.delete)
         self.tools.addStretch(1)
         self.extract_button = self.button(tr('extract'), self.extract)
-        self.hint.setText(tr('Drop files here to add attachments. Double-click a cell to edit it. '
-                             'A blank UID on a new attachment is assigned during muxing.'))
+        if self.mp4_output:
+            self.hint.setText(tr('MP4 keeps one cover.jpg, cover.jpeg or cover.png without a description. Other attachments or a custom UID require MKV.'))
+        else:
+            self.hint.setText(tr('Drop files here to add attachments. Double-click a cell to edit it. '
+                                 'A blank UID on a new attachment is assigned during muxing.'))
         self.table.itemChanged.connect(self.changed)
         self.table.dropped.connect(self.add_files)
         self.rows = list(file.attachments if edits.attachments is None else edits.attachments)

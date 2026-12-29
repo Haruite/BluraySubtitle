@@ -6,17 +6,20 @@ import json
 import mimetypes
 import os
 import re
-from dataclasses import dataclass
+import shutil
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 
+from src.core import get_mkvtoolnix_ui_language
 from src.core.episode_files import natural_key
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
-from src.exports.utils import run_command
+from src.exports.utils import mkv_codec_id_is_dts_family, run_command
 from src.runtime import TaskCancelled
-from src.runtime.matroska_chapters import chapter_tree, validate_chapters
+from src.runtime.matroska_chapters import chapter_tree, mp4_chapters, read_chapters, validate_chapters
+from src.runtime.ordered_chapters import EditionInput, edition_input, edition_titles
 
 
 @dataclass(frozen=True)
@@ -62,6 +65,59 @@ def _file_digest(path, cancel=None):
     return checksum.digest()
 
 
+_MKV_EXTENSIONS = {
+    'A_AAC': '.aac', 'A_AC3': '.ac3', 'A_ALAC': '.caf', 'A_DTS': '.dts', 'A_EAC3': '.ac3', 'A_FLAC': '.flac',
+    'A_MLP': '.thd', 'A_MPEG/L2': '.mp2', 'A_MPEG/L3': '.mp3', 'A_OPUS': '.opus', 'A_PCM/INT/BIG': '.wav',
+    'A_PCM/INT/LIT': '.wav', 'A_TRUEHD': '.thd', 'A_TTA1': '.tta', 'A_VORBIS': '.ogg', 'A_WAVPACK4': '.wv',
+    'S_ASS': '.ass', 'S_HDMV/PGS': '.sup', 'S_HDMV/TEXTST': '.textst', 'S_SSA': '.ass', 'S_TEXT/ASCII': '.srt',
+    'S_TEXT/ASS': '.ass', 'S_TEXT/SSA': '.ass', 'S_TEXT/USF': '.usf', 'S_TEXT/UTF8': '.srt',
+    'S_TEXT/WEBVTT': '.vtt', 'S_VOBSUB': '.sub', 'V_MPEG1': '.mpg', 'V_MPEG2': '.mpg', 'V_MPEG4/ISO/AVC': '.h264',
+    'V_MPEG4/ISO/HEVC': '.h265', 'V_MS/VFW/FOURCC': '.avi', 'V_REAL': '.rm', 'V_THEORA': '.ogg', 'V_VP8': '.ivf',
+    'V_VP9': '.ivf',
+}
+_MP4_EXTENSIONS = {
+    'h264': '.h264', 'hevc': '.h265', 'av1': '.ivf', 'vp9': '.ivf', 'mpeg4': '.m4v', 'mpeg2video': '.m2v',
+    'aac': '.aac', 'ac3': '.ac3', 'eac3': '.eac3', 'alac': '.m4a', 'dts': '.dts', 'flac': '.flac',
+    'mp3': '.mp3', 'opus': '.opus', 'truehd': '.thd', 'mov_text': '.srt', 'webvtt': '.vtt',
+}
+
+
+def extract_track(source, stream, cancel):
+    """Export one physical track. MP4 chapter and cover streams can shift FFmpeg's absolute stream index."""
+    track_id = int(stream['track_id'])
+    mp4 = Path(source).suffix.lower() == '.mp4'
+    if mp4:
+        codec = stream['codec_name']
+        index = stream['_detail_streams'][0]['index']
+        extension = '.wav' if codec.startswith('pcm_') else _MP4_EXTENSIONS.get(codec, '.mp4')
+        args = [require_tool_path('FFMPEG_PATH'), '-nostdin', '-v', 'error', '-n', '-i', str(source),
+                '-map', f'0:{index}', '-map_chapters', '-1', '-map_metadata', '-1',
+                '-c', 'srt' if codec == 'mov_text' else 'copy']
+        if codec in ('h264', 'hevc'):
+            args.extend(['-bsf:v', codec + '_mp4toannexb'])
+    else:
+        codec = stream.get('codec_id') or ''
+        key = 'A_DTS' if mkv_codec_id_is_dts_family(codec) else (
+            'A_AAC' if codec.startswith('A_AAC') else ('V_REAL' if codec.startswith('V_REAL/') else codec))
+        extension = _MKV_EXTENSIONS.get(key, '.bin')
+        args = [require_tool_path('MKV_EXTRACT_PATH'), '--ui-language', get_mkvtoolnix_ui_language(), source, 'tracks']
+    folder = mkdtemp(prefix='BluraySubtitle_extract_')
+    target = Path(folder) / f'track{track_id}{extension}'
+    success = False
+    try:
+        args.append(str(target) if mp4 else f'{track_id}:{target}')
+        result = run_command(args, capture_output=True, text=True, encoding='utf-8', errors='replace', cancel_event=cancel)
+        if cancel.is_set():
+            raise TaskCancelled()
+        if result.returncode not in ((0,) if mp4 else (0, 1)) or not target.is_file() or not target.stat().st_size:
+            raise RuntimeError(result.stderr or result.stdout or translate_text('Track extraction failed'))
+        success = True
+        return folder
+    finally:
+        if not success:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def export_attachment(source, entry, destination: Path, cancel):
     """Export original and staged attachments to a new file without opening the payload."""
     entry.validate_file()
@@ -70,7 +126,8 @@ def export_attachment(source, entry, destination: Path, cancel):
         if entry.replacement:
             path = Path(entry.replacement)
         else:
-            if Path(source).suffix.lower() == '.mp4':
+            mp4 = Path(source).suffix.lower() == '.mp4'
+            if mp4:
                 command = [require_tool_path('FFMPEG_PATH'), '-nostdin', '-v', 'error', '-i', str(source),
                            '-map', f'0:v:disp:attached_pic:{entry.id - 1}', '-frames:v', '1',
                            '-c', 'copy', '-f', 'image2', '-update', '1', str(path)]
@@ -78,7 +135,7 @@ def export_attachment(source, entry, destination: Path, cancel):
                 command = [require_tool_path('MKV_EXTRACT_PATH'), source, 'attachments', f'{entry.id}:{path}']
             result = run_command(command, capture_output=True, text=True, encoding='utf-8',
                                  errors='replace', cancel_event=cancel)
-            if result.returncode not in (0, 1) or not path.is_file():
+            if result.returncode not in ((0,) if mp4 else (0, 1)) or not path.is_file() or not path.stat().st_size:
                 raise RuntimeError(result.stderr or result.stdout or translate_text('Attachment extraction failed'))
         with path.open('rb') as stream, destination.open('xb') as out:
             try:
@@ -191,6 +248,9 @@ class MatroskaInput:
     attachments: tuple[Attachment, ...]
     has_chapters: bool
     has_mvc: bool
+    segment_uid: str = ''
+    presentation: EditionInput | None = None
+    chapter_document: str = ''
 
 
 def is_mvc_video(properties: dict) -> bool:
@@ -256,7 +316,7 @@ def inspect_input(path, cancel_event=None):
     duration = info.get('container', {}).get('properties', {}).get('duration', 0) / 1e9
     mp4 = path.suffix.lower() == '.mp4'
     result = run_command([require_tool_path('FFPROBE_PATH'), '-v', 'error', '-show_streams',
-                          *(['-show_format'] if mp4 else []), '-of', 'json', str(path)],
+                          *(['-show_format', '-show_chapters'] if mp4 else []), '-of', 'json', str(path)],
                          capture_output=True, text=True, encoding='utf-8', errors='replace', cancel_event=cancel_event)
     if result.returncode:
         raise ValueError(translate_text('Could not identify media tracks: {path}').format(path=path))
@@ -301,7 +361,10 @@ def inspect_input(path, cancel_event=None):
                                    t['size'], t.get('description', ''))
                         for i, t in enumerate(info.get('attachments', []), 1))
     has_mvc = any(track['type'] == 'video' and is_mvc_video(track['properties']) for track in tracks)
-    return MatroskaInput(str(path), stamp, duration, tuple(streams), attachments, bool(info.get('chapters')), has_mvc)
+    chapters = document.get('chapters') if mp4 else info.get('chapters')
+    return MatroskaInput(str(path), stamp, duration, tuple(streams), attachments, bool(chapters), has_mvc,
+                         info.get('container', {}).get('properties', {}).get('segment_uid', ''),
+                         chapter_document=mp4_chapters(chapters) if mp4 and chapters else '')
 
 
 def prepare_mp4_input(source, work: Path, cancel_event) -> str:
@@ -346,6 +409,7 @@ def scan_matroska(root, cancel_event):
             if child.is_symlink() or child.resolve().parent != Path(directory).resolve():
                 raise ValueError(translate_text('Cannot copy a linked path: {path}').format(path=child))
         children.sort(key=natural_key)
+        files, documents = {}, {}
         for name in sorted(names, key=natural_key):
             if cancel_event.is_set():
                 raise TaskCancelled()
@@ -354,6 +418,20 @@ def scan_matroska(root, cancel_event):
                 raise ValueError(translate_text('Cannot copy a linked path: {path}').format(path=path))
             if path.suffix.lower() in ('.mkv', '.mp4', '.mka'):
                 try:
-                    yield inspect_input(path, cancel_event)
+                    file = inspect_input(path, cancel_event)
+                    files[file.path] = file
+                    if file.has_chapters and path.suffix.lower() == '.mkv':
+                        xml = read_chapters(path, cancel_event)
+                        files[file.path] = replace(file, chapter_document=xml)
+                        documents[file.path] = chapter_tree(xml)
                 except (KeyError, TypeError, json.JSONDecodeError) as error:
                     raise ValueError(translate_text('Could not identify media tracks: {path}').format(path=path)) from error
+        linked = set()
+        for filename, root_doc in documents.items():
+            presentation = edition_input(filename, documents, files, edition_titles(filename, root_doc, cancel_event))
+            if presentation:
+                files[filename] = replace(files[filename], presentation=presentation)
+                linked.update(name for name, _ in presentation.files if name != filename)
+        for file in files.values():
+            if file.path not in linked or file.presentation:
+                yield file

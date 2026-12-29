@@ -72,12 +72,18 @@ def refresh_files(gui):
                 attachments = edits.attachments if edits and edits.attachments is not None else file.attachments
                 extra = len(attachments) > 1 or any(
                     not mp4.ordinary_cover(a.filename, a.mime_type, a.description) for a in attachments
-                )
+                ) or bool(edits and edits.attachments and any(a.uid for a in edits.attachments))
                 layers = {s['index'] for s in file.streams if 'enhancement_for' in s}
                 videos = set(tracks.get('video', ())) - layers
                 audio = [audio_codec(gui, key, s) for s in file.streams if s['index'] in tracks.get('audio', ())]
                 chapter_reason = ''
-                if edits and edits.chapters and not mp4.simple_chapters(edits.chapters):
+                duration = round(file.duration * 1_000_000_000)
+                chapters = edits.chapters if edits and edits.chapters is not None else file.chapter_document
+                if file.presentation:
+                    selection = table.cellWidget(row, labels.index('ep_duration'))
+                    edition = next(e for e in file.presentation.editions if e.index == selection.currentData())
+                    chapters, duration = edition.chapters, edition.duration
+                if gui.video_container_combo.currentData() == 'mp4' and chapters and not mp4.simple_chapters(chapters, duration):
                     chapter_reason = gui.t('The selected video or chapter layout requires Matroska.')
                 suffix = container_suffix(gui, item, videos=len(videos), attachments=extra, audio=audio,
                                           reason=chapter_reason,
@@ -97,6 +103,8 @@ def refresh_files(gui):
 
 
 def refresh_containers(gui):
+    from .edition_selection import enabled
+    gui.editions_button.setVisible(enabled(gui))
     if gui.get_selected_function_id() == 4 and gui._encode_input_mode != 'bdmv':
         refresh_files(gui)
         return
@@ -106,6 +114,8 @@ def refresh_containers(gui):
         with gui.disc_tasks.capture(index):
             if gui.table2.rowCount() or gui.table3.rowCount():
                 gui._recompute_sp_output_names()
+                if index != gui.disc_tasks.index:
+                    gui.disc_tasks.editors[index].save(gui)
 
 
 def show_fallbacks(gui, folder, reasons):
@@ -132,3 +142,17 @@ def show_fallbacks(gui, folder, reasons):
                 item.setToolTip(reasons[path])
                 item.container_hint = True
         table.viewport().update()
+
+
+def show_edition(gui, file, combo):
+    from src.runtime.matroska_chapters import chapter_tree, clock_ns
+
+    edition = next((e for e in file.presentation.editions if e.index == combo.currentData()), file.presentation.current)
+    lines = [f'{clock_ns(0)} – {clock_ns(edition.duration)}', '']
+    for chapter in chapter_tree(edition.chapters).findall('EditionEntry/ChapterAtom'):
+        title = chapter.findtext('ChapterDisplay/ChapterString', '')
+        lines.append(f"{chapter.findtext('ChapterTimeStart')} · {title}")
+    lines.append('')
+    for span in edition.spans:
+        lines.append(f'{Path(span.path).name} · {clock_ns(span.start)} – {clock_ns(span.end)}')
+    gui._show_task_summary(edition.name, '\n'.join(lines))

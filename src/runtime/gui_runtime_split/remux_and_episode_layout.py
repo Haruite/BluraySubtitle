@@ -3,6 +3,7 @@ import copy
 import os
 import traceback
 from collections.abc import Generator
+from dataclasses import replace
 from functools import partial
 from time import monotonic
 
@@ -36,6 +37,16 @@ def _choose_angle(gui, note, index):
     playlist = inventory.playlists[path].for_angle(index + 1)
     inventory.playlists[path] = playlist
     note.chapter = playlist.chapter
+    info = gui.table1.playlists(gui._bdmv_index_for_table1_folder_norm(gui._bdmv_root_from_mpls_path(path)) - 1)
+    for key, group in tuple(getattr(info, 'edition_groups', {}).items()):
+        if group.main.path != path:
+            continue
+        versions = (group.main, *group.others)
+        selected = next((v for v in versions if v.angle == index + 1), None)
+        if selected:
+            info.edition_groups[key] = replace(group, main=selected, others=tuple(v for v in versions if v != selected))
+        else:
+            del info.edition_groups[key]
     labels = gui._table2_labels_for_current_mode()
     gui._refresh_table2_m2ts_duration_from_widgets(labels)
     gui.refresh_sp_table()
@@ -473,6 +484,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
 
     def _clear_bdmv_tables(self, *, keep_secondary_table: bool = False) -> None:
         self._bdmv_inventory = {}
+        self.table1.editions_active = False
         self.table1.translation_cache.clear()
         self.table1.unchecked_outputs.clear()
         self._sp_stream_samples.clear()

@@ -14,6 +14,7 @@ from src.core.naming_text import reserved_basename
 from src.core.i18n import translate_text
 from src.core.tool_paths import require_tool_path
 from src.runtime.audio_conversion import AudioEncodingSettings, audio_gap_sidecar_path, validate_audio_cleanup_tools
+from src.runtime.disc_editions import DiscEditions, validate_outputs
 from src.runtime.sp import SpEntry
 from src.runtime.stream_naming import DISC_TRACK_SUFFIXES
 
@@ -76,6 +77,7 @@ class RemuxRequest:
     export_chapters: bool = False
     preserve_mvc: bool = True
     disc_errors: tuple[dict, ...] = ()
+    editions: dict[int, DiscEditions] | None = None
 
 
 def reserve_remux_outputs(request: RemuxRequest, planned_outputs: set[str]) -> list[str]:
@@ -87,6 +89,9 @@ def reserve_remux_outputs(request: RemuxRequest, planned_outputs: set[str]) -> l
             for row, name in enumerate(request.episode_output_names, 1)]
     main_paths = {os.path.normcase(path) for path in main}
     outputs = list(main)
+    outputs.extend(validate_outputs(request.editions, dict(zip(sorted(request.configuration), main)),
+                                    disabled=request.demux, gaps=request.save_audio_gaps,
+                                    subtitles={p: sub for p, sub in zip(main, request.subtitle_files) if sub}))
     for entry in request.sp_entries:
         if not entry.selected:
             continue

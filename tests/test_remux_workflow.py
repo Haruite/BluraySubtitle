@@ -13,12 +13,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from src.bdmv.chapter import PlaylistTimeline
 from src.bdmv.metadata import read_metadata
 from src.bdmv.navigation import Navigation, read_navigation
 from src.bdmv.selection import plan_disc
 from src.runtime import TaskCancelled, mp4
 from src.runtime.disc_demux import DemuxError, DiscDemuxer, DiscMedia, Piece, Source, Track
+from src.runtime.disc_editions import DiscEditions, Version, aligned_episode, match_tracks, plan_group
+from src.runtime.disc_pipeline import DiscJob
 from src.runtime.encode_tracks import disc_video
+from src.runtime.matroska_chapters import NS, chapter_tree
+from src.runtime.edition_subtitles import EditionSubtitles
+from src.runtime.ordered_chapters import Edition, Span, edition_input, ordered_document
 from src.runtime.remux import RemuxRequest, reserve_remux_outputs
 from src.runtime.services import BluraySubtitle
 from src.runtime.services_split import remux_and_episode_workflows as remux_service_module
@@ -259,6 +265,175 @@ class RemuxWorkflowTests(unittest.TestCase):
             episode_output_names=tuple(output_names),
             episode_subtitle_languages=tuple('eng' for _ in configuration),
         )
+
+    def test_edition_plan_shares_subranges_and_reuses_another_alternates_scene(self):
+        def chapter(*ranges):
+            source = SimpleNamespace(in_out_time=[(clip, a * 45000, b * 45000) for clip, a, b in ranges],
+                                     mark_info={0: [ranges[0][1] * 45000]})
+            return SimpleNamespace(timeline=PlaylistTimeline(source), angle_count=1)
+
+        chapters = {
+            'a.mpls': chapter(('one', 5, 25)),
+            'b.mpls': chapter(('two', 0, 3), ('one', 13, 20)),
+            'c.mpls': chapter(('two', 0, 3), ('one', 13, 17), ('three', 1, 4)),
+        }
+        def slot(count):
+            return dict(pid=4113, type='video', codec_name='h264', _mpls_bucket='PrimaryVideoStreamEntries',
+                        _mpls_pid_by_play_item=(4113,) * count)
+
+        main = Version('a.mpls', 450000, 1350000, 'Main')
+        group = DiscEditions(main, (Version('b.mpls', 0, 900000, 'NC'), Version('c.mpls', 0, 900000, 'Dub')), True)
+        job = DiscJob((Source(main.path, (slot(1),), main.start, main.end),), 'Episode.mkv',
+                      ((0, 'Opening'), (450000, 'Act 1')))
+        with patch('src.runtime.disc_editions.Chapter', side_effect=chapters.__getitem__):
+            plan = plan_group(job, group, lambda path: [slot(3)])
+            with self.assertRaises(ValueError):
+                plan_group(job, replace(group, others=(replace(group.others[0], path='other/b.mpls'),)),
+                           lambda path: [slot(3)])
+        self.assertEqual([(j.sources[0].start, j.sources[0].end) for j in plan.jobs],
+                         [(450000, 1350000), (0, 270000), (630000, 900000)])
+        self.assertEqual(plan.editions[2].spans, (Span('1', 0, 3 * NS), Span('0', 3 * NS, 7 * NS),
+                                                  Span('2', 0, 3 * NS)))
+        uid = 'ab' * 16
+        doc = ordered_document(plan.editions, {'0': (0, ''), '1': (0, uid), '2': (3 * NS, uid)})
+        main_file = SimpleNamespace(segment_uid='cc' * 16, signature=(1, 1), duration=10)
+        other_file = SimpleNamespace(segment_uid=uid, signature=(2, 1), duration=6)
+        files = {'main.mkv': main_file, 'moved.mkv': other_file}
+        inputs = {'main.mkv': chapter_tree(doc)}
+        read = edition_input('main.mkv', inputs, files)
+        self.assertEqual(read.current.name, 'Main')
+        self.assertEqual([e.duration for e in read.editions], [10 * NS] * 3)
+        self.assertEqual(read.editions[2].spans[-1], Span('moved.mkv', 3 * NS, 6 * NS))
+        self.assertEqual(len(chapter_tree(read.editions[2].chapters)[0]), 1)
+        self.assertIn('Act 1', read.current.chapters)
+        for ambiguous in ({'main.mkv': main_file}, dict(files, duplicate=other_file)):
+            with self.assertRaises(ValueError):
+                edition_input('main.mkv', inputs, ambiguous)
+
+    def test_shared_subtitle_covers_the_splice_once_and_rejects_reordered_scenes(self):
+        main = Edition(0, 'Main', True, (Span('main', 0, 3 * NS),), '')
+        other = Edition(1, 'Other', False, (Span('main', 0, NS), Span('alternate', 0, NS),
+                                            Span('main', 2 * NS, 3 * NS)), '')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            original = root / 'source.srt'
+            original.write_text('1\n00:00:00,800 --> 00:00:02,200\nAcross\n', encoding='utf-8')
+            sub = EditionSubtitles(str(original), 'soft', (main, other), threading.Event())
+            projected = Path(sub.render(root, {'main': 0, 'alternate': 4 * NS})).read_text(encoding='utf-8-sig')
+            self.assertEqual([line for line in projected.splitlines() if '-->' in line], [
+                '00:00:00,800 --> 00:00:01,000', '00:00:01,000 --> 00:00:02,000',
+                '00:00:02,000 --> 00:00:02,200', '00:00:04,000 --> 00:00:05,000',
+            ])
+            reversed_cut = replace(other, spans=other.spans[::-1])
+            with self.assertRaises(ValueError):
+                EditionSubtitles(str(original), 'soft', (main, reversed_cut), threading.Event())
+
+    def test_ordered_reentry_includes_the_rounded_keyframe_without_changing_duration(self):
+        cut = 2 * NS + 300_000
+        edition = Edition(0, 'Shared', True, (Span('bank', cut, cut + NS),), '')
+        doc = ordered_document((edition,), {'bank': (0, '')}, clocks={'bank': (0, 1_000_000)})
+        atom = chapter_tree(doc).find('EditionEntry/ChapterAtom')
+        self.assertEqual(atom.findtext('ChapterTimeStart'), '00:00:02.000')
+        self.assertEqual(atom.findtext('ChapterTimeEnd'), '00:00:03.000')
+
+    def test_multi_angle_plan_keeps_the_chosen_default_and_reuses_the_middle(self):
+        def angle(number):
+            items = [(f'in{number}', 0, 90000), ('common', 0, 180000), (f'out{number}', 0, 90000)]
+            timeline = PlaylistTimeline(SimpleNamespace(in_out_time=items, mark_info={}))
+            return SimpleNamespace(timeline=timeline, angle_count=2, for_angle=angle)
+
+        slot = dict(type='video', _mpls_bucket='PrimaryVideoStreamEntries', _mpls_pid_by_play_item=(4113,) * 3)
+        main = Version('movie.mpls', 90000, 630000, 'Second', 2)
+        source = Source(main.path, (slot,), main.start, main.end, angle=2)
+        versions = DiscEditions(main, (replace(main, angle=1, name='First'),))
+        with patch('src.runtime.disc_editions.Chapter', return_value=angle(1)):
+            plan = plan_group(DiscJob((source,), 'Movie.mkv'), versions, None)
+            self.assertEqual([(job.sources[0].angle, job.sources[0].start, job.sources[0].end)
+                              for job in plan.jobs], [(2, 90000, 630000), (1, 90000, 180000), (1, 540000, 630000)])
+            self.assertTrue(plan.editions[0].default)
+            self.assertEqual(plan.editions[1].spans, (Span('1', 0, NS), Span('0', NS, 5 * NS), Span('2', 0, NS)))
+            with self.assertRaises(ValueError):
+                plan_group(DiscJob((replace(source, angle=1),), 'Movie.mkv'), versions, None)
+
+    def test_equal_duration_alone_cannot_move_a_commentary_to_another_cut(self):
+        main = Version('series.mpls', 900000, 9900000, 'Main')
+        episode = Version('alternate.mpls', 0, 9000000, 'Alternate')
+        first = PlaylistTimeline(SimpleNamespace(in_out_time=[('previous', 0, 450000), ('episode', 0, 4500000)],
+                                                 mark_info={1: [0, 450000, 4050000]}))
+        def alternate(offset=0, mark=450000):
+            return PlaylistTimeline(SimpleNamespace(
+                in_out_time=[('new', 0, 450000), ('episode', 450000 + offset, 4050000 + offset),
+                             ('credits', 0, 450000)], mark_info={0: [0], 1: [mark], 2: [0]}))
+        self.assertTrue(aligned_episode(main, first, episode, alternate()))
+        self.assertFalse(aligned_episode(main, first, episode, alternate(offset=4500, mark=454500)))
+        self.assertFalse(aligned_episode(main, first, episode, alternate(mark=454500)))
+        self.assertFalse(aligned_episode(main, first, replace(episode, end=8900000), alternate()))
+
+    def test_commentary_follows_the_original_samples_and_refuses_a_different_program(self):
+        import numpy as np
+        import soundfile
+        from src.runtime.disc_editions import _commentary_part
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            def audio(name, data, order):
+                path = root / (name + '.w64')
+                soundfile.write(path, data, 48000, format='W64', subtype='PCM_16')
+                piece = Piece(str(path), 0, len(data) * 90 // 48, samples=len(data), sample_rate=48000)
+                return Track('audio', 'pcm_bluray', 'jpn', (piece,), order=order)
+
+            program = np.arange(96000, dtype='int16')
+            commentary = np.flip(program).copy()
+            main = DiscMedia((audio('A', program, 1), audio('B', commentary, 2)), 180000)
+            source = Source('alternate.mpls', (), 45000, 135000)
+            alt = DiscMedia((audio('alt', program[24000:72000], 1),), 90000)
+            result = _commentary_part(source, main, alt, ({'order': 2},), root, None)
+            actual, rate = soundfile.read(result.tracks[1].pieces[0].path, dtype='int16')
+            self.assertEqual(rate, 48000)
+            np.testing.assert_array_equal(actual, commentary[24000:72000])
+            with self.assertRaises(ValueError):
+                _commentary_part(replace(source, start=45090, end=135090), main, alt, ({'order': 2},), root, None)
+
+    def test_shared_pid_and_not_slot_order_selects_the_correct_dub(self):
+        def audio(*pids):
+            return dict(codec_name='ac3', _mpls_bucket='PrimaryAudioStreamEntries', _mpls_pid_by_play_item=pids)
+        first, second = audio(10, 4, 20), audio(20, 3, 10)
+        self.assertEqual(match_tracks([first], [first, second], [(0, 2, 100), (2, 0, 200)]), [second])
+        self.assertEqual(match_tracks([first], [first], [(0, 2, 100)]), [None])
+        self.assertEqual(match_tracks([first], [first, first], [(0, 0, 100)]), [None])
+
+    def test_linked_files_are_reserved_with_their_owning_row_before_muxing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            request = self._request(Path(folder), {4: {}}, [], ['Movie.mkv'])
+            group = DiscEditions(Version('a.mpls', 0, 100, 'A'), (Version('b.mpls', 0, 100, 'B'),), True)
+            request = replace(request, editions={4: group})
+            planned = set()
+            reserve_remux_outputs(request, planned)
+            with self.assertRaises(ValueError):
+                reserve_remux_outputs(replace(request, editions=None, episode_output_names=('Movie.segments.mkv',)),
+                                      planned)
+            with self.assertRaises(ValueError):
+                reserve_remux_outputs(replace(request, demux=True), set())
+            with self.assertRaises(ValueError):
+                reserve_remux_outputs(replace(request, editions={0: group}), set())
+            self.assertFalse(Path(request.output_folder).exists())
+
+    def test_linked_output_rolls_back_only_the_new_companion_on_a_late_conflict(self):
+        from src.runtime.disc_editions import _publish
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            main, extra = root / 'Movie.mkv', root / 'Movie.segments.mkv'
+            candidate, scenes = root / 'ready.mkv', root / 'scenes.mkv'
+            candidate.write_bytes(b'main')
+            scenes.write_bytes(b'scenes')
+            main.write_bytes(b'preserve')
+            with self.assertRaises(FileExistsError):
+                _publish([(scenes, extra), (candidate, main)], None)
+            self.assertFalse(extra.exists())
+            self.assertEqual(main.read_bytes(), b'preserve')
+            self.assertEqual(scenes.read_bytes(), b'scenes')
+            self.assertEqual(candidate.read_bytes(), b'main')
 
     def test_mp4_and_fallback_names_are_exclusive_across_discs(self):
         with tempfile.TemporaryDirectory() as folder:

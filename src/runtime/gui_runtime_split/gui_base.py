@@ -177,7 +177,8 @@ class BluraySubtitleGuiBase(QWidget):
         self.export_chapters_checkbox = None
         self.preserve_mvc_checkbox = None
         self.video_container_combo = None
-        self.video_container_label = None
+        self.video_container_row = None
+        self.editions_button = None
         self.stereo_label = None
         self.stereo_combo = None
         self.track_file_panel = None
@@ -468,9 +469,6 @@ class BluraySubtitleGuiBase(QWidget):
     def _exit_application(self) -> None:
         raise NotImplementedError
 
-    def _extract_track_to_temp_and_open(self, mkv_path: str, track_id: int, codec_id: str):
-        raise NotImplementedError
-
     def _finalize_movie_mode_table2_layout(self, labels: list[str]) -> None:
         raise NotImplementedError
 
@@ -673,7 +671,7 @@ class BluraySubtitleGuiBase(QWidget):
     def _play_mpls_path(self, mpls_path: str, window: tuple[int, int] | None=None, *, angle: int=1, track_key: str='', episode_subtitle: str | None=None):
         raise NotImplementedError
 
-    def _play_video_file(self, path: str, *, episode_subtitle: str | None=None) -> None:
+    def _play_video_file(self, path: str, *, episode_subtitle: str | None=None, edition: int | None=None) -> None:
         raise NotImplementedError
 
     def _populate_encode_from_remux_folder(self):

@@ -40,7 +40,8 @@ BluraySubtitle 是一款跨平台的蓝光处理工具，提供以下五项功�
 
 - 原盘 Remux 和压制支持将多个文件夹或 ISO 一起拖入**原盘与播放列表**，每个输入一个任务。多卷剧集要连续编号时，拖入共同的上级目录。
 - 点击[编辑任务](docs/wiki/Blu-ray-Disc-Structure.zh-Hans.md#原盘任务与卷序)，拖动表格行或标签排序。选中一行切换任务，点击**任务详情**修改名称和路径。
-- 输出目录旁的**视频封装格式**统一控制原盘 Remux 和压制的视频输出。默认使用 MKV，可在**设置 → 高级 → 视频封装格式**中更改默认值。选择 MP4 后，含软字幕、额外附件等不兼容内容的行会回退到 MKV。将鼠标悬停在输出文件名上可查看原因。详见 [MP4 封装测试](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#mp4-封装测试)。
+- 输出文件夹上方的**视频封装格式**统一控制原盘 Remux 和压制的视频输出。默认使用 MKV，可在**设置 → 高级 → 视频封装格式**中更改默认值。选择 MP4 后，含软字幕、额外附件等不兼容内容的行会回退到 MKV。将鼠标悬停在输出文件名上可查看原因。详见 [MP4 封装测试](docs/development/media-pipeline-and-tool-selection.zh-Hans.md#mp4-封装测试)。
+- [**多版本 MKV**](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#有序章节与多版本) 自动合并原盘中的不同版本，点击**选择版本…**可调整。若生成 `.segments.mkv`，请与主文件放在同一目录。
 - **Demux** 沿用 Remux 的音频设置。改名时请保留[轨道信息和配套文本文件](docs/wiki/Media-Formats-and-Dolby-Vision.zh-Hans.md#demux-与重新封装)。
 - **重新封装**将同一目录中输出名相同的轨道合成一个 MKV。已在外部校正延迟的轨道请填 0。输出目录须在输入目录之外。
 - 点击每卷的**标题**或**封面**可修改标题、更换或移除封面。默认来源、标题语言和 OCR 阈值在**设置 → 原盘解析**中调整。

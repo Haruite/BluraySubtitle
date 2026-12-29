@@ -19,11 +19,14 @@ from src.runtime.audio_conversion import (
     validate_audio_cleanup_tools,
     validate_audio_conversion_tools,
 )
+from src.runtime.disc_editions import DiscEditions, validate_outputs
 from src.runtime.frame_check import frame_check_report_path
 from src.runtime.encode_command import CpuEncodeCommand, capture_cpu_encode_command, default_cpu_encode_command
 from src.runtime.encode_source import probe_svt_av1_bit_depths
 from src.runtime.hardware_encode import GPU_BACKENDS, VideoEncodeChoice, gpu_chroma_candidates, hardware_encoder_parameters
 from src.runtime.matroska_input import ContainerEdits, signature
+from src.runtime.ordered_chapters import EditionInput
+from src.runtime.edition_subtitles import subtitle_windows, validate_subtitle
 from src.runtime.output_files import validate_output_directory
 from src.runtime.sp import SpEntry
 from src.runtime.stream_naming import CONTAINER_SUFFIXES, DISC_TRACK_SUFFIXES, VIDEO_SUFFIXES
@@ -100,6 +103,7 @@ class EncodeRow:
     video_tracks: tuple[str, ...] | None = None
     source_video_ids: tuple[str, ...] = ()
     enhancement_layers: tuple[tuple[str, str], ...] = ()
+    presentation: EditionInput | None = None
 
     @property
     def encodes_video(self) -> bool:
@@ -131,6 +135,7 @@ class EncodeRequest:
     disc_covers: dict[str, str] | None = None
     demux_plan: MuxRequest | None = None
     disc_errors: tuple[dict, ...] = ()
+    editions: dict[int, DiscEditions] | None = None
 
     @property
     def keep_dolby_vision(self) -> bool:
@@ -313,6 +318,11 @@ def validate_encode_request(
     }
     if planned_outputs is None:
         planned_outputs = set()
+    for path in validate_outputs(request.editions, {row.configuration_key: row.output_path for row in request.main_rows},
+                                 occupied=planned_outputs, disabled=request.input_mode != 'bdmv', tools=check_tools,
+                                 subtitle_mode=request.settings.subtitle_mode,
+                                 subtitles={r.output_path: r.subtitle_path for r in request.main_rows if r.subtitle_path}):
+        planned_outputs.add(os.path.normcase(path))
     if request.demux_plan:
         planned_outputs.update(os.path.normcase(str(p)) for p in request.demux_plan.directories)
         planned_outputs.update(os.path.normcase(str(p)) for _, p in request.demux_plan.copies)
@@ -394,6 +404,14 @@ def validate_encode_request(
             if row.source_signature is not None and signature(source_path) != row.source_signature:
                 raise ValueError(translate_text('Source changed. Reload the folder: {path}').format(path=source_path))
             row.container_edits.validate()
+            if row.presentation:
+                row.presentation.verify_sources()
+                if row.presentation.selected is None and row.subtitle_path and not row_is_checkpoint:
+                    validate_subtitle(row.subtitle_path, request.settings.subtitle_mode,
+                                      [e.duration for e in row.presentation.editions])
+                    subtitle_windows(row.presentation.editions, row.subtitle_path)
+                if row.presentation.selected is None and not row.output_path.lower().endswith('.mkv'):
+                    raise ValueError(translate_text('The selected video or chapter layout requires Matroska.'))
         external_subtitle_is_checkpoint = False
         if (
                 row_is_checkpoint

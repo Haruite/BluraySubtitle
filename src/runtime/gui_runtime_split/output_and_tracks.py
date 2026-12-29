@@ -702,6 +702,8 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         function_id = self.get_selected_function_id()
         if function_id not in (3, 4) or (function_id == 4 and self._encode_input_mode != 'bdmv'):
             return
+        from src.runtime.gui_runtime_classes.edition_selection import synchronize
+        synchronize(self)
         labels = ENCODE_SP_LABELS
         try:
             self._refresh_table3_m2ts_file_detail(only_bdmv_index)
@@ -744,12 +746,23 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
         attached = defaultdict(list)
         standalone_count = Counter()
         for bdmv_index, rows in rows_by_vol.items():
+            info = self.table1.playlists(bdmv_index - 1)
+            members = {(os.path.basename(v.path), v.angle)
+                       for group in getattr(info, 'edition_groups', {}).values() for v in group.others}
             for r in rows:
                 it = self.table3.item(r, sel_col)
                 if it is None:
                     continue
                 detail_item = self.table3.item(r, detail_col)
                 output = self.table3.item(r, out_col)
+                playlist_item = self.table3.item(r, mpls_col)
+                included = bool(playlist_item and (playlist_item.text(), getattr(output, 'angle', 1)) in members)
+                if included != self.table3.isRowHidden(r):
+                    self.table3.setRowHidden(r, included)
+                if included:
+                    with QSignalBlocker(self.table3):
+                        it.update_availability(None, tracks=False)
+                    continue
                 target = getattr(output, 'commentary_main', '')
                 attachment_key = (bdmv_index, target or (detail_item.text().strip() if detail_item else ''))
                 window = output.data(SP_CHAPTER_WINDOW_ROLE) if output else None
@@ -768,6 +781,17 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                             with QSignalBlocker(self.table3):
                                 it.uncovered_default = (it.default_selected, it.default_reason)
                                 it.set_default(False, reason)
+                if match and self.video_container_combo.currentData() == 'editions':
+                    from src.runtime.gui_runtime_classes.edition_selection import commentary_match
+                    volume = self.table2.item(match.row, main_labels.index('bdmv_index'))
+                    detail = self.table2.item(match.row, main_labels.index('m2ts_file_detail'))
+                    interval = detail.data(Qt.ItemDataRole.UserRole)
+                    path = volume.data(Qt.ItemDataRole.UserRole) + '.mpls'
+                    group = interval and getattr(info, 'edition_groups', {}).get((path, *interval))
+                    if group:
+                        note = info.playlist_notes.get(playlist_item.text()) if playlist_item else None
+                        match = (commentary_match(self, group, match, detail, note, cfg.get(it.media_key, {}))
+                                 if it.category == 'commentary' and not self._is_movie_mode(bdmv_index) else None)
                 available = True
                 if it.media_key in cfg:
                     available = any(cfg[it.media_key].get(kind) for kind in ('video', 'audio', 'subtitle'))
@@ -806,6 +830,11 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                     soft = bool(sub and sub.text().strip() and (function_id == 3 or self.sub_pack_soft_radio.isChecked()))
                     suffix = suffixes.suffix(key, cfg.get(key, {}), attached=attached[row], soft_subtitle=soft, item=item)
                     item.set_track_suffix(suffix)
+                    if self.video_container_combo.currentData() == 'editions':
+                        from src.runtime.gui_runtime_classes.edition_selection import show_hint
+                        detail = self.table2.item(row, main_labels.index('m2ts_file_detail'))
+                        show_hint(self, item, bdmv_index, playlist + '.mpls',
+                                  detail.data(Qt.ItemDataRole.UserRole) if detail else None)
                     if not main_name and bdmv_index in batch.movies:
                         main_name = os.path.splitext(os.path.basename(stored_name(item).strip()))[0]
             self.table2.viewport().update()

@@ -296,7 +296,7 @@ def selected_playlist_paths(table, root):
     for row in range(table.rowCount()):
         button = table.cellWidget(row, MPLS_INFO_LABELS.index('main'))
         item = table.item(row, 0)
-        if not item or not button or not button.isChecked():
+        if not item or not button or not button.isChecked() or button.property('editionMember'):
             continue
         path = item.data(Qt.ItemDataRole.UserRole) or os.path.join(root, 'BDMV', 'PLAYLIST', item.text())
         note = table.item(row, MPLS_INFO_LABELS.index('playlist_notes'))

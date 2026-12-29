@@ -26,12 +26,13 @@ from src.core.tool_paths import TOOL_PATH_NAMES, require_tool_path, resolve_tool
 
 
 class AppConfigTests(unittest.TestCase):
-    def test_video_container_defaults_to_mkv_and_round_trips_mp4(self):
+    def test_video_container_defaults_to_mkv_and_round_trips_other_containers(self):
         self.assertEqual(app_config_from_mapping({}).remux.video_container, 'mkv')
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'config.json'
-            save_app_config(app_config_from_mapping({'remux': {'video_container': 'mp4'}}), path)
-            self.assertEqual(load_app_config(path).remux.video_container, 'mp4')
+            for kind in ('mp4', 'editions'):
+                save_app_config(app_config_from_mapping({'remux': {'video_container': kind}}), path)
+                self.assertEqual(load_app_config(path).remux.video_container, kind)
         with self.assertRaises(ValueError):
             app_config_from_mapping({'remux': {'video_container': 'unknown'}})
 

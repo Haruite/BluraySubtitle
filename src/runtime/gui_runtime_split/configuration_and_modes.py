@@ -56,10 +56,11 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         for table in (self.table2, self.table3):
             table.setProperty('demuxOutputs', active and self.demux_radio.isChecked())
             table.viewport().update()
+        from src.runtime.gui_runtime_classes.edition_selection import enabled
+        self.editions_button.setVisible(enabled(self))
         self.remux_mode_row.setVisible(active)
-        for widget in (self.video_container_label, self.video_container_combo):
-            widget.setVisible(self.get_selected_function_id() == 4 or
-                              (active and not (mux or self.demux_radio.isChecked())))
+        self.video_container_row.setVisible(
+            self.get_selected_function_id() == 4 or (active and not (mux or self.demux_radio.isChecked())))
         if active:
             self.disc_tasks.setVisible(not mux)
         loose = self.get_selected_function_id() == 4 and self._encode_input_mode == 'demux'
@@ -449,7 +450,9 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
             track_formats=self.table1.filenames,
         )
         if playlists is not None:
+            from src.runtime.gui_runtime_classes.edition_selection import capture
             options.update(
+                editions=capture(self),
                 selected_mpls=playlists,
                 movie_mode=self._is_movie_mode(),
                 chapter_titles=self.table1.chapter_titles(),

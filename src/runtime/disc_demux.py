@@ -69,6 +69,7 @@ class Source:
     angle: int = 1
     subpath_clock: int | None = None
     output: str = ''
+    edition_part: bool = False
 
     @property
     def physical_path(self):
@@ -150,6 +151,12 @@ class DiscMedia:
     chapter_file: str = ''
     cover_name: str = 'Cover'
     mp4_issue: str = ''
+    edition_part: bool = False
+
+    @property
+    def timestamp_scale(self) -> int:
+        # Edition FLAC packets are intentionally written two fine ticks after their video cues.
+        return 10_000 if self.edition_part and any(t.codec == 'flac' for t in self.tracks) else 1_000_000
 
     @property
     def video(self) -> str:
@@ -409,6 +416,16 @@ class DiscDemuxer:
         fps = ''
         for i, (slot, track) in enumerate(zip(source.slots, row['tracks'], strict=True)):
             results = list(self._parts(source, slot, track, row, folder, f'retry-{index}-{i}', warnings))
+            if (not results and source.edition_part and slot['codec_name'] == 'pgs' and track['parts']
+                    and all(p['status'] == 'empty' and not p.get('error') for p in track['parts'])):
+                # A cut can contain no caption events. Reset the composition without displaying an object.
+                from src.domain.subtitles.ass2sup import pgs_packet
+                import struct
+
+                clear = folder / f'clear-{index}-{i}.sup'
+                payload = struct.pack('>HHBHBBBB', 1920, 1080, 0x10, 0, 0x80, 0, 0, 0)
+                clear.write_bytes(pgs_packet(0x16, 0, 0, payload) + pgs_packet(0x80, 0, 0, b''))
+                results = [(Piece(str(clear), 0, source.end - source.start), track['parts'][0])]
             if not results:
                 failures = [_part_error(track, p) for p in track['parts'] if p.get('error')]
                 if self.error_log and not failures:

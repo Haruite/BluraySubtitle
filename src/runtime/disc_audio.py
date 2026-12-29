@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from fractions import Fraction
 from functools import partial
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ from src.runtime.audio_conversion import (
 )
 from src.runtime.disc_demux import DiscMedia, Piece, Track
 from src.runtime.disc_errors import DiscErrorLog
+from src.runtime.ordered_chapters import NS, flac_block_size
 
 
 def _intervals(track: Track) -> list[list[Piece]]:
@@ -174,9 +176,13 @@ def prepare_audio(media: DiscMedia, work: Path, settings: AudioEncodingSettings 
                         raise ValueError(translate_text('Could not align the audio samples for MP4.'))
                     runs = (aligned,)
                     depth = 32
+                options = replace(settings, standalone_m4a=True) if mp4_output else settings
+                if media.edition_part and target == 'flac' and media.fps:
+                    block = flac_block_size(runs[0].pcm.samplerate, NS / Fraction(media.fps))
+                    options = replace(options, flac_block_size=block)
                 result = _convert_audio_runs(
                     ffmpeg, ffprobe, require_tool_path('MKV_MERGE_PATH') if len(runs) > 1 else '',
-                    i, runs, target, channels, depth, replace(settings, standalone_m4a=True) if mp4_output else settings,
+                    i, runs, target, channels, depth, options,
                     str(work), source, warning=warnings.append,
                 )
                 if result:
