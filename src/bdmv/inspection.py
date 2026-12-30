@@ -115,6 +115,7 @@ class DiscInfo:
     provider: str = ""
     disc_type: int = 0
     missing_menu_files: tuple[str, ...] = ()
+    presentations: dict[str, frozenset[str]] = field(default_factory=dict, compare=False, repr=False)
 
 
 def _track_change(name, previous, index, item, track):
@@ -420,6 +421,7 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
         entries.append(Title(number, target, access, playback, toc.get(number, ""), route))
     try:
         project = read_project(bdmv, java.values(), playlists, chapters, ocr, check, preferences.menu)
+        backups.extend(project.backups)
     except CONTROL_ERRORS:
         issues.append("JAR")
         project = MenuProject()
@@ -448,5 +450,6 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
     info = DiscInfo(catalog, preferences, version, video >> 4, video & 15, flags, tuple(entries),
                     tuple(java.values()), tuple(project.resources), sounds, tuple(backups), tuple(issues), quality,
                     missing, project=project, provider=provider, disc_type=disc_type,
-                    missing_menu_files=missing_menu_files)
+                    missing_menu_files=missing_menu_files,
+                    presentations={name: p.features for name, p in playlists.items()})
     return info, first, titles, objects, vm

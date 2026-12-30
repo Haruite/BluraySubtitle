@@ -162,14 +162,18 @@ class DiyWorker(QThread):
                                                          playlists=disc.playlists, chapters=chapters, preferences=self.player,
                                                          inventory=disc)
                             stage("Identifying main playlists and episodes")
+                            # On a reduced copy the surviving menu clips must
+                            # not outweigh a feature with missing video.
+                            menus = navigation.menu_playlists
                             candidates = []
                             for p in ordered:
-                                path = chapters[p.name].file_path
-                                if p.name != navigation.menu:
-                                    candidates.append(PlaylistCandidate.from_chapter(
-                                path, chapters[p.name], disc_files.getsize(chapters[p.name].backup or path),
-                                disc.size_of(i.clip for i in p.items),
-                                    ))
+                                if p.name in menus:
+                                    continue
+                                chapter = chapters[p.name]
+                                size = 1 if navigation.info.missing else disc.size_of(i.clip for i in p.items)
+                                candidates.append(PlaylistCandidate.from_chapter(
+                                    chapter.file_path, chapter, disc_files.getsize(chapter.backup or chapter.file_path), size,
+                                ))
                             key = str(disc.root.parent)
                             metadata = None
 
@@ -200,8 +204,10 @@ class DiyWorker(QThread):
                         log_skipped_disc(root, exc)
                         continue
                     movie = self.mode == "movie" or (self.mode == "auto" and profile.kind == "movie")
-                    # Start with the main cut. Other versions can be checked independently.
-                    selected = tuple(Path(path).stem for path in (mains[:1] if movie else mains))
+                    # Start with the main cut, but keep separate films on a collection disc.
+                    if movie and not navigation.info.project.movies:
+                        mains = mains[:1]
+                    selected = tuple(Path(path).stem for path in mains)
                     if selected and selected[0] in disc.linked_subtitles:
                         selected = tuple(n for n in chapters if n in disc.linked_subtitles)
                     chapters = {name: chapters[name] for name in selected} | chapters

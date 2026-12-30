@@ -147,9 +147,12 @@ def getsize(path) -> int:
 
 
 def backup_path(path):
-    """Only authored control files have a mirror. Media and user files never fall back."""
+    """Only authored controls and menu assets have a mirror, never media or user files."""
     path = Path(path)
     folder = path.parent
+    if (path.suffix.lower() == '.png' and folder.parent.name.upper() == 'JAR'
+            and folder.parent.parent.name.upper() == 'BDMV'):
+        return folder.parent.parent / 'BACKUP' / 'JAR' / folder.name / path.name
     if path.name.lower() not in ('index.bdmv', 'movieobject.bdmv', 'sound.bdmv') and path.suffix.lower() not in (
             '.mpls', '.clpi', '.bdjo'):
         return None

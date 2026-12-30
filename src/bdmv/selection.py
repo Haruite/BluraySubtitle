@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS
-from .chapter import Chapter, PTS_HZ, source_coverage, source_ranges
+from .chapter import Chapter, PTS_HZ, scene_starts, source_coverage, source_ranges
 from .episodes import structural_starts
 from .menu_text import menu_vocabulary
 from .metadata import work_label
@@ -58,7 +58,7 @@ class PlaylistRanking:
     menu_minimum: float = 0
 
 
-def rank_playlists(candidates, navigation: Navigation) -> PlaylistRanking:
+def rank_playlists(candidates, navigation: Navigation, chapters=None) -> PlaylistRanking:
     """Retain the exact decisions used by both series and movie selection."""
     ranked = tuple(sorted((c for c in candidates if c.score > 0), key=lambda c: (-c.score, c.path)))
     if not ranked:
@@ -74,9 +74,11 @@ def rank_playlists(candidates, navigation: Navigation) -> PlaylistRanking:
     # bonus event. In that case fall back to scoring, not another menu's bonus button.
     if navigation.feature:
         buttons = {navigation.feature}
+    elif navigation.info.project.movies:
+        buttons = set(navigation.info.project.movies)
     primary = next((c for c in ranked if c.name in buttons and c.unique_ticks >= menu_minimum), ranked[0])
     # Tiny authoring differences in duration and table padding do not make a reduced
-    # STN better. Only compare cuts sharing almost all of the same source video.
+    # STN better. Normally compare cuts sharing almost all of the same video.
     initial = primary.name
     preferred = ""
     quality = navigation.info.quality
@@ -85,15 +87,23 @@ def rank_playlists(candidates, navigation: Navigation) -> PlaylistRanking:
         localized = {name for name, lang in navigation.picture_languages if language and lang == language}
         # Localized picture branches can replace the entire credits sequence.
         preferred = next(iter(localized)) if len(localized) == 1 and navigation.feature == primary.name else ""
+        # A PiP commentary can use a separately encoded copy of the film.
+        # Compare scene clocks only for this case, keeping explicit menu choices.
+        pip = {name for name, flags in navigation.info.presentations.items() if "PiP" in flags}
+        scenes = ()
+        if primary.name in pip and primary.name not in buttons and chapters and primary.name in chapters:
+            scenes = scene_starts(chapters[primary.name])
         related = [c for c in ranked if c.name in quality and abs(c.duration - primary.duration) <= 1.0
                    and abs(c.unique_ticks - primary.unique_ticks) <= 45000
-                   and c.overlap(primary) >= (.75 if c.name == preferred else .9)]
+                   and (c.overlap(primary) >= (.75 if c.name == preferred else .9)
+                        or len(scenes) >= 3 and c.name not in pip and c.name in chapters
+                        and scene_starts(chapters[c.name]) == scenes)]
         commentary = {name for name, label in navigation.menu_labels if label == "Audio commentary"}
         if related:
             primary = max(related, key=lambda c: (
                 c.name == preferred, c.name == navigation.feature,
                 c.name != navigation.audio_description and c.name not in commentary and c.name != navigation.alternate,
-                quality[c.name], c.name in buttons, c.score))
+                c.name not in pip or c.name in buttons, quality[c.name], c.name in buttons, c.score))
     return PlaylistRanking(ranked, frozenset(buttons), initial, primary.name, preferred, menu_minimum)
 
 
@@ -110,6 +120,12 @@ def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled):
     primary = next(c for c in ranked if c.name == ranking.primary)
     selected = [primary]
     if movie_mode:
+        movies = navigation.info.project.movies
+        if primary.name in movies:
+            by_name = {c.name: c for c in ranked}
+            programs = [by_name[name] for name in movies if name in by_name]
+            if all(not c.overlap(other) for i, c in enumerate(programs) for other in programs[:i]):
+                return [c.path for c in programs]
         for candidate in ranked:
             if check_canceled:
                 check_canceled()
@@ -292,8 +308,21 @@ def disc_profile(title: str, root: str, chapters: dict[str, Chapter], navigation
     # after the slash must also appear as the disc's program button.
     single_story = arc and any(t.usable and _volume_text(t.text) == _volume_text(title).partition("/")[2].strip()
                                for t in captions if t.text)
-    if (single_story or navigation.variant or len({t.start for t in titles}) > 1 or any(t.episode for t in titles)
-            or len(series_main) > 1):
+    if single_story or navigation.variant or len({t.start for t in titles}) > 1 or any(t.episode for t in titles):
+        return DiscProfile(title, "series", identity)
+    if len(series_main) > 1:
+        # A menu may list the same demonstration in multiple video formats.
+        # A button group alone is not an episode sequence in that case.
+        names = [Path(path).stem for path in series_main]
+        formats = {navigation.info.presentations[n] & {"3D", "UHD", "HDR10", "HDR10+", "DV"}
+                   for n in names if n in navigation.info.presentations}
+        first = chapters[main]
+        scenes = scene_starts(first)
+        if (len(formats) > 1 and len(scenes) >= 3 and not any(main in seq for seq in navigation.sequences)
+                and all(scene_starts(chapters[n]) == scenes
+                        and abs(chapters[n].timeline.duration - first.timeline.duration) <= PTS_HZ
+                        for n in names[1:])):
+            return DiscProfile(title, "movie", identity)
         return DiscProfile(title, "series", identity)
 
     chapter = chapters[main]
@@ -326,7 +355,7 @@ def plan_disc(title_for_playlist: Callable[[str], str], root: str, chapters: dic
               navigation: Navigation, candidates: list[PlaylistCandidate], mode: str, episode_seconds: float | None,
               check_canceled: Callable[[], None] | None) -> tuple[DiscProfile, list[str]]:
     target = episode_seconds or DEFAULT_APPROX_EPISODE_DURATION_SECONDS
-    ranking = rank_playlists(candidates, navigation)
+    ranking = rank_playlists(candidates, navigation, chapters)
     series = _select(ranking, navigation, False, target, check_canceled)
     # Use the feature's audio language for localized volume metadata, not a studio logo's language.
     primary = series[0] if series else next((c.file_path for c in chapters.values()), "")

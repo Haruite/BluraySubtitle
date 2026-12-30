@@ -1333,7 +1333,7 @@ class M2TS:
                         p += 5
                         for _ in range(object_count):
                             p += 16 if body[p + 3] & 0x80 else 8
-                palette, bog_count = body[p + 5], body[p + 6]
+                selected, palette, bog_count = struct.unpack_from(">xH2xBB", body, p)
                 p += 7
                 bogs = []
                 for _ in range(bog_count):
@@ -1360,7 +1360,8 @@ class M2TS:
                         })
                         p = end
                     bogs.append({"buttons": buttons})
-                pages.append({"id": page_id, "palette": palette, "bogs": bogs, "popup": bool(flags & 0x40)})
+                pages.append({"id": page_id, "palette": palette, "bogs": bogs, "popup": bool(flags & 0x40),
+                              "default_button": selected})
             return {"width": width, "height": height, "pages": pages}
         except (IndexError, struct.error):
             return None

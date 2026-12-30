@@ -17,7 +17,7 @@ from .bdj_tracks import (
     interactive_pages, read_tiles, track_images,
 )
 from .catalog import language
-from .chapter import PTS_HZ
+from .chapter import PTS_HZ, scene_starts
 from .menu_ocr import _preview_png
 from .menu_text import menu_vocabulary
 from .project_resources import ResourceTitle, playback_key, properties
@@ -100,10 +100,10 @@ def _state_clips(project, chapters, clips):
         # it redundant if the play-all chapters cover every other source window.
         ordered = sorted(labels)
         windows = [source(timeline, n) for n in ordered]
-        gaps = {source(timeline, n) for n in range(1, _scene_count(chapters[name]) + 1) if n not in labels}
+        gaps = {source(timeline, n) for n in range(1, len(scene_starts(chapters[name])) + 1) if n not in labels}
         for other in project.playlist_titles.keys() & chapters.keys():
             target = chapters[other].timeline
-            if len(labels) != _scene_count(chapters[other]) or target.duration >= timeline.duration:
+            if len(labels) != len(scene_starts(chapters[other])) or target.duration >= timeline.duration:
                 continue
             numbers = range(1, len(labels) + 1)
             if windows != [source(target, n) for n in numbers]:
@@ -189,7 +189,7 @@ def _state_buttons(project, folder, files, chapters, ocr, check, preferred):
                     tiles[slot] = tile
         clips = defaultdict(list)
         loaded = False
-        for key, image in read_tiles(folder / directory, tiles, check):
+        for key, image in read_tiles(folder / directory, tiles, check, project.backups):
             loaded = True
             if isinstance(key, int):
                 project.scenes.setdefault(name, {})[key] = _preview_png(image)
@@ -269,10 +269,10 @@ def _chapter_sheets(project, folder, files, candidates, chapters, check, documen
                 pages[directory][number] = score, (leaf[:-4] + ".png", box)
     for directory, entries in pages.items():
         start = int(0 in entries)
-        targets = [n for n in candidates if _scene_count(chapters[n]) == max(entries) + start]
+        targets = [n for n in candidates if len(scene_starts(chapters[n])) == max(entries) + start]
         if len(targets) == 1:
             tiles = {i + start: entries[i][1] for i in sorted(entries)}
-            for number, image in read_tiles(folder / directory, tiles, check):
+            for number, image in read_tiles(folder / directory, tiles, check, project.backups):
                 project.scenes.setdefault(targets[0], {})[number] = _preview_png(image)
 
 
@@ -429,7 +429,7 @@ def _onq_buttons(project, folder, files, ocr, check, preferred):
             directory, pages = choices[0]
             tiles[directory].update(pages)
         for directory, entries in tiles.items():
-            for key, image in read_tiles(folder / directory, entries, check):
+            for key, image in read_tiles(folder / directory, entries, check, project.backups):
                 if isinstance(key, int):
                     if title := _menu_caption(image, ocr, key):
                         project.playlist_titles[project.episodes[key - 1]] = title
@@ -487,7 +487,7 @@ def _bonus_buttons(project, directory, images, menus, playlists, chapters, prefe
             timeline = chapter.timeline
             starts = [span.start for item, span in zip(playlists[whole].items, timeline.items)
                       if playback_key(item) not in padding]
-            if len(starts) == len(parts) == _scene_count(chapter) and all(
+            if len(starts) == len(parts) == len(scene_starts(chapter)) and all(
                     mark <= start < stop for mark, start, stop in
                     zip(timeline.marks, starts, (*timeline.marks[1:], timeline.duration))):
                 chapter_links.update(((whole, i), n) for i, n in enumerate(parts, 1))
@@ -621,7 +621,7 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
     scenes, captions, labels = defaultdict(list), defaultdict(list), defaultdict(list)
     by_count = defaultdict(list)
     for name in features:
-        by_count[_scene_count(chapters[name])].append(name)
+        by_count[len(scene_starts(chapters[name]))].append(name)
     recognize = ocr and ocr.enabled
     # Separate stream controls before considering same-sized chapter lists.
     track_keys = {k for _, options in buttons for k in options}
@@ -684,7 +684,7 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
     tiles = {k: images[k] for k in (*scenes, *captions, *labels, *bonus)}
     if recognize:
         tiles.update((k, images[k]) for k in glyphs)
-    for key, image in read_tiles(directory, tiles, check):
+    for key, image in read_tiles(directory, tiles, check, project.backups):
         if key in glyphs and recognize and (word := _menu_caption(image, ocr)):
             words[key] = word
         if key in bonus:
@@ -730,12 +730,6 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
             project.tracks[name, slot] = label
         else:
             project.tracks.setdefault((name, slot), label)
-
-
-def _scene_count(chapter):
-    timeline = chapter.timeline
-    marks = timeline.marks
-    return len(marks) - int(bool(marks) and 0 < timeline.duration - marks[-1] <= 2 * 90000)
 
 
 def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, check, preferred, documents):
@@ -805,17 +799,32 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
         for filename in disc_files.listdir(path):
             if filename.lower().endswith(".png"):
                 sheets[filename.casefold()].append((path, filename))
-    if not sheets:
-        return
     images, buttons = defaultdict(dict), defaultdict(lambda: defaultdict(set))
     arrays = set()
     extras = {}
     for archive, classes in _archives(folder, check):
-        credits, programs = compiled_programs(classes, playlists)
+        credits, programs, features = compiled_programs(classes, playlists)
+        # The menu's movie table is independent of the thumbnail sheets.
+        # Localized pictures may have different end credits. Require matching
+        # scene starts and one distinct language per branch before choosing one.
+        if features and features.keys() <= chapters.keys():
+            primary = next(iter(features))
+            if len(features) > 1:
+                starts = {scene_starts(chapters[n]) for n in features}
+                if (len(starts) != 1 or len(next(iter(starts))) < 2 or not all(features.values())
+                        or len(set(features.values())) != len(features)):
+                    primary = ""
+                else:
+                    primary = next((n for n, lang in features.items() if lang == preferred), primary)
+                    project.branches.extend(features.items())
+            if primary:
+                project.resources.append(ResourceTitle(primary, "", archive, "Main feature", caption=""))
         for name in credits:
             project.resources.append(ResourceTitle(name, name + ".mpls", archive, "Dub credits", caption=""))
         if any(b"descriptive" in raw.lower() for raw in classes):
             project.description_menu = True
+        if not sheets:
+            continue
         for name, filename, box, slot in compiled_tiles(classes, arrays, programs, extras):
             matches = sheets.get(filename.casefold(), ())
             if len(matches) != 1:
@@ -829,4 +838,4 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
                 buttons[directory][slot].add(key)
     for path, atlas in images.items():
         _populate(project, path, atlas, sorted(arrays, key=str), (), candidates, {}, chapters, ocr, check, preferred,
-                  buttons[path].items(), extras={name: (key,) for name, key in extras.items()})
+                  buttons[path].items(), extras=extras)

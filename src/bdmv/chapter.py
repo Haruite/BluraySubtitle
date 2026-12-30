@@ -84,6 +84,15 @@ def source_coverage(items):
     return intervals, sum(end - start for spans in intervals.values() for start, end in spans)
 
 
+def scene_starts(chapter):
+    """Exclude the short terminal stop when comparing authored scene menus."""
+    timeline = chapter.timeline
+    marks = timeline.marks
+    if marks and 0 < timeline.duration - marks[-1] <= 2 * PTS_HZ:
+        marks = marks[:-1]
+    return tuple(marks)
+
+
 class PlaylistTimeline:
     """Use 90 kHz ticks for both authored marks and frame-accurate PES timestamps."""
 
@@ -403,5 +412,6 @@ __all__ = [
     'PlayInterval',
     'source_ranges',
     'source_coverage',
+    'scene_starts',
     'PTS_HZ',
 ]

@@ -35,8 +35,10 @@ class MenuProject:
     subtitle_hints: list[tuple[str, str, str]] = field(default_factory=list)
     branches: list[tuple[str, str]] = field(default_factory=list)
     episodes: tuple[str, ...] = ()
+    movies: tuple[str, ...] = ()
     playlist_titles: dict[str, TrackName] = field(default_factory=dict)
     bonus_kinds: dict[str, str] = field(default_factory=dict)
+    backups: list[str] = field(default_factory=list)
 
     def add_track(self, name, slot, label):
         previous = self.tracks.get((name, slot))
@@ -282,8 +284,13 @@ def _binary(project, source, data, playlists, chapters, check):
         else:
             items = playlist.items
             # Some authoring programs add one more copy of the final menu loop.
-            if count == len(items) - 1 and items[-1] == items[-2] and "Repeated clips" in playlist.features:
-                items = items[:-1]
+            if count < len(items) and "Repeated clips" in playlist.features:
+                if count == len(items) - 1 and items[-1] == items[-2]:
+                    items = items[:-1]
+                elif (role in ("Playback notice", "Copyright notice") and count == 1
+                      and all(_window(item) == _window(items[0]) for item in items)):
+                    # The project can store a single warning while the disc loops it.
+                    items = items[:1]
             if count != len(items) and not (count == 1 and tag is not None):
                 reason = "Clip mismatch"
                 # A reauthored menu may shorten or extend only the repeated tail.
@@ -598,30 +605,36 @@ def _xml_metadata(project, files, playlists, chapters, tables, documents):
     tables = tables.get(roots.pop(), {}) if len(roots) == 1 else {}
     features = {}
     numbered = defaultdict(set)
+    movies = defaultdict(set)
     moments = _buttons(tables.get("tblMoments_res.qct", {}))
     buttons = _buttons(tables.get("tblMain_res.qct", {}))
     warnings = {key.replace("_", " ").casefold() for key in tables.get("playlist_warns_res.qct", {})}
     for entry, attrs in records:
         name, text = entry.name, entry.text
-        if entry.reason:
-            if entry.reason in ("Duration mismatch", "Clip mismatch", "Angle mismatch", "Track mismatch"):
-                detail = text
-                if entry.reason == "Duration mismatch":
-                    time = attrs.get("duration") or attrs.get("duration_ms", "") + " ms"
-                    detail += f" · {time} → {playlists[name].duration / 45000:.3f} s"
-                project.conflicts.append((name, entry.source, entry.reason, detail))
-            count = attrs.get("chapters", "")
-            if (name in chapters and entry.source.lower().endswith("/disc.xml")
-                    and count.isdecimal() and len(count) <= 5):
-                actual = len(_entry_times(chapters[name]))
-                if actual != int(count):
-                    project.conflicts.append((name, entry.source, "Chapter mismatch", f"{text} · {count} → {actual}"))
+        if entry.reason in ("Duration mismatch", "Clip mismatch", "Angle mismatch", "Track mismatch"):
+            detail = text
+            if entry.reason == "Duration mismatch":
+                time = attrs.get("duration") or attrs.get("duration_ms", "") + " ms"
+                detail += f" · {time} → {playlists[name].duration / 45000:.3f} s"
+            project.conflicts.append((name, entry.source, entry.reason, detail))
+        count = attrs.get("chapters", "")
+        parts = re.findall(r"[a-z]+|\d+", text.casefold())
+        if (name in chapters and (attrs.get("key") or entry.source.lower().endswith("/disc.xml"))
+                and count.isdecimal() and len(count) <= 5):
+            actual = len(_entry_times(chapters[name]))
+            if actual != int(count):
+                project.conflicts.append((name, entry.source, "Chapter mismatch", f"{text} · {count} → {actual}"))
+            elif (entry.reason in ("", "Unverified reference") and actual > 1
+                  and len(parts) == 2 and parts[0] == "feature" and parts[1].isdecimal()):
+                # A multi-film disc can bind its individual features by
+                # chapter count without publishing clip IDs or durations.
+                movies[int(parts[1])].add(name)
+                entry = replace(entry, role="Main feature", reason="", caption="")
         if entry.reason in ("", "Track mismatch") and entry.source.lower().endswith("/playlists.xml"):
             playlist = playlists[name]
             chapter = chapters.get(name)
             # OnQ numbers individual features in playback order. A suffix such
             # as BLO identifies an alternative presentation of the same episode.
-            parts = re.findall(r"[a-z]+|\d+", text.casefold())
             if entry.role in ("Interactive menu", "Dub credits", "Distributor logo", "Playback notice"):
                 entry = replace(entry, caption="")
             if parts[:1] == ["feature"] or feature_tag(text) is not None:
@@ -667,6 +680,8 @@ def _xml_metadata(project, files, playlists, chapters, tables, documents):
                 elif text == "PreFeature_Card":
                     entry = replace(entry, role="Playback notice", caption="")
         project.resources.append(entry)
+    if len(movies) > 1 and all(len(names) == 1 for names in movies.values()):
+        project.movies = tuple(next(iter(movies[k])) for k in sorted(movies))
     if features:
         if len(numbered) > 1 and all(len(names) == 1 for names in numbered.values()):
             order = tuple(next(iter(numbered[i])) for i in sorted(numbered))
@@ -736,7 +751,7 @@ def _window(item):
 
 
 def _segments(project, playlists):
-    """Verify SEG references against feature and menu PlayItems, not just a filename."""
+    """Verify segment references against feature and menu PlayItems."""
     features, positions, menus = set(), set(), set()
     for entry in project.resources:
         if entry.reason or entry.name not in playlists:
@@ -757,12 +772,20 @@ def _segments(project, playlists):
         for name, playlist in playlists.items():
             if name not in known and len(playlist.items) == 1 and _window(playlist.items[0]) in menus:
                 project.resources.append(ResourceTitle(name, "", "", "Interactive menu", caption=""))
+    # Some projects give every source segment a production ID instead of a
+    # SEG label. Require the entire set of feature windows, including branches.
+    singles = {_window(p.items[0]) for entry in project.resources
+               if not entry.reason and not entry.role and entry.caption == ""
+               and (p := playlists.get(entry.name)) and len(p.items) == 1}
+    complete = len(features) > 1 and features <= singles
     for index, entry in enumerate(project.resources):
         if entry.reason or entry.role or entry.name not in playlists:
             continue
         items = playlists[entry.name].items
         if entry.text in ("SEG Intro", "SEG Loop") and items and all(_window(it) in menus for it in items):
             project.resources[index] = replace(entry, role="Interactive menu")
+        elif complete and entry.caption == "" and len(items) == 1 and _window(items[0]) in features:
+            project.resources[index] = replace(entry, role="Main feature segment")
         elif len(items) == 1 and entry.text[:3].casefold() == "seg":
             item = items[0]
             suffix = entry.text[3:].lstrip(" _")

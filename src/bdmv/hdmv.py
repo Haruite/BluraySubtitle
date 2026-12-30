@@ -146,7 +146,7 @@ class HDMV:
         self.budget = 500_000
 
     def trace(self, entry, *, title=None, initial=None, button=None, page=None, stop=None, first=False, reset=False,
-              resume=None):
+              resume=None, page_defaults=None):
         if isinstance(entry, bytes):
             commands = tuple(iter_unpack(">BBBBII", entry))
             entry = -1
@@ -215,6 +215,12 @@ class HDMV:
                         break
                     _system(action, flags, dst, src, regs, disabled, read)
                     if action == 3 and obj == -1:
+                        # SetButtonPage without an explicit focus selects the
+                        # destination page's default, not the previous button.
+                        target = regs.get(PSR + 11)
+                        if (page_defaults and src & PSR and not dst & PSR and target != page
+                                and target in page_defaults):
+                            regs[PSR + 10] = page_defaults[target]
                         break
                 elif group == 0:
                     if branch == 1 and left is not None:

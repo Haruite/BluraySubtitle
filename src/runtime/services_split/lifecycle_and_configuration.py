@@ -141,7 +141,7 @@ class LifecycleConfigurationMixin(BluraySubtitleServiceBase):
         stream_folder = os.path.join(bluray_folder, 'BDMV', 'STREAM')
         candidates = []
         stream_sizes: dict[str, int | None] = {}
-        menus = {navigation.menu, *(name for name, label in navigation.menu_labels if label == "Interactive menu")}
+        menus = navigation.menu_playlists
         for mpls_file_path, chapter in chapters.items():
             if check_canceled is not None:
                 check_canceled()

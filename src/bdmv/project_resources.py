@@ -103,25 +103,31 @@ def project_records(data):
         if end + 4 > len(data):
             continue
         typed = data[end + 6:end + 10] in (b"\x00\x022D", b"\x00\x023D")
-        pos = end + (10 if typed else 4)
-        number = int.from_bytes(data[end:end + (6 if typed else 4)], "big")
-        if number > 99999:
-            continue
         try:
             title = data[start:end].decode("utf-8")
         except UnicodeDecodeError:
             continue
         if not title.isprintable():
             continue
-        rate, seconds = struct.unpack_from(">ff", data, pos) if pos + 8 <= len(data) else (0, 0)
-        count, first = struct.unpack_from(">II", data, pos + 8) if pos + 16 <= len(data) else (0, 0)
-        timed = 1 <= rate <= 120 and 0 < seconds < math.inf
-        if not (timed and 1 <= count <= 65535 and not first):
-            # A branch reference can stand alone. It carries no usable clock.
-            if not (typed and feature_tag(title) is not None or
-                    timed and label_role(re.sub(r"^tmpl[\W_]*", "", title, flags=re.I)) == "Top menu"):
+        # The wider playlist number predates the 2D/3D tag. Its PlayItems
+        # still use the legacy layout. Locate the clock before choosing a width.
+        for width in ((6,) if typed else (4, 6)):
+            number = int.from_bytes(data[end:end + width], "big")
+            if number > 99999 or end + width > len(data):
                 continue
-            count = 0
+            pos = end + width + (4 if typed else 0)
+            rate, seconds = struct.unpack_from(">ff", data, pos) if pos + 8 <= len(data) else (0, 0)
+            count, first = struct.unpack_from(">II", data, pos + 8) if pos + 16 <= len(data) else (0, 0)
+            timed = 1 <= rate <= 120 and 0 < seconds < math.inf
+            if timed and 1 <= count <= 65535 and not first:
+                break
+            # A branch reference can stand alone. It carries no usable clock.
+            if (typed and feature_tag(title) is not None or
+                    timed and label_role(re.sub(r"^tmpl[\W_]*", "", title, flags=re.I)) == "Top menu"):
+                count = 0
+                break
+        else:
+            continue
         yield f"{number:05d}", title, seconds, count, typed, pos + 12
 
 

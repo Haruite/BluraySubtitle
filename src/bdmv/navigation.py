@@ -105,6 +105,10 @@ class Navigation:
     # Interactive branches that browse individual pictures, pending media verification.
     paged_stills: frozenset[str] = frozenset()
 
+    @property
+    def menu_playlists(self):
+        return {self.menu, *(name for name, label in self.menu_labels if label == "Interactive menu")}
+
     def episode_sequence(self, name: str) -> tuple[str, ...]:
         for source in (self.sequences, self.groups):
             matches = [group for group in source if name in group]
@@ -1674,7 +1678,7 @@ def _bdj_feature(bdmv, check_canceled, info):
     descriptions = set()
     branches = info.project.branches
     # The header-only fallback is needed for projects without a supported PlayItem table.
-    if not any(r.source.lower().endswith("/bluray_project.bin") for r in info.resources):
+    if not branches and not any(r.source.lower().endswith("/bluray_project.bin") for r in info.resources):
         branches = [(name, tag) for name, tag, _ in bdj_features(folder, check_canceled)]
     for playlist, tag in branches:
         if tag == "Narrative":
@@ -1850,6 +1854,8 @@ def _automatic_buttons(vm, pages, top, entry, menu):
     controls = {p["id"]: {b["id"]: b for g in p["bogs"] for b in g["buttons"]} for p in pages}
     if len(controls) != len(pages) or not any(b.get("auto") for row in controls.values() for b in row.values()):
         return {}
+    defaults = {p["id"]: p["default_button"] for p in pages
+                if p.get("default_button") in controls[p["id"]] and p["default_button"] not in entry.disabled}
     states = {}
     routes = {}
     settings = {}
@@ -1868,7 +1874,7 @@ def _automatic_buttons(vm, pages, top, entry, menu):
             if len(visited) > 1:
                 stream |= any(op & 0xff00001f == 0x51000001 for op, _, _ in struct.iter_unpack(">III", code))
             route = vm.trace(code, title=0, initial=state, page=page, button=key[1], stop=top,
-                             first=len(visited) > 1, resume=resume)
+                             first=len(visited) > 1, resume=resume, page_defaults=defaults)
             if route.uncertain or route.plays:
                 return route, stream
             state = route.registers
@@ -1882,6 +1888,14 @@ def _automatic_buttons(vm, pages, top, entry, menu):
         page = next((key for key in states if key in pending), next(iter(pending)))
         panel = pending.pop(page)
         state = states.get(page) or _menu_state(entry, menu, panel)
+        # A page reached without a traced incoming link can still initialize
+        # the title registers through its automatically selected button.
+        default = controls[page].get(defaults.get(page))
+        if page not in states and default and default.get("auto"):
+            initial, _ = activate(page, default, state)
+            if (initial and not initial.uncertain and not initial.plays
+                    and initial.registers.get(PSR + 11) == page):
+                state = initial.registers
         for button in controls[page].values():
             if not button["commands"] or button["id"] in entry.disabled:
                 continue

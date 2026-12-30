@@ -252,14 +252,19 @@ def _image_arrays(classes, fields):
 
 def _playlist_pages(pool, body, extras):
     """Match each menu field's action array to the factory that creates its page."""
-    action = re.compile(rb"\x59" + _PUSH + rb"\xbb..\x59\x2a" + _PUSH + rb"\xb7..\x53", re.S)
+    action = re.compile(rb"\x59" + _PUSH + rb"\xbb..\x59\x2a(.*?)\xb7..\x53", re.S)
     fields = {}
     for menu in re.finditer(rb"\xb4(..)\xc0.." + _PUSH + rb"\xbd..", body, re.S):
         count = _number(menu[2])
         pos = menu.end()
         targets = {}
-        while item := action.match(body, pos):
-            targets[_number(item[1])] = f"{_number(item[2]):05d}"
+        # Back, submenu and playback actions can share one array. Keep their
+        # positions, but only bind a constructor taking a single playlist ID.
+        while len(targets) < count and (item := action.match(body, pos)):
+            if _number(item[1]) != len(targets):
+                break
+            value = re.fullmatch(_PUSH, item[2], re.S)
+            targets[len(targets)] = f"{_number(value[1]):05d}" if value else None
             pos = item.end()
         if targets and len(targets) == count and extras.intersection(targets.values()):
             fields[_field(pool, menu[1])] = targets
@@ -287,26 +292,35 @@ def _playlist_pages(pool, body, extras):
                         or not isinstance(descriptor, str) or not descriptor.startswith("()")):
                     continue
                 code = data[8:8 + int.from_bytes(data[4:8], "big")]
-                ctor = re.search(rb"\xb6.." + _PUSH * 2 + rb"\xb7..\xb0$", code, re.S)
+                ctor = re.search(rb"\xb6.." + _PUSH * 2 + rb"\xb7..\x53?\xb0$", code, re.S)
                 if ctor:
                     yield _number(ctor[1]), factories[name]
 
 
-def _page_buttons(pool, body, images, count):
+def _page_buttons(pool, body, images, targets):
     """Follow constructed buttons through local variables into the ordered page array."""
     local = {}
-    image = None
-    for m in re.finditer(_DIRECT_IMAGE + rb"|\xb7..\x3a(.)", body, re.S):
+    layers = []
+    # A caption can be a direct image or an image placed into a layer array.
+    caption = rb"\xb2(..)" + _PUSH * 3 + rb"(?:\xbc\x0a|" + _PUSH + rb"\xb7..\x53)"
+    for m in re.finditer(caption + rb"|\xb7..\x3a(?P<local>.)", body, re.S):
         if m[1]:
             image = images.get(_field(pool, m[1]))
+            if not m[5]:
+                layers.clear()
+            if image:
+                layers.append((_number(m[3]), _number(m[2]), image))
         else:
-            local[m[5]] = image
-            image = None
+            local[m["local"]] = tuple(dict.fromkeys(key for _, _, key in sorted(layers)))
+            layers.clear()
     if not local:
         return
     item = re.compile(rb"\x59" + _PUSH + rb"\x19(.)\x53", re.S)
+    # Layouts may omit trailing navigation controls, never a playback button.
+    required = max(i for i, name in targets.items() if name) + 1
     for array in re.finditer(_PUSH + rb"\xbd..", body, re.S):
-        if _number(array[1]) != count:
+        count = _number(array[1])
+        if not required <= count <= len(targets):
             continue
         pos = array.end()
         buttons = {}
@@ -341,10 +355,10 @@ def _extra_buttons(classes, images, extras):
     for index, targets in actions:
         for page in layouts[index].intersection(pages):
             try:
-                for buttons in _page_buttons(*pages[page], images, len(targets)):
-                    for i, image in enumerate(buttons):
-                        if image and targets.get(i) in extras:
-                            bindings[targets[i]].add(image)
+                for buttons in _page_buttons(*pages[page], images, targets):
+                    for i, layers in enumerate(buttons):
+                        if layers and targets.get(i) in extras:
+                            bindings[targets[i]].add(layers)
             except (KeyError, IndexError, ValueError, TypeError, struct.error):
                 continue
     uses = Counter(key for keys in bindings.values() for key in keys)
@@ -384,26 +398,47 @@ def interactive_pages(classes, playlists):
         yield name, bool(pictures)
 
 
+def _picture_languages(classes, fields):
+    """Resolve language objects assigned to the feature table's static fields."""
+    owners = {owner for owner, _ in fields.values()}
+    labels = {}
+    initializer = re.compile(rb"\xbb..\x59" + _LITERAL + rb"\xb7..\xb3(..)", re.S)
+    for raw in classes:
+        if not initializer.search(raw):
+            continue
+        try:
+            pool, body = _constants(raw)
+            if pool[pool[int.from_bytes(body[2:4], "big")]] not in owners:
+                continue
+            for match in initializer.finditer(body):
+                field = _field(pool, match[2])
+                if field in fields.values():
+                    labels[field] = _language(_literal(pool, match[1]))
+        except (KeyError, IndexError, TypeError, ValueError, struct.error):
+            continue
+    return {name: labels.get(field, "") for name, field in fields.items()}
+
+
 def compiled_programs(classes, playlists):
     """Read typed playlist tables in compiled menus with no exported project XML."""
     from .project_resources import menu_background
 
-    credits, extras = set(), set()
+    credits, extras, features = set(), set(), {}
     # Each row constructs a record from the playlist number, role, optional
     # flags, format, time and language. The numeric roles are application-local.
-    row = rb"\xbb(..)\x59" + _PUSH * 2 + rb"\x03?\xb2..\x14..\xb2.."
+    row = rb"\xbb(..)\x59" + _PUSH * 2 + rb"\x03?\xb2..\x14..\xb2(..)"
     for raw in classes:
         if b"org/bluray/ti/CodingType" not in raw:
             continue
         try:
-            _, body = _constants(raw)
+            pool, body = _constants(raw)
         except (IndexError, ValueError, struct.error):
             continue
-        tables = defaultdict(lambda: defaultdict(set))
+        tables = defaultdict(lambda: defaultdict(dict))
         for match in re.finditer(row, body, re.S):
             name = f"{_number(match[2]):05d}"
             if name in playlists:
-                tables[match[1]][_number(match[3])].add(name)
+                tables[match[1]][_number(match[3])][name] = match[4]
         for roles in tables.values():
             # Confirm this table's feature and menu against the disc itself
             # before using the bonus program (3) and localized dub-card (9) roles.
@@ -412,12 +447,17 @@ def compiled_programs(classes, playlists):
             if not any(playlists[n].duration >= 600 * 45000 for n in roles[1]):
                 continue
             extras.update(roles[3])
+            try:
+                fields = {n: _field(pool, ref) for n, ref in roles[1].items()}
+                features.update(_picture_languages(classes, fields) if len(fields) > 1 else dict.fromkeys(fields, ""))
+            except (KeyError, IndexError, TypeError, ValueError, struct.error):
+                pass
             for name in roles[9]:
                 pl = playlists[name]
                 if pl.items and pl.duration <= 90 * 45000 and all(
                         t.slot.startswith(("V", "MVC", "DV")) for item in pl.items for t in item.tracks):
                     credits.add(name)
-    return sorted(credits), extras
+    return sorted(credits), extras, features
 
 
 def compiled_tiles(classes, arrays, extras, titles):
@@ -468,7 +508,7 @@ def _read_button(image, ocr):
     return text, min((b.score for b in lines), default=0)
 
 
-def read_tiles(folder, entries, check):
+def read_tiles(folder, entries, check, backups):
     """Read each requested sheet once and isolate damaged or missing artwork."""
     from PIL import Image
     groups = defaultdict(list)
@@ -479,19 +519,25 @@ def read_tiles(folder, entries, check):
     for filename, rectangles in groups.items():
         if check:
             check()
-        path = folder / filename
-        if not disc_files.image_path(path) and path.is_symlink():
-            continue
-        try:
-            size = disc_files.getsize(path)
-            if not 0 < size <= remaining:
+        primary = folder / filename
+        for path in (primary, disc_files.backup_path(primary)):
+            if path is None or not disc_files.image_path(path) and path.is_symlink():
                 continue
-            remaining -= size
-            with disc_files.open_binary(path) as stream, Image.open(stream) as sheet:
-                if sheet.format != "PNG" or sheet.width * sheet.height > 4096 * 4096:
+            try:
+                size = disc_files.getsize(path)
+                if not 0 < size <= remaining:
                     continue
-                bitmap = sheet.convert("RGBA")
-        except (OSError, ValueError, Image.DecompressionBombError):
+                remaining -= size
+                with disc_files.open_binary(path) as stream, Image.open(stream) as sheet:
+                    if sheet.format != "PNG" or sheet.width * sheet.height > 4096 * 4096:
+                        continue
+                    bitmap = sheet.convert("RGBA")
+            except (OSError, ValueError, Image.DecompressionBombError):
+                continue
+            if path != primary:
+                backups.append(str(path))
+            break
+        else:
             continue
         for key, (x, y, w, h) in rectangles:
             if check:
