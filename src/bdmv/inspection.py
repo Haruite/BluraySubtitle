@@ -293,6 +293,10 @@ def navigation_checks(bdmv, info, playlists, chapters, check, *, inventory=None,
         elif play.angle and play.angle > getattr(chapter, "angle_count", 1):
             yield NavigationIssue(name, f"{label} → {play.angle}", "Angle mismatch", dict(origin, angle=play.angle))
     for obj in info.java:
+        # With unrestricted access the player enumerates PLAYLIST instead.
+        # An actual auto-start target is checked above through its title route.
+        if obj.access_all:
+            continue
         for name in obj.playlists:
             if name not in chapters:
                 yield NavigationIssue(name, obj.identifier + ".bdjo", "Missing playlist", dict(bdjo=obj.identifier))

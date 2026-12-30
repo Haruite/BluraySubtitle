@@ -321,7 +321,7 @@ def _records(document):
         yield attrs, tuple(clips)
 
 
-def _validate(record, playlist, clips, role):
+def validate_playlist(record, playlist, clips, role):
     if not playlist or not playlist.items:
         return "Missing playlist"
     count = len(playlist.items)
@@ -387,7 +387,7 @@ def playlist_resources(files, playlists, documents):
                 name = number.split(".")[0].zfill(5)
                 role = label_role(text)
                 try:
-                    reason = _validate(record, playlists.get(name), clips, role)
+                    reason = validate_playlist(record, playlists.get(name), clips, role)
                 except (ValueError, OverflowError):
                     reason = "Invalid metadata"
                 result.append((ResourceTitle(name, text[:256], source, role, reason), record))

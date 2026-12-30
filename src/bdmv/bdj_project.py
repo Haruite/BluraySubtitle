@@ -35,6 +35,7 @@ class MenuProject:
     subtitle_hints: list[tuple[str, str, str]] = field(default_factory=list)
     branches: list[tuple[str, str]] = field(default_factory=list)
     episodes: tuple[str, ...] = ()
+    episode_numbers: tuple[int, ...] = ()
     movies: tuple[str, ...] = ()
     playlist_titles: dict[str, TrackName] = field(default_factory=dict)
     bonus_kinds: dict[str, str] = field(default_factory=dict)
@@ -45,6 +46,49 @@ class MenuProject:
         if previous and previous.text != label.text:
             label = replace(previous, uncertain=True)
         self.tracks[name, slot] = label
+
+    def match_bonus_buttons(self, titles, page=()):
+        """Resolve OnQ production keys against the actual text or image buttons."""
+        if not titles:
+            return
+
+        def key(text):
+            text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text)
+            return "".join(w for w in re.findall(r"[^\W_]+", text.casefold()) if w not in ("and", "the", "of", "on"))
+
+        buttons = {t.text: t for t in titles}
+        captions = {text: key(text) for text in buttons}
+        episodes = dict(zip(self.episode_numbers, self.episodes))
+        for entry in self.resources:
+            if entry.reason or entry.caption or entry.name in self.playlist_titles:
+                continue
+            match = re.fullmatch(r"AV_?(\d{1,5})_(.+)", entry.text, re.I)
+            if not match or not entry.source.lower().endswith("/playlists.xml"):
+                continue
+            number, value = int(match[1]), key(match[2])
+            # A submenu prefix may be abbreviated in the key or a long
+            # caption shortened. Never publish the identifier itself.
+            choices = [buttons[t] for t, k in captions.items() if k and (
+                value == k or min(len(k), len(value)) >= 10 and (value.endswith(k) or k.startswith(value)))]
+            if not choices and 0 < number <= len(page):
+                # The menu may rearrange the words of a production key.
+                # Only use the ordinal if the words identify that button alone.
+                words = set(re.findall(r"[a-z]{4,}", match[2].casefold()))
+                hits = [t for t in page if len(words.intersection(re.findall(r"[a-z]+", t.casefold()))) >= 2]
+                if hits == [page[number - 1]]:
+                    choices = [buttons[" ".join(hits[0].split())]]
+            if len(choices) == 1:
+                self.playlist_titles[entry.name] = choices[0]
+            elif part := re.fullmatch(r"(.+)_(\d{1,4})", match[2]):
+                # A per-episode extra has both a series button and a child
+                # named after the episode on the same volume.
+                episode = self.playlist_titles.get(episodes.get(int(part[2])))
+                parents = [buttons[t] for t, k in captions.items() if k == key(part[1])]
+                if len(parents) == 1 and episode and episode.text in buttons:
+                    parent, child = parents[0], buttons[episode.text]
+                    confidence = min((t.confidence for t in (parent, child) if t.confidence is not None), default=None)
+                    self.playlist_titles[entry.name] = replace(child, text=f"{parent.text} - {child.text}",
+                                                               confidence=confidence)
 
     def reconcile(self, playlists, properties, issues, transport):
         """Reject stale menu assignments using the current inventory, without another probe."""
@@ -394,17 +438,36 @@ def _buttons(table):
 
 def _onq_tracks(project, features, playlists, tables):
     """Use button ordinals only on a verified branch, then follow its physical PIDs."""
+    def button_language(text):
+        code = _language(text)
+        if not code and text and (lang := pycountry.languages.get(name=text.split()[0])):
+            code = lang.alpha_3
+        return code
+
     tracks = {}
-    for prefix, table in (("A", "tblAudio_res.qct"), ("PG", "tblSubtitles_res.qct")):
-        buttons = _buttons(tables.get(table, {}))
-        if not buttons:
+    for prefix, stem in (("A", "tblAudio"), ("PG", "tblSubtitles")):
+        variants = {path: tuple(buttons) for path, table in tables.items()
+                    if path.startswith(stem + "_") and (buttons := _buttons(table))}
+        if not variants:
             continue
+        default = variants.get(stem + "_res.qct")
+        layouts = set(variants.values())
         for name, record in features.items():
             languages = [v for v in record.get("aud" if prefix == "A" else "sub", "").split(",") if v]
             flags = record.get("forced_sub", "").split(",")
+            buttons = default
+            if not buttons:
+                # Editions can have separate setup menus. The extra tracks
+                # after the language buttons can be commentary controls.
+                matches = [row for row in layouts if len(row) <= len(languages)
+                           and all(label and button_language(label) == normalize_track_language(lang)
+                                   for label, lang in zip(row, languages))]
+                if len(matches) != 1:
+                    continue
+                buttons = matches[0]
             # A forced tail need not be present in the menu. When the ordinal
             # mapping is incomplete, only unique languages can identify a slot.
-            indexed = len(languages) == len(buttons) or (
+            indexed = not default or len(languages) == len(buttons) or (
                 prefix == "PG" and len(flags) == len(languages) > len(buttons)
                 and all(v.isdecimal() and v.strip("0") for v in flags[len(buttons):]))
             actual = {t.slot: t.stream for item in playlists[name].items for t in item.tracks
@@ -413,9 +476,7 @@ def _onq_tracks(project, features, playlists, tables):
                 if not text:
                     continue
                 slot = f"{prefix}{n}"
-                language = _language(text)
-                if not language and (lang := pycountry.languages.get(name=text.split()[0])):
-                    language = lang.alpha_3
+                language = button_language(text)
                 if not indexed:
                     matches = [s for s, stream in actual.items() if normalize_track_language(stream.language) == language]
                     if len(matches) != 1:
@@ -637,15 +698,21 @@ def _xml_metadata(project, files, playlists, chapters, tables, documents):
             # as BLO identifies an alternative presentation of the same episode.
             if entry.role in ("Interactive menu", "Dub credits", "Distributor logo", "Playback notice"):
                 entry = replace(entry, caption="")
-            if parts[:1] == ["feature"] or feature_tag(text) is not None:
+            # Some tools append a cut identifier directly to "Feature".
+            # Confirm a full program from its chapter table, not the suffix.
+            edition = (parts and parts[0].startswith("feature") and not parts[0].startswith("featurette")
+                       and "," in count)
+            tag = feature_tag(text)
+            if parts[:1] == ["feature"] or edition or tag is not None:
                 if parts == ["feature"] or (len(parts) == 2 and parts[1].isdecimal()):
                     number = int(parts[1]) if len(parts) == 2 else 1
                     if not entry.reason:
                         numbered[number].add(name)
                     entry = replace(entry, caption="")
-                elif feature_tag(text) != "":
+                elif tag != "":
                     entry = replace(entry, role="Alternate feature version", caption="")
-                features[name] = attrs
+                if len(playlist.items) > 1 or "," in count or entry.role != "Alternate feature version":
+                    features[name] = attrs
                 flags = attrs.get("forced_sub", "").split(",")
                 if len(flags) == len(attrs.get("sub", "").split(",")):
                     for i, value in enumerate(flags, 1):
@@ -660,10 +727,10 @@ def _xml_metadata(project, files, playlists, chapters, tables, documents):
                                 abs(tick / 90 - (int(stamp) - int(values[0]))) > 2
                                 for tick, stamp in zip(marks, values)):
                             project.conflicts.append((name, entry.source, "Chapter mismatch", text))
-            elif (match := re.fullmatch(r"MT_(\d{1,3})_([a-zA-Z0-9]+)_[A-Z]", text)):
-                index = int(match[1])
+            elif len(parts) >= 3 and parts[0] == "mt" and parts[1].isdecimal():
+                index = int(parts[1])
                 if (0 < index < len(moments) and moments[0].casefold() == "play all"
-                        and match[2].casefold() in moments[index].replace(" ", "").casefold()):
+                        and re.sub(r"\W", "", moments[index].casefold()).startswith(parts[2])):
                     entry = replace(entry, caption=moments[index])
             elif match := re.fullmatch(r"AV(\d{1,3})_(\w+)", text):
                 index = int(match[1])
@@ -684,12 +751,22 @@ def _xml_metadata(project, files, playlists, chapters, tables, documents):
         project.movies = tuple(next(iter(movies[k])) for k in sorted(movies))
     if features:
         if len(numbered) > 1 and all(len(names) == 1 for names in numbered.values()):
-            order = tuple(next(iter(numbered[i])) for i in sorted(numbered))
+            numbers = tuple(sorted(numbered))
+            order = tuple(next(iter(numbered[i])) for i in numbers)
             if len(set(order)) == len(order):
                 project.episodes = order
+                project.episode_numbers = numbers
         _onq_tracks(project, features, playlists, tables)
         project.credits.extend(text for key, (text, _) in tables.get("tblCastCrew_res.qct", {}).items()
                                if key.startswith("BUTTON_") and text)
+    extras = _buttons(tables.get("tblSpecFeat_res.qct", {}))
+    if extras:
+        labels = list(extras)
+        for table in tables.values():
+            title = table.get("TITLE", ("",))[0]
+            if title and title in extras and (children := _buttons(table)):
+                labels.extend(f"{title} - {child}" for child in children if child)
+        project.match_bonus_buttons([TrackName(" ".join(t.split()), "BD-J menu") for t in labels if t], extras)
 
 
 def _states(project, files, playlists):
@@ -752,13 +829,15 @@ def _window(item):
 
 def _segments(project, playlists):
     """Verify segment references against feature and menu PlayItems."""
-    features, positions, menus = set(), set(), set()
+    features, positions, menus, parts = set(), set(), set(), set()
     for entry in project.resources:
         if entry.reason or entry.name not in playlists:
             continue
         for number, item in enumerate(playlists[entry.name].items, 1):
             if entry.role in ("Main feature", "Alternate feature version"):
                 features.add(_window(item))
+                if len(playlists[entry.name].items) > 1:
+                    parts.add(_window(item))
                 positions.add((number, item.clip, item.stc, item.angles, item.angle_stcs, item.end - item.start))
             elif entry.role == "Top menu":
                 menus.add(_window(item))
@@ -779,13 +858,19 @@ def _segments(project, playlists):
                and (p := playlists.get(entry.name)) and len(p.items) == 1}
     complete = len(features) > 1 and features <= singles
     for index, entry in enumerate(project.resources):
-        if entry.reason or entry.role or entry.name not in playlists:
+        if entry.reason or entry.name not in playlists:
             continue
         items = playlists[entry.name].items
+        if (len(items) == 1 and _window(items[0]) in parts and (
+                entry.role == "Alternate feature version" or entry.text.casefold().startswith("seg"))):
+            project.resources[index] = replace(entry, role="Main feature segment", caption="")
+            continue
+        if entry.role:
+            continue
         if entry.text in ("SEG Intro", "SEG Loop") and items and all(_window(it) in menus for it in items):
             project.resources[index] = replace(entry, role="Interactive menu")
         elif complete and entry.caption == "" and len(items) == 1 and _window(items[0]) in features:
-            project.resources[index] = replace(entry, role="Main feature segment")
+            project.resources[index] = replace(entry, role="Main feature segment", caption="")
         elif len(items) == 1 and entry.text[:3].casefold() == "seg":
             item = items[0]
             suffix = entry.text[3:].lstrip(" _")
@@ -799,7 +884,7 @@ def _segments(project, playlists):
                 identity = int(match[1]), item.clip, item.stc, item.angles, item.angle_stcs
                 if not any((*identity, item.end - item.start + d) in positions for d in (0, -1, 1)):
                     continue
-            project.resources[index] = replace(entry, role="Main feature segment")
+            project.resources[index] = replace(entry, role="Main feature segment", caption="")
 
 
 def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred=""):

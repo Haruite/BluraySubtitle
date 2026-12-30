@@ -188,6 +188,12 @@ def _rectangles(raw):
     # Some classes assign the loaded sheet directly instead of indexing an array.
     for match in re.finditer(_LITERAL + rb"\xb8..\xb5(..)", body, re.S):
         sheets[match[2]] = _literal(pool, match[1])
+    # A renderer can concatenate the base name, an optional display suffix
+    # and the extension. Only the actual unsuffixed sheet can match here.
+    joined = _LITERAL + rb"\xb6..(?:[\x2a-\x2d]|\x19.)\xb6.." + _LITERAL + rb"\xb6..\xb6..\xb8..\xb5(..)"
+    for match in re.finditer(joined, body, re.S):
+        if _literal(pool, match[2]).lower() == ".png":
+            sheets[match[3]] = _literal(pool, match[1]) + ".png"
     for match in _RECT.finditer(body):
         name = _literal(pool, match[2])
         image = sheets.get(match[1])
@@ -271,7 +277,9 @@ def _playlist_pages(pool, body, extras):
     if not fields:
         return
     factories = {}
-    for init in re.finditer(rb"\x2a\xb7(..)\xb7..\xb5(..)", body, re.S):
+    # Some page constructors also receive one or more local objects
+    # after the layout factory's result (aload_n or aload).
+    for init in re.finditer(rb"\x2a\xb7(..)(?:[\x2a-\x2d]|\x19.)*\xb7..\xb5(..)", body, re.S):
         field = _field(pool, init[2])
         if field in fields:
             factories[_field(pool, init[1])[1]] = fields[field]
@@ -417,6 +425,82 @@ def _picture_languages(classes, fields):
         except (KeyError, IndexError, TypeError, ValueError, struct.error):
             continue
     return {name: labels.get(field, "") for name, field in fields.items()}
+
+
+def compiled_menu(classes):
+    """Read named elements, their attributes and VFS textures compiled into constructors."""
+    element = rb"\xbb..\x59" + _LITERAL + rb"[\x01\x2a-\x2d]\xb7..[\x4b-\x4e]"
+    attr = rb"[\x2a-\x2d]" + _LITERAL * 2 + rb"\xb6.."
+    # astore_n for a loaded sheet, then a series of named rectangles using aload_n.
+    sheet = _LITERAL + rb"\xb8..([\x4b-\x4e])"
+    tile = _LITERAL + rb"\xbb..\x59([\x2a-\x2d])" + _PUSH * 4 + rb"\xb7..\xb8.."
+    records, buttons, images = [], [], {}
+    for raw in classes:
+        if not any(tag in raw for tag in (b"playlist-metadata", b"button", b"vfs://")):
+            continue
+        try:
+            pool, body = _constants(raw)
+            for m in re.finditer(element + rb"((?:" + attr + rb")+)", body, re.S):
+                kind = _literal(pool, m[1])
+                if kind in ("playlist", "button"):
+                    fields = {_literal(pool, a[1]): _literal(pool, a[2]) for a in re.finditer(attr, m[2], re.S)}
+                    (records if kind == "playlist" else buttons).append(fields)
+            sheets = {}
+            for m in re.finditer(sheet + b"|" + tile, body, re.S):
+                if m[1]:
+                    sheets[m[2][0] - 0x4b] = _literal(pool, m[1])
+                elif path := sheets.get(m[4][0] - 0x2a):
+                    if uri := re.fullmatch(r"vfs://([\w-]+)/([^/]+\.png)", path, re.I):
+                        images[_literal(pool, m[3])] = uri[1], uri[2], tuple(map(_number, m.groups()[4:]))
+        except (KeyError, IndexError, TypeError, ValueError, struct.error):
+            continue
+    return records, buttons, images
+
+
+def compiled_episode_titles(classes, count, preferred):
+    """Match paired heading and caption fields to actual episode panels."""
+    tables = []
+    for raw in classes:
+        if b"pisode" not in raw.lower():
+            continue
+        try:
+            pool, body = _constants(raw)
+            fields = [(_field(pool, m[2]), _literal(pool, m[1]).strip())
+                      for m in re.finditer(_LITERAL + rb"\xb3(..)", body, re.S)]
+        except (KeyError, IndexError, TypeError, ValueError, struct.error):
+            continue
+        pairs = defaultdict(dict)
+        for (heading, text), (caption, value) in zip(fields, fields[1:]):
+            if not text.endswith(":") or not value or heading[0] != caption[0]:
+                continue
+            word = text.split()[0].casefold()
+            if word in ("episode", "\u00e9pisode"):
+                language = "eng" if word == "episode" else "fra"
+                pairs[language][heading, caption] = " ".join(value.split()).strip('"\u201c\u201d')
+        tables.extend(pairs.items())
+    if not tables:
+        return ()
+    # Localized initializers share fields. Unused panels from other volumes
+    # can remain in those initializers, so ignore fields no layout reads.
+    wanted = {key for _, pairs in tables for pair in pairs for key in pair}
+    used = set()
+    for raw in classes:
+        if b"\xb2" not in raw:
+            continue
+        try:
+            pool, body = _constants(raw)
+            refs = [field for m in re.finditer(rb"\xb2(..)", body, re.S)
+                    if (field := _field(pool, m[1])) in wanted]
+            used.update(zip(refs, refs[1:]))
+        except (KeyError, IndexError, TypeError, ValueError, struct.error):
+            continue
+    for language in dict.fromkeys((preferred, "eng")):
+        titles = {tuple(value for pair, value in pairs.items() if pair in used)
+                  for lang, pairs in tables if lang == language}
+        matches = [row for row in titles if len(row) == count and all(row)]
+        if len(matches) == 1:
+            return matches[0]
+    return ()
 
 
 def compiled_programs(classes, playlists):

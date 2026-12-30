@@ -13,7 +13,7 @@ from src.core import disc_files
 from src.core.disc_options import PlayerPreferences
 from src.core.media_language import normalize_track_language
 from .auto_selection import compilation_parts
-from .chapter import PTS_HZ, source_ranges
+from .chapter import PTS_HZ, scene_starts, source_ranges
 from .hdmv import PSR
 from .inspection import CONTROL_ERRORS, DiscInfo, MenuAction, inspect_disc, navigation_checks
 from .project_resources import bdj_features, label_role, menu_background
@@ -1680,13 +1680,19 @@ def _bdj_feature(bdmv, check_canceled, info):
     # The header-only fallback is needed for projects without a supported PlayItem table.
     if not branches and not any(r.source.lower().endswith("/bluray_project.bin") for r in info.resources):
         branches = [(name, tag) for name, tag, _ in bdj_features(folder, check_canceled)]
+    # A cut identifier may itself spell a language code. When both cuts
+    # have the same localized suffix, only that suffix names the language.
+    tags = {tag for _, tag in branches if tag and tag not in ("dv", "hdr", "sdr", "ext", "Narrative")}
+    variants = {tag: tag[-3:] for tag in tags if tag[:-3] in tags and tag[-3:] in tags
+                and pycountry.languages.get(alpha_3=tag[-3:])}
+    cuts = {tag[:-3] for tag in variants}
     for playlist, tag in branches:
         if tag == "Narrative":
             descriptions.add(playlist)
         elif not tag:
             features.add(playlist)
-        elif tag not in ("dv", "hdr", "sdr", "ext"):
-            language = normalize_track_language(tag)
+        elif tag in tags and tag not in cuts:
+            language = normalize_track_language(variants.get(tag, tag))
             if language not in ("und", "mul", "mis", "zxx") and pycountry.languages.get(alpha_3=language):
                 languages.setdefault(playlist, set()).add(language)
     feature = next(iter(features)) if len(features) == 1 else ""
@@ -2125,7 +2131,7 @@ def _merge_metadata(nav, info, chapters, playlists):
             labels.setdefault(name, role)
         # Internal production IDs can be inspected but make poor filenames.
         if (name not in known and name != nav.menu and role not in ("Main feature", "Top menu")
-                and not re.fullmatch(r"[A-Z_0-9.-]+", text) and not text.startswith(("_", "MT_"))
+                and (name in published or not re.fullmatch(r"[A-Z_0-9.-]+", text)) and not text.startswith(("_", "MT_"))
                 and (name in published or role or (name in playlists and playlists[name].duration >= 30 * PTS_HZ
                               and (" " in text or not text.isascii())))):
             titles.append(MenuTitle(name, text))
@@ -2174,6 +2180,24 @@ def _merge_metadata(nav, info, chapters, playlists):
                 names[key] = replace(prior, preview=image) if prior else MenuTitle(
                     name, "", number, number + 1, usable=False, preview=image)
     feature = nav.feature or (features.pop() if len(features) == 1 else "")
+    # A project can label the unchaptered master as the feature. Use only
+    # verified feature presentations of that same cut, not trivia chapters.
+    if (not nav.feature and "Alternate feature version" in labels.values()
+            and feature in playlists and feature in chapters
+            and len(scene_starts(chapters[feature])) <= 1):
+        windows = source_ranges(chapters[feature])
+        editions = [n for n, role in labels.items() if role == "Alternate feature version"
+                    and n in playlists and n in chapters and len(scene_starts(chapters[n])) > 1]
+        choices = [n for n in editions if source_ranges(chapters[n]) == windows]
+        if choices and len({scene_starts(chapters[n]) for n in choices}) == 1:
+            labels[feature] = "Alternate feature version"
+            feature = min(choices, key=lambda n: ("DV" not in playlists[n].features, n))
+            labels.pop(feature, None)
+        elif (chapters[feature].timeline.duration <= 90 * PTS_HZ
+              and not any(t.slot.startswith("A") for item in playlists[feature].items for t in item.tracks)
+              and any(chapters[n].timeline.duration >= 600 * PTS_HZ for n in editions)):
+            # A short silent placeholder cannot identify the preferred cut.
+            feature = ""
     alternatives = {name for name, tag in info.project.branches if tag and tag != "Narrative"}
     if enhanced := _dv_copy(feature, alternatives, playlists, chapters):
         labels[feature] = "Alternate feature version"

@@ -21,6 +21,7 @@ class PlaylistCandidate:
     intervals: dict[tuple[str, int], list[tuple[int, int]]]
     unique_ticks: int
     score: float
+    windows: tuple = field(default=(), repr=False)
 
     @property
     def name(self) -> str:
@@ -35,7 +36,7 @@ class PlaylistCandidate:
         fraction = len(set(items)) / len(items) if items else 0
         marks = sum(map(len, chapter.mark_info.values())) * fraction
         score = ticks / 45000 * (1 + marks / 5) * playlist_size * fraction * stream_size
-        return cls(path, chapter.get_total_time(), intervals, ticks, score)
+        return cls(path, chapter.get_total_time(), intervals, ticks, score, tuple(items) if fraction == 1 else ())
 
     def overlap(self, other) -> float:
         """Fraction of the shorter distinct timeline shared by both playlists."""
@@ -46,6 +47,16 @@ class PlaylistCandidate:
             for begin, stop in other.intervals.get(clip, ())
         )
         return shared / min(self.unique_ticks, other.unique_ticks)
+
+    def interleaved_cut(self, other):
+        """Recognize long replacement scenes separated by identical PlayItems."""
+        if len(self.windows) != len(other.windows) or not self.windows:
+            return False
+        shared = [left == right for left, right in zip(self.windows, other.windows)]
+        # Several distinct anchors in the same positions distinguish a
+        # branched edit from two programs sharing an opening and credits.
+        return (shared[0] and sum(shared) >= 3 and not all(shared)
+                and all(a or b for a, b in zip(shared, shared[1:])))
 
 
 @dataclass(frozen=True)
@@ -85,6 +96,8 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
     if primary.name in quality:
         language = navigation.info.preferences.menu
         localized = {name for name, lang in navigation.picture_languages if language and lang == language}
+        if len(localized) > 1:
+            localized &= {c.name for c in ranked if abs(c.duration - primary.duration) <= 1.0}
         # Localized picture branches can replace the entire credits sequence.
         preferred = next(iter(localized)) if len(localized) == 1 and navigation.feature == primary.name else ""
         # A PiP commentary can use a separately encoded copy of the film.
@@ -103,7 +116,8 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
             primary = max(related, key=lambda c: (
                 c.name == preferred, c.name == navigation.feature,
                 c.name != navigation.audio_description and c.name not in commentary and c.name != navigation.alternate,
-                c.name not in pip or c.name in buttons, quality[c.name], c.name in buttons, c.score))
+                c.name not in pip or c.name in buttons, quality[c.name], c.name in buttons,
+                "PG UO" not in navigation.info.presentations.get(c.name, ()), c.score))
     return PlaylistRanking(ranked, frozenset(buttons), initial, primary.name, preferred, menu_minimum)
 
 
@@ -126,18 +140,28 @@ def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled):
             programs = [by_name[name] for name in movies if name in by_name]
             if all(not c.overlap(other) for i, c in enumerate(programs) for other in programs[:i]):
                 return [c.path for c in programs]
+        # Some alternate cuts have independent encodes instead of shared
+        # PlayItems. Only a verified BD-J feature table can establish that link.
+        branches = {name for name, tag in navigation.info.project.branches if tag != "Narrative"}
+        languages = dict(navigation.picture_languages)
+        branches = {n for n in branches if languages.get(n) == languages.get(primary.name)}
         for candidate in ranked:
             if check_canceled:
                 check_canceled()
             if candidate.score < primary.score * 0.5:
                 break
             # Localized video branches and alternate STNs can have identical runtimes.
-            if any(abs(candidate.duration - previous.duration)
-                   < max(60.0, max(candidate.duration, previous.duration) * 0.01) for previous in selected):
+            # Even a short edit can replace several scenes in a declared cut.
+            if any(abs(candidate.duration - other.duration) < max(60.0, max(candidate.duration, other.duration) * 0.01)
+                   and not (candidate.name in branches and other.name in branches
+                            and abs(candidate.duration - other.duration) > 1 and candidate.interleaved_cut(other))
+                   for other in selected):
                 continue
             if min(candidate.duration, primary.duration) < max(candidate.duration, primary.duration) * 0.75:
                 continue
-            if candidate.overlap(primary) >= 0.75:
+            overlap = candidate.overlap(primary)
+            if (overlap >= 0.75 or overlap >= 0.5 and candidate.interleaved_cut(primary)
+                    or primary.name in branches and candidate.name in branches):
                 selected.append(candidate)
     else:
         # A complete chapter index rules out runtime guesses. An explicit
@@ -304,6 +328,9 @@ def disc_profile(title: str, root: str, chapters: dict[str, Chapter], navigation
     titles = [t for t in captions if t.start and (t.heading or t.indexed)]
     if navigation.program == "music" and not any(t.episode for t in titles):
         return DiscProfile(title, "movie", identity)
+    # A season's final volume can contain just one episode plus long extras.
+    if main in navigation.info.project.episodes and navigation.info.project.episodes in navigation.sequences:
+        return DiscProfile(title, "series", identity)
     # A single extended episode can look like a short film. The subtitle
     # after the slash must also appear as the disc's program button.
     single_story = arc and any(t.usable and _volume_text(t.text) == _volume_text(title).partition("/")[2].strip()

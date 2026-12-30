@@ -483,7 +483,9 @@ Remux and Encode keep the detected disc type visible and leave main playlists wi
 
 In **Series mode**, the reader follows the longest playback sequence containing the primary playlist. If the menu offers independent buttons only, it reads them from top to bottom, then left to right within each row. Without a usable sequence it looks for other episodes only if the primary duration is within 20% of the manual estimate or the 24-minute fallback in automatic mode. Additional playlists must be within 10% of the primary duration and share less than half the shorter distinct video timeline with each selected playlist. Check the resulting order before matching subtitles.
 
-In **Movie mode**, an alternate cut needs at least half the primary score. The shorter duration must be at least 75% of the longer one, and at least 75% of the shorter distinct video timeline must overlap the primary. Each additional cut must differ from every selected runtime by at least 60 seconds and at least 1% of the longer duration.
+In **Movie mode**, an alternate cut needs at least half the primary score. The shorter runtime must be at least 75% of the longer one. Normally the cuts must share at least 75% of the shorter distinct video timeline. When replacement scenes alternate with matching PlayItems in the same positions, 50% overlap can suffice. A verified BD-J feature table can also link independently encoded cuts in the same picture language.
+
+An additional cut normally differs from every selected runtime by at least 60 seconds and at least 1% of the longer duration. When the BD-J table identifies both cuts and the alternating PlayItems confirm the edit, a difference of more than one second suffices.
 
 ## Episodic layouts and MPLS-based slicing
 

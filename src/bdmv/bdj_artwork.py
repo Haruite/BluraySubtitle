@@ -1,7 +1,7 @@
 """Follow BD-J menu controls into their packed images without executing Java."""
 
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 from itertools import groupby, zip_longest
 import re
@@ -13,16 +13,16 @@ from src.core import disc_files
 from src.core.media_language import normalize_track_language
 from .auto_selection import compilation_parts
 from .bdj_tracks import (
-    _archives, button_id, button_images, button_label, compiled_programs, compiled_tiles, menu_layouts,
-    interactive_pages, read_tiles, track_images,
+    _archives, button_id, button_images, button_label, compiled_episode_titles, compiled_menu, compiled_programs,
+    compiled_tiles, interactive_pages, menu_layouts, read_tiles, track_images,
 )
 from .catalog import language
 from .chapter import PTS_HZ, scene_starts
 from .menu_ocr import _preview_png
 from .menu_text import menu_vocabulary
-from .project_resources import ResourceTitle, playback_key, properties
+from .project_resources import ResourceTitle, label_role, playback_key, properties, validate_playlist
 from .scan_cache import jar_entries
-from .track_names import TrackName
+from .track_names import TrackName, commentary
 
 
 def _panel_buttons(fields, boxes):
@@ -422,20 +422,39 @@ def _onq_buttons(project, folder, files, ocr, check, preferred):
                 numbers = [int(s) for s in parts if s.isdecimal()]
                 if numbers:
                     episodes[directory, tuple(numbers[:-1])][numbers[-1]] = tile
-        # Other volumes' assets sometimes ship in the same archive.
+            elif parts[0] == "sf":
+                tiles[directory][tuple(parts)] = tile
+        # The image map may cover a whole season. Match the feature numbers
+        # verified against this volume, including a disc that starts after 1.
+        bindings = dict(zip(project.episode_numbers, project.episodes))
         choices = [(d, pages) for (d, _), pages in episodes.items()
-                   if set(pages) == set(range(1, len(project.episodes) + 1))]
+                   if pages.keys() == bindings.keys()]
         if len(choices) == 1:
             directory, pages = choices[0]
             tiles[directory].update(pages)
+        captions, extras = {}, []
         for directory, entries in tiles.items():
             for key, image in read_tiles(folder / directory, entries, check, project.backups):
-                if isinstance(key, int):
-                    if title := _menu_caption(image, ocr, key):
-                        project.playlist_titles[project.episodes[key - 1]] = title
+                if isinstance(key, tuple):
+                    if title := _menu_caption(image, ocr):
+                        extras.append(title)
+                elif isinstance(key, int):
+                    if title := _menu_caption(image, ocr):
+                        captions[key] = title
                 elif label := button_label(image, ocr, "BD-J menu"):
                     for name in project.episodes:
                         project.add_track(name, key, label)
+        # Some menus restart their button numbers on every disc while the
+        # artwork prints season-wide numbers. Require consistent offsets.
+        printed = {k: m for k, t in captions.items()
+                   if (m := re.match(r"^(\d{1,4})(?:[.,、):：-]\s*|\s+|(?=[^\W\d_]))(.+)", t.text))}
+        offsets = {int(m[1]) - k for k, m in printed.items()}
+        for key, title in captions.items():
+            m = printed.get(key)
+            if m and (int(m[1]) == key or len(offsets) == 1 and len(printed) > 1):
+                title = replace(title, text=m[2].strip())
+            project.playlist_titles[bindings[key]] = title
+        project.match_bonus_buttons(extras)
         if tiles:
             return
 
@@ -673,7 +692,11 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
         for keys, target in ((photos, scenes), (titles if recognize else (), captions)):
             for i, key in enumerate(keys, 1):
                 if key in chapter_images:
-                    target[key].extend((name, i) for name in names if i <= len(chapters[name].timeline.marks))
+                    # A verified blank end may still have a menu tile. Do not
+                    # create an empty caption group for that removed chapter.
+                    for name in names:
+                        if i <= len(chapters[name].timeline.marks):
+                            target[key].append((name, i))
     # An unusually wide glyph can stand for an entire word in the menu font.
     # Read it once even when several captions use the same symbol.
     texts = texts or {}
@@ -730,6 +753,77 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
             project.tracks[name, slot] = label
         else:
             project.tracks.setdefault((name, slot), label)
+
+
+def _compiled_controls(project, folder, files, archive, classes, playlists, chapters, check):
+    """Follow the same playlist IDs used by the application's playitem buttons."""
+    records, buttons, images = compiled_menu(classes)
+    labels, tracks, scenes = defaultdict(set), defaultdict(set), []
+    for button in buttons:
+        style = button.get("style", "").lower()
+        if "scene" in style and button.get("texture") in images:
+            scenes.append(images[button["texture"]])
+        # Control characters in stream captions are icons in a custom font.
+        text = " ".join(re.sub(r"[\x80-\x9f]", "", button.get("label", "")).split())
+        if not text:
+            continue
+        if "playitem" in button and text.casefold() != "play all":
+            labels[button["playitem"]].add(text)
+        if (index := button.get("stream", "")).isdecimal():
+            if "subtitle" in style:
+                tracks["PG" + index].add(text)
+            elif "audio" in style or commentary(text):
+                tracks["A" + index].add(text)
+    features = []
+    for row in records:
+        name, title = row.get("id", ""), row.get("name", "")
+        if not name.isdecimal():
+            continue
+        name = name.zfill(5)
+        if not title or name not in playlists or not row.get("duration_ms"):
+            continue
+        base = re.sub(r"_(?:HDR|SDR|DV)$", "", title, flags=re.I)
+        role = label_role(base)
+        if base.casefold() in ("menu intro", "menus") or role == "Top menu" and base != title:
+            role = "Interactive menu"
+        elif base.casefold().startswith("anti-piracy"):
+            role = "Playback notice"
+        elif role == "Main feature" and base != title:
+            role = "Alternate feature version"
+        try:
+            reason = validate_playlist(row, playlists[name], (), role)
+            if reason == "Duration mismatch" and name in chapters:
+                # A changed end stop does not invalidate matching scene times.
+                starts = scene_starts(chapters[name])
+                stamps = [int(v) for v in row.get("chapters", "").split(",")]
+                duration = playlists[name].duration / 45
+                if (len(stamps) == len(starts) + 1 and len(starts) > 1
+                        and abs(int(row["duration_ms"]) - duration) <= 2000
+                        and abs(stamps[-1] - stamps[0] - duration) <= 2000
+                        and all(abs(t / 90 - (s - stamps[0])) <= 2 for t, s in zip(starts, stamps))):
+                    reason = ""
+        except (ValueError, OverflowError):
+            continue
+        if reason:
+            continue
+        titles = labels.get(title, ())
+        caption = next(iter(titles)) if len(titles) == 1 else ""
+        project.resources.append(ResourceTitle(name, title, archive, role, caption=caption))
+        if role in ("Main feature", "Alternate feature version") and name in chapters:
+            if len(scene_starts(chapters[name])) == len(scenes):
+                features.append(name)
+            # MenuProject.reconcile checks the selected slots across all PlayItems.
+            for slot, values in tracks.items():
+                if len(values) == 1:
+                    project.add_track(name, slot, TrackName(next(iter(values)), "BD-J menu"))
+    directory = properties(files.get(archive + "/config.properties", b"")).get("resource.dir", "")
+    if features and re.fullmatch(r"\d{5}", directory):
+        for language, group in groupby(enumerate(scenes, 1), key=lambda pair: pair[1][0]):
+            entries = {number: (filename, box) for number, (_, filename, box) in group}
+            for number, image in read_tiles(folder / directory / language, entries, check, project.backups):
+                preview = _preview_png(image)
+                for name in features:
+                    project.scenes.setdefault(name, {})[number] = preview
 
 
 def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, check, preferred, documents):
@@ -803,20 +897,29 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
     arrays = set()
     extras = {}
     for archive, classes in _archives(folder, check):
+        if any(b"playlist-metadata" in raw for raw in classes):
+            _compiled_controls(project, folder, files, archive, classes, playlists, chapters, check)
         credits, programs, features = compiled_programs(classes, playlists)
-        # The menu's movie table is independent of the thumbnail sheets.
-        # Localized pictures may have different end credits. Require matching
-        # scene starts and one distinct language per branch before choosing one.
+        # Distinguish independent programs from localized pictures of one film.
         if features and features.keys() <= chapters.keys():
-            primary = next(iter(features))
-            if len(features) > 1:
-                starts = {scene_starts(chapters[n]) for n in features}
-                if (len(starts) != 1 or len(next(iter(starts))) < 2 or not all(features.values())
-                        or len(set(features.values())) != len(features)):
-                    primary = ""
-                else:
-                    primary = next((n for n, lang in features.items() if lang == preferred), primary)
-                    project.branches.extend(features.items())
+            primary = next(iter(features)) if len(features) == 1 else ""
+            starts = {scene_starts(chapters[n]) for n in features}
+            counts = Counter(features.values())
+            if len(features) > 1 and len(starts) == 1 and len(next(iter(starts))) >= 2:
+                # A repeated or unknown language does not invalidate the other branches.
+                localized = {n: lang for n, lang in features.items() if lang and counts[lang] == 1}
+                project.branches.extend(localized.items())
+                first = next(iter(features))
+                primary = next((n for n, lang in localized.items() if lang == preferred),
+                               first if first in localized else "")
+            elif len(counts) == 1 and not project.episodes:
+                clips = [set(playlists[n].clips) for n in features]
+                if sum(map(len, clips)) == len(set().union(*clips)):
+                    titles = compiled_episode_titles(classes, len(features), preferred)
+                    if titles or len(features) > 1:
+                        project.episodes = tuple(features)
+                        for name, title in zip(features, titles):
+                            project.playlist_titles[name] = TrackName(title, "BD-J menu")
             if primary:
                 project.resources.append(ResourceTitle(primary, "", archive, "Main feature", caption=""))
         for name in credits:
