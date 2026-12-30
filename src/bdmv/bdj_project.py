@@ -1,6 +1,6 @@
 """Interpret authored BD-J project playlists and track tables without executing a JAR."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import csv
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
@@ -15,8 +15,8 @@ from src.core import disc_files
 from src.core.media_language import normalize_track_language
 from .control_data import Reader
 from .project_resources import (
-    ResourceTitle, feature_tag, label_role, menu_background, playlist_resources, project_documents, project_files,
-    project_marks, project_records, properties,
+    ResourceTitle, feature_tag, label_role, menu_background, playback_key, playlist_resources, project_documents,
+    project_files, project_marks, project_records, properties,
 )
 from .track_names import TrackName, _compatible, _language
 
@@ -51,7 +51,7 @@ class MenuProject:
             return
         languages = {clip: dict(p.languages) for clip, p in properties.items() if p.languages}
         invalid = {(issue.playlist, issue.details.get("playItem"), issue.details["slot"])
-                   for issue in issues if "slot" in issue.details}
+                   for issue in issues if not issue.warning and "slot" in issue.details}
 
         def usable(name, slot, index, track):
             if (name, index, slot) in invalid or (name, None, slot) in invalid:
@@ -132,7 +132,7 @@ def _streams(reader, typed, index):
 
 def _binary_tracks(data, position, typed, count, items):
     reader = Reader(data, position)
-    labels = defaultdict(set)
+    labels = defaultdict(Counter)
     mismatch = ""
     # A project can describe a whole feature as one item even when the disc
     # has several seamless clips. Never synthesize PlayItems from its times.
@@ -167,15 +167,21 @@ def _binary_tracks(data, position, typed, count, items):
                 mismatch = f"PI {index + 1} · " + ", ".join(counts + changes)
         # The original identifiers still bind Java buttons after reauthoring.
         # They never replace the language, codec or PID from the actual playlist.
+        duration = items[index].end - items[index].start if count == len(items) else 1
         for slot, label, lang in tracks:
             if slot in actual:
-                labels[slot].add((label, lang))
+                labels[slot][label, lang] += duration
     bindings = {}
     for slot, values in labels.items():
         # A later PlayItem can repeat the same slot as a generic stream number.
         named = {(label, lang) for label, lang in values if not label.casefold().startswith(("audio stream ", "pg stream "))}
-        if len(named or values) == 1:
-            bindings[slot] = next(iter(named or values))
+        if len(named) == 1:
+            bindings[slot] = next(iter(named))
+        elif not named:
+            # A closing pad can number the same stream differently from the program.
+            label, duration = values.most_common(1)[0]
+            if duration * 2 > sum(values.values()):
+                bindings[slot] = label
     return reader, mismatch, bindings
 
 
@@ -203,9 +209,9 @@ def _chapter_match(reader, position, typed, chapter):
         abs(stamp - tick / 90000) <= .1 for tick, stamp in zip(marks, times))
 
 
-def _binary_role(title, playlist):
+def _binary_role(title, playlist, chapter):
     key = " ".join(re.findall(r"[^\W_]+", title.casefold()))
-    if key.removeprefix("tmpl ").replace(" ", "") in ("mainmenu", "topmenu"):
+    if key.removeprefix("tmpl ").replace(" ", "").startswith(("mainmenu", "topmenu")):
         return "Top menu" if menu_background(playlist) else ""
     tag = feature_tag(title)
     if tag == "":
@@ -214,7 +220,7 @@ def _binary_role(title, playlist):
         return "Alternate feature version" if tag != "Narrative" else ""
     if key.startswith("seg ") and playlist.duration <= 90 * 45000:
         tokens = set(key.split())
-        if "slate" in tokens:
+        if "slate" in tokens or ("card" in tokens and not tokens.intersection(("dub", "dubbing", "copyright"))):
             return "Bonus title card"
         if "copyright" in tokens:
             return "Copyright notice"
@@ -232,11 +238,16 @@ def _binary_role(title, playlist):
     role = label_role(key)
     notice = role == "Playback notice" or "disclaimer" in key or "warning" in key
     if playlist.duration > 90 * 45000:
-        # A warning reel can hold one short video-only PlayItem per language.
-        if not notice or any(item.end - item.start > 90 * 45000 or
-                             any(not t.slot.startswith(("V", "MVC", "DV")) for t in item.tracks)
-                             for item in playlist.items):
+        # Localized notices can be separate PlayItems or short chapters in one silent reel.
+        if not notice or any(not t.slot.startswith(("V", "MVC", "DV"))
+                             for item in playlist.items for t in item.tracks):
             return ""
+        if any(item.end - item.start > 90 * 45000 for item in playlist.items):
+            if not chapter:
+                return ""
+            stops = [0, *_entry_times(chapter), chapter.timeline.duration]
+            if any(end - start > 90 * 90000 for start, end in zip(stops, stops[1:])):
+                return ""
     # A SEG can expose the same localized credits without the trailing pad.
     if key.removeprefix("seg ").startswith(("dub ", "dubbing card", "dub credit")):
         return "Dub credits"
@@ -254,10 +265,12 @@ def _binary_role(title, playlist):
 def _binary(project, source, data, playlists, chapters, check):
     features = set()
     layout = {}
+    shifted = {}
     for name, title, seconds, count, typed, position in project_records(data):
         if check:
             check()
         playlist = playlists.get(name)
+        role = _binary_role(title, playlist, chapters.get(name)) if playlist else ""
         reason = ""
         tag = feature_tag(title)
         reader = None
@@ -273,10 +286,18 @@ def _binary(project, source, data, playlists, chapters, check):
                 items = items[:-1]
             if count != len(items) and not (count == 1 and tag is not None):
                 reason = "Clip mismatch"
+                # A reauthored menu may shorten or extend only the repeated tail.
+                # The count difference must account for the full duration difference.
+                if role == "Top menu" and count and all(_window(i) == _window(items[-1]) for i in items[count:]):
+                    loop = items[-1].end - items[-1].start
+                    if abs(seconds - (playlist.duration + (count - len(items)) * loop) / 45000) <= .1:
+                        reason = ""
             elif abs(seconds - sum(p.end - p.start for p in items) / 45000) > .1:
                 reason = "Duration mismatch"
             if reason:
                 project.conflicts.append((name, source, reason, title))
+                if reason == "Duration mismatch" and count == len(items):
+                    shifted[name] = (len(project.resources), playlist.duration / 45000 - seconds)
             if tag is not None:
                 reader, conflict, labels = _binary_tracks(data, position, typed, count, items)
                 if conflict:
@@ -285,7 +306,6 @@ def _binary(project, source, data, playlists, chapters, check):
                     layout[name] = labels
         # A shorter re-encode of a named studio card still has the same
         # purpose. The authored timing discrepancy stays in the report.
-        role = _binary_role(title, playlist) if playlist else ""
         if (reason == "Duration mismatch" and seconds <= 90 and playlist.duration <= 90 * 45000
                 and role in ("Distributor logo", "Copyright notice", "Playback notice")):
             reason = ""
@@ -305,6 +325,25 @@ def _binary(project, source, data, playlists, chapters, check):
         project.resources.append(ResourceTitle(name, title, source, role, reason, ""))
         if len(project.resources) >= 4096:
             break
+    # A replaced feature can change both the main playlist and its source
+    # segment by the same amount. Preserve the discrepancies in the report.
+    segments = {}
+    for name, (index, delta) in shifted.items():
+        entry = project.resources[index]
+        if (len(playlists[name].items) == 1 and entry.text[:3].casefold() == "seg"
+                and feature_tag(entry.text[3:]) == ""):
+            segments[playback_key(playlists[name].items[0])] = index, delta
+    for name in features.intersection(shifted):
+        index, delta = shifted[name]
+        entry = project.resources[index]
+        if feature_tag(entry.text) != "":
+            continue
+        main = max(playlists[name].items, key=lambda item: item.end - item.start)
+        match = segments.get(playback_key(main))
+        if match and abs(match[1] - delta) <= .1:
+            project.resources[index] = replace(entry, role="Main feature", reason="")
+            project.resources[match[0]] = replace(project.resources[match[0]], role="Main feature segment", reason="")
+            project.branches.append((name, ""))
     return features, layout
 
 
@@ -724,14 +763,20 @@ def _segments(project, playlists):
         items = playlists[entry.name].items
         if entry.text in ("SEG Intro", "SEG Loop") and items and all(_window(it) in menus for it in items):
             project.resources[index] = replace(entry, role="Interactive menu")
-        elif len(items) == 1 and (match := re.match(r"SEG[ _](?:Feature|FPL)_([0-9]{1,5})(?:_|$)", entry.text)):
-            # A re-authored feature can use a different clock origin. Do not mark
-            # its segment as an identical timeline or hide existing clock errors.
+        elif len(items) == 1 and entry.text[:3].casefold() == "seg":
             item = items[0]
-            identity = int(match[1]), item.clip, item.stc, item.angles, item.angle_stcs
-            if _window(item) in features or any(
-                    (*identity, item.end - item.start + delta) in positions for delta in (0, -1, 1)):
-                project.resources[index] = replace(entry, role="Main feature segment")
+            suffix = entry.text[3:].lstrip(" _")
+            match = re.match(r"(?:Feature|FPL)_([0-9]{1,5})(?:_|$)", suffix, re.I)
+            if not match and feature_tag(suffix) is None:
+                continue
+            if _window(item) not in features:
+                # Only a numbered PlayItem can confirm a segment with a changed clock origin.
+                if not match:
+                    continue
+                identity = int(match[1]), item.clip, item.stc, item.angles, item.angle_stcs
+                if not any((*identity, item.end - item.start + d) in positions for d in (0, -1, 1)):
+                    continue
+            project.resources[index] = replace(entry, role="Main feature segment")
 
 
 def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred=""):
@@ -766,20 +811,33 @@ def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred=""):
             features, layout = _binary(project, source, data, playlists, chapters, check)
             bindings[source.split("/")[0].removesuffix(".jar")] = features, layout
             for name, labels in layout.items():
-                actual = {t.slot: normalize_track_language(t.stream.language)
-                          for item in playlists[name].items for t in item.tracks}
+                actual = defaultdict(Counter)
+                for item in playlists[name].items:
+                    for track in item.tracks:
+                        if track.slot in labels:
+                            actual[track.slot][normalize_track_language(track.stream.language)] += item.end - item.start
                 for slot, (value, language) in labels.items():
                     code = normalize_track_language(language)
-                    if actual.get(slot) != code:
-                        continue
                     fields = re.findall(r"[a-z0-9]+", value.casefold())
                     if not fields or normalize_track_language(fields[0]) != code:
                         continue
                     role = "".join(fields[1:])
+                    if not actual[slot]:
+                        continue
+                    spoken, duration = actual[slot].most_common(1)[0]
+                    if duration * 2 <= sum(actual[slot].values()):
+                        continue
+                    if spoken != code:
+                        # A translated commentary keeps its menu function. The
+                        # replacement language comes from the actual playback slot.
+                        if role != "scom" or spoken == "und":
+                            continue
+                        code = spoken
                     if slot.startswith("A") and role in ("ades", "audiodescription", "descriptiveaudio"):
                         project.descriptions[name].add(slot)
                     elif slot.startswith("PG"):
-                        suffix = {"sdh": "SDH", "dub": "Dub", "txtfor": "Forced", "forced": "Forced"}.get(role)
+                        suffix = {"sdh": "SDH", "dub": "Dub", "scom": "Commentary",
+                                  "txtfor": "Forced", "fortxt": "Forced", "forced": "Forced"}.get(role)
                         lang = pycountry.languages.get(alpha_3=code)
                         if suffix and lang:
                             project.add_track(name, slot, TrackName(f"{lang.name} {suffix}", "BD-J menu"))

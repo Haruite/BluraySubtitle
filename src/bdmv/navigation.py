@@ -1845,9 +1845,103 @@ def _unique_caption(values):
         return MenuTitle(best.playlist, "", best.start, best.end, usable=False, preview=best.preview)
 
 
+def _automatic_buttons(vm, pages, top, entry, menu):
+    """Follow selection-triggered IG commands using the state that opened each panel."""
+    controls = {p["id"]: {b["id"]: b for g in p["bogs"] for b in g["buttons"]} for p in pages}
+    if len(controls) != len(pages) or not any(b.get("auto") for row in controls.values() for b in row.values()):
+        return {}
+    states = {}
+    routes = {}
+    settings = {}
+    playback = {}
+    resume = entry.continuation if entry.names == (menu,) else None
+
+    def activate(page, button, state):
+        visited = set()
+        stream = False
+        while True:
+            key = page, button["id"]
+            if key in visited:
+                return None, False
+            visited.add(key)
+            code = button["commands"]
+            if len(visited) > 1:
+                stream |= any(op & 0xff00001f == 0x51000001 for op, _, _ in struct.iter_unpack(">III", code))
+            route = vm.trace(code, title=0, initial=state, page=page, button=key[1], stop=top,
+                             first=len(visited) > 1, resume=resume)
+            if route.uncertain or route.plays:
+                return route, stream
+            state = route.registers
+            page, focus = state.get(PSR + 11), state.get(PSR + 10)
+            button = controls.get(page, {}).get(focus)
+            if not button or not button.get("auto") or key == (page, focus):
+                return route, stream
+
+    pending = {p["id"]: p for p in pages}
+    while pending:
+        page = next((key for key in states if key in pending), next(iter(pending)))
+        panel = pending.pop(page)
+        state = states.get(page) or _menu_state(entry, menu, panel)
+        for button in controls[page].values():
+            if not button["commands"] or button["id"] in entry.disabled:
+                continue
+            route, stream = activate(page, button, state)
+            if not route:
+                continue
+            # A cursor key may move the highlight several times before turning
+            # the page. Only repeat focus changes, never a playback command.
+            if button.get("auto") and not button.get("size"):
+                seen = set()
+                while not (route.uncertain or route.plays or stream) and route.registers.get(PSR + 11) == page:
+                    focus = route.registers.get(PSR + 10)
+                    if focus in seen or focus not in controls[page] or controls[page][focus].get("auto"):
+                        break
+                    seen.add(focus)
+                    moved, changed = activate(page, button, route.registers)
+                    if not moved or moved.plays or changed or moved.uncertain:
+                        break
+                    route = moved
+            routes[page, button["id"]] = route
+            if route.uncertain:
+                continue
+            if route.plays:
+                if not button.get("auto") and route.names[0] != menu:
+                    playback.setdefault(page, []).append(button)
+                continue
+            target = route.registers.get(PSR + 11)
+            if target in pending:
+                states.setdefault(target, route.registers)
+            if stream and page in states and not button.get("auto") and target != page:
+                settings.setdefault((page, target), []).append((button, route.registers))
+
+    # A settings panel may save the selected dub until Play and immediately
+    # switch only its forced subtitles. Compare the actual playback choices.
+    for (_, target), choices in settings.items():
+        if len(playback.get(target, ())) != 1:
+            continue
+        play, = playback[target]
+        selected = []
+        for button, state in choices:
+            route, _ = activate(target, play, state)
+            if route and not route.uncertain and route.plays:
+                selected.append((button, route.plays[0]))
+        if len({p.playlist for _, p in selected}) != 1:
+            continue
+        audio = len({p.audio for _, p in selected if p.audio}) > 1
+        if not audio and len({p.subtitle for _, p in selected if p.subtitle}) < 2:
+            continue
+        for button, p in selected:
+            number = p.audio if audio else p.subtitle
+            if number and number < 255:
+                button["slot"] = ("A" if audio else "PG") + str(number)
+                button["playback_slot"] = True
+    return routes
+
+
 def _trace_buttons(vm, pages, top, entry, menu, chapters):
     """Each button starts in the same menu state. Never carry its choices over to another button."""
     actions = []
+    automatic = _automatic_buttons(vm, pages, top, entry, menu)
     # Some menus save the audio choice for the playback object and update
     # only subtitles while the menu is open. Locate its SetStream operand.
     audio_registers = set()
@@ -1864,8 +1958,12 @@ def _trace_buttons(vm, pages, top, entry, menu, chapters):
             for button in group["buttons"]:
                 if not button["commands"] or button["id"] in entry.disabled:
                     continue
-                route = vm.trace(button["commands"], title=0, initial=state, page=page["id"],
-                                 button=button["id"], stop=top)
+                # Invisible dispatchers only have meaningful operands when called
+                # from another button. Their results belong to that visible control.
+                if automatic and button.get("auto") and not button.get("size"):
+                    continue
+                route = automatic.get((page["id"], button["id"])) or vm.trace(
+                    button["commands"], title=0, initial=state, page=page["id"], button=button["id"], stop=top)
                 if (not route.uncertain and len(route.names) > 1 and menu not in route.names
                         and all(name in chapters for name in route.names)):
                     # A song, feature or extra often returns via a brief copyright card.
@@ -1944,6 +2042,29 @@ def _trace_buttons(vm, pages, top, entry, menu, chapters):
                 if button.get("chapter") and button["id"] in focused:
                     button["selector"] = focused[button["id"]]
     return tuple(actions)
+
+
+def _dv_copy(base, choices, playlists, chapters):
+    """Find an equivalent presentation with the authored Dolby Vision layer."""
+    plain = playlists.get(base)
+    if not plain or "DV" in plain.features or base not in chapters:
+        return ""
+    matches = []
+    for name in choices:
+        other = playlists.get(name)
+        if not other or "DV" not in other.features or name not in chapters:
+            continue
+        # SubPath type 10 carries the enhancement layer. Different button masks
+        # do not change playback, but edits, angles and other tracks must agree.
+        if (plain.subpaths != tuple(path for path in other.subpaths if path[0] != 10)
+                or chapters[base].timeline.marks != chapters[name].timeline.marks
+                or len(plain.items) != len(other.items)):
+            continue
+        if (any(t.slot.startswith("DV") for item in other.items for t in item.tracks)
+                and all(a == replace(b, mask=a.mask, tracks=tuple(t for t in b.tracks if not t.slot.startswith("DV")))
+                        for a, b in zip(plain.items, other.items))):
+            matches.append(name)
+    return matches[0] if len(matches) == 1 else ""
 
 
 def _merge_metadata(nav, info, chapters, playlists):
@@ -2039,7 +2160,21 @@ def _merge_metadata(nav, info, chapters, playlists):
                 names[key] = replace(prior, preview=image) if prior else MenuTitle(
                     name, "", number, number + 1, usable=False, preview=image)
     feature = nav.feature or (features.pop() if len(features) == 1 else "")
+    alternatives = {name for name, tag in info.project.branches if tag and tag != "Narrative"}
+    if enhanced := _dv_copy(feature, alternatives, playlists, chapters):
+        labels[feature] = "Alternate feature version"
+        labels.pop(enhanced, None)
+        feature = enhanced
     menu, basis = nav.menu, nav.menu_basis
+    if not menu and len(menus) == 2 and feature in playlists:
+        # Bind the menu matching the selected presentation, leaving the other
+        # accessible as menu material rather than an independent program.
+        for name in menus:
+            if enhanced := _dv_copy(name, menus - {name}, playlists, chapters):
+                other = name if "DV" in playlists[feature].features else enhanced
+                labels[other] = "Interactive menu"
+                menus = menus - {other}
+                break
     if not menu and len(menus) == 1 and feature not in menus:
         menu = next(iter(menus))
         basis = "Menu identified by disc metadata"

@@ -414,6 +414,10 @@ def bonus_category(note, content, special, kind, *, variant, segment, startup, t
             # Do not export hours of repeated background video for a BD-J menu by default.
             if note.playlist and menu_background(note.playlist):
                 return 'loop'
+            # A still canvas with its own timed IG/audio subpaths is an interactive menu.
+            if (note.playlist and all(item.still for item in note.playlist.items)
+                    and any(kind == 2 for kind, _ in note.playlist.subpaths)):
+                return 'interactive'
             return 'menu'
         if note.content == 'Combined program' or note.group_kind == 'compilation':
             return 'compilation'

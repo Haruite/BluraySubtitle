@@ -1066,6 +1066,9 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     kind = M2TS.classify_tracks_type(clip_tracks)
                     category = bonus_category(None, None, '', kind, variant=False, segment=False, startup=False,
                                               threshold=self.table1.ocr_threshold)
+                    if (kind == 'audio_only' and info.menu_playlist
+                            and info.subpath_sources.get(os.path.splitext(sf)[0]) == {info.menu_playlist}):
+                        category = 'interactive'
                     entries.append({
                         'bdmv_index': bdmv_index,
                         'mpls_file': '',

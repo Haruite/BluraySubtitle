@@ -975,7 +975,7 @@ class OutputTracksMixin(BluraySubtitleGuiBase):
                         if caption:
                             caption = translated_caption(caption, translations)
                             menu_title = safe_menu_text(caption.heading)
-                elif not mpls_file and m2ts_type == 'igs_menu':
+                elif not mpls_file and (m2ts_type == 'igs_menu' or category == 'interactive'):
                     parents = sorted(getattr(source, 'subpath_sources', {}).get(clip_name, ()))
                     references = [name + '.mpls' for name in parents]
                     top = getattr(source, 'menu_playlist', '')

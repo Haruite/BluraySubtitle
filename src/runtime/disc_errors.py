@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Lock
 
 from src.bdmv.chapter import PTS_HZ
+from src.bdmv.disc import PMT_REPEAT
 from src.core.i18n import translate_text
 
 
@@ -44,7 +45,22 @@ def scan_errors(bdmv: Path, info):
     for name in info.missing:
         yield dict(base, kind='missingMedia', input=str(bdmv / 'STREAM' / name))
     for issue in info.validation:
-        yield dict(base, kind='navigationError', playlist=issue.playlist, error=issue.message, **issue.details)
+        event = dict(base, kind='navigationError', playlist=issue.playlist, error=issue.message, **issue.details)
+        if issue.warning:
+            event['level'] = 'warning'
+        yield event
+
+
+def diy_finding(disc, finding):
+    """Use the same identity for a bounded probe and its later deep-check confirmation."""
+    event = dict(kind='discError', scope='disc', disc=str(disc.root.parent), error=finding.message,
+                 detail=finding.detail, playlist=finding.playlist, playItem=finding.item, clip=finding.clip,
+                 **finding.diagnostics)
+    if not finding.blocking:
+        event['level'] = 'warning'
+    if finding.clip and finding.message in (PMT_REPEAT, 'tsMuxeR warning', 'Transport check failed'):
+        event['input'] = str(disc.root / 'STREAM' / (finding.clip + '.m2ts'))
+    return event
 
 
 def diy_errors(disc, info):
@@ -54,7 +70,7 @@ def diy_errors(disc, info):
                for e in info.validation}
     missing = set(info.missing)
     for finding in disc.findings:
-        if not finding.blocking:
+        if not finding.blocking and finding.message not in (PMT_REPEAT, 'Cannot read BACKUP', 'BACKUP differs'):
             continue
         if finding.message == 'Missing M2TS' and finding.clip + '.m2ts' in missing:
             continue
@@ -62,8 +78,7 @@ def diy_errors(disc, info):
             continue
         if (finding.playlist, finding.item, finding.clip, finding.message) in covered:
             continue
-        yield dict(kind='discError', scope='disc', disc=str(disc.root.parent), error=finding.message,
-                   detail=finding.detail, playlist=finding.playlist, playItem=finding.item, clip=finding.clip)
+        yield diy_finding(disc, finding)
 
 
 class DiscErrorLog:

@@ -13,7 +13,7 @@ import time
 
 from src.bdmv import bdj
 from src.bdmv.auxiliary import auxiliary_type, check_auxiliary
-from src.bdmv.disc import Disc, Finding, Stream, read_disc
+from src.bdmv.disc import PMT_REPEAT, Disc, Finding, Stream, read_disc
 from src.bdmv.mpls import MPLS
 from src.bdmv.textst import make_textst
 from src.core import disc_files
@@ -23,6 +23,7 @@ from src.core.tool_paths import require_tool_path
 from src.domain.subtitles.disc_subtitles import clip_sup, pictures, srt_dialogues
 from src.exports.utils import run_command_with_progress
 from src.runtime import TaskCancelled
+from .disc_errors import diy_finding
 from .diy_menu import menu_impact
 from .diy_output import compare, package_iso, require_space, space_estimate
 from .diy_streams import plan_streams
@@ -814,7 +815,7 @@ def author_disc(request: AuthorRequest, cancel_event, progress, checked=None, *,
     context = dict(stage="preflight", playlists=scope.playlists, reusedCheck=bool(scope.deep_reports),
                    compatible=scope.compatible, sharedPlaylists=scope.related)
     try:
-        return _publish_disc(request, cancel_event, progress, checked, context, compared)
+        return _publish_disc(request, cancel_event, progress, checked, context, compared, error_log)
     except (OSError, ValueError, RuntimeError, LookupError, OverflowError, struct.error) as error:
         if error_log:
             context["changes"] = [
@@ -830,7 +831,7 @@ def author_disc(request: AuthorRequest, cancel_event, progress, checked=None, *,
         raise
 
 
-def _publish_disc(request, cancel_event, progress, checked, context, compared):
+def _publish_disc(request, cancel_event, progress, checked, context, compared, error_log):
     """Only publish the sibling work tree after successful read-back and snapshot checks."""
     scope = request.scope
     disc = scope.disc
@@ -866,6 +867,8 @@ def _publish_disc(request, cancel_event, progress, checked, context, compared):
         checked(scope)
     context.update(reusedCheck=bool(scope.reused_clips), reusedClips=scope.reused_clips)
     for finding in scope.findings:
+        if error_log and finding.message in (PMT_REPEAT, "tsMuxeR warning", "Transport check failed"):
+            error_log.write(**diy_finding(disc, finding))
         if finding.level == "Warning" and not finding.clip:
             print(translate_text(finding.message), finding.playlist, finding.detail, flush=True)
     if scope.blocked:

@@ -400,4 +400,5 @@ def page_lines(page, pictures, palettes, ocr, size):
         return []
     image = Image.new("RGB", crop.size, (90, 90, 90))
     image.paste(crop, mask=crop.getchannel("A"))
-    return [line.offset(*box[:2], crop) for line in ocr.read(image)]
+    from .menu_text import printed_episode_line
+    return [printed_episode_line(line.offset(*box[:2], crop)) for line in ocr.read(image)]

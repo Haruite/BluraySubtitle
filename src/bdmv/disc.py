@@ -34,6 +34,7 @@ class Finding:
     item: int | None = None
     clip: str = ""
     blocking: bool = False
+    diagnostics: dict = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def level(self):
@@ -47,7 +48,8 @@ class Finding:
 
     @classmethod
     def pmt_repeat(cls, clip, pid, received, total):
-        return cls(PMT_REPEAT, f"PMT · PID 0x{pid:04X} · {received}/{total} B", clip=clip)
+        return cls(PMT_REPEAT, f"PMT · PID 0x{pid:04X} · {received}/{total} B", clip=clip,
+                   diagnostics=dict(pid=pid, receivedBytes=received, sectionBytes=total))
 
 
 @dataclass(frozen=True)
@@ -689,7 +691,7 @@ def _read_inventory(disc, check_cancel, progress, image):
             end = (fields["playlistOut"] - fields["clipEnd"]) // 2
             detail += f" · IN {start:+d} · OUT {end:+d} (45 kHz)"
         disc.findings.append(Finding(issue.message, detail, issue.playlist, fields.get("playItem"),
-                                     fields.get("clip", ""), True))
+                                     fields.get("clip", ""), not issue.warning))
     for name in disc.clip_names:
         if name not in disc.clips:
             disc.findings.append(Finding("Missing or unreadable CLPI", clip=name, blocking=True))

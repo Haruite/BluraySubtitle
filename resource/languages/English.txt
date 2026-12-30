@@ -1442,7 +1442,7 @@ Audio frame repair
 Audio frame anomalies
 FFmpeg decoder diagnostic
 Audio decoding failed
-Create disc-errors-*.log only for errors. Save it in the Remux or Encode output folder or beside the DIY destination. Checking selected audio tracks that would otherwise be copied takes extra time.
+Log disc errors and stream warnings to disc-errors-*.log in the Remux or Encode output folder or beside the DIY destination. Checking selected audio tracks that would otherwise be copied takes extra time.
 Blu-ray error log saved to {path}
 Checking selected audio tracks by decoding
 {source} ({track}) ended early in {clip}. The last {seconds:.3f} seconds were left unpadded.

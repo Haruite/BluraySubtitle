@@ -10,6 +10,7 @@ import struct
 import subprocess
 
 from src.bdmv import M2TS
+from src.bdmv.chapter import PTS_HZ, chapter_play_item_file_ranges
 from src.bdmv.extra_content import MAX_SP_PROBE_BYTES, ExtraContent, extra_content, inspect_extra, _frame
 from src.core import disc_files
 from src.core.disc_stream import media_input
@@ -27,6 +28,7 @@ class ClipRequest:
     seconds: float
     startup: bool
     streams: tuple = field(default=(), compare=False, repr=False)
+    card_time: float | None = None
 
     def format_only(self):
         return replace(self, seconds=0, recognize=False, startup=False)
@@ -100,7 +102,10 @@ def _decode(request, cancel):
         picture.streams = streams
         if not picture.sample and 0 < request.seconds <= 75:
             check()
-            picture.frame = _frame(path, request.seconds, cancel, .12 if request.startup else .4)
+            if request.card_time is not None:
+                picture.frame = _frame(path, request.card_time, cancel, 1)
+            else:
+                picture.frame = _frame(path, request.seconds, cancel, .12 if request.startup else .4)
     except (OSError, ValueError, TypeError, KeyError, IndexError, struct.error, subprocess.SubprocessError, ImportError):
         picture.complete = False
     return picture
@@ -132,23 +137,48 @@ def _requests(row, disabled, payload, recognize):
 
 def _notice_reel(row, requests):
     """Sample uniform short, silent cards distributed across a long language reel."""
-    if len(requests) < 8 or not requests[0].still_check or row.get("duplicate") or row.get("protected"):
+    if row.get("duplicate") or row.get("protected"):
         return ()
     if any(t.get("codec_type") in ("audio", "subtitle") for t in row.get("mpls_tracks", ())):
         return ()
-    durations = row.get("durations", {})
-    pages = [(request, durations.get(request.path, 0)) for request in requests]
-    # The playlist may end on a single frame of padding. Never skip a longer intervening clip.
-    if 0 < pages[-1][1] < .5:
-        pages.pop()
-    lengths = [seconds for _, seconds in pages]
+    chapter = row.get("notice_chapter")
+    if chapter:
+        # A single stream can also hold one language per chapter. Ignore a
+        # terminal mark a few frames before the end of the last card.
+        timeline = chapter.timeline
+        starts = timeline.marks
+        if len(starts) < 8 or starts[0] or len(row["m2ts_paths"]) != 1:
+            return ()
+        if timeline.duration - starts[-1] < PTS_HZ / 2:
+            starts = starts[:-1]
+        lengths = [(end - start) / PTS_HZ for start, end in zip(starts, (*starts[1:], timeline.duration))]
+    elif len(requests) >= 8 and requests[0].still_check:
+        durations = row.get("durations", {})
+        lengths = [durations.get(request.path, 0) for request in requests]
+        if 0 < lengths[-1] < .5:
+            lengths.pop()
+    else:
+        return ()
     if min(lengths) < 1 or max(lengths) > 15 or max(lengths) - min(lengths) > .1:
         return ()
-    samples = []
-    for i in (0, 4, 1, 2, 3):
-        page, seconds = pages[round((len(pages) - 1) * i / 4)]
-        samples.append(replace(page, recognize=True, seconds=seconds))
-    return tuple(samples)
+    indices = [round((len(lengths) - 1) * i / 4) for i in (0, 4, 1, 2, 3)]
+    if not chapter:
+        return tuple(replace(requests[i], recognize=True, seconds=lengths[i]) for i in indices)
+
+    # Reuse one physical stream table for all five seeks. A playlist can omit audio.
+    path, = row["m2ts_paths"]
+    _, start, _, origin, _ = chapter_play_item_file_ranges(chapter)[0]
+    if origin is None:
+        return ()
+    try:
+        streams = tuple(M2TS(path).get_tracks_info())
+    except (OSError, ValueError, struct.error):
+        return ()
+    if not streams or any(s.get("codec_type") != "video" for s in streams):
+        return ()
+    offset = (start - origin) * 2
+    return tuple(ClipRequest(path, False, True, lengths[i], False, streams,
+                             (offset + starts[i]) / PTS_HZ + .4 * lengths[i]) for i in indices)
 
 
 def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
@@ -178,7 +208,8 @@ def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
             content = ExtraContent("Black screen", True)
         elif picture.streams and (picture.sample or 0 < request.seconds <= 75):
             content = await inspect_extra(request.path, request.seconds, picture.streams, ocr,
-                                          still=picture.still, startup=request.startup, cancel=cancel,
+                                          still=picture.still or request.card_time is not None,
+                                          startup=request.startup, cancel=cancel,
                                           sample=picture.sample, initial=picture.frame, decode=decode,
                                           check_canceled=check)
             if not content.preview and not content.label:
@@ -263,8 +294,8 @@ def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
             for row, disabled, payload in rows:
                 check()
                 requests = _requests(row, disabled, payload, recognize)
-                reel = _notice_reel(row, requests) if recognize and ocr.enabled else ()
-                if requests:
+                reel = _notice_reel(row, requests) if recognize and ocr.enabled and not disabled else ()
+                if requests or reel:
                     submit((reel or requests)[0])
                 pending.append((int(row.get("row") or 0), disabled, payload, requests, reel))
                 if len(pending) >= workers * 2:

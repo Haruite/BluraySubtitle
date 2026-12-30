@@ -1,6 +1,6 @@
 """Read playlist descriptors in BD-J resources without extracting or running any application."""
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 import math
@@ -59,8 +59,15 @@ def label_role(text):
     return ""
 
 
+def playback_key(item):
+    """Match the same playback window even if a source MPLS reorders its STN."""
+    tracks = frozenset((t.slot.rstrip("0123456789"), t.pid, t.sources, t.stream, t.subpath, t.subclip, t.references)
+                       for t in item.tracks)
+    return replace(item, tracks=()), tracks
+
+
 def menu_background(playlist):
-    """A long, continuous loop with one soundtrack, optionally preceded by a menu intro."""
+    """A long loop with one soundtrack, optionally preceded by a splash and intro."""
     if not playlist or len(playlist.items) < 20 or playlist.duration < 600 * 45000:
         return False
     loop = playlist.items[-1]
@@ -69,8 +76,11 @@ def menu_background(playlist):
     slots = {track.slot for track in loop.tracks}
     if not {"V1", "A1"} <= slots or slots - {"V1", "A1", "DV1", "MVC1"}:
         return False
-    return all((item.clip, item.start, item.end, item.stc) == (loop.clip, loop.start, loop.end, loop.stc)
-               and not item.angles for item in playlist.items[1:])
+    for repeats, item in enumerate(reversed(playlist.items)):
+        if item.angles or (item.clip, item.start, item.end, item.stc) != (loop.clip, loop.start, loop.end, loop.stc):
+            intro = playlist.duration - repeats * (loop.end - loop.start)
+            return repeats >= len(playlist.items) - 1 or (repeats >= 19 and intro <= 180 * 45000)
+    return True
 
 
 def feature_tag(title):

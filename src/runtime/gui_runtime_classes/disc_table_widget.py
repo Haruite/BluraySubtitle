@@ -92,7 +92,10 @@ class PlaylistNoteItem(QTableWidgetItem):
     @property
     def has_sp_metadata(self):
         """Disc evidence that takes priority over startup and frame-based guesses."""
-        return bool(self.menu or self.content or self.titles or self.audio_roles or self.audio_description or self.variant)
+        # A generic Play icon can lead to a rights card before the feature.
+        # Keep that preview without suppressing recognition of the actual clip.
+        return bool(self.menu or self.content or any(t.heading for t in self.titles)
+                    or self.audio_roles or self.audio_description or self.variant)
 
     def audio_role(self, slot, threshold):
         role = self.audio_roles.get(slot)
@@ -451,7 +454,9 @@ class DiscTypeWidget(QWidget):
         self.metadata = disc.metadata
         self.title_override = self.cover_override = None
         self.override = gui._app_config.startup.episode_mode
-        self.kind = 'bonus'
+        self.kind = self.profile.kind
+        self.has_main = False
+        self.remux_or_encode = gui.get_selected_function_id() in (3, 4)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(3, 2, 3, 2)
         layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
@@ -472,7 +477,7 @@ class DiscTypeWidget(QWidget):
             layout.addWidget(self.mgvc_label)
         self.info.cellMenuCreated.connect(self.add_details_action)
         self.title_cell = self.cover_cell = None
-        if self.metadata and gui.get_selected_function_id() in (3, 4):
+        if self.metadata and self.remux_or_encode:
             self.title_cell = DiscMetadataCell(self)
             self.cover_cell = DiscMetadataCell(self, cover=True)
             self.refresh_metadata()
@@ -487,8 +492,13 @@ class DiscTypeWidget(QWidget):
         return (self.title_override or self.preferred).text if self.metadata else self.profile.title
 
     @property
+    def output_kind(self):
+        """A volume without a selected feature contributes only extras to the batch."""
+        return self.kind if self.has_main else 'bonus'
+
+    @property
     def work(self):
-        kind = self.profile.kind if self.kind == 'bonus' else self.kind
+        kind = self.kind if self.has_main else self.profile.kind
         return work_title(self.title, self.root, kind=kind)
 
     @property
@@ -559,7 +569,8 @@ class DiscTypeWidget(QWidget):
         combo = self.combo
         combo.setAccessibleName(self.gui.t('Disc type'))
         combo.clear()
-        if not selected_playlist_paths(self.info, ''):
+        self.has_main = bool(selected_playlist_paths(self.info, ''))
+        if not self.has_main and (self.profile.kind == 'bonus' or not self.remux_or_encode):
             self.kind = 'bonus'
             self.refresh_metadata()
             combo.addItem(self.gui.t('Bonus disc'), 'bonus')
@@ -868,7 +879,7 @@ class DiscTableWidget(RowDragTable):
         missing = {}
         for row in range(self.rowCount()):
             source = self.disc_type(row)
-            if source is None or source.kind != 'series':
+            if source is None or source.output_kind != 'series':
                 continue
             series = source.profile.series
             for path, plan in self.playlists(row).episode_plans.items():
@@ -895,7 +906,7 @@ class DiscTableWidget(RowDragTable):
         result = {}
         for row in range(self.rowCount()):
             source = self.disc_type(row)
-            if not source or source.kind == 'bonus':
+            if not source or not source.has_main:
                 continue
             root = os.path.normcase(os.path.abspath(source.root))
             if root not in roots:
@@ -920,7 +931,7 @@ class DiscTableWidget(RowDragTable):
                 identity = series_identity(source.title, source.root)
             disc = (source.title_override or source.preferred).disc_text if source.metadata else ""
             folders[row + 1] = folder_name(source.root)
-            volumes.append((row + 1, source.display_title(disc), source.kind, identity))
+            volumes.append((row + 1, source.display_title(disc), source.output_kind, identity))
             works[row + 1] = source.display_title(source.work)
         return DiscBatchNames.from_volumes(volumes, works=works, folders=folders)
 

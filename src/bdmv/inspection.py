@@ -5,10 +5,12 @@ import struct
 
 from src.core import disc_files
 from src.core.disc_options import PlayerPreferences
+from src.core.media_language import normalize_track_language
 from .catalog import Catalog, read_catalog
 from .clpi import clock_error, read_clip
 from .control_data import JavaObject, extensions, parse_bdjo, sound_index
-from .hdmv import HDMV, Playback, Route
+from .hdmv import HDMV, PSR, Playback, Route
+from .m2ts import M2TS
 from .project_resources import ResourceTitle
 from .bdj_project import MenuProject, read_project
 
@@ -87,6 +89,7 @@ class NavigationIssue:
     message: str
     # Keep machine coordinates separate from the one-based display labels.
     details: dict = field(hash=False)
+    warning: bool = False
 
 
 @dataclass(frozen=True)
@@ -114,6 +117,34 @@ class DiscInfo:
     missing_menu_files: tuple[str, ...] = ()
 
 
+def _track_change(name, previous, index, item, track):
+    """Report a change in a logical slot without treating PID remapping as damage."""
+    old_index, old_clip, old = previous
+    before, after = old.stream, track.stream
+    changes = {}
+    if before.coding != after.coding:
+        changes["codingType"] = (before.coding, after.coding)
+    if before.audio_format and after.audio_format and before.audio_format != after.audio_format:
+        changes["audioFormat"] = (before.audio_format, after.audio_format)
+    if before.sample_rate and after.sample_rate and before.sample_rate != after.sample_rate:
+        changes["sampleRate"] = (before.sample_rate, after.sample_rate)
+    languages = tuple(normalize_track_language(s.language) for s in (before, after))
+    if languages[0] != languages[1] and "und" not in languages:
+        changes["language"] = languages
+    if not changes:
+        return
+    details = dict(playItem=index, clip=item.clip, slot=track.slot, pid=track.pid,
+                   previousPlayItem=old_index, previousClip=old_clip, previousPid=old.pid, changes=changes)
+    fields = []
+    for field, (left, right) in changes.items():
+        if field == "codingType":
+            left, right = (M2TS._codec_from_stream_type(code)[1] for code in (left, right))
+        fields.append(f"{field} {left} → {right}")
+    where = (f"{track.slot} · PI {old_index + 1} {old_clip} 0x{old.pid:04X} → "
+             f"PI {index + 1} {item.clip} 0x{track.pid:04X} · " + ", ".join(fields))
+    return NavigationIssue(name, where, "Track mismatch", details, warning=True)
+
+
 def playlist_checks(bdmv, playlists, chapters, check, *, inventory=None, backups=None, properties=None):
     """Validate raw references and 45 kHz boundaries once per scan. Report times at 90 kHz."""
     clocks, codecs = {}, {}
@@ -135,6 +166,7 @@ def playlist_checks(bdmv, playlists, chapters, check, *, inventory=None, backups
         playlist = playlists.get(name)
         if not playlist:
             continue
+        previous = {}
         for i, item in enumerate(playlist.items):
             where = f"PI {i + 1}"
             if item.end <= item.start:
@@ -175,6 +207,12 @@ def playlist_checks(bdmv, playlists, chapters, check, *, inventory=None, backups
                         yield NavigationIssue(name, f"{where} · {clip} · STC {stc}", error, base | times)
             slots = {track.slot for track in item.tracks}
             for track in item.tracks:
+                if track.slot.startswith(("V", "A", "PG")):
+                    prior = previous.get(track.slot)
+                    if prior and prior[2].stream != track.stream:
+                        if change := _track_change(name, prior, i, item, track):
+                            yield change
+                    previous[track.slot] = i, item.clip, track
                 for clip in track.sources:
                     if clip not in codecs:
                         continue
@@ -348,6 +386,11 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
     sounds = control(sound, sound_index, ()) if disc_files.control_exists(bdmv / sound) else ()
     vm = HDMV(titles, objects, preferences, check)
     startup = vm.trace(first, title=65535, first=True)
+    if isinstance(first, int) and startup.uncertain and not startup.registers:
+        # A language dispatch table can exhaust the branch budget before initializing
+        # the menu. Retry with the player's unset language codes and backup title.
+        defaults = {PSR + 16: 0xffffff, PSR + 17: 0xffffff, PSR + 18: 0xffffff, PSR + 36: 0xffff}
+        startup = vm.trace(first, title=65535, initial=defaults | vm.initial, first=True)
     toc = catalog.titles(preferences.menu)
     entries = []
     for number, target, access, playback in layout:
@@ -360,8 +403,17 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
         elif number < 0:
             route = startup
         else:
-            route = vm.trace(target, title=number, initial=startup.registers, first=True,
-                             stop=titles[0] if number else None)
+            stop = titles[0] if number else None
+            route = vm.trace(target, title=number, initial=startup.registers, first=True, stop=stop)
+            if access & 2 and route.continuation and route.names == ("00000",) and "00000" not in playlists:
+                # A hidden dispatcher may require a playlist number supplied by
+                # its caller. A literal PlayPL 0 must still be checked normally.
+                obj, pc = route.continuation
+                if not vm.objects[obj][pc - 1][1] & 128:
+                    initial = {k: None if k < 4096 and v == 0 else v for k, v in startup.registers.items()}
+                    probe = vm.trace(target, title=number, initial=initial, first=True, stop=stop)
+                    if probe.uncertain and not probe.plays:
+                        route = probe
         # Only the top-menu state is needed after resolving the title list.
         if number != 0:
             route = Route(route.plays, uncertain=route.uncertain)

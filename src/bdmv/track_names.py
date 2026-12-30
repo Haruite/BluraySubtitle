@@ -13,7 +13,9 @@ from src.core.media_language import normalize_track_language
 from src.core.media_naming import technical_fields
 from .hdmv import PSR
 from .menu_ocr import caption_preview, numbered_preview
-from .menu_text import _read_strip, button_lines, chapter_button_text, menu_vocabulary, recheck_caption, text_rows
+from .menu_text import (
+    _read_strip, button_lines, button_preview, chapter_button_text, menu_vocabulary, recheck_caption, text_rows,
+)
 from .structures import STNTable
 
 
@@ -252,17 +254,19 @@ def menu_track_buttons(pages, ocr):
                                                   preview, episodes=tuple(map(int, episode)))
                     continue
                 result = chapter_button_text(button, page, ocr)
-                if not result:
-                    continue
-                text, score, preview = result
-                if len(boxes) == 1 and text == boxes[0].text:
+                text, score, preview = result or ("", 0, "")
+                if text and len(boxes) == 1 and text == boxes[0].text:
                     line = recheck_caption(boxes[0], ocr)
                     text, score = line.text, max(score, line.score)
                 text = re.sub(r"^(?:[\u25cb\u3007\u25ef]|[Oo]\s+)\s*", "", " ".join(text.split()))
-                if not text or re.fullmatch(vocabulary.get("track_none", ""), text, re.I):
+                if text and re.fullmatch(vocabulary.get("track_none", ""), text, re.I):
                     continue
-                if not (commentary(text) or _language(text) or
-                        re.search(vocabulary.get("track_audio_label", r"(?!)"), text, re.I)):
+                if not text or not (commentary(text) or _language(text) or
+                                    re.search(vocabulary.get("track_audio_label", r"(?!)"), text, re.I)):
+                    # A verified stream choice still supplies its original caption
+                    # when the lettering uses a script the OCR model cannot read.
+                    if button.get("playback_slot") and (image := button_preview(button, page)):
+                        yield button, slot, TrackName("", "Menu stream command", preview=image, uncertain=True)
                     continue
                 episodes = ()
                 if commentary(text):
@@ -292,23 +296,27 @@ def _menu_spelling(text, coding):
         0x81: ("Dolby Digital",),
         0x83: ("Dolby TrueHD", "Dolby Atmos"),
         0x84: ("Dolby Digital Plus", "Dolby Atmos"),
-        0x86: ("DTS-HD Master Audio",),
+        0x85: ("DTS-HD",),
+        0x86: ("DTS-HD Master Audio", "DTS-HD"),
     }
     best = .86
     result = text
     for name in formats.get(coding, ()):
         expected = re.sub("[^a-z]", "", name.lower())
-        for word in re.finditer(r"(?<!\w)[a-zA-Z]+", text):
+        for word in re.finditer(r"(?<![a-zA-Z0-9])[a-zA-Z]+", text):
             tail = text[word.start():]
             if any(c.isdecimal() for c in tail):
                 continue
             letters = re.sub("[^a-z]", "", tail.lower())
-            if letters == expected and " " in tail:
+            if letters == expected and " " in tail and " " in name:
                 return text
             score = SequenceMatcher(None, letters, expected).ratio()
             if score > best:
                 best = score
-                result = text[:word.start()] + (name.upper() if tail.isupper() else name)
+                prefix = text[:word.start()]
+                if prefix and not prefix[-1].isascii() and prefix[-1].isalpha():
+                    prefix += " "
+                result = prefix + (name.upper() if tail.isupper() else name)
     return result
 
 

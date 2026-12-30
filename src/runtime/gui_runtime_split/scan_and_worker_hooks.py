@@ -251,6 +251,8 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                     row['representative'] = os.path.join(stream_dir, longest.stem + '.m2ts')
                 if not protected and (0 < seconds <= 75 or len(m2ts_paths) > 4):
                     row['durations'] = clip_durations(stream_dir, playlist.chapter.timeline.items)
+                elif not protected and len(playlist.chapter.timeline.items) == 1:
+                    row['notice_chapter'] = playlist.chapter
 
         if not rows:
             self._sp_scan_worker = None
@@ -365,6 +367,9 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                     segment=hasattr(out_item, 'menu_chapters') or hasattr(out_item, 'notice'),
                     startup=payload.get('startup'), threshold=self.table1.ocr_threshold,
                 )
+                if not filename and sel_item.category == 'interactive':
+                    # A clip probe sees only the audio, not the owning menu SubPath.
+                    category = sel_item.category
                 if hasattr(out_item, 'angle_part'):
                     category = ''
                 if category == 'commentary' and note and self._is_movie_mode(volume):

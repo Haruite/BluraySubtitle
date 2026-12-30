@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
-from unicodedata import normalize
+from unicodedata import combining, normalize
 
 import numpy as np
 
@@ -63,7 +63,11 @@ def notice_label(lines, *, card=False):
         heading = next((line for line in sorted(lines, key=lambda x: x.top) if line.text.strip()), None)
         if heading and heading.score >= .92 and any(b.top >= heading.bottom for b in lines if b is not heading):
             title = "".join(normalize("NFKC", heading.text).casefold().split()).strip("[]!:.-")
-            if re.fullmatch(vocabulary.get("legal_notice_header", r"(?!)"), title):
+            # Small capitals on localized cards often lose or change their accents.
+            def plain(value):
+                return "".join(c for c in normalize("NFD", value) if not combining(c))
+
+            if re.fullmatch(plain(vocabulary.get("legal_notice_header", r"(?!)")), plain(title)):
                 return "Legal notice"
         if matches("rights_card"):
             return "Copyright notice"

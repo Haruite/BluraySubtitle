@@ -412,6 +412,45 @@ def _highlighted_title(line, label, ocr):
         return rows
 
 
+def printed_episode_line(line):
+    """Check ambiguous digits and corner quotes against the printed episode header."""
+    frame = menu_vocabulary().get("episode_frame")
+    if not frame or not line.text.startswith(frame[0]) or frame[1] not in line.text[1:6]:
+        return line
+    digits, _, title = line.text[1:].partition(frame[1])
+    if not digits.isalnum():
+        return line
+    quoted = title.lstrip().startswith(("[", "\u300c")) and title.endswith(("]", "J"))
+    if not quoted and "7" not in digits and digits.isnumeric():
+        return line
+    crop = caption_image(line.source, line.left, line.top, line.right, line.bottom)
+    if crop is None:
+        return line
+    import cv2
+    _, mask = cv2.threshold(np.asarray(crop.convert("L")), 0, 255, cv2.THRESH_OTSU)
+    ink = mask > 0 if mask.mean() < 128 else mask == 0
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8))
+    glyphs = sorted((x, y, w, h, i) for i, (x, y, w, h, _) in enumerate(stats[1:], 1) if h >= crop.height / 2)
+    if len(glyphs) < len(digits) + 2:
+        return line
+    chars = list(digits)
+    for i, (x, y, w, h, component) in enumerate(glyphs[1:len(digits) + 1]):
+        glyph = labels[y:y + h, x:x + w] == component
+        # In a square font a one has a vertical stem, while a seven slopes away.
+        if (chars[i] == "7" and h / 3 < w < h * .65 and glyph[:, -w // 3:].all(axis=0).any()
+                and glyph[0].mean() > .75):
+            chars[i] = "1"
+        # An eight drawn as two stacked boxes can be read as a nonnumeric character.
+        elif (not chars[i].isnumeric() and h / 2 < w < h and glyph[:, (0, -1)].all()
+              and cv2.connectedComponents((~glyph).astype(np.uint8))[0] == 3):
+            chars[i] = "8"
+    if quoted:
+        x, y, w, h, component = glyphs[-1]
+        if w < h / 2 and _corner(labels[y:y + h, x:x + w][::-1, ::-1] == component):
+            title = "\u300c" + title.lstrip()[1:-1] + "\u300d"
+    return replace(line, text=frame[0] + "".join(chars) + frame[1] + title)
+
+
 def chapter_headings(page, marks, ocr):
     """Separate story headings from the chapter controls beside or below them."""
     lines = list(page.get("lines", ()))
@@ -1103,7 +1142,7 @@ def button_text(button, lines, mark=None, *, ocr=None):
         row = next(text_rows(boxes))
         if len(row) == len(boxes) and all(a.right <= b.left for a, b in zip(row, row[1:])):
             boxes = row
-    text = " ".join(b.text.strip() for b in boxes).lstrip("\u2022\u30fb ").strip("<> ")
+    text = " ".join(b.text.strip() for b in boxes).lstrip("\u00b7\u2022\u30fb ").strip("<> ")
     # A quoted Play button can launch the entire program at mark zero.
     program = text[4:].strip() if text.upper().startswith("PLAY") else ""
     if mark in (None, 0) and program and _unquote(program) != program:
@@ -1380,7 +1419,8 @@ def extra_button_rows(page, buttons, ocr):
             if line.score < .9:
                 continue
             if line is not boxes[0]:
-                readings[button["id"]] = line.text, content_label([line.text]), line.score, caption_preview([line])
+                text = line.text.lstrip("\u00b7\u2022\u30fb ")
+                readings[button["id"]] = text, content_label([text]), line.score, caption_preview([line])
                 continue
             if "".join(normalize("NFKC", line.text).upper().split()) in menu_vocabulary().get("play_all", ()):
                 links = [b for group in groups.values() for b in group]
@@ -1467,8 +1507,6 @@ def credit_grid_labels(page, buttons, playlists):
     lines = page.get("lines", ())
     headings = [(line, label) for line in lines if line.score >= .92 and (label := _credit_heading(line))
                 and not any(b["commands"] and button_lines(b, [line]) for b in buttons)]
-    if not headings:
-        return
     rows = {}
     for button in buttons:
         targets = button.get("destination", ())
@@ -1476,6 +1514,22 @@ def credit_grid_labels(page, buttons, playlists):
             rows.setdefault(button["y"], []).append((button, targets[0]))
     if not rows:
         return
+    # OCR can merge adjacent OP and ED buttons into one line. A repeated
+    # qualifier and equal playback lengths identify the pair, not its exact spelling.
+    for line in lines:
+        text = "".join(line.text.split()).upper()
+        left, right = text[:len(text) // 2], text[len(text) // 2:]
+        if len(left) <= 2 or left[:-2] != right[:-2] or {left[-2:], right[-2:]} != {"OP", "ED"}:
+            continue
+        mid = (line.top + line.bottom) / 2
+        pair = sorted((b["x"], name) for y, row in rows.items() for b, name in row
+                      if y <= mid < y + b["size"][1] and line.left <= b["x"] + b["size"][0] / 2 < line.right)
+        if len(pair) != 2:
+            continue
+        (_, first), (_, second) = pair
+        if first != second and playlists[first].duration == playlists[second].duration:
+            for name, caption in ((first, left), (second, right)):
+                yield name, "Clean opening" if caption.endswith("OP") else "Clean ending", None
     for line, label in headings:
         mid = (line.top + line.bottom) / 2
         height = line.bottom - line.top
@@ -1786,6 +1840,9 @@ def _chapter_contrast(image, fragmented):
 
     gray = image.convert("L")
     yield ImageOps.autocontrast(gray)
+    # A tightly cropped control can touch all four edges of the text.
+    margin = max(2, round(image.height / 4))
+    yield ImageOps.expand(image, (2 * margin, margin), fill=image.getpixel((0, 0)))
     # Separate small voicing marks from adjacent strokes in compact lettering.
     yield image.resize((round(image.width * 1.5), image.height), Image.Resampling.LANCZOS)
     _, mask = cv2.threshold(np.asarray(gray), 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
@@ -1935,6 +1992,13 @@ def chapter_button_text(button, page, ocr, *, panel=False):
     """Chapter buttons may legitimately say Opening, Ending or A-Part."""
     boxes = _caption_lines(button, page.get("lines", ()))
     strip = button.get("chapter_strip")
+    if not strip and button.get("chapter") and button.get("ink") and page.get("source"):
+        # A numbered scene selector can highlight just the still above the counter.
+        left, top, right, bottom = button["ink"]
+        if (right - left > bottom - top >= 64 and
+                (not boxes or len(boxes) == 1 and boxes[0].text.isdecimal() and boxes[0].top >= bottom)):
+            picture = Line("", 0, left, top, right, bottom, page["source"])
+            return "", 0, caption_preview([picture])
     # A numbered episode shortcut may include a page heading or small
     # reading aids. Limit its caption to the row containing the ordinal.
     if len(boxes) >= 2 and ocr and ocr.enabled:
@@ -1957,7 +2021,12 @@ def chapter_button_text(button, page, ocr, *, panel=False):
     if strip and strip.text and (not boxes or strip in boxes):
         boxes = [_verify_title_line(strip, ocr, inset=True)]
     if len(boxes) == 1 and boxes[0].score < .92:
-        boxes = [recheck_caption(boxes[0], ocr)]
+        line = boxes[0]
+        if (not strip and ocr and ocr.enabled and button.get("size") and page.get("source")
+                and (cell := _caption_cell(button, page["source"]))):
+            # Score the caption alone when the page detector also saw the cursor.
+            line = _read_strip(ocr, [cell]) or line
+        boxes = [recheck_caption(line, ocr)]
     if not boxes and ocr and ocr.enabled and button.get("size"):
         if line := _read_strip(ocr, [strip or _button_strip(button, page["source"])]):
             boxes = [line]
@@ -2010,8 +2079,14 @@ def chapter_button_text(button, page, ocr, *, panel=False):
     return text, score, caption_preview([strip] if strip else boxes)
 
 
+def _corner(mask):
+    mask = mask[mask.any(axis=1)]
+    return (mask[:, :2].all(axis=0).any() and mask[:len(mask) // 2, -1].any()
+            and not mask[len(mask) // 2:, -1].any())
+
+
 def _caption_cell(button, source):
-    """Exclude a solid cursor and a distant status column from a transparent button."""
+    """Exclude a solid cursor or list marker and a distant status column."""
     x, y = button["x"], button["y"]
     w, h = button["size"]
     image, left, top = source
@@ -2020,6 +2095,22 @@ def _caption_cell(button, source):
     crop = image.crop((x - left, y - top, x - left + w, y - top + h))
     alpha = crop.getchannel("A")
     ink = np.asarray(alpha) > 0
+    if ink.all():
+        # On an opaque background a small, isolated square can be the list marker.
+        gray = np.asarray(crop.convert("L"), dtype=np.int16)
+        ink = np.abs(gray - gray[0, 0]) > 32
+        cols = np.flatnonzero(ink.any(axis=0))
+        gaps = np.flatnonzero(np.diff(cols) > h / 2)
+        if not len(gaps):
+            return
+        first = gaps[0]
+        marker = ink[:, cols[0]:cols[first] + 1]
+        rows = np.flatnonzero(marker.any(axis=1))
+        if (marker.shape[1] > h / 2 or abs(len(rows) - marker.shape[1]) > 2
+                or not rows[0] <= h / 2 <= rows[-1] or marker[rows].mean() < .8):
+            return
+        start = x + int(cols[first + 1])
+        return Line("", 0, start - h // 6, y - h // 4, x + w + h // 6, y + h + h // 4, source)
     gaps = np.flatnonzero(~ink.any(axis=0))
     if not len(gaps) or not h // 2 <= gaps[0] <= h * 2 or ink[:, :gaps[0]].mean() < .8:
         return
@@ -2040,12 +2131,7 @@ def _caption_cell(button, source):
     cols = cols[cols < stop]
     glyphs = np.split(cols, np.flatnonzero(np.diff(cols) > 1) + 1)
     if len(glyphs) > 2 and max(len(glyphs[0]), len(glyphs[-1])) < h / 2:
-        def corner(mask):
-            mask = mask[mask.any(axis=1)]
-            return (mask[:, 0].all() and mask[:len(mask) // 2, -1].any()
-                    and not mask[len(mask) // 2:, -1].any())
-
-        if corner(ink[:, glyphs[0]]) and corner(ink[:, glyphs[-1]][::-1, ::-1]):
+        if _corner(ink[:, glyphs[0]]) and _corner(ink[:, glyphs[-1]][::-1, ::-1]):
             left = max(int(glyphs[0][-1]) + 1, int(glyphs[1][0]) - space)
             right = int(glyphs[-1][0])
     # A nearly transparent normal state can still store the complete glyphs.
@@ -2068,7 +2154,15 @@ def read_button_title(button, page, ocr):
                      for b in boxes):
         return None
     cell = _caption_cell(button, page["source"]) if not boxes else None
-    line = _read_strip(ocr, [cell or _button_strip(button, page["source"])])
+    strip = _button_strip(button, page["source"])
+    line = _read_strip(ocr, [cell or strip])
+    if cell and (not line or line.score < .92):
+        # A tight crop can lose the circle around a number. Keep the stronger
+        # reading when both versions agree after compatibility folding.
+        retry = _read_strip(ocr, [strip])
+        if retry and (not line or (retry.score > line.score and
+                                  normalize("NFKC", retry.text) == normalize("NFKC", line.text))):
+            line, cell = retry, None
     if not line:
         return None
     if not boxes and (group := _grouped_extra(button, page, line, ocr)):

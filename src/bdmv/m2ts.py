@@ -1345,12 +1345,13 @@ class M2TS:
                         button_id, x, y, n0, n1, s0, s1, a0, a1, count = struct.unpack_from(
                             ">H3xHH8xHH2xHH2xHHH", body, p,
                         )
+                        auto = bool(body[p + 4] & 0x80)
                         p += 35
                         end = p + 12 * count
                         if end > len(body):
                             return None
                         buttons.append({
-                            "id": button_id, "x": x, "y": y, "commands": body[p:end],
+                            "id": button_id, "x": x, "y": y, "commands": body[p:end], "auto": auto,
                             "states": {
                                 "normal": {"start": n0, "stop": n1},
                                 "selected": {"start": s0, "stop": s1},

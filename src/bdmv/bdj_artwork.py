@@ -20,7 +20,7 @@ from .catalog import language
 from .chapter import PTS_HZ
 from .menu_ocr import _preview_png
 from .menu_text import menu_vocabulary
-from .project_resources import ResourceTitle, properties
+from .project_resources import ResourceTitle, playback_key, properties
 from .scan_cache import jar_entries
 from .track_names import TrackName
 
@@ -444,24 +444,29 @@ def _bonus_buttons(project, directory, images, menus, playlists, chapters, prefe
     """Link menu controls to verified project IDs and compare their actual playback windows."""
     aliases = defaultdict(set)
     padding = set()
-    segments = {}
+    candidates = {}
     for index, entry in enumerate(project.resources):
         if entry.reason or entry.name not in playlists or entry.source.partition("/")[0] != directory:
             continue
         items = playlists[entry.name].items
         if entry.role in ("Bonus title card", "Copyright notice", "Black screen") and len(items) == 1:
-            padding.add(items[0])
+            padding.add(playback_key(items[0]))
         if entry.role:
             continue
         key = button_id(entry.text)
-        if key.startswith("seg"):
-            segments[index] = key[3:]
-        elif key:
-            aliases[key].add(entry.name)
+        if key:
+            candidates[index] = entry.name
+            if not key.startswith("seg"):
+                aliases[key].add(entry.name)
+
+    def body(name):
+        playlist = playlists[name]
+        return tuple(key for item in playlist.items if (key := playback_key(item)) not in padding), playlist.subpaths
 
     choices = defaultdict(set)
     chapter_links = {}
     segment_links = {}
+    owners = defaultdict(set)
     for page in menus:
         controls = dict(button_images(page, aliases))
         if not controls:
@@ -469,7 +474,7 @@ def _bonus_buttons(project, directory, images, menus, playlists, chapters, prefe
         # The play-all can insert title cards between features. Individual
         # buttons can each add a common copyright tail. Keep all output cuts intact.
         bodies = {name: replace(playlists[name], items=tuple(
-            item for item in playlists[name].items if item not in padding)) for name in controls}
+            item for item in playlists[name].items if playback_key(item) not in padding)) for name in controls}
         kinds = compilation_parts((tuple(controls),), bodies)
         project.bonus_kinds.update(kinds)
         for whole, kind in kinds.items():
@@ -481,7 +486,7 @@ def _bonus_buttons(project, directory, images, menus, playlists, chapters, prefe
             # chapter. An intro or a slate can precede the first content frame.
             timeline = chapter.timeline
             starts = [span.start for item, span in zip(playlists[whole].items, timeline.items)
-                      if item not in padding]
+                      if playback_key(item) not in padding]
             if len(starts) == len(parts) == _scene_count(chapter) and all(
                     mark <= start < stop for mark, start, stop in
                     zip(timeline.marks, starts, (*timeline.marks[1:], timeline.duration))):
@@ -491,22 +496,28 @@ def _bonus_buttons(project, directory, images, menus, playlists, chapters, prefe
                 # Use the page heading instead of a generic Play All button.
                 refs = [key for _, keys in page for key in keys
                         if "header" in key and not {"bg", "background"}.intersection(re.findall("[a-z]+", key))]
-            choices[name].update(key for key in refs if key in images)
+            elif bodies[name].items:
+                owners[body(name)].add(name)
+            keys = tuple(dict.fromkeys(k for k in refs if k in images))
+            if len(keys) > 1:
+                # Distinguish repeated layers within the same widget states from
+                # alternative normal/focused artwork.
+                if not any(tuple(k for k in state if k in keys)[:2 * len(keys)] == keys * 2 for _, state in page):
+                    keys = keys[:1]
+            if keys:
+                choices[name].add(keys)
 
-        for index, key in segments.items():
-            targets = aliases.get(key, ())
-            if len(targets) != 1:
-                continue
-            target, = targets
-            if target not in bodies:
-                continue
-            entry = project.resources[index]
-            source = playlists[entry.name]
-            if source.items == bodies[target].items and source.subpaths == bodies[target].subpaths:
-                project.resources[index] = replace(entry, role="Bonus source clip")
-                segment_links[entry.name] = target
-    tiles = {name: min(keys, key=lambda k: (_tile_rank(k, images, preferred), k))
-             for name, keys in choices.items() if keys}
+    # Both a bare segment and a continuous-play variant may serve the same
+    # button. Never suppress a second menu choice or a cut with distinct tracks.
+    for index, name in candidates.items():
+        if name in choices:
+            continue
+        targets = owners.get(body(name), ())
+        if len(targets) == 1:
+            project.resources[index] = replace(project.resources[index], role="Bonus source clip")
+            segment_links[name], = targets
+    tiles = {name: min(options, key=lambda keys: (_tile_rank(keys[0], images, preferred), keys))
+             for name, options in choices.items()}
     return tiles, chapter_links, segment_links
 
 
@@ -557,6 +568,54 @@ def _text_extras(project, directory, pages, playlists, chapters, chapter_links):
     return {name: next(iter(values)) for name, values in titles.items() if len(values) == 1}
 
 
+def _bonus_caption(parts, ocr):
+    """Keep consecutive text layers of a button together in the original drawing order."""
+    from PIL import Image, ImageOps
+
+    if len(parts) == 1:
+        image, = parts
+        title = _menu_caption(image, ocr)
+        if (title and title.accepted(92)) or image.height < 32:
+            return title
+        # The detector can merge tightly set lines in a page header. Retry
+        # whole rows only where the original lettering has a clear gap.
+        gray = ImageOps.autocontrast(image.convert("L"))
+        if gray.getpixel((0, 0)) > 127:
+            gray = ImageOps.invert(gray)
+        rows = gray.point(lambda v: 255 if v > 100 else 0).getprojection()[1]
+        lines = []
+        for visible, group in groupby(range(image.height), key=rows.__getitem__):
+            if not visible:
+                continue
+            band = list(group)
+            if len(band) < 8:
+                return title
+            crop = image.crop((0, band[0], image.width, band[-1] + 1))
+            result = ocr.read(ImageOps.expand(crop, 4, fill=image.getpixel((0, 0))), single_line=True)
+            if len(result) != 1 or result[0].score < .92:
+                return title
+            lines.append(result[0])
+        if len(lines) < 2:
+            return title
+        text = " ".join(line.text.strip() for line in lines).replace("/ ", "/")
+        return TrackName(text, "BD-J menu", round(100 * min(line.score for line in lines), 2), _preview_png(image))
+
+    titles = [_menu_caption(part, ocr) for part in parts]
+    if not all(titles):
+        return titles[0]
+    width = max(part.width for part in parts)
+    height = sum(part.height + 4 for part in parts) - 4
+    if width * height > 1048576:
+        return titles[0]
+    image = Image.new("RGB", (width, height), parts[0].getpixel((0, 0)))
+    y = 0
+    for part in parts:
+        image.paste(part, (0, y))
+        y += part.height + 4
+    return TrackName(" ".join(t.text for t in titles), "BD-J menu", min(t.confidence for t in titles),
+                     _preview_png(image))
+
+
 def _populate(project, directory, images, groups, menus, features, layouts, chapters, ocr, check, preferred,
               buttons=(), sliders=None, extras=None, texts=None):
     scenes, captions, labels = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -572,7 +631,9 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
         for slot, states in track_images(menus, layout):
             available = [k for k in states if k in images]
             if available:
-                choices[slot].append(available)
+                # A selection dot can precede the actual text in the same control.
+                wide = [k for k in available if images[k][1][2] > images[k][1][3]]
+                choices[slot].append(wide or available)
                 track_keys.update(available)
         if not recognize:
             continue
@@ -594,7 +655,9 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
         for slot, options in buttons:
             key = min(options, key=lambda k: (_tile_rank(k, images, preferred), k))
             labels[key].append(("", slot, ""))
-    bonus = {key: name for name, key in (extras or {}).items() if recognize and key in images}
+    extras = extras if recognize and extras else {}
+    bonus = {k for keys in extras.values() for k in keys if k in images}
+    pictures = {}
     chapter_images = {k: tile for k, tile in images.items() if k not in track_keys and k not in bonus}
     for count, names in by_count.items():
         photos, titles = _chapter_tiles(chapter_images, groups, menus, count, preferred)
@@ -625,8 +688,7 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
         if key in glyphs and recognize and (word := _menu_caption(image, ocr)):
             words[key] = word
         if key in bonus:
-            if title := _menu_caption(image, ocr):
-                project.playlist_titles[bonus[key]] = title
+            pictures[key] = image
             continue
         if key in scenes:
             preview = _preview_png(image)
@@ -650,6 +712,10 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
                         not label.uncertain, label.confidence or 0):
                     continue
                 recognized[name, slot] = replace(label, text=label.text + suffix) if label.text else label
+    for name, keys in extras.items():
+        if all(k in pictures for k in keys):
+            if title := _bonus_caption([pictures[k] for k in keys], ocr):
+                project.playlist_titles[name] = title
     for name, text in texts.items():
         used = glyphs.intersection(text)
         if not used.issubset(words):
@@ -763,4 +829,4 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
                 buttons[directory][slot].add(key)
     for path, atlas in images.items():
         _populate(project, path, atlas, sorted(arrays, key=str), (), candidates, {}, chapters, ocr, check, preferred,
-                  buttons[path].items(), extras=extras)
+                  buttons[path].items(), extras={name: (key,) for name, key in extras.items()})

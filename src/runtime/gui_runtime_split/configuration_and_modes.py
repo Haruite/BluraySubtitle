@@ -481,9 +481,9 @@ class ConfigurationModesMixin(BluraySubtitleGuiBase):
         if table is None:
             return False
         if bdmv_index:
-            return getattr(table.disc_type(bdmv_index - 1), 'kind', None) == 'movie'
+            return getattr(table.disc_type(bdmv_index - 1), 'output_kind', None) == 'movie'
         kinds = {source.kind for row in range(table.rowCount())
-                 if (source := table.disc_type(row)) is not None and source.kind != 'bonus'
+                 if (source := table.disc_type(row)) is not None and source.has_main
                  and table.item(row, 0).checkState() == Qt.CheckState.Checked}
         return kinds == {'movie'}
 

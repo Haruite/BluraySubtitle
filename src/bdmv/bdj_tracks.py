@@ -9,7 +9,7 @@ import zlib
 from src.core import disc_files
 from .control_data import Reader
 from .menu_ocr import caption_image, _preview_png
-from .menu_text import text_rows
+from .menu_text import menu_vocabulary, text_rows
 from .scan_cache import jar_entries
 from .track_names import TrackName, _language, commentary
 
@@ -527,18 +527,21 @@ def _slider_rows(raw, images):
     kind = ""
     label = ""
     ordinal = 0
+    off = re.compile(menu_vocabulary().get("track_none", r"(?!)"), re.I)
     for match in re.finditer(_LITERAL + rb"(?=[\x11\x12\x13\xb8])", body, re.S):
         index = pool.get(int.from_bytes(match[1][1:], "big"))
         value = pool.get(index) if isinstance(index, int) else None
         if not isinstance(value, str) or not value:
             continue
-        key = button_id(value)
+        key = button_id(value).rstrip("0123456789")
         if "list" in key:
             kind = {"audiolist": "A", "subslist": "PG", "subtitlelist": "PG"}.get(key, "")
             ordinal = 0
             label = ""
         elif kind and key.endswith("slider"):
-            if key not in ("noneslider", "offslider"):
+            # Numbered widget IDs can retain the original authoring order after
+            # a dub is inserted. The list order, excluding Off, is the STN order.
+            if key not in ("noneslider", "offslider") and not off.fullmatch(label):
                 ordinal += 1
                 if label:
                     yield f"{kind}{ordinal}", label
@@ -548,7 +551,7 @@ def _slider_rows(raw, images):
             # channel/codec details following it. Preserve case in glyph IDs.
             if value[0] in images and images[value[0]][1][2] > images[value[0]][1][3]:
                 label = value
-            elif _language(value) or commentary(value):
+            elif _language(value) or commentary(value) or off.fullmatch(value):
                 label = value
 
 

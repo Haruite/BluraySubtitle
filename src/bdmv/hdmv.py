@@ -36,6 +36,7 @@ class Route:
     registers: dict = field(default_factory=dict, compare=False, repr=False)
     uncertain: bool = False
     disabled: frozenset[int] = frozenset()
+    continuation: tuple[int, int] | None = field(default=None, compare=False, repr=False)
 
     @property
     def names(self):
@@ -144,7 +145,8 @@ class HDMV:
         self.check = check
         self.budget = 500_000
 
-    def trace(self, entry, *, title=None, initial=None, button=None, page=None, stop=None, first=False, reset=False):
+    def trace(self, entry, *, title=None, initial=None, button=None, page=None, stop=None, first=False, reset=False,
+              resume=None):
         if isinstance(entry, bytes):
             commands = tuple(iter_unpack(">BBBBII", entry))
             entry = -1
@@ -167,6 +169,7 @@ class HDMV:
                 return regs.get(key, 0 if (first or reset) and key < 4096 else None)
 
             uncertain = False
+            continuation = None
             while True:
                 if not -1 <= obj < len(self.objects):
                     uncertain = True
@@ -241,6 +244,10 @@ class HDMV:
                     obj, pc = target, 0
                 elif group == 2:
                     if branch == 3:
+                        # TerminatePL in a menu returns control to the suspended MovieObject.
+                        if obj == -1 and resume is not None:
+                            obj, pc = resume
+                            continue
                         break
                     if branch in (4, 5):
                         left, right, branch = read(PSR + 6), left, branch - 3
@@ -257,11 +264,13 @@ class HDMV:
                     regs[PSR + 7] = play.item if branch else 0
                     regs[PSR + 5] = regs[PSR + 8] = None
                     if first or obj == -1:
+                        if obj >= 0 and not stack:
+                            continuation = obj, pc
                         break
                 else:
                     uncertain = True
                     break
-            results.append(Route(plays, regs, uncertain, frozenset(disabled)))
+            results.append(Route(plays, regs, uncertain, frozenset(disabled), continuation))
         if len(results) == 1:
             return results[0]
         prefix = []
@@ -274,4 +283,6 @@ class HDMV:
             options = {r.registers.get(key, 0 if (first or reset) and key < 4096 else None) for r in results}
             shared[key] = options.pop() if len(options) == 1 else None
         uncertain = any(r.uncertain or r.plays != tuple(prefix) for r in results)
-        return Route(tuple(prefix), shared, uncertain, frozenset.intersection(*(r.disabled for r in results)))
+        positions = {r.continuation for r in results}
+        return Route(tuple(prefix), shared, uncertain, frozenset.intersection(*(r.disabled for r in results)),
+                     positions.pop() if len(positions) == 1 else None)

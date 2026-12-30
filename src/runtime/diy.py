@@ -281,6 +281,7 @@ def _deep_check(tool, path, cancel_event, result, on_poll):
 
 
 def _validate_transport(report, path, result):
+    streams = {track["pid"]: track for track in report["tracks"]}
     warnings = report.get("warnings") or (["warning"] if report["status"] == "warning" else [])
     for warning in warnings:
         if warning == PMT_REPEAT:
@@ -288,8 +289,30 @@ def _validate_transport(report, path, result):
             result.findings.append(Finding.pmt_repeat(path.stem, report["pmtPid"], repeat["receivedBytes"],
                                                       repeat["sectionBytes"]))
         else:
-            result.findings.append(Finding("tsMuxeR warning", str(warning), clip=path.stem))
-    tracks = {track["pid"]: track["codingType"] for track in report["tracks"]}
+            # Keep the checker's original diagnostic even for unknown warning types.
+            detail = str(warning)
+            prefix, _, number = detail.rpartition(" PID ")
+            track = streams.get(int(number)) if prefix and number.isdecimal() else None
+            data = {}
+            if track:
+                data = {k: track[k] for k in ("pid", "codingType", "packets") if k in track}
+                detail = f"{prefix} PID 0x{track['pid']:04X}"
+                if track.get("latePackets") and prefix == "Late payload on":
+                    data["latePackets"] = track["latePackets"]
+                    detail += f" · {track['latePackets']}"
+                    if "packets" in track:
+                        detail += f"/{track['packets']}"
+                    if "maxLateness27MHz" in track:
+                        data["maxLateness27MHz"] = track["maxLateness27MHz"]
+                        detail += f" · max {track['maxLateness27MHz'] / 27000:.3f} ms"
+                elif track.get("shortAudioFrames") and prefix == "Short audio frame on":
+                    data["shortAudioFrames"] = track["shortAudioFrames"]
+                    detail += f" · {track['shortAudioFrames']}"
+                elif track.get("peakQueuedBytes") and prefix.startswith("Queued payload"):
+                    data["peakQueuedBytes"] = track["peakQueuedBytes"]
+                    detail += f" · {track['peakQueuedBytes']} B"
+            result.findings.append(Finding("tsMuxeR warning", detail, clip=path.stem, diagnostics=data))
+    tracks = {pid: track["codingType"] for pid, track in streams.items()}
     expected = result.disc.transport.get(path.stem, {})
     if not tracks or tracks != {pid: stream.coding for pid, stream in expected.items()}:
         raise ValueError("Deep check and initial PMT disagree")
