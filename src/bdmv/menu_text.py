@@ -225,6 +225,28 @@ def numbered_caption(text):
         return number, text[:match.start(3)].strip(), title
 
 
+def quoted_item_captions(texts):
+    """Recognize a shared local counter before a run of individually quoted titles."""
+    readings = []
+    units = set()
+    for i, text in enumerate(texts):
+        match = re.fullmatch(r"([^\W_]+)\s*([\u300c\u300e].+[\u300d\u300f])", text)
+        if not match or (caption := _unquote(match[2])) == match[2]:
+            return ()
+        label = match[1]
+        split = next((j for j, c in enumerate(label) if not c.isnumeric()), len(label))
+        if (not split and i) or split == len(label):
+            return ()
+        units.add(label[split:])
+        number = _episode_number(label[:split]) if split else 0
+        # A clipped leading numeral need not hide the title. Do not invent it.
+        readings.append((number, label if number else "", caption))
+    numbers = [n for n, _, _ in readings if n]
+    if len(units) == 1 and len(numbers) >= 3 and all(b == a + 1 for a, b in zip(numbers, numbers[1:])):
+        return readings
+    return ()
+
+
 def chapter_counters(lines):
     """Keep local numbering such as acts out of general episode and movie title detection."""
     pattern = menu_vocabulary().get("chapter_counter")
@@ -908,6 +930,40 @@ def episode_button(button, lines, ocr):
     return item_heading(boxes, index=True, ocr=ocr)
 
 
+def _framed_caption(line, ocr):
+    """Check a pair of opposed corner brackets that OCR read as letters."""
+    if _unquote(line.text) != line.text:
+        return line
+    if not ocr or not line.source or len(line.text) < 3:
+        return None
+    image = caption_image(line.source, line.left, line.top, line.right, line.bottom)
+    if image is None:
+        return None
+    gray = np.asarray(image.convert("L"))
+    ink = gray > (int(gray.max()) + int(gray.min())) / 2
+    if ink.mean() > .5:
+        ink = ~ink
+    columns = np.flatnonzero(ink.any(axis=0))
+    runs = np.split(columns, np.flatnonzero(np.diff(columns) > 1) + 1)
+    if len(runs) < 3:
+        return None
+    # The opening bracket has a top bar and a left stem. Rotating
+    # the closing bracket half a turn must give the same shape.
+    for pixels in (ink[:, runs[0]], ink[:, runs[-1]][::-1, ::-1]):
+        active = np.flatnonzero(pixels.any(axis=1))
+        glyph = pixels[active[0]:active[-1] + 1]
+        h, w = glyph.shape
+        if not (active[0] < image.height / 3 and 3 <= w < h
+                and glyph[:h // 3].sum(axis=1).max() >= .8 * w
+                and glyph[:, :w // 2].sum(axis=0).max() >= .8 * h
+                and not glyph[h // 2:, w // 2:].any()):
+            return None
+    inner = _read_strip(ocr, [line], -int(runs[0][-1]) - 1, int(runs[-1][0]) - image.width)
+    if inner and inner.score >= .92 and inner.text == line.text[1:-1].strip():
+        return replace(line, text=inner.text, score=inner.score)
+    return None
+
+
 def item_heading(boxes, *, index=False, linked=None, ocr=None):
     """Read one isolated heading after its chapter controls have been matched to a PlayItem."""
     if not boxes:
@@ -943,6 +999,9 @@ def item_heading(boxes, *, index=False, linked=None, ocr=None):
         if len(rows) != 1:
             return None
         row = rows[0]
+        if (len(row) == 2 and (ordinal := ordinal_heading(row[0]))
+                and (title := _framed_caption(row[1], ocr))):
+            return counter_heading(row[0], ordinal[1], title)
         text = "".join(b.text for b in row)
         line = replace(row[0], text=text, right=row[-1].right, score=min(b.score for b in row))
         if heading := ordinal_heading(line):
@@ -1183,7 +1242,7 @@ def _button_spelling(text):
 
 
 def _arrow_icon(line):
-    """Distinguish a filled navigation triangle from a one-character title."""
+    """Distinguish navigation arrows from one-character titles."""
     if len(line.text.strip()) != 1 or not line.source:
         return False
     import cv2
@@ -1198,9 +1257,25 @@ def _arrow_icon(line):
     if len(contours) != 1:
         return False
     contour = contours[0]
-    _, _, w, h = cv2.boundingRect(contour)
-    points = cv2.approxPolyDP(contour, .05 * cv2.arcLength(contour, True), True)
-    return (len(points) == 3 and min(w, h) >= 10 and .65 < w / h < 1.55
+    x, y, w, h = cv2.boundingRect(contour)
+    if min(w, h) < 10 or not .65 < w / h < 1.55:
+        return False
+    # A return arrow has a triangular tip at one edge. Both shoulders
+    # turn back toward the shaft before it curves around the opposite side.
+    perimeter = cv2.arcLength(contour, True)
+    outline = cv2.approxPolyDP(contour, .02 * perimeter, True)[:, 0].tolist()
+    if len(outline) >= 9:
+        for i, (tx, ty) in enumerate(outline):
+            if min(tx - x, x + w - 1 - tx) > 1 or abs(ty - y - h / 2) < .2 * h:
+                continue
+            (ax, ay), (bx, by) = outline[i - 1], outline[(i + 1) % len(outline)]
+            if (abs(ax - bx) <= .08 * w and .2 * w < abs(ax - tx) < .5 * w
+                    and .3 * h < abs(ay - by) < .6 * h and abs(ay + by - 2 * ty) <= .1 * h
+                    and all(abs(px - ax) < .1 * w and abs(py - ty) < .13 * h
+                            for px, py in (outline[i - 2], outline[(i + 2) % len(outline)]))):
+                return True
+    points = cv2.approxPolyDP(contour, .05 * perimeter, True)
+    return (len(points) == 3
             and .4 < cv2.contourArea(contour) / (w * h) < .57
             and cv2.contourArea(contour) >= .9 * cv2.contourArea(cv2.convexHull(contour)))
 
@@ -1551,6 +1626,10 @@ def recheck_caption(line, ocr):
     if not ocr or not ocr.enabled or not line.source:
         return line
     text = line.text
+    # Rescaling a multi-glyph line can repeatedly produce the same lone
+    # character in an unsupported script. Do not boost that fragment.
+    if len(text.strip()) == 1 and (not text.isalnum() or line.right - line.left > 2 * (line.bottom - line.top)):
+        return line
     if line.score >= .92 and not re.search(r"\s[A-Z](?:\.[01])?(?=\s|$)", text):
         return line
     from PIL import ImageOps
@@ -2401,21 +2480,49 @@ def _chapter_contrast(image, fragmented):
             yield ImageOps.expand(Image.fromarray(ink), (h // 2, 0), fill=255)
 
 
-def chapter_card_labels(page, targets, ocr):
-    """Match captions under interchangeable scene pictures to their numbered jumps."""
+def chapter_card_labels(page, targets, marks, ocr):
+    """Match interchangeable scene pictures to the jumps that select them."""
     from PIL import Image, ImageOps
 
     groups = [(palette, cards) for palette, cards in page["cards"] if len(cards) in (len(targets), len(targets) + 1)]
     if len(groups) != 1:
         return {}
     palette, cards = groups[0]
+    # An automatic button enables a picture, then moves focus to the
+    # chapter button. The initial picture need not be the first chapter.
+    jumps = {b["id"]: mark + 1 for b, (_, mark) in marks}
+    links = {}
+    for group in page["bogs"]:
+        for button in group["buttons"]:
+            commands = button["commands"]
+            if not button.get("auto") or len(commands) != 24:
+                continue
+            enable, picture, _, focus, target, panel = struct.unpack(">6I", commands)
+            if (enable == 0x31800004 and picture in cards and focus == 0x51c00003
+                    and target & 0x80000000 and not panel and (target & 0xffff) in jumps):
+                number = jumps[target & 0xffff]
+                if links.setdefault(number, picture) != picture:
+                    return {}
+    mapped = links.keys() == targets and len(set(links.values())) == len(targets)
+    labeled = not any(b.get("size") for b, _ in marks)
+    if not mapped and not labeled:
+        return {}
+    numbers = sorted(targets)
+    pictures = [cards[links[n]] for n in numbers] if mapped else list(cards.values())[-len(targets):]
+    previews = {}
     captions = {}
     confirmed = 0
     # The initial state may be a blank panel. Do not shift later captions
     # when OCR misses a number or an image has no printed title.
-    for number, (width, height, data) in zip(sorted(targets), cards[-len(targets):]):
+    for number, (width, height, data) in zip(numbers, pictures):
         image = Image.frombytes("P", (width, height), data)
         image.putpalette(palette, rawmode="RGBA")
+        if mapped and min(width, height) >= 40:
+            card = Line("", 0, 0, 0, width, height, (image.convert("RGBA"), 0, 0))
+            if preview := caption_preview([card]):
+                previews[number] = "", 0, preview
+        if not labeled:
+            continue
         image = image.convert("RGB")
         gray = np.asarray(image.convert("L"))
         ink = gray > 140 if np.median(gray[-1]) < 128 else gray < 115
@@ -2444,7 +2551,7 @@ def chapter_card_labels(page, targets, ocr):
         elif match and len(match[1]) == len(str(number)) and not line.text[match.end(1)].isspace():
             title = match[2].strip()
         captions[number] = title, line.score if title else 0, caption_preview([original])
-    return captions if confirmed > len(targets) / 2 else {}
+    return previews | captions if confirmed > len(targets) / 2 else previews
 
 
 def chapter_strip_labels(choices, page, ocr):
@@ -2720,6 +2827,15 @@ def read_button_title(button, page, ocr):
             line, cell = retry, None
     if not line:
         return None
+    # A generic chapter label can also identify an independent trailer.
+    # Require the full-playlist target and matching page and button OCR.
+    if (line.score >= .92 and button.get("whole_title") and not button.get("chapter")
+            and (pattern := menu_vocabulary().get("bonus_categories", {}).get("trailer"))
+            and re.fullmatch(pattern, line.text, re.I) and any(
+                b.score >= .92 and b.text == line.text and b.left <= button["x"]
+                and b.right >= button["x"] + button["size"][0] and b.top <= button["y"]
+                and b.bottom >= button["y"] + button["size"][1] for b in page.get("lines", ()))):
+        return line.text, "", line.score, button_preview(button, page)
     # A small hotspot inside a word can return a confident fragment of
     # the surrounding heading when read in isolation.
     if not boxes and not cell and line.text.isalpha() and any(

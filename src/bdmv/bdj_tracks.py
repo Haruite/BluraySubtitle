@@ -683,8 +683,9 @@ def _held_menu(playlist):
     if not playlist.items or playlist.items[-1].still != 2:
         return False
     last = playlist.items[-1]
-    slots = {t.slot for t in last.tracks}
-    if slots != {"V1", "A1"} and not (len(playlist.items) > 1 and {"V1"} <= slots <= {"V1", "DV1", "MVC1"}):
+    # An enhancement layer or dependent view belongs to the same picture.
+    slots = {t.slot for t in last.tracks} - {"DV1", "MVC1"}
+    if slots != {"V1", "A1"} and not (len(playlist.items) > 1 and slots == {"V1"}):
         return False
     return all(not item.still and replace(item, connection=last.connection, still=2) == last
                for item in playlist.items[:-1])

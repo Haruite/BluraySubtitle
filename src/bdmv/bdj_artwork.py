@@ -515,9 +515,14 @@ def _chapter_tiles(images, groups, menus, count, preferred):
         # Some buttons have opaque IDs. A contiguous run of equivalent
         # constructors specifies the order even if the PNGs were shuffled.
         for _, run in groupby(controls, key=lambda control: len(control[1])):
-            rows = [refs for _, refs in run]
-            if len(rows) == count:
-                for column in zip(*rows):
+            entries = list(run)
+            if len(entries) == count:
+                # A language selector can have exactly as many options as
+                # the film has chapters. Its controls are keyed by locale.
+                languages = {language(key) for key, _ in entries}
+                if len(languages) > 1 and languages <= menu_vocabulary().get("track_languages", {}).keys():
+                    continue
+                for column in zip(*(refs for _, refs in entries)):
                     add(column, 0)
     for keys in groups:
         if len(keys) == count:
@@ -1017,6 +1022,16 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
                 photos, titles = _chapter_tiles(chapter_images, groups, menus, count + 1, preferred)
             elif count > 4 and menus:
                 photos, _ = _chapter_tiles(chapter_images, {}, menus, count - 1, preferred)
+        # A disc can omit the credits button and also have a terminal stop.
+        # An explicit picture array in the order of the numbered controls
+        # is stronger evidence than a same-sized group of unrelated text.
+        if not photos and count > 4 and menus and groups:
+            strips = {tuple(keys) for keys in groups if len(keys) == count - 1}
+            if strips:
+                shorter, _ = _chapter_tiles(chapter_images, {}, menus, count - 1, preferred)
+                if shorter in strips and any(
+                        shorter in zip_longest(*rows) for controls in menus for rows in _numbered(controls, count - 1)):
+                    photos, titles = shorter, ()
         # A compiled atlas can contain an unrelated setup or extras page
         # of exactly the chapter count. Require a matching scene strip too
         # when there is no menu action binding the text to this playlist.
@@ -1046,7 +1061,7 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
         if key in bonus:
             pictures[key] = image
             continue
-        if key in scenes:
+        if key in scenes and any(lo != hi for lo, hi in image.convert("RGB").getextrema()):
             preview = _preview_png(image)
             for name, number in scenes[key]:
                 project.scenes.setdefault(name, {})[number] = preview

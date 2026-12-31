@@ -246,9 +246,39 @@ def _set_stream(button):
     return next(iter(targets)) if len(targets) == 1 else slot if not targets else ""
 
 
+def _subtitle_switches(pages):
+    """Resolve subtitle buttons that reapply the page's current audio stream."""
+    choices = defaultdict(list)
+    for page in pages:
+        for group in page["bogs"]:
+            for b in group["buttons"]:
+                if not b.get("size") or b.get("destination"):
+                    continue
+                operands = [arg for op, arg, _ in struct.iter_unpack(">III", b["commands"])
+                            if op in (0x51800001, 0x51c00001) and arg & 0x80008000 == 0x80008000]
+                if len(operands) != 1:
+                    continue
+                arg, = operands
+                key = (page.get("ig_clip"), page.get("ig_language"), b["id"], b["x"], b["y"], b["size"])
+                choices[key].append((b, page["id"], (arg >> 16) & 0xfff, arg & 0x4fff))
+    switches = {}
+    for states in choices.values():
+        # The same control on parallel pages changes only the audio operand.
+        # Its fixed subtitle operand names PG when on, and no track when off.
+        if len({page for _, page, _, _ in states}) < 2 or len({a for _, _, a, _ in states}) < 2:
+            continue
+        subtitles = {pg for _, _, _, pg in states}
+        if len(subtitles) == 1:
+            pg, = subtitles
+            slot = f"PG{pg & 0xfff}" if pg & 0x4000 and pg & 0xfff else ""
+            switches.update((id(b), slot) for b, _, _, _ in states)
+    return switches
+
+
 def menu_track_buttons(pages, ocr):
     """Read only buttons whose destination is a stream, without changing navigation choices."""
     vocabulary = menu_vocabulary()
+    switches = _subtitle_switches(pages)
     seen = set()
     for page in pages:
         if not page.get("source"):
@@ -259,7 +289,10 @@ def menu_track_buttons(pages, ocr):
             choices = []
             slots = defaultdict(set)
             for button in group["buttons"]:
-                if not button.get("size") or not (slot := _set_stream(button)):
+                if not button.get("size"):
+                    continue
+                slot = switches[id(button)] if id(button) in switches else _set_stream(button)
+                if not slot:
                     continue
                 rect = button["x"], button["y"], *button["size"]
                 slots[rect].add(slot)

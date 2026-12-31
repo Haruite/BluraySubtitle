@@ -309,6 +309,11 @@ def _binary_role(title, playlist, chapter):
     # A SEG can expose the same localized credits without the trailing pad.
     if key.removeprefix("seg ").startswith(("dub ", "dubbing card", "dub credit")):
         return "Dub credits"
+    # Some project labels put the language code before the role.
+    language, _, purpose = key.partition(" ")
+    if (label_role(purpose) == "Dub credits" and timed_cards(playlist)
+            and (code := normalize_track_language(language)) != "und" and pycountry.languages.get(alpha_3=code)):
+        return "Dub credits"
     if re.search(r"\blogo\b", key) and "black for logo" not in key:
         return "Distributor logo"
     if re.match(r"(?:int )?(?:fbi|ipr|private use|interpol warning)\b", key):
@@ -380,6 +385,10 @@ def _binary(project, source, data, playlists, chapters, check):
         # purpose. The authored timing discrepancy stays in the report.
         if (reason == "Duration mismatch" and seconds <= 90 and playlist.duration <= 90 * 45000
                 and role in ("Distributor logo", "Copyright notice", "Playback notice")):
+            reason = ""
+        # A localized dub reel can be reauthored with a different number
+        # of cards. Require the silent card structure as well as the role.
+        if reason in ("Clip mismatch", "Duration mismatch") and role == "Dub credits" and timed_cards(playlist):
             reason = ""
         if reason:
             role = ""

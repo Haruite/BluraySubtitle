@@ -21,7 +21,6 @@ class MPLSHeader(InfoDict):
         self["reserved1"] = data[20:40]
         appinfo_display_size = unpack_bytes(data, 40, 4)
         playlist_display_size = unpack_bytes(data, self["PlayListStartAddress"], 4)
-        playlist_mark_display_size = unpack_bytes(data, self["PlayListMarkStartAddress"], 4)
         self["AppInfoPlayList"] = AppInfoPlayList.from_bytes(data[40: 40 + appinfo_display_size + 4])
         start = self["PlayListStartAddress"]
         end = start + playlist_display_size + 4
@@ -30,10 +29,15 @@ class MPLSHeader(InfoDict):
         if not strict and end < self["PlayListMarkStartAddress"] <= len(data):
             end = self["PlayListMarkStartAddress"]
         self["PlayList"] = PlayList.from_bytes(data[start:end])
-        self["PlayListMark"] = PlayListMark.from_bytes(
-            data[self["PlayListMarkStartAddress"]: self["PlayListMarkStartAddress"] + playlist_mark_display_size + 4]
-        )
-        end = self["PlayListMarkStartAddress"] + playlist_mark_display_size + 4
+        start = self["PlayListMarkStartAddress"]
+        length = unpack_bytes(data, start, 4)
+        end = start + 4 + length
+        # Some discs count only the 14-byte records and omit the two-byte
+        # mark count. Never borrow bytes from the extension or repair edits.
+        boundary = self["ExtensionDataStartAddress"] or len(data)
+        if not strict and end + 2 <= boundary <= len(data) and length == 14 * unpack_bytes(data, start + 4, 2):
+            end += 2
+        self["PlayListMark"] = PlayListMark.from_bytes(data[start:end])
         if self["ExtensionDataStartAddress"]:
             ext_size = unpack_bytes(data, self["ExtensionDataStartAddress"], 4)
             end = self["ExtensionDataStartAddress"] + ext_size + 4

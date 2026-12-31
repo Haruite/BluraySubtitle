@@ -414,7 +414,7 @@ def page_lines(page, pictures, palettes, ocr, size, *, state="normal"):
                 and len({(b["x"], b["y"], b.get("size")) for b in buttons}) == 1):
             cards = [pictures.get(b["states"]["normal"]["start"]) for b in buttons]
             if all(cards):
-                page.setdefault("cards", []).append((palette, cards))
+                page.setdefault("cards", []).append((palette, {b["id"]: obj for b, obj in zip(buttons, cards)}))
         for button in buttons:
             obj = pictures.get(button["states"][state]["start"])
             if not obj:

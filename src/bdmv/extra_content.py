@@ -113,13 +113,21 @@ def _frame(path, seconds, cancel, fraction=.4):
     from PIL import Image
     seek = ["-ss", f"{seconds * fraction:.3f}"] if seconds >= 2 else []
     with media_input(path) as url:
-        result = run_command([
-            tool_path("FFMPEG_PATH"), "-nostdin", "-v", "error", "-threads", "2", *seek, "-i", url,
-            "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=768:-2", "-threads", "1",
-            "-c:v", "png", "-f", "image2pipe", "-",
-        ], capture_output=True, check=True, timeout=10, cancel_event=cancel)
-    with Image.open(BytesIO(result.stdout)) as image:
-        return image.convert("RGB")
+        for accurate in (False, True):
+            position = ["-i", url, *seek] if accurate else [*seek, "-i", url]
+            result = run_command([
+                tool_path("FFMPEG_PATH"), "-nostdin", "-v", "error", "-threads", "2", *position,
+                "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=768:-2", "-threads", "1",
+                "-c:v", "png", "-f", "image2pipe", "-",
+            ], capture_output=True, check=True, timeout=10, cancel_event=cancel)
+            with Image.open(BytesIO(result.stdout)) as image:
+                frame = image.convert("RGB")
+            # A seek into a long GOP can miss the only reference picture
+            # and decode a solid frame. Retry the same timestamp from the
+            # start only on a small clip with a decoder diagnostic.
+            if (accurate or not seek or not result.stderr or any(lo != hi for lo, hi in frame.getextrema())
+                    or disc_files.getsize(path) > MAX_SP_PROBE_BYTES):
+                return frame
 
 
 def _empty_pgs(path, subtitles, check_canceled):
