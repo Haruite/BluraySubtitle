@@ -42,15 +42,21 @@ class Catalog:
         return result
 
 
-def _xml(folder):
+def _xml(folder, suffix):
     if disc_files.isdir(folder):
-        for filename in sorted(disc_files.listdir(folder), key=str.casefold):
+        entries = set(disc_files.listdir(folder))
+        for filename in sorted(entries, key=str.casefold):
+            logical = filename
             if not filename.lower().endswith(".xml"):
-                continue
+                logical = filename.removesuffix(suffix)
+                if not logical.lower().endswith(".xml") or logical in entries:
+                    continue
             try:
                 path = folder / filename
+                if logical != filename and not disc_files.image_path(path) and path.is_symlink():
+                    continue
                 if disc_files.getsize(path) <= 2 * 1024 * 1024:
-                    yield filename, ET.fromstring(disc_files.read_bytes(path))
+                    yield logical, ET.fromstring(disc_files.read_bytes(path))
             except (OSError, ET.ParseError, LookupError, ValueError):
                 continue
 
@@ -89,10 +95,10 @@ def _identifiers(bdmv):
     return "", ""
 
 
-def read_catalog(bdmv):
+def read_catalog(bdmv, suffix=""):
     labels = []
     chapters = []
-    for filename, xml in _xml(bdmv / "META" / "DL"):
+    for filename, xml in _xml(bdmv / "META" / "DL", suffix):
         name = xml.findtext(".//{*}title/{*}name") or xml.findtext(".//{*}name") or ""
         lang = language(xml.findtext(".//{*}language") or Path(filename).stem.rsplit("_", 1)[-1])
         images = tuple(Path(n.get("href", "")).name.casefold() for n in xml.findall(".//{*}thumbnail"))
@@ -103,7 +109,7 @@ def read_catalog(bdmv):
                                 _number(xml.findtext(".//{*}title/{*}setNumber")),
                                 _number(xml.findtext(".//{*}title/{*}numSets")), images, titles,
                                 tuple(dict.fromkeys(_title_details(xml)))))
-    for filename, xml in _xml(bdmv / "META" / "TN"):
+    for filename, xml in _xml(bdmv / "META" / "TN", suffix):
         if match := re.fullmatch(r"tnmt_([a-z]{3})_([0-9]{5})\.xml", filename, re.I):
             names = tuple((n.text or "").strip() for section in xml.iter()
                           if section.tag.rsplit("}", 1)[-1] == "chapters" for n in section.findall("{*}name"))

@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 import re
 import struct
+from typing import NamedTuple
 
 from src.core import disc_files
 from src.core.disc_options import PlayerPreferences
@@ -92,6 +93,17 @@ class NavigationIssue:
     warning: bool = False
 
 
+class PresentationQuality(NamedTuple):
+    video: bool
+    audio: bool
+    height: int
+    codec: int
+    lossless: bool
+    surround: bool
+    audio_tracks: int
+    subtitles: int
+
+
 @dataclass(frozen=True)
 class DiscInfo:
     catalog: Catalog = Catalog()
@@ -106,7 +118,7 @@ class DiscInfo:
     sounds: tuple = ()
     backups: tuple[str, ...] = ()
     issues: tuple[str, ...] = ()
-    quality: dict = field(default_factory=dict, compare=False, repr=False)
+    quality: dict[str, PresentationQuality] = field(default_factory=dict, compare=False, repr=False)
     missing: tuple[str, ...] = ()
     buttons: tuple[MenuAction, ...] = ()
     validation: tuple[NavigationIssue, ...] = ()
@@ -344,9 +356,22 @@ def _quality(playlist):
         surround = any(s.audio_format in (6, 12) for s in audio)
         video = max(({0x24: 3, 0x1b: 2, 0xea: 2, 2: 1}.get(t.stream.coding, 0)
                      for t in item.tracks if t.slot.startswith("V")), default=0)
-        rank = (bool(video), bool(audio), video, lossless, surround, len(audio), pg)
+        # The MPLS version identifies the disc format. An HD or UHD disc can still contain SD extras.
+        height = {1: 480, 2: 576, 3: 480, 4: 1080, 5: 720, 6: 1080, 7: 576, 8: 2160}.get(
+            item.video_format[0], 0) if item.video_format else 0
+        rank = PresentationQuality(bool(video), bool(audio), height, video, lossless, surround, len(audio), pg)
         counts[rank] = counts.get(rank, 0) + item.end - item.start
-    return max(counts, key=counts.get, default=())
+    return max(counts, key=counts.get)
+
+
+def _object_suffix(bdmv):
+    """Some copies append one extension to the disc's object and metadata files."""
+    try:
+        names = disc_files.listdir(bdmv / "BDJO")
+    except OSError:
+        return ""
+    suffixes = {m[1] or "" for name in names if (m := re.fullmatch(r"[0-9]{5}\.bdjo(\.[a-z0-9]+)?", name, re.I))}
+    return suffixes.pop() if len(suffixes) == 1 else ""
 
 
 def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=None, ocr=None):
@@ -369,24 +394,43 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
             issues.append(name)
             return default
 
-    try:
-        catalog = read_catalog(bdmv)
-    except CONTROL_ERRORS:
-        catalog = Catalog()
-        issues.append("META")
     layout, version, video, flags, provider, disc_type = control("index.bdmv", _index, ([], "", 0, (), "", 0))
     first, *titles = [entry[1] for entry in layout] or [None, None]
     objects = control("MovieObject.bdmv", lambda raw: list(_object_commands(raw, check)), []) if any(
         isinstance(target, int) for target in (first, *titles)) else []
     java = {}
+    object_suffix = None
+    suffix = ""
     for target in dict.fromkeys((first, *titles)):
         if not isinstance(target, str) or not re.fullmatch("[0-9]{5}", target):
             continue
         if check:
             check()
-        obj = control("BDJO/" + target + ".bdjo", lambda raw: parse_bdjo(raw, target), None)
+        name = "BDJO/" + target + ".bdjo"
+        extra = ""
+        if ((inventory is None or bdmv / name not in inventory.navigation_files)
+                and not disc_files.control_exists(bdmv / name)):
+            if object_suffix is None:
+                object_suffix = _object_suffix(bdmv)
+            if object_suffix:
+                path = bdmv / (name + object_suffix)
+                try:
+                    if ((disc_files.image_path(path) or not path.is_symlink()) and disc_files.isfile(path)
+                            and disc_files.getsize(path) <= 2 * 1024 * 1024):
+                        extra = object_suffix
+                except OSError:
+                    pass  # Report the missing control under its original name.
+        obj = control(name + extra, lambda raw: parse_bdjo(raw, target), None)
         if obj:
             java[target] = obj
+            # A standard backup cannot validate renamed metadata.
+            if extra:
+                suffix = extra
+    try:
+        catalog = read_catalog(bdmv, suffix)
+    except CONTROL_ERRORS:
+        catalog = Catalog()
+        issues.append("META")
     sound = "AUXDATA/sound.bdmv"
     sounds = control(sound, sound_index, ()) if disc_files.control_exists(bdmv / sound) else ()
     vm = HDMV(titles, objects, preferences, check)
@@ -424,12 +468,12 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
             route = Route(route.plays, uncertain=route.uncertain)
         entries.append(Title(number, target, access, playback, toc.get(number, ""), route))
     try:
-        project = read_project(bdmv, java.values(), playlists, chapters, ocr, check, preferences.menu)
+        project = read_project(bdmv, java.values(), playlists, chapters, ocr, check, preferences.menu, suffix)
         backups.extend(project.backups)
     except CONTROL_ERRORS:
         issues.append("JAR")
         project = MenuProject()
-    quality = {name: _quality(p) for name, p in playlists.items()}
+    quality = {name: _quality(p) for name, p in playlists.items() if p.items}
     missing = ()
     missing_menu_files = ()
     streams = bdmv / "STREAM"

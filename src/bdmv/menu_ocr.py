@@ -44,9 +44,13 @@ def caption_image(source, left, top, right, bottom):
         # Keep the original ink. Transparent buttons can be intended for
         # either a dark or a light menu background.
         alpha = crop.getchannel("A")
-        if not alpha.getbbox():
+        peak = alpha.getextrema()[1]
+        if not peak:
             return None
-        light = ImageStat.Stat(crop.convert("L"), mask=alpha).mean[0] >= 128
+        # ImageStat counts every nonzero mask pixel equally. A broad translucent
+        # shadow must not outweigh the opaque lettering when choosing contrast.
+        ink = alpha.point(lambda value: 255 if value * 2 >= peak else 0)
+        light = ImageStat.Stat(crop.convert("L"), mask=ink).mean[0] >= 128
         backdrop = Image.new("RGB", crop.size, (24, 24, 24) if light else (250, 250, 250))
         backdrop.paste(crop, mask=alpha)
         crop = backdrop
@@ -342,6 +346,22 @@ def _thumbnail_end(image):
         return end
 
 
+def track_button_page(button, page, ocr):
+    """Read the selected member of a stack in the original page coordinate system."""
+    if "alternate_image" not in button:
+        return page
+    from PIL import Image
+
+    palette, (width, height, data) = button["alternate_image"]
+    bitmap = Image.frombytes("P", (width, height), data)
+    bitmap.putpalette(palette, rawmode="RGBA")
+    x, y = button["x"], button["y"]
+    source = bitmap.convert("RGBA"), x, y
+    image = caption_image(source, x, y, x + width, y + height)
+    lines = [line.offset(x, y, source[0]) for line in ocr.read(image)] if image is not None and ocr else []
+    return dict(page, source=source, lines=lines)
+
+
 def page_lines(page, pictures, palettes, ocr, size):
     """A heading can straddle several buttons. Preserve the authored page coordinates."""
     if find_spec("PIL") is None:
@@ -367,6 +387,9 @@ def page_lines(page, pictures, palettes, ocr, size):
             if not obj:
                 continue
             width, height, data = obj
+            # Keep the original layer until playback commands identify the stream.
+            if len(buttons) > 1 and button["commands"]:
+                button["alternate_image"] = palette, obj
             pos = button["x"], button["y"]
             rect = (*pos, width, height)
             if rect in seen:

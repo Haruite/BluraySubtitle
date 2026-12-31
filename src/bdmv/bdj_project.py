@@ -13,6 +13,7 @@ import pycountry
 
 from src.core import disc_files
 from src.core.media_language import normalize_track_language
+from .auto_selection import compilation_parts
 from .control_data import Reader
 from .project_resources import (
     ResourceTitle, feature_tag, label_role, menu_background, playback_key, playlist_resources, project_documents,
@@ -36,6 +37,7 @@ class MenuProject:
     branches: list[tuple[str, str]] = field(default_factory=list)
     episodes: tuple[str, ...] = ()
     episode_numbers: tuple[int, ...] = ()
+    printed_episodes: dict[str, int] = field(default_factory=dict)
     movies: tuple[str, ...] = ()
     playlist_titles: dict[str, TrackName] = field(default_factory=dict)
     bonus_kinds: dict[str, str] = field(default_factory=dict)
@@ -887,12 +889,57 @@ def _segments(project, playlists):
             project.resources[index] = replace(entry, role="Main feature segment", caption="")
 
 
-def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred=""):
+def _compilations(project, playlists, chapters, bonus_programs):
+    """Match authored bonus programs even when there is no readable button page."""
+    programs = {entry.name for entry in project.resources
+                if entry.text and not entry.reason and not entry.role and entry.name in playlists}
+    singles = defaultdict(list)
+    for name in programs | bonus_programs:
+        items = playlists[name].items
+        if len(items) == 1:
+            singles[_window(items[0])].append(name)
+    if len(singles) < 2:
+        return
+    groups = []
+    for name, playlist in playlists.items():
+        items = playlist.items
+        if len(items) < 2 or name not in chapters or name in project.bonus_kinds:
+            continue
+        if name not in programs and not bonus_programs:
+            continue
+        # A logo, slates and a feature can also have separate source playlists.
+        # Each program must start a chapter and have one independent match.
+        timeline = chapters[name].timeline
+        marks = set(timeline.marks)
+        if any(part.start not in marks for part in timeline.items):
+            continue
+        matches = [singles.get(_window(item), ()) for item in items]
+        if not all(len(options) == 1 for options in matches):
+            continue
+        parts = tuple(options[0] for options in matches)
+        # Compiled menus sometimes list only the individual extras. Every
+        # part of an unlisted play-all must have an explicit bonus role.
+        if name in programs or all(part in bonus_programs for part in parts):
+            groups.append((name, *parts))
+    kinds = compilation_parts(groups, playlists)
+    for name, kind in kinds.items():
+        project.bonus_kinds.setdefault(name, kind)
+    for name, *parts in groups:
+        if kinds.get(name) != "compilation":
+            continue
+        timeline = chapters[name].timeline
+        numbers = {tick: i for i, tick in enumerate(timeline.marks, 1)}
+        for item, part in zip(timeline.items, parts):
+            if part in project.playlist_titles:
+                project.scene_titles.setdefault((name, numbers[item.start]), project.playlist_titles[part])
+
+
+def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred="", resource_suffix=""):
     from .bdj_artwork import project_artwork
 
     project = MenuProject()
     folder = bdmv / "JAR"
-    files = dict(project_files(folder, objects, check))
+    files = dict(project_files(folder, objects, check, resource_suffix))
     tables = defaultdict(dict)
     bindings = {}
     preferred = normalize_track_language(preferred) if preferred else "eng"
@@ -949,6 +996,7 @@ def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred=""):
                         lang = pycountry.languages.get(alpha_3=code)
                         if suffix and lang:
                             project.add_track(name, slot, TrackName(f"{lang.name} {suffix}", "BD-J menu"))
-    project_artwork(project, folder, files, bindings, playlists, chapters, ocr, check, preferred, documents)
+    programs = project_artwork(project, folder, files, bindings, playlists, chapters, ocr, check, preferred, documents)
     _segments(project, playlists)
+    _compilations(project, playlists, chapters, programs or set())
     return project

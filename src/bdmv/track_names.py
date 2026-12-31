@@ -12,7 +12,7 @@ from unicodedata import normalize
 from src.core.media_language import normalize_track_language
 from src.core.media_naming import technical_fields
 from .hdmv import PSR
-from .menu_ocr import caption_preview, numbered_preview
+from .menu_ocr import caption_preview, numbered_preview, track_button_page
 from .menu_text import (
     _read_strip, button_lines, button_preview, chapter_button_text, menu_vocabulary, recheck_caption, text_rows,
 )
@@ -228,13 +228,23 @@ def menu_track_buttons(pages, ocr):
         lines = page.get("lines", ())
         headings = [line for line in lines if commentary(line.text)]
         for group in page["bogs"]:
+            choices = []
+            slots = defaultdict(set)
             for button in group["buttons"]:
-                slot = _set_stream(button)
-                key = page.get("menu_item"), page["id"], button["x"], button["y"], slot, bytes(button["commands"])
-                if not slot or key in seen or not button.get("size"):
+                if not button.get("size") or not (slot := _set_stream(button)):
+                    continue
+                rect = button["x"], button["y"], *button["size"]
+                slots[rect].add(slot)
+                choices.append((button, slot, rect))
+            for button, slot, rect in choices:
+                key = page.get("menu_item"), page["id"], rect, slot, bytes(button["commands"])
+                if key in seen:
                     continue
                 seen.add(key)
-                boxes = button_lines(button, lines)
+                # Several states of one choice can add a check mark. Only
+                # distinct stream numbers need their own layer at the same position.
+                panel = track_button_page(button, page, ocr) if len(slots[rect]) > 1 else page
+                boxes = button_lines(button, panel.get("lines", ()))
                 # An ON/OFF pair can share a single graphic. The heading, not the switch, is the name.
                 if (slot == "A2" and len(headings) == 1 and
                         {b.text.upper() for b in boxes} in ({"ON"}, {"ON", "OFF"}) and
@@ -253,19 +263,22 @@ def menu_track_buttons(pages, ocr):
                     yield button, slot, TrackName(text, "Commentary switch", round(score * 100, 2),
                                                   preview, episodes=tuple(map(int, episode)))
                     continue
-                result = chapter_button_text(button, page, ocr)
+                result = chapter_button_text(button, panel, ocr)
                 text, score, preview = result or ("", 0, "")
                 if text and len(boxes) == 1 and text == boxes[0].text:
                     line = recheck_caption(boxes[0], ocr)
                     text, score = line.text, max(score, line.score)
-                text = re.sub(r"^(?:[\u25cb\u3007\u25ef]|[Oo]\s+)\s*", "", " ".join(text.split()))
-                if text and re.fullmatch(vocabulary.get("track_none", ""), text, re.I):
+                text = re.sub(r"^(?:[\u25cb\u3007\u25ef\u2022]|[Oo]\s+)\s*", "", " ".join(text.split()))
+                # A commentary switch can restore the main soundtrack. Its
+                # state caption does not describe that soundtrack.
+                state = text.split()[-1] if slot == "A1" and commentary(text) else text
+                if state and re.fullmatch(vocabulary.get("track_none", ""), state, re.I):
                     continue
                 if not text or not (commentary(text) or _language(text) or
                                     re.search(vocabulary.get("track_audio_label", r"(?!)"), text, re.I)):
                     # A verified stream choice still supplies its original caption
                     # when the lettering uses a script the OCR model cannot read.
-                    if button.get("playback_slot") and (image := button_preview(button, page)):
+                    if button.get("playback_slot") and (image := button_preview(button, panel)):
                         yield button, slot, TrackName("", "Menu stream command", preview=image, uncertain=True)
                     continue
                 episodes = ()

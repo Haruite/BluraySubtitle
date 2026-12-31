@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -55,8 +56,29 @@ class PlaylistCandidate:
         shared = [left == right for left, right in zip(self.windows, other.windows)]
         # Several distinct anchors in the same positions distinguish a
         # branched edit from two programs sharing an opening and credits.
-        return (shared[0] and sum(shared) >= 3 and not all(shared)
+        return ((shared[0] or shared[-1]) and sum(shared) >= 3 and not all(shared)
                 and all(a or b for a, b in zip(shared, shared[1:])))
+
+
+def _short_edit(left: PlaylistCandidate, right: PlaylistCandidate, branches, languages) -> bool:
+    if (abs(left.duration - right.duration) <= 1 or languages.get(left.name) != languages.get(right.name)
+            or not left.interleaved_cut(right)):
+        return False
+    if left.name in branches and right.name in branches:
+        return True
+    # A cut can add only a few seconds. Require separate edits between shared
+    # anchors, all extending the same version. Localized inserts commonly
+    # share the same clock, or differ only in the length of the credits.
+    if left.windows[0] != right.windows[0]:
+        return False
+    differences = [(end - start) - (stop - begin)
+                   for (_, start, end), (_, begin, stop) in zip(left.windows, right.windows)]
+    # Credits can be encoded separately for both cuts. A nearly equal tail
+    # can corroborate an edit but cannot count as a replaced interior scene.
+    if left.windows[-1] != right.windows[-1] and abs(differences[-1]) > 45000:
+        return False
+    return (sum(abs(delta) > 45000 for delta in differences[1:-1]) >= 2
+            and (min(differences) >= 0 or max(differences) <= 0))
 
 
 @dataclass(frozen=True)
@@ -67,6 +89,95 @@ class PlaylistRanking:
     primary: str = ""
     localized: str = ""
     menu_minimum: float = 0
+
+
+def _complete_cut(primary, ranked, issues, chapters):
+    """Resolve competing clip orders only when one cut covers the repeated missing end mark."""
+    endings = Counter()
+    invalid = set()
+    for issue in issues:
+        fields = issue.details
+        if "markPts" not in fields or issue.playlist not in chapters:
+            continue
+        invalid.add(issue.playlist)
+        chapter = chapters[issue.playlist]
+        if (fields["playItem"] == len(chapter.in_out_time) - 1
+                and fields["mark"] == len(chapter.raw_marks) - 1 and chapter.raw_marks[-1][0] == 1
+                and fields["markPts"] > fields["playlistOut"]):
+            key = fields["clip"], chapter.stc_ids[-1], fields["markPts"]
+            endings[key] += 1
+    if not any(count > 1 for count in endings.values()):
+        return primary
+    matches = []
+    for candidate in ranked:
+        if (candidate.name in invalid
+                or not .9 * candidate.unique_ticks <= primary.unique_ticks < candidate.unique_ticks):
+            continue
+        chapter = chapters.get(candidate.name)
+        if not chapter or not chapter.raw_marks or not chapter.in_out_time:
+            continue
+        kind, index, stamp = chapter.raw_marks[-1]
+        clip, _, end = chapter.in_out_time[-1]
+        if (kind == 1 and index == len(chapter.in_out_time) - 1 and 0 < end - stamp <= 2 * 45000
+                and endings[clip, chapter.stc_ids[-1], stamp * 2] > 1 and candidate.overlap(primary) >= .9):
+            matches.append(candidate)
+    return matches[0] if len(matches) == 1 else primary
+
+
+def _scene_index(navigation, name, chapter):
+    """Match scene previews and HDMV jumps to visible chapters, ignoring a terminal stop."""
+    starts = scene_starts(chapter)
+    if len(starts) < 3:
+        return False
+    indexed = {t.start for t in navigation.chapter_titles if t.playlist == name and t.preview}
+    for action in navigation.info.buttons:
+        play = action.play
+        if (play and play.playlist == name and play.mark is not None
+                and 0 <= play.mark < len(chapter.mark_chapters)):
+            index = chapter.mark_chapters[play.mark]
+            if index is not None:
+                indexed.add(index + 1)
+    return indexed.issuperset(range(1, len(starts) + 1))
+
+
+def _feature_over_extras(primary, ranked, navigation, chapters, menu_minimum):
+    """A gallery or play-all can earn a full stream table and mark for every item."""
+    info = navigation.info
+    current = info.quality[primary.name]
+    if current.lossless or current.surround:
+        return primary
+    chapter = chapters.get(primary.name) if chapters else None
+    stills = "Still" in info.presentations.get(primary.name, ())
+    compilation = (chapter and len(chapter.in_out_time) > 1 and not current.subtitles
+                   and {i.start for i in chapter.timeline.items}.issubset(chapter.timeline.marks))
+    # A gallery can outrank both the film and a long making-of compilation.
+    # Prefer a complete scene index over the first audible fallback.
+    if chapters and primary.unique_ticks < menu_minimum:
+        for candidate in ranked:
+            other = info.quality.get(candidate.name)
+            if (candidate.unique_ticks < menu_minimum or not other or not other.lossless
+                    or not other.surround or other.height < 720 or candidate.name not in chapters
+                    or "Still" in info.presentations.get(candidate.name, ())):
+                continue
+            if _scene_index(navigation, candidate.name, chapters[candidate.name]):
+                return candidate
+    for candidate in ranked:
+        other = info.quality.get(candidate.name)
+        if not other or not other.video or not other.audio or "Still" in info.presentations.get(candidate.name, ()):
+            continue
+        longer = candidate.unique_ticks >= menu_minimum and candidate.unique_ticks > primary.unique_ticks
+        if longer and (not current.audio or stills):
+            return candidate
+        if (not other.lossless or other.height < 720
+                or candidate.unique_ticks < max(30 * 60 * 45000, primary.unique_ticks / 2)):
+            continue
+        if 0 < current.height < 720:
+            return candidate
+        stronger_mix = (compilation and other.surround and other.subtitles
+                        and longer and primary.unique_ticks < menu_minimum)
+        if other.codec > current.codec and (candidate.unique_ticks >= 2 * primary.unique_ticks or stronger_mix):
+            return candidate
+    return primary
 
 
 def rank_playlists(candidates, navigation: Navigation, chapters=None) -> PlaylistRanking:
@@ -87,13 +198,17 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
         buttons = {navigation.feature}
     elif navigation.info.project.movies:
         buttons = set(navigation.info.project.movies)
-    primary = next((c for c in ranked if c.name in buttons and c.unique_ticks >= menu_minimum), ranked[0])
-    # Tiny authoring differences in duration and table padding do not make a reduced
-    # STN better. Normally compare cuts sharing almost all of the same video.
+    target = next((c for c in ranked if c.name in buttons and c.unique_ticks >= menu_minimum), None)
+    primary = target or ranked[0]
     initial = primary.name
+    if not target and chapters and navigation.info.validation:
+        primary = _complete_cut(primary, ranked, navigation.info.validation, chapters)
     preferred = ""
     quality = navigation.info.quality
     if primary.name in quality:
+        if not target:
+            primary = _feature_over_extras(primary, ranked, navigation, chapters, menu_minimum)
+        # Tiny differences in duration and table padding do not make a reduced STN better.
         language = navigation.info.preferences.menu
         localized = {name for name, lang in navigation.picture_languages if language and lang == language}
         if len(localized) > 1:
@@ -104,7 +219,7 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
         # Compare scene clocks only for this case, keeping explicit menu choices.
         pip = {name for name, flags in navigation.info.presentations.items() if "PiP" in flags}
         scenes = ()
-        if primary.name in pip and primary.name not in buttons and chapters and primary.name in chapters:
+        if primary.name in pip and not target and chapters and primary.name in chapters:
             scenes = scene_starts(chapters[primary.name])
         related = [c for c in ranked if c.name in quality and abs(c.duration - primary.duration) <= 1.0
                    and abs(c.unique_ticks - primary.unique_ticks) <= 45000
@@ -116,6 +231,7 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
             primary = max(related, key=lambda c: (
                 c.name == preferred, c.name == navigation.feature,
                 c.name != navigation.audio_description and c.name not in commentary and c.name != navigation.alternate,
+                bool(chapters and c.name in chapters and len(scene_starts(chapters[c.name])) > 1),
                 c.name not in pip or c.name in buttons, quality[c.name], c.name in buttons,
                 "PG UO" not in navigation.info.presentations.get(c.name, ()), c.score))
     return PlaylistRanking(ranked, frozenset(buttons), initial, primary.name, preferred, menu_minimum)
@@ -127,14 +243,40 @@ def select_main_playlists(candidates: list[PlaylistCandidate], navigation: Navig
     return _select(ranking, navigation, movie_mode, episode_seconds, check_canceled)
 
 
-def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled):
+def _menu_movies(navigation, ranked):
+    """Follow a film chooser through separate interactive menus to independent features."""
+    if len(navigation.sequences) < 2 or not navigation.groups:
+        return ()
+    films = {c.name for c in ranked if c.unique_ticks >= 3600 * 45000}
+    if len(films) < 2:
+        return ()
+    paths = {}
+    for sequence in navigation.sequences:
+        if not sequence:
+            continue
+        menus = navigation.menu_playlists.intersection(sequence)
+        features = films.intersection(sequence)
+        if len(menus) == len(features) == 1:
+            menu, film = menus.pop(), features.pop()
+            if sequence.index(menu) < sequence.index(film):
+                paths.setdefault(sequence[0], set()).add((menu, film))
+    for group in navigation.groups:
+        if len(group) != len(films) or any(len(paths.get(name, ())) != 1 for name in group):
+            continue
+        routes = [next(iter(paths[name])) for name in group]
+        if len({menu for menu, _ in routes}) == len(group) and {film for _, film in routes} == films:
+            return tuple(film for _, film in routes)
+    return ()
+
+
+def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled, chapters=None):
     ranked = ranking.candidates
     if not ranked:
         return []
     primary = next(c for c in ranked if c.name == ranking.primary)
     selected = [primary]
     if movie_mode:
-        movies = navigation.info.project.movies
+        movies = navigation.info.project.movies or _menu_movies(navigation, ranked)
         if primary.name in movies:
             by_name = {c.name: c for c in ranked}
             programs = [by_name[name] for name in movies if name in by_name]
@@ -148,21 +290,29 @@ def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled):
         for candidate in ranked:
             if check_canceled:
                 check_canceled()
-            if candidate.score < primary.score * 0.5:
-                break
-            # Localized video branches and alternate STNs can have identical runtimes.
-            # Even a short edit can replace several scenes in a declared cut.
-            if any(abs(candidate.duration - other.duration) < max(60.0, max(candidate.duration, other.duration) * 0.01)
-                   and not (candidate.name in branches and other.name in branches
-                            and abs(candidate.duration - other.duration) > 1 and candidate.interleaved_cut(other))
-                   for other in selected):
-                continue
             if min(candidate.duration, primary.duration) < max(candidate.duration, primary.duration) * 0.75:
                 continue
+            # A cut with fewer audio/subtitle slots can have a much smaller STN.
+            # Require chaptered programs with repeated, aligned scene replacements.
+            if candidate.score < primary.score * 0.5 and not (
+                    chapters and candidate.name in chapters and candidate.interleaved_cut(primary)
+                    and "PiP" not in navigation.info.presentations.get(candidate.name, ())
+                    and languages.get(candidate.name) == languages.get(primary.name)
+                    and len(scene_starts(chapters[candidate.name])) >= 3
+                    and sum(a != b for a, b in zip(candidate.windows, primary.windows)) >= 2):
+                continue
+            if any(abs(candidate.duration - other.duration) < max(60.0, max(candidate.duration, other.duration) * 0.01)
+                   and not _short_edit(candidate, other, branches, languages) for other in selected):
+                continue
             overlap = candidate.overlap(primary)
-            if (overlap >= 0.75 or overlap >= 0.5 and candidate.interleaved_cut(primary)
-                    or primary.name in branches and candidate.name in branches):
+            if primary.name in branches and candidate.name in branches:
                 selected.append(candidate)
+            elif overlap >= 0.75 or overlap >= 0.5 and candidate.interleaved_cut(primary):
+                # Shared footage is not evidence for a second cut when the
+                # same scenes play in a conflicting order.
+                common = set(candidate.windows).intersection(primary.windows)
+                if [w for w in candidate.windows if w in common] == [w for w in primary.windows if w in common]:
+                    selected.append(candidate)
     else:
         # A complete chapter index rules out runtime guesses. An explicit
         # playback chain or menu group still supplies the other episodes.
@@ -185,7 +335,23 @@ def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled):
                     continue
                 selected.append(candidate)
             selected.sort(key=lambda c: order[c.name] if group else c.path)
+            if infer and chapters and len(selected) >= 4:
+                selected = _episode_presentation(selected, primary, chapters, navigation.menu_titles)
     return [entry.path for entry in selected]
+
+
+def _episode_presentation(selected, primary, chapters, titles):
+    """Keep the primary block only when a whole sequence repeats under other clip IDs."""
+    titled = {title.playlist for title in titles}
+    if any(c.name in titled for c in selected):
+        return selected
+    clocks = [(chapters[c.name].timeline.duration, scene_starts(chapters[c.name])) for c in selected]
+    period = len(set(clocks))
+    if (period < 2 or period == len(clocks) or any(len(marks) < 3 for _, marks in clocks)
+            or clocks != clocks[:period] * (len(clocks) // period)):
+        return selected
+    first = selected.index(primary) // period * period
+    return selected[first:first + period]
 
 
 @dataclass(frozen=True)
@@ -313,7 +479,9 @@ def is_bonus_disc(title: str, root: str, navigation: Navigation, primary: str) -
     folder = _release_folder(root)
     label = _volume_text(folder.stem if folder.suffix.lower() == ".iso" else folder.name)
     bonus = menu_vocabulary().get("bonus_disc")
-    return bool(bonus and any(re.search(bonus, text) for text in (_volume_text(title), label)))
+    # A release folder can put the volume designation immediately before its video format.
+    volume = re.split(r"[ ._-]+\d{3,4}[ip](?:[ ._-]|$)", label, maxsplit=1)[0]
+    return bool(bonus and any(re.search(bonus, text) for text in (_volume_text(title), label, volume)))
 
 
 def disc_profile(title: str, root: str, chapters: dict[str, Chapter], navigation: Navigation,
@@ -361,16 +529,21 @@ def disc_profile(title: str, root: str, chapters: dict[str, Chapter], navigation
     # Multiple equally long PlayItems are common on play-all discs. A feature can also
     # have many branches, so require episode-sized items covering most of the program.
     clips = [(end - start) / 45000 for _, start, end in chapter.in_out_time]
-    for target in (episode_seconds, 1440, 2700):
-        similar = [d for d in clips if .8 * target <= d <= 1.2 * target]
-        if len(similar) >= 2 and sum(similar) >= .75 * duration and max(similar) <= min(similar) * 1.15:
-            return DiscProfile(title, "series", identity)
+    marks = chapter.timeline.marks
+    # A seamless split within a chapter does not divide a film into two episodes.
+    split_inside = len(clips) == 2 and len(scene_starts(chapter)) > 1 and chapter.timeline.items[1].start not in marks
+    if not split_inside:
+        for target in (episode_seconds, 1440, 2700):
+            similar = [d for d in clips if .8 * target <= d <= 1.2 * target]
+            if len(similar) >= 2 and sum(similar) >= .75 * duration and max(similar) <= min(similar) * 1.15:
+                return DiscProfile(title, "series", identity)
 
     # On a single continuous stream look for recurring title sequences at regular intervals.
-    marks = chapter.timeline.marks
     openings = [a / PTS_HZ for a, b in zip(marks, marks[1:]) if 87 <= (b - a) / PTS_HZ <= 93]
-    repeated = any(abs(b - a - episode_seconds) < episode_seconds * .12
-                   for a, b in zip(openings, openings[1:]))
+    # Two coincidentally spaced scenes cannot explain a much longer program.
+    repeated = (len(clips) == 1 and len(openings) * episode_seconds >= duration * .75
+                and any(abs(b - a - episode_seconds) < episode_seconds * .12
+                        for a, b in zip(openings, openings[1:])))
     vocabulary = menu_vocabulary()
     numbered = re.search(vocabulary.get("episode_disc", r"\bepisode\b"), _volume_text(title))
     film = re.search(vocabulary.get("movie_disc", r"\bmovie\b"), _volume_text(title))
@@ -383,7 +556,7 @@ def plan_disc(title_for_playlist: Callable[[str], str], root: str, chapters: dic
               check_canceled: Callable[[], None] | None) -> tuple[DiscProfile, list[str]]:
     target = episode_seconds or DEFAULT_APPROX_EPISODE_DURATION_SECONDS
     ranking = rank_playlists(candidates, navigation, chapters)
-    series = _select(ranking, navigation, False, target, check_canceled)
+    series = _select(ranking, navigation, False, target, check_canceled, chapters)
     # Use the feature's audio language for localized volume metadata, not a studio logo's language.
     primary = series[0] if series else next((c.file_path for c in chapters.values()), "")
     title = title_for_playlist(primary[:-5]) if primary else Path(root).name
@@ -391,5 +564,5 @@ def plan_disc(title_for_playlist: Callable[[str], str], root: str, chapters: dic
     if profile.kind == "bonus":
         return profile, []
     if mode == "movie" or (mode == "auto" and profile.kind == "movie"):
-        return profile, _select(ranking, navigation, True, target, check_canceled)
+        return profile, _select(ranking, navigation, True, target, check_canceled, chapters)
     return profile, series

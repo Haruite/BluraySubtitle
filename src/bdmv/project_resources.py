@@ -207,7 +207,7 @@ def bdj_features(folder, check=None):
     return result
 
 
-def _loose_descriptors(folder, check):
+def _loose_descriptors(folder, check, suffix):
     """Visit resource directories, including in ISO images, without following disc-supplied paths."""
     pending = [(folder, 0)]
     for _ in range(256):
@@ -224,15 +224,18 @@ def _loose_descriptors(folder, check):
             child = path / leaf
             if not disc_files.image_path(child) and child.is_symlink():
                 continue
-            if (leaf.lower().endswith((".xml", ".properties", ".prop", ".qct", ".qcd"))
+            logical = leaf.removesuffix(suffix)
+            if logical != leaf and (logical in entries or not logical.lower().endswith((".xml", ".properties"))):
+                logical = leaf
+            if (logical.lower().endswith((".xml", ".properties", ".prop", ".qct", ".qcd"))
                     or leaf.lower() in ("bluray_project.bin", "images.txt", "language_streams.txt", "dictionary.txt")
                     or leaf.lower().endswith(".txt") and leaf[:-4].casefold() in pictures) and disc_files.isfile(child):
-                yield child
+                yield child, path / logical
             elif depth < 3 and disc_files.isdir(child):
                 pending.append((child, depth + 1))
 
 
-def project_files(folder, objects, check):
+def project_files(folder, objects, check, suffix=""):
     """Limit both packed and expanded data. Disc strings are never joined to host paths."""
     references = {ref + (".jar" if kind == 1 else "") for obj in objects for kind, ref, _ in obj.cache}
     remaining = 32 * 1024 * 1024
@@ -246,12 +249,12 @@ def project_files(folder, objects, check):
         path = folder / name
         try:
             if disc_files.isdir(path):
-                for file in _loose_descriptors(path, check):
+                for file, logical in _loose_descriptors(path, check, suffix):
                     binary = file.name.lower() == "bluray_project.bin"
                     if 0 < disc_files.getsize(file) <= min(2 * limit if binary else limit, remaining):
                         raw = _project_bytes(file, disc_files.signature(file)) if binary else disc_files.read_bytes(file)
                         remaining -= len(raw)
-                        yield file.relative_to(folder).as_posix(), raw
+                        yield logical.relative_to(folder).as_posix(), raw
             elif name.lower().endswith(".jar") and disc_files.getsize(path) <= 32 * 1024 * 1024:
                 with disc_files.open_binary(path) as stream, ZipFile(stream) as jar:
                     for entry in jar.infolist():

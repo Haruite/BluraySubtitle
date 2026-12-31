@@ -1,5 +1,6 @@
 """Content-based defaults. Explicit choices remain in the GUI and captured request."""
 from dataclasses import replace
+from itertools import chain
 from pathlib import Path
 import re
 from unicodedata import normalize
@@ -20,11 +21,18 @@ def compilation_parts(groups, playlists, buttons=()):
 
     matches = {}
     pages = {}
+    links = set()
     for action in buttons:
+        page = action.playlist, action.source_item, action.page
         play = action.play
         if play and play.mark is None and play.item is None:
-            pages.setdefault((action.playlist, action.source_item, action.page), []).append(play.playlist)
-    for group in (*groups, *pages.values()):
+            pages.setdefault(page, []).append(play.playlist)
+        elif not play and action.target_page is not None and action.target_page != action.page:
+            links.add((page, (action.playlist, action.source_item, action.target_page)))
+    # An extras list can continue on a second page. Require navigation in
+    # both directions and verify the full program against both button rows.
+    pairs = (pages[a] + pages[b] for a, b in links if a in pages and b in pages and (b, a) in links)
+    for group in chain(groups, pages.values(), pairs):
         if len(group) < 3 or len(set(group)) != len(group) or not all(n in playlists for n in group):
             continue
         whole = max(group, key=lambda name: playlists[name].duration)

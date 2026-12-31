@@ -814,8 +814,16 @@ def _shared_episode_titles(titles, chapters, program_groups=()):
         # Some shows use a custom counter. Only take it from a complete run
         # of consecutive printed numbers on independently matched episodes.
         parts = [clips[clip][0] for clip in episodes]
+        # A plain leading number is ambiguous on its own. Require every
+        # independently linked button to agree with the play-all order.
+        ordinals = [re.fullmatch(r"(\d{1,4})([.、:：)])\s+(.+)", t.text) for t in parts]
+        if (all(ordinals) and all(t.usable and not t.episode for t in parts)
+                and len({m[2] for m in ordinals}) == 1 and int(ordinals[0][1]) > 0
+                and all(int(b[1]) == int(a[1]) + 1 for a, b in zip(ordinals, ordinals[1:]))):
+            parts = [replace(t, episode=int(m[1]), episode_label=m[1] + m[2], text=m[3])
+                     for t, m in zip(parts, ordinals)]
         counts = [re.fullmatch(r"(\D+?)(\d+)\s*(\D.+)", t.text) for t in parts]
-        if (all(counts) and len({m[1] for m in counts}) == 1
+        if (all(counts) and not any(t.episode for t in parts) and len({m[1] for m in counts}) == 1
                 and all(int(b[2]) == int(a[2]) + 1 for a, b in zip(counts, counts[1:]))):
             parts = [replace(t, episode=int(m[2]), episode_label=m[1] + m[2], text=m[3].strip())
                      for t, m in zip(parts, counts)]
@@ -1566,7 +1574,7 @@ def _popup_episode_index(bdmv, playlists, pages, vm, top, check_canceled, ocr, c
 
 
 def _popup_titles(bdmv, playlists, known, titles, objects, check_canceled, ocr, chapters, chapter_buttons,
-                  jumps, follow, *, missing_menu):
+                  jumps, follow, *, missing_menu, via_menu):
     """Recover missing program names from shared pop-ups or a matching episode index."""
     groups = {}
     for name, playlist in playlists.items():
@@ -1574,7 +1582,9 @@ def _popup_titles(bdmv, playlists, known, titles, objects, check_canceled, ocr, 
             if kind == 3 and windows:
                 groups.setdefault(windows[0][0], set()).add(name)
     candidates = set().union(*groups.values()) - known
-    for names in groups.values():
+    # One playlist can reference several localized IG streams. _menu_pages
+    # reads all of them at once, so identical owner sets need only one pass.
+    for names in dict.fromkeys(map(frozenset, groups.values())):
         dedicated = len(names) == 1
         missing = names - known
         if not missing:
@@ -1583,9 +1593,9 @@ def _popup_titles(bdmv, playlists, known, titles, objects, check_canceled, ocr, 
         targets = jumps.get(owner)
         panels = ()
         if dedicated and not missing_menu:
-            if not targets:
+            if not targets and owner not in via_menu:
                 continue
-            if any(mark + 1 in targets for mark in targets):
+            if targets and any(mark + 1 in targets for mark in targets):
                 # A separate pop-up can name each episode above a page
                 # of jumps that exactly repeats the top menu.
                 panels = _episode_items(chapters[owner].timeline)
@@ -1611,12 +1621,15 @@ def _popup_titles(bdmv, playlists, known, titles, objects, check_canceled, ocr, 
                         chapter_buttons.extend(_chapter_buttons(page, marks, chapters, ocr))
                         yield MenuTitle.from_ocr(owner, text, score, line.preview, first + 1, after + 1, number, label)
                     continue
-                if dedicated and missing_menu:
-                    # Reduced copies may retain the pop-up IG but omit a video with
-                    # the top menu. Use only jumps to the pop-up's own playlist.
+                if dedicated and (missing_menu or not targets):
+                    # A film chooser can lead through another menu without
+                    # exposing chapter buttons on the top page. Only use
+                    # direct jumps to this pop-up's own playlist.
                     if not page["popup"] or owner not in chapters or {n for _, (n, _) in marks} != {owner}:
                         continue
                     chapter_buttons.extend(_chapter_buttons(page, marks, chapters, ocr))
+                    if not missing_menu:
+                        continue
                     spans = _episode_items(chapters[owner].timeline)
                     if spans:
                         for title in _printed_chapters(page, buttons, titles, objects, None, ocr=ocr,
@@ -2236,9 +2249,19 @@ def _merge_metadata(nav, info, chapters, playlists):
                 or season and any(re.search(season, label.name, re.I) for label in info.catalog.labels)
                 or any("episode" in r.text.casefold() for r in info.resources if not r.reason)):
             sequences = (info.project.episodes,)
+    if info.project.episodes and info.project.episodes in sequences:
+        # The default feature may be a separate copy of the first episode
+        # without the chapter table and title attached to its menu button.
+        first_episode = info.project.episodes[0]
+        if (feature not in info.project.episodes and feature in chapters and first_episode in chapters
+                and source_ranges(chapters[feature]) == source_ranges(chapters[first_episode])):
+            feature = first_episode
     for name, caption in info.project.playlist_titles.items():
         if name not in known:
-            titles.append(project_title(name, caption))
+            title = project_title(name, caption)
+            if info.project.episodes in sequences and name in info.project.printed_episodes:
+                title = replace(title, episode=info.project.printed_episodes[name])
+            titles.append(title)
     buttons = tuple((name, slot, label) for (name, slot), label in info.project.tracks.items())
     buttons += tuple(("", slot, label) for slot, label in info.project.global_tracks.items())
     return replace(nav, menu=menu, feature=feature, first_play=first, info=info, menu_basis=basis, sequences=sequences,
@@ -2592,8 +2615,11 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
             # An ordinal by itself is still eligible for a matching pop-up title.
             unnamed = {name for name in jumps if name != menu and not any(
                 t.text for (k, _), values in captions.items() if k == name for t in values)}
+            via_menu = {name for seq in sequences if any(n in branches for n in seq)
+                        for name in seq if name not in branches}
             for caption in _popup_titles(bdmv, playlists, known - unnamed, titles, objects, check_canceled, ocr,
-                                         chapters, chapter_buttons, jumps, follow, missing_menu=not pages):
+                                         chapters, chapter_buttons, jumps, follow, missing_menu=not pages,
+                                         via_menu=via_menu):
                 if caption.start and caption.text:
                     key = caption.playlist, caption.start
                     if key in captions and all(t.episode == caption.episode and not t.text for t in captions[key]):

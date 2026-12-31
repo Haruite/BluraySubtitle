@@ -180,10 +180,10 @@ def _selection(disc, t):
             reasons.append(t(labels[name]))
         quality = nav.info.quality.get(name)
         if quality:
-            reasons.append(f"A × {quality[5]} / PG × {quality[6]}")
-            if quality[3]:
+            reasons.append(f"A × {quality.audio_tracks} / PG × {quality.subtitles}")
+            if quality.lossless:
                 reasons.append(t("Lossless audio"))
-            if quality[4]:
+            if quality.surround:
                 reasons.append(t("Multichannel"))
         chapter = disc.chapters[candidate.path]
         links = len(chapter.link_marks)

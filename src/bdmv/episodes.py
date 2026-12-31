@@ -57,14 +57,26 @@ def _item_starts(timeline: PlaylistTimeline, left: int, right: int) -> tuple[int
         return ()
     lengths = [(p.end - p.start) / PTS_HZ for p in items]
     typical = median(lengths)
-    if not 120 <= typical <= 3600 or min(lengths) < .85 * typical or max(lengths) > 2.25 * typical:
-        return ()
-    # Two ordinary episodes can corroborate an extended premiere.
-    if sum(abs(d - typical) <= .12 * typical for d in lengths) < max(2, len(items) - 1):
+    if not 120 <= typical <= 3600 or max(lengths) > 2.25 * typical:
         return ()
     chapters = {pts: i for i, pts in enumerate(timeline.marks, 1)}
     if any(chapters.get(p.start, 0) <= 1 for p in items[1:]):
         return ()
+    # Two ordinary episodes can corroborate an extended premiere. For uneven
+    # runtimes, require the same chapter clock to restart at every item join.
+    if (min(lengths) < .85 * typical
+            or sum(abs(d - typical) <= .12 * typical for d in lengths) < max(2, len(items) - 1)):
+        if len(items) < 3 or min(lengths) < 600 or items[0].start not in chapters:
+            return ()
+        offsets = set()
+        for item in items:
+            first = chapters[item.start]
+            marks = timeline.marks[first:first + 3]
+            if len(marks) < 3 or marks[-1] >= item.end:
+                return ()
+            offsets.add(tuple(t - item.start for t in marks))
+        if len(offsets) != 1:
+            return ()
     return (1, *(chapters[p.start] for p in items[1:]))
 
 

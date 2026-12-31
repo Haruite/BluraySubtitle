@@ -114,13 +114,23 @@ class M2TS:
         return frozenset(int(x) for x in skip_pids)
 
     @staticmethod
-    def _pts_from_pes_header(p: bytes) -> int:
+    def _pts_from_pes_header(p: bytes | bytearray) -> int:
         pts = ((p[0] >> 1) & 0x07) << 30
         val = p[1] << 8 | p[2]
         pts |= (val >> 1) << 15
         val = p[3] << 8 | p[4]
         pts |= val >> 1
         return pts
+
+    @staticmethod
+    def _pes_pts(header: bytearray) -> Optional[int]:
+        """Accept only a complete PTS field with its declared prefix and all three marker bits."""
+        flags = header[7] >> 6
+        if flags < 2 or header[8] < (10 if flags == 3 else 5):
+            return None
+        if header[9] >> 4 != flags or not (header[9] & header[11] & header[13] & 1):
+            return None
+        return M2TS._pts_from_pes_header(header[9:14])
 
     @staticmethod
     def _pes_payload_after_pointer(payload: bytes) -> bytes:
@@ -267,21 +277,12 @@ class M2TS:
                 pending.pop(pid, None)
                 continue
 
-            flags_lo = buf[7]
-            pes_hdr_remain = buf[8]
-            need = 9 + pes_hdr_remain
-            if len(buf) < need:
+            if len(buf) < 9 + buf[8]:
                 continue
-
-            if (flags_lo & 0xC0) == 0:
-                pending.pop(pid, None)
-                continue
-
-            if len(buf) < 14:
-                continue
-
-            pts = M2TS._pts_from_pes_header(bytes(buf[9:14]))
             pending.pop(pid, None)
+            pts = M2TS._pes_pts(buf)
+            if pts is None:
+                continue
             if debug:
                 print(translate_text(
                     '[M2TS.get_first_pts] first PTS from PID 0x{pid} = {pts}'
@@ -376,18 +377,11 @@ class M2TS:
                 pending.pop(pid, None)
                 continue
 
-            flags_lo = buf[7]
-            pes_hdr_remain = buf[8]
-            need = 9 + pes_hdr_remain
-            if len(buf) < need:
+            if len(buf) < 9 + buf[8]:
                 continue
-            if (flags_lo & 0xC0) == 0:
-                pending.pop(pid, None)
-                continue
-
-            pts = M2TS._pts_from_pes_header(bytes(buf[9:14]))
             pending.pop(pid, None)
-            last_pts = pts
+            if (pts := M2TS._pes_pts(buf)) is not None:
+                last_pts = pts
 
         return last_pts
 
@@ -445,9 +439,14 @@ class M2TS:
     def _pcr_from_packet(packet: bytes) -> Optional[int]:
         """Return the 33-bit PCR base in 90 kHz units; the 27 MHz extension is not needed for clip duration."""
         adaptation_control = (packet[3] >> 4) & 0x03 if len(packet) == M2TS._TS_PACKET else 0
-        if adaptation_control & 0x02 and packet[4] >= 7 and packet[5] & 0x10:
-            return (unpack_bytes(packet, 6, 4) << 1) + (packet[10] >> 7)
-        return None
+        if (not adaptation_control & 0x02 or packet[1] & 0x80 or not 7 <= packet[4] <= 183
+                or not packet[5] & 0x10):
+            return None
+        # A stray sync byte can mimic a PCR packet. The six reserved bits
+        # must be set and the extension counts 27 MHz ticks within one base tick.
+        if packet[10] & 0x7E != 0x7E or ((packet[10] & 1) << 8 | packet[11]) >= 300:
+            return None
+        return (unpack_bytes(packet, 6, 4) << 1) + (packet[10] >> 7)
 
     def get_duration(self, *, prefer_pcr: bool = True, use_pts_fallback: bool = True, debug: bool = False,
                      check_canceled: Callable[[], None] | None = None) -> int:

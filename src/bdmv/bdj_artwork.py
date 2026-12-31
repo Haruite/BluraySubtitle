@@ -14,12 +14,12 @@ from src.core.media_language import normalize_track_language
 from .auto_selection import compilation_parts
 from .bdj_tracks import (
     _archives, button_id, button_images, button_label, compiled_episode_titles, compiled_menu, compiled_programs,
-    compiled_tiles, interactive_pages, menu_layouts, read_tiles, track_images,
+    compiled_tiles, interactive_pages, menu_layouts, read_tiles, setup_track, track_images,
 )
 from .catalog import language
 from .chapter import PTS_HZ, scene_starts
 from .menu_ocr import _preview_png
-from .menu_text import menu_vocabulary
+from .menu_text import menu_vocabulary, numbered_caption
 from .project_resources import ResourceTitle, label_role, playback_key, properties, validate_playlist
 from .scan_cache import jar_entries
 from .track_names import TrackName, commentary
@@ -427,8 +427,15 @@ def _onq_buttons(project, folder, files, ocr, check, preferred):
         # The image map may cover a whole season. Match the feature numbers
         # verified against this volume, including a disc that starts after 1.
         bindings = dict(zip(project.episode_numbers, project.episodes))
-        choices = [(d, pages) for (d, _), pages in episodes.items()
-                   if pages.keys() == bindings.keys()]
+        choices = [(d, pages) for (d, _), pages in episodes.items() if pages.keys() == bindings.keys()]
+        # A map can use the season's numbers while the playlist table starts
+        # over on each volume. Keep the offset provisional until OCR confirms it.
+        shift = 0
+        if not choices and len(episodes) == 1:
+            (directory, _), pages = next(iter(episodes.items()))
+            shift = min(pages) - min(bindings)
+            if {k + shift for k in bindings} == pages.keys():
+                choices = [(directory, {k: pages[k + shift] for k in bindings})]
         if len(choices) == 1:
             directory, pages = choices[0]
             tiles[directory].update(pages)
@@ -449,6 +456,15 @@ def _onq_buttons(project, folder, files, ocr, check, preferred):
         printed = {k: m for k, t in captions.items()
                    if (m := re.match(r"^(\d{1,4})(?:[.,、):：-]\s*|\s+|(?=[^\W\d_]))(.+)", t.text))}
         offsets = {int(m[1]) - k for k, m in printed.items()}
+        # A disc-local button index is not an episode number. A consistent
+        # offset across independent labels can recover a missed counter.
+        if (len(offsets) == 1 and sum(captions[k].accepted(92) for k in printed) >= 2
+                and max(bindings) - min(bindings) + 1 == len(bindings)):
+            offset = next(iter(offsets))
+            if min(bindings) + offset > 0 and (not shift or offset == shift):
+                project.printed_episodes = {name: k + offset for k, name in bindings.items()}
+        if shift and not project.printed_episodes:
+            captions.clear()
         for key, title in captions.items():
             m = printed.get(key)
             if m and (int(m[1]) == key or len(offsets) == 1 and len(printed) > 1):
@@ -457,6 +473,30 @@ def _onq_buttons(project, folder, files, ocr, check, preferred):
         project.match_bonus_buttons(extras)
         if tiles:
             return
+
+
+def _episode_buttons(project, controls, playlists, chapters):
+    """Recognize a numbered episode page whose first button plays the default feature."""
+    if project.episodes or project.movies or len(controls) < 2:
+        return
+    order = tuple(controls)
+    numbers = []
+    clips = set()
+    for name, keys in controls.items():
+        ids = {value[0] for key in keys if (value := numbered_caption(key))}
+        playlist = playlists[name]
+        if (len(ids) != 1 or name not in chapters or len(scene_starts(chapters[name])) < 3
+                or not 600 * 45000 <= playlist.duration <= 3600 * 45000 or clips & playlist.clips):
+            return
+        clips.update(playlist.clips)
+        numbers.append(ids.pop())
+    if any(b != a + 1 for a, b in zip(numbers, numbers[1:])):
+        return
+    features = {name for name, tag in project.branches if not tag and name in playlists}
+    if len(features) == 1 and playlists[features.pop()].items == playlists[order[0]].items:
+        project.episodes = order
+        project.episode_numbers = tuple(numbers)
+        project.printed_episodes = dict(zip(order, numbers))
 
 
 def _bonus_buttons(project, directory, images, menus, playlists, chapters, preferred):
@@ -490,6 +530,7 @@ def _bonus_buttons(project, directory, images, menus, playlists, chapters, prefe
         controls = dict(button_images(page, aliases))
         if not controls:
             continue
+        _episode_buttons(project, controls, playlists, chapters)
         # The play-all can insert title cards between features. Individual
         # buttons can each add a common copyright tail. Keep all output cuts intact.
         bodies = {name: replace(playlists[name], items=tuple(
@@ -636,7 +677,7 @@ def _bonus_caption(parts, ocr):
 
 
 def _populate(project, directory, images, groups, menus, features, layouts, chapters, ocr, check, preferred,
-              buttons=(), sliders=None, extras=None, texts=None):
+              buttons=(), sliders=None, extras=None, texts=None, compiled=False):
     scenes, captions, labels = defaultdict(list), defaultdict(list), defaultdict(list)
     by_count = defaultdict(list)
     for name in features:
@@ -671,14 +712,19 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
                     if images[key][1][2:] == size:
                         labels[key].append((name, slot, ""))
     if recognize:
-        for slot, options in buttons:
+        for (name, slot), options in buttons:
             key = min(options, key=lambda k: (_tile_rank(k, images, preferred), k))
-            labels[key].append(("", slot, ""))
+            labels[key].append((name, slot, ""))
     extras = extras if recognize and extras else {}
     bonus = {k for keys in extras.values() for k in keys if k in images}
     pictures = {}
-    chapter_images = {k: tile for k, tile in images.items() if k not in track_keys and k not in bonus}
+    chapter_images = {k: tile for k, tile in images.items()
+                      if k not in track_keys and k not in bonus and not setup_track(k)}
     for count, names in by_count.items():
+        # A pair of controls or the three states of one button are common
+        # atlas groups. Their size alone cannot bind them to a short playlist.
+        if count <= 3:
+            continue
         photos, titles = _chapter_tiles(chapter_images, groups, menus, count, preferred)
         if not photos and not titles:
             # Menus may expose a short end stop, or omit a final credits mark.
@@ -687,8 +733,13 @@ def _populate(project, directory, images, groups, menus, features, layouts, chap
             if stops:
                 names = stops
                 photos, titles = _chapter_tiles(chapter_images, groups, menus, count + 1, preferred)
-            elif count > 2 and menus:
+            elif count > 4 and menus:
                 photos, _ = _chapter_tiles(chapter_images, {}, menus, count - 1, preferred)
+        # A compiled atlas can contain an unrelated setup or extras page
+        # of exactly the chapter count. Require a matching scene strip too
+        # when there is no menu action binding the text to this playlist.
+        if compiled and not photos:
+            continue
         for keys, target in ((photos, scenes), (titles if recognize else (), captions)):
             for i, key in enumerate(keys, 1):
                 if key in chapter_images:
@@ -895,11 +946,14 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
                 sheets[filename.casefold()].append((path, filename))
     images, buttons = defaultdict(dict), defaultdict(lambda: defaultdict(set))
     arrays = set()
+    audio_counts = {}
+    bonus_programs = set()
     extras = {}
     for archive, classes in _archives(folder, check):
         if any(b"playlist-metadata" in raw for raw in classes):
             _compiled_controls(project, folder, files, archive, classes, playlists, chapters, check)
         credits, programs, features = compiled_programs(classes, playlists)
+        bonus_programs.update(programs)
         # Distinguish independent programs from localized pictures of one film.
         if features and features.keys() <= chapters.keys():
             primary = next(iter(features)) if len(features) == 1 else ""
@@ -928,6 +982,10 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
             project.description_menu = True
         if not sheets:
             continue
+        for name in features:
+            counts = {sum(t.slot.startswith("A") for t in item.tracks) for item in playlists[name].items}
+            if len(counts) == 1:
+                audio_counts[name] = counts.pop()
         for name, filename, box, slot in compiled_tiles(classes, arrays, programs, extras):
             matches = sheets.get(filename.casefold(), ())
             if len(matches) != 1:
@@ -938,7 +996,19 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
             if key not in atlas or _language_rank(filename, preferred) < _language_rank(atlas[key][0], preferred):
                 atlas[key] = filename, box
             if slot:
-                buttons[directory][slot].add(key)
+                buttons[directory]["", slot].add(key)
     for path, atlas in images.items():
+        # A renderer can load the entire audio list from an array. A shorter
+        # presentation may omit a commentary, so bind only an exact slot count.
+        if ("", "A1") not in buttons[path]:
+            for name, count in audio_counts.items():
+                if count < 2:
+                    continue
+                orders = [row for row in arrays if len(row) == len(set(row)) == count
+                          and all(k in atlas and setup_track(k) == "A" for k in row)]
+                if len(orders) == 1:
+                    for i, key in enumerate(orders[0], 1):
+                        buttons[path][name, f"A{i}"].add(key)
         _populate(project, path, atlas, sorted(arrays, key=str), (), candidates, {}, chapters, ocr, check, preferred,
-                  buttons[path].items(), extras=extras)
+                  buttons[path].items(), extras=extras, compiled=True)
+    return bonus_programs

@@ -42,6 +42,10 @@ def standalone_streams(stream_dir, referenced, check_canceled=None):
             continue
         path = os.path.join(stream_dir, name)
         tracks = BluraySubtitle._m2ts_track_streams(path, with_languages=True)
+        if not tracks:
+            # Isolated clock packets cannot establish a playable interval.
+            yield name, StandaloneStream(0.0, name, 'The M2TS file has no readable tracks.', tracks)
+            continue
         if {s.get('codec_name') for s in tracks if s.get('codec_type') == 'video'} == {'mvc'}:
             continue
         duration, detail = BluraySubtitle._standalone_m2ts_timing(path, check_canceled=check_canceled)

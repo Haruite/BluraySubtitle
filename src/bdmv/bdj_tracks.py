@@ -544,6 +544,16 @@ def compiled_programs(classes, playlists):
     return sorted(credits), extras, features
 
 
+def setup_track(name):
+    """A language panel may contain both audio and subtitle controls."""
+    tokens = set(re.findall("[a-z0-9]+", name.casefold()))
+    if not tokens & {"su", "nor"} or tokens & {"none", "off"}:
+        return ""
+    if tokens & {"sub", "subs"}:
+        return "PG"
+    return "A" if tokens & {"aud", "lang"} else ""
+
+
 def compiled_tiles(classes, arrays, extras, titles):
     """Return image rectangles, with a slot only where a menu assigns one."""
     images = {}
@@ -558,22 +568,19 @@ def compiled_tiles(classes, arrays, extras, titles):
         for key, name, image, box in rectangles:
             images[key] = name.casefold()
             yield name, image, box, ""
-            tokens = re.findall("[a-z0-9]+", name.casefold())
             if match := _BUTTON.search(name):
                 group = "A" if match[1].lower() == "audio" else "PG"
                 yield name, image, box, group + str(int(match[2]))
-            elif {"su", "nor"}.intersection(tokens) and not {"none", "off"} & set(tokens):
-                for token in tokens:
-                    if token in ("lang", "aud", "sub", "subs"):
-                        menus["PG" if token.startswith("sub") else "A"][key] = (name, image, box)
-                        break
+            elif group := setup_track(name):
+                menus[group][key] = (name, image, box)
         for group, fields in menus.items():
             try:
                 ordered = tuple(_ordered_fields(classes, fields))
             except (KeyError, IndexError, TypeError, ValueError, struct.error):
                 continue
-            # A lone setup header in a localized class is not a stream list.
-            if len(ordered) < 2:
+            # A constructor may load several states of the same control.
+            ids = [re.sub(r"_(?:a|s|n|sel|nor)$", "", fields[key][0].casefold()) for key in ordered if key]
+            if len(set(ids)) < 2 or len(set(ids)) != len(ids):
                 continue
             for index, key in enumerate(ordered, 1):
                 if key:
