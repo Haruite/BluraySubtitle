@@ -14,6 +14,7 @@ import pycountry
 from src.core import disc_files
 from src.core.media_language import normalize_track_language
 from .auto_selection import compilation_parts
+from .chapter import PTS_HZ, scene_starts
 from .control_data import Reader
 from .project_resources import (
     ResourceTitle, feature_tag, label_role, menu_background, playback_key, playlist_resources, project_documents,
@@ -37,6 +38,8 @@ class MenuProject:
     branches: list[tuple[str, str]] = field(default_factory=list)
     episodes: tuple[str, ...] = ()
     episode_numbers: tuple[int, ...] = ()
+    episode_states: dict[str, set[str]] = field(default_factory=dict)
+    bonus_states: dict[str, set[str]] = field(default_factory=dict)
     printed_episodes: dict[str, int] = field(default_factory=dict)
     movies: tuple[str, ...] = ()
     playlist_titles: dict[str, TrackName] = field(default_factory=dict)
@@ -241,8 +244,11 @@ def _entry_times(chapter):
 
 def _chapter_match(reader, position, typed, chapter):
     """Compare the authored entry points on the playlist clock, ignoring link points."""
-    origin = struct.unpack_from(">f", reader.data, position + (6 if typed else 4))[0]
-    points = project_marks(reader.data, reader.pos + 4, len(reader.data), origin)
+    try:
+        origin = struct.unpack_from(">f", reader.data, position + (6 if typed else 4))[0]
+        points = project_marks(reader.data, reader.pos + 4, len(reader.data), origin)
+    except (ValueError, struct.error):
+        return False
     if not points:
         return False
     times = [stamp for kind, stamp in points if kind == 1]
@@ -366,15 +372,27 @@ def _binary(project, source, data, playlists, chapters, check):
             role = ""
         if tag is not None and (not reason or not playlists):
             project.branches.append((name, tag))
-        if tag is not None and tag != "Narrative" and name in chapters and playlist:
-            # Chapter controls select ordinals. Report stale timestamps separately
-            # without using them to shift or discard the disc's entry marks.
-            features.add(name)
-            try:
-                if reader and not _chapter_match(reader, position, typed, chapters[name]):
+        if tag is not None and tag != "Narrative":
+            # A reauthored feature can change its MPLS number and PlayItem count.
+            # Only rebind menu artwork and labels if one playlist matches the
+            # duration, every scene and the stream languages. Keep the jump
+            # and its original diagnostic independent of the artwork.
+            target = name
+            if reason and count:
+                candidates = [n for n, p in playlists.items() if n != name and n in chapters
+                              and abs(p.duration / 45000 - seconds) <= .1 and len(scene_starts(chapters[n])) > 3]
+                if len(candidates) == 1:
+                    candidate, = candidates
+                    clock, mismatch, labels = _binary_tracks(data, position, typed, count, playlists[candidate].items)
+                    if clock and not mismatch and _chapter_match(clock, position, typed, chapters[candidate]):
+                        target = candidate
+                        layout.pop(name, None)
+                        if labels:
+                            layout.setdefault(target, labels)
+            if target in chapters and target in playlists:
+                features.add(target)
+                if target == name and reader and not _chapter_match(reader, position, typed, chapters[name]):
                     project.conflicts.append((name, source, "Chapter mismatch", title))
-            except (ValueError, struct.error):
-                pass
         project.resources.append(ResourceTitle(name, title, source, role, reason, ""))
         if len(project.resources) >= 4096:
             break
@@ -779,6 +797,9 @@ def _states(project, files, playlists):
         states = properties(raw)
         for field, value in states.items():
             state, _, key = field.partition(".")
+            if key == "class":
+                project.bonus_states.setdefault(state, set()).add(value.rsplit(".", 1)[-1].lower())
+                continue
             if not key.startswith(("playlistids", "streamids")) and key != "warningcards":
                 continue
             kind = states.get(state + ".class", "").split(".")[-1].lower()
@@ -788,6 +809,9 @@ def _states(project, files, playlists):
                 role = "Black screen"
             elif kind == "mainmoviestate":
                 role = "Main feature"
+            elif kind == "episodestate" and key == "playlistids":
+                project.episode_states.setdefault(state, set()).add(value.zfill(5))
+                continue
             elif "dubcredit" in kind:
                 role = "Dub credits"
             elif states.get(state + ".showmenuonstart") == "true":
@@ -827,6 +851,53 @@ def _states(project, files, playlists):
 
 def _window(item):
     return item.clip, item.stc, item.start, item.end, item.angles, item.angle_stcs
+
+
+def _assembled_feature(project, playlists, chapters):
+    """Distinguish a feature's source reel from the editions that add its seamless ending."""
+    roles = {entry.name: entry.role for entry in project.resources
+             if not entry.reason and entry.name in playlists and entry.name in chapters}
+    masters = [name for name, role in roles.items() if role == "Main feature"]
+    if len(masters) != 1 or len(playlists[masters[0]].items) != 1:
+        return
+    master = masters[0]
+    source = _window(playlists[master].items[0])
+    singles = {_window(playlists[name].items[0]) for name in roles if len(playlists[name].items) == 1}
+    editions = []
+    parts = set()
+    for name, role in roles.items():
+        if role != "Alternate feature version":
+            continue
+        items = playlists[name].items
+        if len(items) < 2 or _window(items[-2]) != source or items[-1].connection not in (5, 6):
+            continue
+        windows = {_window(item) for item in items}
+        if (len(windows) != len(items) or not windows <= singles
+                or playlists[master].duration < .75 * playlists[name].duration):
+            continue
+        editions.append(name)
+        parts.update(windows)
+    # Require independent presentations with the same chapter clock. An
+    # isolated playlist appending an extra must not displace the feature.
+    if len(editions) < 2:
+        return
+    scenes = scene_starts(chapters[editions[0]])
+    if (len(scenes) < 3 or any(playlists[n].duration != playlists[editions[0]].duration
+                               or scene_starts(chapters[n]) != scenes for n in editions[1:])):
+        return
+    original = scene_starts(chapters[master])
+    if len(original) > 1 and original != scenes:
+        return
+    feature = min(editions, key=lambda n: ("DV" not in playlists[n].features, n))
+    for index, entry in enumerate(project.resources):
+        if entry.reason or entry.name not in roles:
+            continue
+        if entry.name == feature:
+            project.resources[index] = replace(entry, role="Main feature", caption="")
+        elif entry.name == master or not entry.role and not entry.caption:
+            items = playlists[entry.name].items
+            if len(items) == 1 and _window(items[0]) in parts:
+                project.resources[index] = replace(entry, role="Main feature segment", caption="")
 
 
 def _segments(project, playlists):
@@ -908,19 +979,30 @@ def _compilations(project, playlists, chapters, bonus_programs):
         if name not in programs and not bonus_programs:
             continue
         # A logo, slates and a feature can also have separate source playlists.
-        # Each program must start a chapter and have one independent match.
-        timeline = chapters[name].timeline
-        marks = set(timeline.marks)
-        if any(part.start not in marks for part in timeline.items):
-            continue
         matches = [singles.get(_window(item), ()) for item in items]
         if not all(len(options) == 1 for options in matches):
             continue
         parts = tuple(options[0] for options in matches)
         # Compiled menus sometimes list only the individual extras. Every
         # part of an unlisted play-all must have an explicit bonus role.
-        if name in programs or all(part in bonus_programs for part in parts):
-            groups.append((name, *parts))
+        explicit = all(part in bonus_programs for part in parts)
+        if name not in programs and not explicit:
+            continue
+        timeline = chapters[name].timeline
+        marks = set(timeline.marks)
+        if any(item.start not in marks for item in timeline.items):
+            # A skip point can fall just before or after a join. Require one
+            # scene per independently identified extra and the same end stop.
+            starts = scene_starts(chapters[name])
+            if (not explicit or len(starts) != len(parts) or starts[0] != 0
+                    or any(abs(item.start - mark) > 2 * PTS_HZ for item, mark in zip(timeline.items, starts))
+                    or not all(p in chapters and scene_starts(chapters[p]) == (0,) for p in parts)):
+                continue
+            last = chapters[parts[-1]].timeline
+            if (len(timeline.marks) != len(parts) + 1 or len(last.marks) != 2
+                    or timeline.duration - timeline.marks[-1] != last.duration - last.marks[-1]):
+                continue
+        groups.append((name, *parts))
     kinds = compilation_parts(groups, playlists)
     for name, kind in kinds.items():
         project.bonus_kinds.setdefault(name, kind)
@@ -930,7 +1012,7 @@ def _compilations(project, playlists, chapters, bonus_programs):
         timeline = chapters[name].timeline
         numbers = {tick: i for i, tick in enumerate(timeline.marks, 1)}
         for item, part in zip(timeline.items, parts):
-            if part in project.playlist_titles:
+            if part in project.playlist_titles and item.start in numbers:
                 project.scene_titles.setdefault((name, numbers[item.start]), project.playlist_titles[part])
 
 
@@ -997,6 +1079,7 @@ def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred="", r
                         if suffix and lang:
                             project.add_track(name, slot, TrackName(f"{lang.name} {suffix}", "BD-J menu"))
     programs = project_artwork(project, folder, files, bindings, playlists, chapters, ocr, check, preferred, documents)
+    _assembled_feature(project, playlists, chapters)
     _segments(project, playlists)
     _compilations(project, playlists, chapters, programs or set())
     return project

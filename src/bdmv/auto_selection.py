@@ -7,19 +7,15 @@ from unicodedata import normalize
 
 from src.core.disc_options import AUDIO_FORMATS, SUBTITLE_FORMATS, DiscSelection
 from src.core.media_language import normalize_track_language
+from .chapter import PTS_HZ, scene_starts
 from .menu_text import content_label, menu_vocabulary
 from .project_resources import menu_background
 from .mpls import selectable_track
 from .track_names import commentary, slot_id
 
 
-def compilation_parts(groups, playlists, buttons=(), edge_cards=None):
-    """Match a menu play-all to its ordered buttons, including songs split within a clip."""
-    # A pop-up IG track can be absent on the play-all tail.
-    def media(item):
-        return replace(item, tracks=tuple(t for t in item.tracks if not t.slot.startswith("IG")))
-
-    matches = {}
+def _button_groups(buttons, playlists, extras):
+    """Propose play-all groups for verification against the actual media."""
     pages = {}
     links = set()
     following = []
@@ -29,17 +25,48 @@ def compilation_parts(groups, playlists, buttons=(), edge_cards=None):
         if play and action.following:
             following.append((page, play.playlist, action.following))
         if play and play.mark is None and play.item is None:
-            pages.setdefault(page, []).append(play.playlist)
+            pages.setdefault(page, []).append((action.button, play.playlist))
         elif not play and action.target_page is not None and action.target_page != action.page:
             links.add((page, (action.playlist, action.source_item, action.target_page)))
+    for entries in pages.values():
+        yield None, [name for _, name in entries]
+        # A mixed page can offer unrelated extras beside a play-all. The
+        # presentation order of buttons need not match their authored IDs.
+        by_id = dict(entries)
+        if not extras or any(by_id[number] != name for number, name in entries):
+            continue
+        for button, name in by_id.items():
+            if name not in extras or name not in playlists:
+                continue
+            count = len(playlists[name].items)
+            if not 2 <= count < len(by_id):
+                continue
+            parts = [by_id.get(button + i) for i in range(1, count + 1)]
+            if not all(n in extras and n in playlists and len(playlists[n].items) == 1 for n in parts):
+                continue
+            timeline = extras[name].timeline
+            if {item.start for item in timeline.items}.issubset(timeline.marks):
+                yield None, [name, *parts]
     # An extras list can continue on a second page. Require navigation in
     # both directions and verify the full program against both button rows.
-    pairs = (pages[a] + pages[b] for a, b in links if a in pages and b in pages and (b, a) in links)
+    for a, b in links:
+        if a in pages and b in pages and (b, a) in links:
+            yield None, [name for _, name in chain(pages[a], pages[b])]
     # An unlisted reel reached after the feature must reproduce the other
     # buttons on that page, in order, with their original tracks.
-    listed = ((None, group) for group in chain(groups, pages.values(), pairs))
-    reels = ((name, (name, *(p for p in pages.get(page, ()) if p != feature))) for page, feature, name in following)
-    for reel, group in chain(listed, reels):
+    for page, feature, reel in following:
+        yield reel, (reel, *(name for _, name in pages.get(page, ()) if name != feature))
+
+
+def compilation_parts(groups, playlists, buttons=(), edge_cards=None, *, extras=None):
+    """Match a menu play-all to its ordered buttons, including songs split within a clip."""
+    # A pop-up IG track can be absent on the play-all tail.
+    def media(item):
+        return replace(item, tracks=tuple(t for t in item.tracks if not t.slot.startswith("IG")))
+
+    matches = {}
+    listed = ((None, group) for group in groups)
+    for reel, group in chain(listed, _button_groups(buttons, playlists, extras)):
         if len(group) < 3 or len(set(group)) != len(group) or not all(n in playlists for n in group):
             continue
         whole = reel or max(group, key=lambda name: playlists[name].duration)
@@ -126,15 +153,48 @@ def separate_programs(main, groups, chapters, tracks):
     return None
 
 
+def _picture_versions(name, info, chapters):
+    """Match independently encoded SDR and HDR choices on the same UHD menu page."""
+    flags = info.presentations.get(name, ())
+    if "UHD" not in flags or name not in chapters or name not in info.quality:
+        return
+    pages = {}
+    for button in info.buttons:
+        play = button.play
+        if play and play.mark is None and play.item is None:
+            page = button.playlist, button.source_item, button.page
+            pages.setdefault(page, set()).add(play.playlist)
+    hdr = {"HDR10", "HDR10+", "DV"}
+    base = chapters[name]
+    scenes = scene_starts(base)
+    if len(scenes) < 3 or len(base.timeline.items) != 1:
+        return
+    for choices in pages.values():
+        if name not in choices or len(choices) != 2:
+            continue
+        other, = choices - {name}
+        picture = info.presentations.get(other, ())
+        if ("UHD" not in picture or hdr.isdisjoint(flags) == hdr.isdisjoint(picture)
+                or info.quality.get(other) != info.quality[name] or other not in chapters):
+            continue
+        alternate = chapters[other]
+        if (len(alternate.timeline.items) == 1 and scene_starts(alternate) == scenes
+                and abs(alternate.timeline.duration - base.timeline.duration) <= PTS_HZ):
+            yield other
+
+
 def movie_programs(main, navigation, chapters, tracks):
     separated = separate_programs(main, navigation.groups, chapters, tracks)
-    if not separated:
-        return main, navigation
-    combined, first, second = separated
     labels = dict(navigation.menu_labels)
-    labels[combined] = 'Combined program'
-    labels.setdefault(second, 'Separate program')
-    return [chapters[first].file_path], replace(navigation, menu_labels=tuple(labels.items()))
+    if separated:
+        combined, first, second = separated
+        labels[combined] = 'Combined program'
+        labels.setdefault(second, 'Separate program')
+        main = [chapters[first].file_path]
+    elif len(main) == 1:
+        for name in _picture_versions(Path(main[0]).stem, navigation.info, chapters):
+            labels.setdefault(name, 'Alternate feature version')
+    return main, replace(navigation, menu_labels=tuple(labels.items()))
 
 
 def series_programs(main, navigation, chapters, playlists, tracks):
@@ -431,7 +491,7 @@ def bonus_category(note, content, special, kind, *, variant, segment, startup, t
     if kind == 'igs_menu':
         return 'igs'
     if content and content.omit:
-        return {'Black screen': 'black', 'First play': 'startup'}.get(content.label, 'notice')
+        return {'Black screen': 'black', 'First play': 'startup', 'Test patterns': 'test'}.get(content.label, 'notice')
     if note:
         if note.menu:
             # Do not export hours of repeated background video for a BD-J menu by default.

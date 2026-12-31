@@ -258,22 +258,43 @@ def _image_arrays(classes, fields):
 
 def _playlist_pages(pool, body, extras):
     """Match each menu field's action array to the factory that creates its page."""
-    action = re.compile(rb"\x59" + _PUSH + rb"\xbb..\x59\x2a(.*?)\xb7..\x53", re.S)
+    start = rb"\x59" + _PUSH + rb"\xbb..\x59\x2a"
+    action = re.compile(start + rb"(.*?)\xb7..\x53", re.S)
+    array = re.compile(start + _PUSH + rb"\xbd..", re.S)
+    choice = re.compile(start + _PUSH + rb"\xb7..\x53", re.S)
     fields = {}
     for menu in re.finditer(rb"\xb4(..)\xc0.." + _PUSH + rb"\xbd..", body, re.S):
         count = _number(menu[2])
         pos = menu.end()
         targets = {}
+        localized = {}
         # Back, submenu and playback actions can share one array. Keep their
         # positions, but only bind a constructor taking a single playlist ID.
         while len(targets) < count and (item := action.match(body, pos)):
             if _number(item[1]) != len(targets):
                 break
-            value = re.fullmatch(_PUSH, item[2], re.S)
-            targets[len(targets)] = f"{_number(value[1]):05d}" if value else None
-            pos = item.end()
-        if targets and len(targets) == count and extras.intersection(targets.values()):
-            fields[_field(pool, menu[1])] = targets
+            # A localized action holds one playlist per layout. Do not
+            # mistake its first nested constructor for the end of the button.
+            if group := array.match(body, pos):
+                pos = group.end()
+                names = []
+                while part := choice.match(body, pos):
+                    if _number(part[1]) != len(names):
+                        break
+                    names.append(f"{_number(part[2]):05d}")
+                    pos = part.end()
+                end = re.match(rb"[\x2a-\x2d]\xb7..\x53", body[pos:pos + 5], re.S)
+                if not end or len(names) != _number(group[2]) or not names or not extras.issuperset(names):
+                    break
+                localized[len(targets)] = names
+                targets[len(targets)] = None
+                pos += end.end()
+            else:
+                value = re.fullmatch(_PUSH, item[2], re.S)
+                targets[len(targets)] = f"{_number(value[1]):05d}" if value else None
+                pos = item.end()
+        if targets and len(targets) == count and (localized or extras.intersection(targets.values())):
+            fields[_field(pool, menu[1])] = targets, localized
     if not fields:
         return
     factories = {}
@@ -300,9 +321,24 @@ def _playlist_pages(pool, body, extras):
                         or not isinstance(descriptor, str) or not descriptor.startswith("()")):
                     continue
                 code = data[8:8 + int.from_bytes(data[4:8], "big")]
-                ctor = re.search(rb"\xb6.." + _PUSH * 2 + rb"\xb7..\x53?\xb0$", code, re.S)
-                if ctor:
-                    yield _number(ctor[1]), factories[name]
+                targets, localized = factories[name]
+                # Each array element creates one page in the same locale order.
+                page = rb"\x59" + _PUSH + rb"\xbb..\x59\x2a\x2a\xb6.." + _PUSH * 2 + rb"\xb7..\x53"
+                header = re.fullmatch(_PUSH + rb"\xbd..(?:" + page + rb")+\xb0", code, re.S)
+                if header:
+                    size = _number(header[1])
+                    pages = list(re.finditer(page, code, re.S))
+                    if ([_number(p[1]) for p in pages] != list(range(size))
+                            or any(len(names) != size for names in localized.values())):
+                        continue
+                    for i, layout in enumerate(pages):
+                        row = targets.copy()
+                        row.update((j, names[i]) for j, names in localized.items())
+                        yield _number(layout[2]), row
+                elif not localized:
+                    ctor = re.search(rb"\xb6.." + _PUSH * 2 + rb"\xb7..\x53?\xb0$", code, re.S)
+                    if ctor:
+                        yield _number(ctor[1]), targets
 
 
 def _page_buttons(pool, body, images, targets):
@@ -339,7 +375,7 @@ def _page_buttons(pool, body, images, targets):
             yield tuple(buttons.get(i) for i in range(count))
 
 
-def _extra_buttons(classes, images, extras):
+def _extra_buttons(classes, images, extras, language_rank):
     """Join actions to image fields by page and button index within this archive."""
     actions = []
     layouts = defaultdict(set)
@@ -370,7 +406,18 @@ def _extra_buttons(classes, images, extras):
             except (KeyError, IndexError, ValueError, TypeError, struct.error):
                 continue
     uses = Counter(key for keys in bindings.values() for key in keys)
-    return {name: key for name, keys in bindings.items() if len(keys) == 1 for key in keys if uses[key] == 1}
+    result = {}
+    for name, choices in bindings.items():
+        # Shared actions can have a caption per language. Never break a
+        # tie between unrelated graphics within the same language.
+        if len(choices) > 1:
+            rank = min(language_rank(keys[0]) for keys in choices)
+            choices = {keys for keys in choices if language_rank(keys[0]) == rank}
+        if len(choices) == 1:
+            keys, = choices
+            if uses[keys] == 1:
+                result[name] = keys
+    return result
 
 
 def interactive_pages(classes, playlists):
@@ -460,6 +507,7 @@ def compiled_menu(classes):
 def compiled_episode_titles(classes, count, preferred):
     """Match paired heading and caption fields to actual episode panels."""
     tables = []
+    cardinals = menu_vocabulary().get("episode_cardinals", {})
     for raw in classes:
         if b"pisode" not in raw.lower():
             continue
@@ -473,10 +521,16 @@ def compiled_episode_titles(classes, count, preferred):
         for (heading, text), (caption, value) in zip(fields, fields[1:]):
             if not text.endswith(":") or not value or heading[0] != caption[0]:
                 continue
-            word = text.split()[0].casefold()
+            word, _, label = text[:-1].casefold().partition(" ")
             if word in ("episode", "\u00e9pisode"):
                 language = "eng" if word == "episode" else "fra"
-                pairs[language][heading, caption] = " ".join(value.split()).strip('"\u201c\u201d')
+                label = label.strip()
+                words = cardinals.get(language, ())
+                number = int(label) if label.isdecimal() and len(label) <= 4 else 0
+                if label in words:
+                    number = words.index(label) + 1
+                title = " ".join(value.split()).strip('"\u201c\u201d')
+                pairs[language][heading, caption] = number, title
         tables.extend(pairs.items())
     if not tables:
         return ()
@@ -497,9 +551,13 @@ def compiled_episode_titles(classes, count, preferred):
     for language in dict.fromkeys((preferred, "eng")):
         titles = {tuple(value for pair, value in pairs.items() if pair in used)
                   for lang, pairs in tables if lang == language}
-        matches = [row for row in titles if len(row) == count and all(row)]
+        matches = [row for row in titles if len(row) == count and all(title for _, title in row)]
         if len(matches) == 1:
-            return matches[0]
+            row = matches[0]
+            # Retain only a complete sequence of printed numbers from active panels.
+            if row and row[0][0] and all(n == row[0][0] + i for i, (n, _) in enumerate(row)):
+                return row
+            return tuple((0, title) for _, title in row)
     return ()
 
 
@@ -510,7 +568,8 @@ def compiled_programs(classes, playlists):
     credits, extras, features = set(), set(), {}
     # Each row constructs a record from the playlist number, role, optional
     # flags, format, time and language. The numeric roles are application-local.
-    row = rb"\xbb(..)\x59" + _PUSH * 2 + rb"\x03?\xb2..\x14..\xb2(..)"
+    # A long constant can use lconst_0 / lconst_1 instead of ldc2_w.
+    row = rb"\xbb(..)\x59" + _PUSH * 2 + rb"\x03?\xb2..(?:\x14..|[\x09\x0a])\xb2(..)"
     for raw in classes:
         if b"org/bluray/ti/CodingType" not in raw:
             continue
@@ -526,7 +585,10 @@ def compiled_programs(classes, playlists):
         for roles in tables.values():
             # Confirm this table's feature and menu against the disc itself
             # before using the bonus program (3) and localized dub-card (9) roles.
-            if not any(menu_background(playlists[n]) for n in roles[2]):
+            # A menu can hold its final frame indefinitely instead of looping.
+            menus = (playlists[n] for n in roles[2])
+            if not any(menu_background(p) or (len(p.items) == 1 and p.items[0].still == 2
+                       and {t.slot for t in p.items[0].tracks} == {"V1", "A1"}) for p in menus):
                 continue
             if not any(playlists[n].duration >= 600 * 45000 for n in roles[1]):
                 continue
@@ -554,7 +616,7 @@ def setup_track(name):
     return "A" if tokens & {"aud", "lang"} else ""
 
 
-def compiled_tiles(classes, arrays, extras, titles):
+def compiled_tiles(classes, arrays, extras, titles, language_rank):
     """Return image rectangles, with a slot only where a menu assigns one."""
     images = {}
     for raw in classes:
@@ -587,7 +649,7 @@ def compiled_tiles(classes, arrays, extras, titles):
                     yield *fields[key], f"{group}{index}"
     arrays.update(row for row in _image_arrays(classes, images) if any(row))
     if extras:
-        titles.update(_extra_buttons(classes, images, extras))
+        titles.update(_extra_buttons(classes, images, extras, language_rank))
 
 
 def _read_button(image, ocr):

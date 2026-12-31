@@ -1165,6 +1165,14 @@ def button_text(button, lines, mark=None, *, ocr=None):
     boxes = _caption_lines(button, lines)
     if not boxes or len(boxes) > 5:
         return "", "", 0
+    # A list bullet can have a separate, low-confidence OCR box. Identify
+    # it by its position, even when the detector returned the text first.
+    bullets = "\u00b7\u2022\u30fb\u25a0\u25aa"
+    if len(boxes) > 1:
+        first = min(boxes, key=lambda b: b.left)
+        if (len(first.text.strip()) == 1 and first.text.strip() in bullets
+                and all(first.left < b.left for b in boxes if b is not first)):
+            boxes.remove(first)
     # A detached page heading can touch the top of a bilingual button.
     if len(boxes) >= 3:
         top, second, *rest = sorted(boxes, key=lambda b: b.top)
@@ -1182,7 +1190,7 @@ def button_text(button, lines, mark=None, *, ocr=None):
         row = next(text_rows(boxes))
         if len(row) == len(boxes) and all(a.right <= b.left for a, b in zip(row, row[1:])):
             boxes = row
-    text = " ".join(b.text.strip() for b in boxes).lstrip("\u00b7\u2022\u30fb ").strip("<> ")
+    text = " ".join(b.text.strip() for b in boxes).lstrip(bullets + " ").strip("<> ")
     # A quoted Play button can launch the entire program at mark zero.
     program = text[4:].strip() if text.upper().startswith("PLAY") else ""
     if mark in (None, 0) and program and _unquote(program) != program:

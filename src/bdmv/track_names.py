@@ -236,6 +236,7 @@ def menu_track_buttons(pages, ocr):
                 rect = button["x"], button["y"], *button["size"]
                 slots[rect].add(slot)
                 choices.append((button, slot, rect))
+            panels = {id(b): track_button_page(b, page, ocr) for b, _, rect in choices if len(slots[rect]) > 1}
             for button, slot, rect in choices:
                 key = page.get("menu_item"), page["id"], rect, slot, bytes(button["commands"])
                 if key in seen:
@@ -243,7 +244,7 @@ def menu_track_buttons(pages, ocr):
                 seen.add(key)
                 # Several states of one choice can add a check mark. Only
                 # distinct stream numbers need their own layer at the same position.
-                panel = track_button_page(button, page, ocr) if len(slots[rect]) > 1 else page
+                panel = panels.get(id(button), page)
                 boxes = button_lines(button, panel.get("lines", ()))
                 # An ON/OFF pair can share a single graphic. The heading, not the switch, is the name.
                 if (slot == "A2" and len(headings) == 1 and
@@ -269,8 +270,19 @@ def menu_track_buttons(pages, ocr):
                     line = recheck_caption(boxes[0], ocr)
                     text, score = line.text, max(score, line.score)
                 text = re.sub(r"^(?:[\u25cb\u3007\u25ef\u2022]|[Oo]\s+)\s*", "", " ".join(text.split()))
-                # A commentary switch can restore the main soundtrack. Its
-                # state caption does not describe that soundtrack.
+                # Identical credits on both states of a commentary switch
+                # name the commentary, even when the switch restores A1.
+                if slot == "A1" and commentary(text) and len(slots[rect]) == 2:
+                    for peer, target, area in choices:
+                        if area != rect or target == slot or not target.startswith("A"):
+                            continue
+                        words = button_lines(peer, panels[id(peer)].get("lines", ()))
+                        if any(commentary(line.text) for line in words) and all(
+                                line.text.strip() in text for line in words):
+                            text = ""
+                            break
+                    if not text:
+                        continue
                 state = text.split()[-1] if slot == "A1" and commentary(text) else text
                 if state and re.fullmatch(vocabulary.get("track_none", ""), state, re.I):
                     continue
@@ -306,9 +318,9 @@ def menu_track_buttons(pages, ocr):
 def _menu_spelling(text, coding):
     """Recover a printed format suffix only when the playback codec supports it."""
     formats = {
-        0x81: ("Dolby Digital",),
-        0x83: ("Dolby TrueHD", "Dolby Atmos"),
-        0x84: ("Dolby Digital Plus", "Dolby Atmos"),
+        0x81: ("Dolby Digital", "Dolby Audio"),
+        0x83: ("Dolby TrueHD", "Dolby Atmos", "Dolby Audio"),
+        0x84: ("Dolby Digital Plus", "Dolby Atmos", "Dolby Audio"),
         0x85: ("DTS-HD",),
         0x86: ("DTS-HD Master Audio", "DTS-HD"),
     }
@@ -316,7 +328,7 @@ def _menu_spelling(text, coding):
     result = text
     for name in formats.get(coding, ()):
         expected = re.sub("[^a-z]", "", name.lower())
-        for word in re.finditer(r"(?<![a-zA-Z0-9])[a-zA-Z]+", text):
+        for word in re.finditer(r"(?:(?<![a-zA-Z0-9])|(?<=\d\.\d))[a-zA-Z]+", text):
             tail = text[word.start():]
             if any(c.isdecimal() for c in tail):
                 continue
@@ -327,7 +339,7 @@ def _menu_spelling(text, coding):
             if score > best:
                 best = score
                 prefix = text[:word.start()]
-                if prefix and not prefix[-1].isascii() and prefix[-1].isalpha():
+                if prefix and (prefix[-1].isdecimal() or not prefix[-1].isascii() and prefix[-1].isalpha()):
                     prefix += " "
                 result = prefix + (name.upper() if tail.isupper() else name)
     return result

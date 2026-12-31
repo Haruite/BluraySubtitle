@@ -15,9 +15,11 @@ from PyQt6.QtWidgets import (
 )
 
 from src.bdmv.auto_selection import compilation_parts
+from src.bdmv.chapter import scene_starts
 from src.bdmv.disc import PLAYBACK_RESTRICTIONS, Playlist, mvc_files
 from src.bdmv.episodes import EpisodePlan
 from src.bdmv.m2ts import M2TS
+from src.bdmv.menu_text import menu_vocabulary
 from src.bdmv.metadata import folder_name
 from src.bdmv.navigation import MenuTitle
 from src.bdmv.selection import series_identity, work_title
@@ -357,7 +359,11 @@ def playlist_notes(disc, series, t, threshold):
     sources = playlist_sources(nav.info)
     languages = dict(nav.picture_languages)
     contents = dict(nav.menu_labels)
-    group_kinds = compilation_parts(nav.groups, disc.structures, nav.info.buttons, disc.edge_cards)
+    extras = {}
+    if nav.info.buttons:
+        extras = {Path(path).stem: chapter for path, chapter in disc.chapters.items() if path not in disc.main_playlists}
+        extras.pop(disc.profile.ranking.primary, None)
+    group_kinds = compilation_parts(nav.groups, disc.structures, nav.info.buttons, disc.edge_cards, extras=extras)
     group_kinds.update(nav.info.project.bonus_kinds)
     if nav.alternate and not nav.variant:
         contents.setdefault(nav.alternate, 'Alternate menu version')
@@ -388,6 +394,7 @@ def playlist_notes(disc, series, t, threshold):
     mains = [path for path in disc.chapters if path in disc.main_playlists]
     main_names = {Path(path).stem for path in mains}
     relations, identical, groups_by_name = {}, {}, {}
+    chapters_by_name = {Path(path).stem: chapter for path, chapter in disc.chapters.items()}
     for group in timelines.values():
         group.sort(key=lambda name: (name in disc.popup_free, name not in main_names, name not in languages, name))
         originals = {}
@@ -402,10 +409,39 @@ def playlist_notes(disc, series, t, threshold):
                 relations[name] = 'Same timeline as {playlist}', group[0]
             if digest:
                 originals.setdefault(digest, name)
+        # A localized SP may expose different subtitle or secondary audio
+        # tracks. Require one actual menu name, identical video windows and
+        # the same primary soundtrack. Never transfer an episode or a role.
+        if len(group) < 2 or any(n in main_names or n in (nav.menu, nav.feature) for n in group):
+            continue
+        printed = [t for n in group for t in titles.get(n, ()) if t.heading]
+        if len({t.heading for t in printed}) != 1 or any(t.start or t.episode for t in printed):
+            continue
+        title = next((t for t in printed if t.can_name(threshold) and (
+            t.preview or t.playlist in nav.info.project.playlist_titles)), None)
+        if (not title or title.playlist in contents or disc.audio_roles.get(title.playlist)
+                or title.heading.casefold() in menu_vocabulary().get("controls", ())
+                or group_kinds.get(title.playlist) == "compilation"
+                or title.playlist not in chapters_by_name or len(scene_starts(chapters_by_name[title.playlist])) > 1):
+            continue
+        original = disc.structures[title.playlist]
+        primary = [next((t for t in item.tracks if t.slot == "A1"), None) for item in original.items]
+        if not all(primary) or original.pip or any(item.still for item in original.items):
+            continue
+        for name in group:
+            other = disc.structures[name]
+            if (name not in titles and name not in contents and name not in disc.popup_free and not other.pip
+                    and name in chapters_by_name and len(scene_starts(chapters_by_name[name])) <= 1
+                    and not disc.audio_roles.get(name) and not any(item.still for item in other.items)
+                    and all(track in item.tracks for track, item in zip(primary, other.items))):
+                titles[name].append(title)
     positions = {}
-    if series and mains and (len(mains) > 1 or disc.bonus_episodes):
+    if series and mains:
         sequence = nav.episode_sequence(Path(mains[0]).stem)
-        positions = {name: i for i, name in enumerate(sequence, 1)}
+        # A verified season finale can occupy a disc by itself. Its full
+        # playlist is one episode even without durations from earlier discs.
+        if len(mains) > 1 or disc.bonus_episodes or sequence == nav.info.project.episodes:
+            positions = {name: i for i, name in enumerate(sequence, 1)}
     # The source table is a file index. Its row numbers are independent of playback order.
     for path, chapter in sorted(disc.chapters.items()):
         name = Path(path).stem

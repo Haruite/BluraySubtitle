@@ -114,13 +114,80 @@ def _state_clips(project, chapters, clips):
                 project.scene_titles[other, n] = labels[original]
 
 
+def _state_episodes(project, chapters, buttons, titles):
+    """Match printed episode counters to an ordered set of verified playback buttons."""
+    if project.episodes or project.movies or len(buttons) < 2:
+        return
+    indices, order = zip(*sorted(buttons))
+    if (len(set(order)) != len(order) or len(order) != len(project.episode_states)
+            or any(b != a + 1 for a, b in zip(indices, indices[1:]))):
+        return
+    captions = {}
+    numbers = {}
+    for name in order:
+        title = titles.get(name)
+        if not title or not title.accepted(92):
+            return
+        match = re.fullmatch(r"(\d{1,4})\s+(.+)", title.text)
+        if not match or not int(match[1]):
+            return
+        numbers[name] = int(match[1])
+        captions[name] = replace(title, text=match[2])
+    # A second page can offer the same episodes in a different presentation.
+    # Require both the printed sequence and all chapter clocks to repeat.
+    count = len(set(numbers.values()))
+    if count < 2 or len(order) % count:
+        return
+    for i, name in enumerate(order):
+        original = order[i % count]
+        if numbers[name] != numbers[order[0]] + i % count:
+            return
+        if i >= count:
+            chapter, first = chapters[name], chapters[original]
+            if (chapter.timeline.duration != first.timeline.duration or len(scene_starts(first)) < 3
+                    or scene_starts(chapter) != scene_starts(first)):
+                return
+    project.episodes = order[:count]
+    project.printed_episodes.update(numbers)
+    project.playlist_titles.update(captions)
+
+
+def _without_play_icon(image):
+    """Exclude a detached ring enclosing a right-pointing triangle from bonus OCR."""
+    import cv2
+    import numpy as np
+
+    gray = np.asarray(image.convert("L"))
+    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    if ink[0, 0]:
+        ink = cv2.bitwise_not(ink)
+    columns = np.flatnonzero(ink.any(axis=0))
+    gaps = np.flatnonzero(np.diff(columns) > 1)
+    if not len(gaps):
+        return image
+    right = int(columns[gaps[0]]) + 1
+    text = int(columns[gaps[0] + 1])
+    width = right - int(columns[0])
+    if width < 10 or text - right < 3 or image.width - text < width:
+        return image
+    contours, tree = cv2.findContours(ink[:, :right], cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+    if len(contours) != 3 or tuple(tree[0, :, 3]) != (-1, 0, 1):
+        return image
+    height = cv2.boundingRect(contours[0])[3]
+    triangle = cv2.approxPolyDP(contours[2], .06 * cv2.arcLength(contours[2], True), True)
+    if not .9 * height <= width <= 1.1 * height or len(triangle) != 3:
+        return image
+    a, b, tip = sorted((int(x), int(y)) for x, y in triangle[:, 0])
+    if b[0] - a[0] > width / 8 or not min(a[1], b[1]) < tip[1] < max(a[1], b[1]):
+        return image
+    return image.crop((max(right, text - 4), 0, image.width, image.height))
+
+
 def _state_buttons(project, folder, files, chapters, ocr, check, preferred):
     """Read the actual selection commands and inclusive atlas coordinates."""
     mains = {r.name for r in project.resources if r.role == "Main feature" and not r.reason}
-    if len(mains) != 1:
-        return
-    name, = mains
-    if name not in chapters:
+    name = next(iter(mains)) if len(mains) == 1 else ""
+    if name not in chapters and not (ocr and ocr.enabled and (project.episode_states or project.bonus_states)):
         return
     sheets = []
     for source, data in files.items():
@@ -137,6 +204,8 @@ def _state_buttons(project, folder, files, chapters, ocr, check, preferred):
         sheets.append((rank, directory, boxes))
     for _, directory, boxes in sorted(sheets):
         tiles = {}
+        episodes = set()
+        bonus = defaultdict(set)
         for path, raw in files.items():
             if not (path.startswith(directory + "/") and path.endswith(".prop")):
                 continue
@@ -153,6 +222,31 @@ def _state_buttons(project, folder, files, chapters, ocr, check, preferred):
                 command, _, args = value.partition(",")
                 action = command.split(".")[-1].lower()
                 ordinal = args.split(",")[0].strip()
+                if prop == "onenterpressed" and action == "playec" and ocr and ocr.enabled:
+                    # Only the activation command supplies a playlist. Focus
+                    # commands can point at a different preview or frame.
+                    number = args.partition(",")[2].strip()
+                    target = number.zfill(5)
+                    state = project.bonus_states.get(ordinal.casefold())
+                    if (number.isdecimal() and len(number) <= 5 and target in chapters and target != name
+                            and state in ({"ecstate"}, {"stillgallerystate"})):
+                        bonus[target].add(tile)
+                        if state == {"stillgallerystate"}:
+                            project.bonus_kinds.setdefault(target, "gallery")
+                    continue
+                if name not in chapters:
+                    # Each episode button names the MPLS and invokes a playback
+                    # state. Both must identify the same playlist on this disc.
+                    if prop != "onenterpressed" or fields.get(control + ".type") != "EpisodeButton":
+                        continue
+                    number = fields.get(control + ".playlistnumber", "")
+                    target = number.zfill(5)
+                    index = fields.get(control + ".episodestringname", "")
+                    if (number.isdecimal() and target in chapters and index.isdecimal() and len(index) <= 5
+                            and project.episode_states.get(ordinal.casefold()) == {target}):
+                        episodes.add((int(index), target))
+                        tiles[target, 0, 0] = tile
+                    continue
                 if prop == "videostream":
                     helper = fields.get(control + ".class", "").split(",")[0].split(".")[-1]
                     # Title jumps and on/off toggles use the same field with different semantics.
@@ -187,7 +281,11 @@ def _state_buttons(project, folder, files, chapters, ocr, check, preferred):
                 elif action in ("selectaudio", "selectsubtitle") and ocr and ocr.enabled:
                     slot = ("A" if action == "selectaudio" else "PG") + ordinal
                     tiles[slot] = tile
+        for target, choices in bonus.items():
+            if len(choices) == 1:
+                tiles[target, 0, 0] = next(iter(choices))
         clips = defaultdict(list)
+        titles = {}
         loaded = False
         for key, image in read_tiles(folder / directory, tiles, check, project.backups):
             loaded = True
@@ -195,15 +293,21 @@ def _state_buttons(project, folder, files, chapters, ocr, check, preferred):
                 project.scenes.setdefault(name, {})[key] = _preview_png(image)
             elif isinstance(key, tuple):
                 target, start, end = key
+                if target in bonus:
+                    image = _without_play_icon(image)
                 if caption := _menu_caption(image, ocr):
                     if end:
                         clips[target].append((start, end, caption))
                     else:
-                        project.playlist_titles[target] = caption
+                        titles[target] = caption
             elif label := button_label(image, ocr, "BD-J menu"):
                 project.add_track(name, key, label)
         if loaded:
-            _state_clips(project, chapters, clips)
+            if episodes:
+                _state_episodes(project, chapters, episodes, titles)
+            else:
+                project.playlist_titles.update(titles)
+                _state_clips(project, chapters, clips)
             break
 
 
@@ -499,6 +603,31 @@ def _episode_buttons(project, controls, playlists, chapters):
         project.printed_episodes = dict(zip(order, numbers))
 
 
+def _bonus_group(names, playlists):
+    """Match individual buttons that share the same short intro or outro with Play All."""
+    names = tuple(names)
+    kinds = compilation_parts((names,), playlists)
+    if kinds or len(names) < 3 or any(len(playlists[n].items) < 2 for n in names):
+        return kinds, set()
+    # The same clip must play once at the same end of every program.
+    # Require a full match of the remaining programs, in order, with their tracks.
+    edges = set()
+    for pos in (0, -1):
+        item = playlists[names[0]].items[pos]
+        if item.still or item.angles or not 0 < item.end - item.start <= 10 * 45000:
+            continue
+        key = playback_key(item)
+        if all(playback_key(playlists[n].items[pos]) == key
+               and sum(it.clip == item.clip for it in playlists[n].items) == 1 for n in names):
+            edges.add(key)
+    if not edges:
+        return {}, set()
+    bodies = {n: replace(playlists[n], items=tuple(
+        i for i in playlists[n].items if playback_key(i) not in edges)) for n in names}
+    kinds = compilation_parts((names,), bodies)
+    return kinds, edges if kinds else set()
+
+
 def _bonus_buttons(project, directory, images, menus, playlists, chapters, preferred):
     """Link menu controls to verified project IDs and compare their actual playback windows."""
     aliases = defaultdict(set)
@@ -535,7 +664,7 @@ def _bonus_buttons(project, directory, images, menus, playlists, chapters, prefe
         # buttons can each add a common copyright tail. Keep all output cuts intact.
         bodies = {name: replace(playlists[name], items=tuple(
             item for item in playlists[name].items if playback_key(item) not in padding)) for name in controls}
-        kinds = compilation_parts((tuple(controls),), bodies)
+        kinds, edges = _bonus_group(controls, bodies)
         project.bonus_kinds.update(kinds)
         for whole, kind in kinds.items():
             if kind != "compilation" or whole not in chapters:
@@ -545,8 +674,9 @@ def _bonus_buttons(project, directory, images, menus, playlists, chapters, prefe
             # Link a chapter only when its actual program starts inside that
             # chapter. An intro or a slate can precede the first content frame.
             timeline = chapter.timeline
+            excluded = padding | edges
             starts = [span.start for item, span in zip(playlists[whole].items, timeline.items)
-                      if playback_key(item) not in padding]
+                      if playback_key(item) not in excluded]
             if len(starts) == len(parts) == len(scene_starts(chapter)) and all(
                     mark <= start < stop for mark, start, stop in
                     zip(timeline.marks, starts, (*timeline.marks[1:], timeline.duration))):
@@ -554,10 +684,13 @@ def _bonus_buttons(project, directory, images, menus, playlists, chapters, prefe
         for name, refs in controls.items():
             if kinds.get(name) == "compilation":
                 # Use the page heading instead of a generic Play All button.
-                refs = [key for _, keys in page for key in keys
-                        if "header" in key and not {"bg", "background"}.intersection(re.findall("[a-z]+", key))]
+                refs = [key for _, keys in page for key in keys if key in images
+                        and "header" in key and not {"bg", "background"}.intersection(re.findall("[a-z]+", key))] or refs
             elif bodies[name].items:
-                owners[body(name)].add(name)
+                keys, subpaths = body(name)
+                owners[keys, subpaths].add(name)
+                if edges:
+                    owners[tuple(key for key in keys if key not in edges), subpaths].add(name)
             keys = tuple(dict.fromkeys(k for k in refs if k in images))
             if len(keys) > 1:
                 # Distinguish repeated layers within the same widget states from
@@ -616,7 +749,8 @@ def _text_extras(project, directory, pages, playlists, chapters, chapter_links):
             # A play-all with its own closing credits is not redundant.
             # Name each matching chapter without discarding unmatched content.
             group = tuple(n for n, _ in controls)
-            project.bonus_kinds.update(compilation_parts((group,), playlists))
+            kinds, _ = _bonus_group(group, playlists)
+            project.bonus_kinds.update(kinds)
             parts = {playlists[n].items[0]: n for n in group if n != name and len(playlists[n].items) == 1}
             if len(parts) != len(group) - 1:
                 continue
@@ -884,11 +1018,13 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
     preferred = normalize_track_language(preferred) if preferred else ""
     candidates = [n for n, p in playlists.items() if n in chapters and "Repeated clips" not in p.features
                   and p.duration >= 600 * 45000 and len(chapters[n].timeline.marks) > 1]
+    if candidates:
+        _onq_buttons(project, folder, files, ocr, check, preferred)
+    if candidates or project.bonus_states:
+        _state_buttons(project, folder, files, chapters, ocr, check, preferred)
     if not candidates and not bindings:
         return
     if candidates:
-        _onq_buttons(project, folder, files, ocr, check, preferred)
-        _state_buttons(project, folder, files, chapters, ocr, check, preferred)
         if any(b"SpecialFeatureTitleJumpButtonHelper" in data for path, data in files.items()
                if path.endswith(".prop")):
             known = {entry.name for entry in project.resources} | project.playlist_titles.keys()
@@ -972,8 +1108,10 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
                     titles = compiled_episode_titles(classes, len(features), preferred)
                     if titles or len(features) > 1:
                         project.episodes = tuple(features)
-                        for name, title in zip(features, titles):
+                        for name, (number, title) in zip(features, titles):
                             project.playlist_titles[name] = TrackName(title, "BD-J menu")
+                            if number:
+                                project.printed_episodes[name] = number
             if primary:
                 project.resources.append(ResourceTitle(primary, "", archive, "Main feature", caption=""))
         for name in credits:
@@ -986,7 +1124,8 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
             counts = {sum(t.slot.startswith("A") for t in item.tracks) for item in playlists[name].items}
             if len(counts) == 1:
                 audio_counts[name] = counts.pop()
-        for name, filename, box, slot in compiled_tiles(classes, arrays, programs, extras):
+        tiles = compiled_tiles(classes, arrays, programs, extras, lambda key: _language_rank(key, preferred))
+        for name, filename, box, slot in tiles:
             matches = sheets.get(filename.casefold(), ())
             if len(matches) != 1:
                 continue

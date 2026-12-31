@@ -40,6 +40,24 @@ class ExtraContent:
     notice_gaps: tuple[tuple[int, int], ...] = ()
 
 
+def calibration_patch(frame, channel, ocr):
+    """Verify a solid color patch against the printed RGB measurements on the same frame."""
+    w, h = frame.size
+    center = frame.crop((w * 9 // 20, h * 9 // 20, w * 11 // 20, h * 11 // 20))
+    for index, (low, high) in enumerate(center.getextrema()):
+        if high - low > 8 or (low < 48 if index == channel else high > 16):
+            return ExtraContent()
+    if any(max(frame.getpixel((x, h // 2))) > 16 for x in (w // 4, w * 3 // 4)):
+        return ExtraContent()
+    for line in ocr.read(frame):
+        if line.score < .92:
+            continue
+        if match := re.search(r"\((\d{1,5}),\s*(\d{1,5}),\s*(\d{1,5})\)", line.text):
+            if all(bool(int(value)) == (i == channel) for i, value in enumerate(match.groups())):
+                return ExtraContent("Test patterns", True, _preview_png(frame))
+    return ExtraContent()
+
+
 def notice_label(lines, *, card=False):
     """A copyright date or a studio credit on its own is not a warning."""
     text = "".join(normalize("NFKC", line.text) for line in lines if line.score >= .75)
@@ -128,12 +146,13 @@ def _audio_maps(pids):
 def _black_and_silent(path, audio_pids, cancel):
     # Check every decoded frame and every audio stream. A fade to black, an
     # audio presentation, or an incomplete probe must not suppress an extra.
+    # Small UHD placeholders can take longer than real time to decode.
     with media_input(path) as url:
         result = run_command([
             tool_path("FFMPEG_PATH"), "-nostdin", "-hide_banner", "-nostats", "-xerror", "-threads", "2",
             "-i", url, "-map", "0:v:0", *_audio_maps(audio_pids),
             "-vf", "format=yuv420p,blackframe=amount=0:threshold=24", "-af", "volumedetect", "-f", "null", "-",
-        ], capture_output=True, check=True, timeout=15, cancel_event=cancel)
+        ], capture_output=True, check=True, timeout=60, cancel_event=cancel)
     black = re.findall(rb"\bpblack:(\d+)", result.stderr)
     volumes = re.findall(rb"max_volume: (-?[\d.]+) dB", result.stderr)
     return (bool(black) and all(value == b"100" for value in black)

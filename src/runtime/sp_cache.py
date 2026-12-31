@@ -83,7 +83,10 @@ class ExtraCache:
         except OSError:
             return None
         source = sha256(self.version + json.dumps([path, signature, request.still_check]).encode()).digest()
-        sampling = json.dumps([request.seconds, request.startup, request.card_time]).encode()
+        parameters = [request.seconds, request.startup, request.card_time]
+        if request.patch_channel is not None:
+            parameters.append(request.patch_channel)
+        sampling = json.dumps(parameters).encode()
         return source, sha256(source + sampling).digest() if request.recognize else source
 
     def lookup(self, key):

@@ -11,7 +11,9 @@ import subprocess
 
 from src.bdmv import M2TS
 from src.bdmv.chapter import PTS_HZ, chapter_play_item_file_ranges
-from src.bdmv.extra_content import MAX_SP_PROBE_BYTES, ExtraContent, extra_content, inspect_extra, _frame
+from src.bdmv.extra_content import (
+    MAX_SP_PROBE_BYTES, ExtraContent, calibration_patch, extra_content, inspect_extra, _frame,
+)
 from src.core import disc_files
 from src.core.disc_stream import media_input
 from src.core.tool_paths import tool_path
@@ -29,6 +31,7 @@ class ClipRequest:
     startup: bool
     streams: tuple = field(default=(), compare=False, repr=False)
     card_time: float | None = None
+    patch_channel: int | None = None
 
     def format_only(self):
         return replace(self, seconds=0, recognize=False, startup=False)
@@ -136,7 +139,7 @@ def _requests(row, disabled, payload, recognize):
 
 
 def _notice_reel(row, requests):
-    """Sample uniform short, silent cards distributed across a long language reel."""
+    """Sample silent reels of short notice cards or calibration patches."""
     if row.get("duplicate") or row.get("protected"):
         return ()
     if any(t.get("codec_type") in ("audio", "subtitle") for t in row.get("mpls_tracks", ())):
@@ -159,13 +162,21 @@ def _notice_reel(row, requests):
             lengths.pop()
     else:
         return ()
-    if min(lengths) < 1 or max(lengths) > 15 or max(lengths) - min(lengths) > .1:
+    if min(lengths) < 1 or max(lengths) > 15:
         return ()
-    indices = [round((len(lengths) - 1) * i / 4) for i in (0, 4, 1, 2, 3)]
+    calibration = max(lengths) - min(lengths) > .1
+    if calibration:
+        # A run of equally timed primary patches can precede shorter ramps.
+        # Allow a lead-in on the first patch. Test all three colors in order.
+        if not chapter or max(lengths[1:4]) - min(lengths[1:4]) > .1:
+            return ()
+        indices = range(3)
+    else:
+        indices = [round((len(lengths) - 1) * i / 4) for i in (0, 4, 1, 2, 3)]
     if not chapter:
         return tuple(replace(requests[i], recognize=True, seconds=lengths[i]) for i in indices)
 
-    # Reuse one physical stream table for all five seeks. A playlist can omit audio.
+    # Reuse one physical stream table for all seeks. A playlist can omit audio.
     path, = row["m2ts_paths"]
     _, start, _, origin, _ = chapter_play_item_file_ranges(chapter)[0]
     if origin is None:
@@ -178,7 +189,8 @@ def _notice_reel(row, requests):
         return ()
     offset = (start - origin) * 2
     return tuple(ClipRequest(path, False, True, lengths[i], False, streams,
-                             (offset + starts[i]) / PTS_HZ + .4 * lengths[i]) for i in indices)
+                             (offset + starts[i]) / PTS_HZ + .4 * lengths[i],
+                             patch_channel=i if calibration else None) for i in indices)
 
 
 def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
@@ -204,7 +216,10 @@ def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
         picture = await initial
         check()
         content = ExtraContent()
-        if request.recognize and picture.black:
+        if request.patch_channel is not None:
+            if picture.frame is not None:
+                content = calibration_patch(picture.frame, request.patch_channel, ocr)
+        elif request.recognize and picture.black:
             content = ExtraContent("Black screen", True)
         elif picture.streams and (picture.sample or 0 < request.seconds <= 75):
             content = await inspect_extra(request.path, request.seconds, picture.streams, ocr,
@@ -245,7 +260,15 @@ def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
     def finish(row, disabled, payload, requests, reel):
         check()
         special = ""
-        if reel:
+        if reel and reel[0].patch_channel is not None:
+            for patch in reel:
+                _, _, card = resolve(patch)
+                if card.label != "Test patterns":
+                    break
+            else:
+                payload["content"] = card
+                return int(row.get("row") or 0), disabled, special, payload
+        elif reel:
             # Both ends and at least one interior card must independently carry
             # a notice. Unreadable translations in between cannot confirm one.
             detected = []

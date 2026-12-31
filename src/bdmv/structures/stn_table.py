@@ -32,7 +32,9 @@ class STNTable(InfoDict):
             read_index += 1
         self["reserved2"] = unpack_bytes(data, 12, 4)
         read_index = 16
-        data = data[:self["Length"] + 2]
+        # STN is the last field of the bounded PlayItem. Some tables omit
+        # trailing streams from their byte length but include them in the counts.
+        declared_end = self["Length"] + 2
         references = {"SecondaryAudioStreamEntries": 1, "SecondaryVideoStreamEntries": 2}
         for name in self.entry_order:
             self[name] = []
@@ -68,6 +70,10 @@ class STNTable(InfoDict):
                     info_pair["References"] = data[start:read_index]
                     info_pair["StreamReferences"] = tuple(refs)
                 self[name].append(info_pair)
+        # Accept the additional entries only if they account for the entire
+        # remaining item and reproduce the original table byte for byte.
+        if read_index > declared_end and (read_index != len(data) or self.to_bytes() != data):
+            raise ValueError("Invalid STN table length")
         return self
 
     def calculate_display_size(self):

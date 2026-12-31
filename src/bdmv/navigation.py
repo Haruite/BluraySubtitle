@@ -1159,7 +1159,12 @@ def _menu_pages(bdmv, items, item, check_canceled, ocr, language=""):
                     page["source"] = (background, 0, 0)
                     for button in columns:
                         button["vertical_caption"] = vertical_chapter(button, background, ocr)
-        yield from pages
+        languages = {normalize_track_language(code) for source, _, code in rows if source == clip}
+        for page in pages:
+            if len(sources) > 1 and len(languages) == 1 and "und" not in languages:
+                page["ig_language"] = next(iter(languages))
+            page["ig_clip"] = clip
+            yield page
 
 
 def _menu_program_title(bdmv, items, pages, ocr):
@@ -2018,6 +2023,7 @@ def _automatic_buttons(vm, pages, top, entry, menu):
             if (initial and not initial.uncertain and not initial.plays
                     and initial.registers.get(PSR + 11) == page):
                 state = initial.registers
+        counters = {}
         for button in controls[page].values():
             if not button["commands"] or button["id"] in entry.disabled:
                 continue
@@ -2049,6 +2055,21 @@ def _automatic_buttons(vm, pages, top, entry, menu):
                 states.setdefault(target, route.registers)
             if stream and page in states and not button.get("auto") and target != page:
                 settings.setdefault((page, target), []).append((button, route.registers))
+            # Some panels calculate the subtitle number from the focused button
+            # while copying the active audio back into SetStream.
+            subtitle = route.registers.get(PSR + 2)
+            if (page in states and button.get("size") and not button.get("auto") and target != page
+                    and subtitle and subtitle & PSR and 0 < subtitle & 4095 < 255
+                    and state.get(PSR + 1) and state[PSR + 1] == route.registers.get(PSR + 1)):
+                counters.setdefault(bytes(button["commands"]), []).append((button, subtitle & 4095))
+        for code, choices in counters.items():
+            if (len(choices) < 2 or len({(b["x"], b["y"]) for b, _ in choices}) != len(choices)
+                    or len({number - b["id"] for b, number in choices}) != 1
+                    or not any(op & 0xff00001f == 0x51000001 and dst & 0xc000 == 0xc000
+                               for op, dst, _ in struct.iter_unpack(">III", code))):
+                continue
+            for button, number in choices:
+                button["slot"] = f"PG{number}"
 
     # A settings panel may save the selected dub until Play and immediately
     # switch only its forced subtitles. Compare the actual playback choices.
@@ -2077,7 +2098,12 @@ def _automatic_buttons(vm, pages, top, entry, menu):
 def _trace_buttons(vm, pages, top, entry, menu, chapters):
     """Each button starts in the same menu state. Never carry its choices over to another button."""
     actions = []
-    automatic = _automatic_buttons(vm, pages, top, entry, menu)
+    # Localized graphics streams can reuse all page and button numbers.
+    # Trace their incoming register assignments separately.
+    streams = {}
+    for page in pages:
+        streams.setdefault(page.get("ig_clip"), []).append(page)
+    automatic = {clip: _automatic_buttons(vm, screens, top, entry, menu) for clip, screens in streams.items()}
     # Some menus save the audio choice for the playback object and update
     # only subtitles while the menu is open. Locate its SetStream operand.
     audio_registers = set()
@@ -2088,6 +2114,7 @@ def _trace_buttons(vm, pages, top, entry, menu, chapters):
             if opcode == 0x51 and action == 1 and not flags & 128 and dst & PSR:
                 audio_registers.add(dst >> 16 & 4095)
     for page in pages:
+        routes = automatic[page.get("ig_clip")]
         state = _menu_state(entry, menu, page)
         for group in page["bogs"]:
             focused = {}
@@ -2096,10 +2123,14 @@ def _trace_buttons(vm, pages, top, entry, menu, chapters):
                     continue
                 # Invisible dispatchers only have meaningful operands when called
                 # from another button. Their results belong to that visible control.
-                if automatic and button.get("auto") and not button.get("size"):
+                if routes and button.get("auto") and not button.get("size"):
                     continue
-                route = automatic.get((page["id"], button["id"])) or vm.trace(
-                    button["commands"], title=0, initial=state, page=page["id"], button=button["id"], stop=top)
+                route = routes.get((page["id"], button["id"]))
+                # A failed automatic transition can lose a common playback
+                # prefix that the button itself still identifies.
+                if route is None or (route.uncertain and not route.plays):
+                    route = vm.trace(button["commands"], title=0, initial=state, page=page["id"],
+                                     button=button["id"], stop=top)
                 following = ""
                 if (not route.uncertain and len(route.names) > 1 and menu not in route.names
                         and all(name in chapters for name in route.names)):
@@ -2126,12 +2157,19 @@ def _trace_buttons(vm, pages, top, entry, menu, chapters):
                 saved_audio = set()
                 assigned = {}
                 audio_choices = set()
+                subtitle_choices = set()
                 audio_operands = set()
                 for op, dst, src in struct.iter_unpack(">III", button["commands"]):
                     if op == 0x50400001:
                         assigned[dst] = src
                         if dst in audio_registers:
                             saved_audio.add((dst, src))
+                    elif op == 0x50000001:
+                        # Some menus copy a saved audio or subtitle choice
+                        # back into a temporary register before SetStream.
+                        assigned[dst] = assigned.get(src)
+                    elif op >> 24 == 0x50:
+                        assigned.pop(dst, None)
                     if op & 0xff00001f != 0x51000001:
                         continue
                     if dst & PSR:
@@ -2141,9 +2179,15 @@ def _trace_buttons(vm, pages, top, entry, menu, chapters):
                         audio_operands.add(PSR + 1 if op & 0x800000 else audio)
                     if dst & 0xc000 == 0xc000:
                         slots.add(("PG", PSR + 2))
-                # An audio button can restore whichever subtitle was active.
-                # The fixed operand identifies the selected audio in every branch.
-                if len(slots) > 1 and len(audio_choices) == 1 and None not in audio_choices:
+                        subtitle = dst & 4095
+                        subtitle_choices.add(subtitle if op & 0x800000 else assigned.get(subtitle))
+                # A button can set one stream and restore the other. The
+                # fixed operand must agree with the simulated player state.
+                if len(slots) > 1 and audio_choices == {None} and len(subtitle_choices) == 1:
+                    pg = route.registers.get(PSR + 2)
+                    if pg and pg & PSR and pg & 4095 in subtitle_choices:
+                        slots = {("PG", PSR + 2)}
+                elif len(slots) > 1 and len(audio_choices) == 1 and None not in audio_choices:
                     if route.registers.get(PSR + 1) in audio_choices:
                         slots = {("A", PSR + 1)}
                     elif len(audio_operands) == 1 and route.registers.get(key := audio_operands.pop()) in audio_choices:
@@ -2527,10 +2571,15 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
                         marks, _ = _page_targets(buttons, titles, objects, switch, chapters)
                         chapter_buttons.extend(_chapter_buttons(panel, marks, chapters, ocr))
 
-        def remember(caption):
+        localized = {}
+
+        def remember(caption, page=None):
             key = caption.playlist, caption.start
             if caption.text or (caption.episode_label and caption.confidence_percent):
-                captions.setdefault(key, set()).add(caption)
+                if page and not caption.start and (language := page.get("ig_language")):
+                    localized.setdefault(key, {}).setdefault(language, set()).add(caption)
+                else:
+                    captions.setdefault(key, set()).add(caption)
             elif caption.preview:
                 artwork.setdefault(key, {})[caption.preview] = caption
 
@@ -2560,7 +2609,7 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
                 if label:
                     labels.setdefault(targets[0], set()).add(label)
                 if text:
-                    remember(MenuTitle.from_ocr(targets[0], text, score, preview))
+                    remember(MenuTitle.from_ocr(targets[0], text, score, preview), page)
         for page in pages:
             choices = []
             buttons = [button for bog in page["bogs"] for button in bog["buttons"]]
@@ -2663,9 +2712,9 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
                     if button["id"] in ordinals and not mark and ordinals[button["id"]].playlist == name:
                         remember(ordinals[button["id"]])
                     elif button.get("text") and not mark:
-                        remember(MenuTitle(name, button["text"], preview=button_preview(button, page)))
+                        remember(MenuTitle(name, button["text"], preview=button_preview(button, page)), page)
                     elif text and (label or button.get("text") or len(sequence) == 1):
-                        remember(MenuTitle.from_ocr(name, text, score, preview or button_preview(button, page)))
+                        remember(MenuTitle.from_ocr(name, text, score, preview or button_preview(button, page)), page)
                     elif not mark and len(sequence) == 1 and not button_lines(button, page.get("lines", ())):
                         remember(MenuTitle(name, "", usable=False, preview=button_preview(button, page)))
                     if len(sequence) > 1:
@@ -2673,6 +2722,12 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
             if choices:
                 choices.sort(key=lambda choice: choice[:2])
                 groups.append(tuple(dict.fromkeys(name for _, _, name in choices)))
+        # Localized graphics can name the same playback in several languages.
+        # Keep the first readable language in stream order, without discarding
+        # any navigation path or resolving conflicts within that language.
+        for key, languages in localized.items():
+            selected = next((values for values in languages.values() if any(t.usable for t in values)), None)
+            captions.setdefault(key, set()).update(selected or set().union(*languages.values()))
         # A SetStream followed by JumpTitle addresses that playlist, not necessarily the main one.
         selections = []
         for button, slot, label in menu_track_buttons((*pages, *linked_panels), ocr):

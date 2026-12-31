@@ -60,11 +60,18 @@ class PlaylistCandidate:
                 and all(a or b for a, b in zip(shared, shared[1:])))
 
 
-def _short_edit(left: PlaylistCandidate, right: PlaylistCandidate, branches, languages) -> bool:
-    if (abs(left.duration - right.duration) <= 1 or languages.get(left.name) != languages.get(right.name)
-            or not left.interleaved_cut(right)):
+def _short_edit(left: PlaylistCandidate, right: PlaylistCandidate, branches, languages, segments) -> bool:
+    if languages.get(left.name) != languages.get(right.name) or not left.interleaved_cut(right):
         return False
-    if left.name in branches and right.name in branches:
+    declared = left.name in branches and right.name in branches
+    if abs(left.duration - right.duration) <= 1:
+        # A cut can replace scenes at the same clock positions. Require
+        # separately authored source segments for both sides of each edit.
+        if not declared or left.windows[0] != right.windows[0] or left.windows[-1] != right.windows[-1]:
+            return False
+        edits = [(a, b) for a, b in zip(left.windows, right.windows) if a != b]
+        return len(edits) >= 2 and all(a in segments and b in segments and a[1:] == b[1:] for a, b in edits)
+    if declared:
         return True
     # A cut can add only a few seconds. Require separate edits between shared
     # anchors, all extending the same version. Localized inserts commonly
@@ -144,6 +151,16 @@ def _feature_over_extras(primary, ranked, navigation, chapters, menu_minimum):
     """A gallery or play-all can earn a full stream table and mark for every item."""
     info = navigation.info
     current = info.quality[primary.name]
+    # A reel of excerpts inherits the film's stream quality and gets a
+    # scoring boost from every cut. Check containment on the same clip clock.
+    if (chapters and len(primary.windows) >= 3 and len(primary.intervals) == 1
+            and primary.unique_ticks < menu_minimum):
+        for candidate in ranked:
+            other = info.quality.get(candidate.name)
+            if (candidate.unique_ticks >= menu_minimum and len(candidate.windows) == 1
+                    and other and other >= current and candidate.overlap(primary) == 1
+                    and candidate.name in chapters and len(scene_starts(chapters[candidate.name])) >= 3):
+                return candidate
     if current.lossless or current.surround:
         return primary
     chapter = chapters.get(primary.name) if chapters else None
@@ -287,10 +304,13 @@ def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled, ch
         branches = {name for name, tag in navigation.info.project.branches if tag != "Narrative"}
         languages = dict(navigation.picture_languages)
         branches = {n for n in branches if languages.get(n) == languages.get(primary.name)}
+        segments = {n for n, label in navigation.menu_labels if label == "Main feature segment"}
+        sources = {c.windows[0] for c in ranked if c.name in segments and len(c.windows) == 1}
         for candidate in ranked:
             if check_canceled:
                 check_canceled()
-            if min(candidate.duration, primary.duration) < max(candidate.duration, primary.duration) * 0.75:
+            if (candidate.name in segments
+                    or min(candidate.duration, primary.duration) < max(candidate.duration, primary.duration) * 0.75):
                 continue
             # A cut with fewer audio/subtitle slots can have a much smaller STN.
             # Require chaptered programs with repeated, aligned scene replacements.
@@ -302,7 +322,7 @@ def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled, ch
                     and sum(a != b for a, b in zip(candidate.windows, primary.windows)) >= 2):
                 continue
             if any(abs(candidate.duration - other.duration) < max(60.0, max(candidate.duration, other.duration) * 0.01)
-                   and not _short_edit(candidate, other, branches, languages) for other in selected):
+                   and not _short_edit(candidate, other, branches, languages, sources) for other in selected):
                 continue
             overlap = candidate.overlap(primary)
             if primary.name in branches and candidate.name in branches:
