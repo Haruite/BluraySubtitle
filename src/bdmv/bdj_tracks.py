@@ -1,6 +1,7 @@
 """Read BD-J menu artwork and constant layout tables. No JVM or disc application is run."""
 
 from collections import Counter, defaultdict
+from dataclasses import replace
 import re
 import struct
 from zipfile import BadZipFile, ZipFile
@@ -291,6 +292,13 @@ def _playlist_pages(pool, body, extras):
                 pos += end.end()
             else:
                 value = re.fullmatch(_PUSH, item[2], re.S)
+                if not value:
+                    # An action may wrap a playlist lookup and its initial play item.
+                    value = re.fullmatch(rb"\xbb..\x59\x2a\x2a\xb6.." + _PUSH +
+                                         rb"\xb9..\x02\x00\xb6..\x03\xb7..", item[2], re.S)
+                if not value:
+                    # Slideshows cast the lookup result directly to the player type.
+                    value = re.fullmatch(rb"\x2a\xb6.." + _PUSH + rb"\xb9..\x02\x00\xc0..", item[2], re.S)
                 targets[len(targets)] = f"{_number(value[1]):05d}" if value else None
                 pos = item.end()
         if targets and len(targets) == count and (localized or extras.intersection(targets.values())):
@@ -339,6 +347,21 @@ def _playlist_pages(pool, body, extras):
                     ctor = re.search(rb"\xb6.." + _PUSH * 2 + rb"\xb7..\x53?\xb0$", code, re.S)
                     if ctor:
                         yield _number(ctor[1]), targets
+                        continue
+                    # Named pages pass parallel arrays of normal and highlighted controls.
+                    literal = rb"\x59" + _PUSH + _LITERAL + rb"\x53"
+                    layout = re.fullmatch(rb"\xbb..\x59\x2a\xb6.." + _PUSH * 2 +
+                                          rb"(?:" + _PUSH + rb"\xbd..(?:" + literal + rb")+){2}(?:" +
+                                          _LITERAL + rb")?\xb7..\xb0",
+                                          code, re.S)
+                    if not layout:
+                        continue
+                    labels = list(re.finditer(literal, code, re.S))
+                    if [_number(m[1]) for m in labels] != list(range(len(targets))) * 2:
+                        continue
+                    keys = tuple(_literal(pool, m[2]) for m in labels[:len(targets)])
+                    if len(set(keys)) == len(keys):
+                        yield _number(layout[1]), dict(zip(keys, targets.values()))
 
 
 def _page_buttons(pool, body, images, targets):
@@ -347,8 +370,13 @@ def _page_buttons(pool, body, images, targets):
     layers = []
     # A caption can be a direct image or an image placed into a layer array.
     caption = rb"\xb2(..)" + _PUSH * 3 + rb"(?:\xbc\x0a|" + _PUSH + rb"\xb7..\x53)"
-    for m in re.finditer(caption + rb"|\xb7..\x3a(?P<local>.)", body, re.S):
-        if m[1]:
+    named = all(isinstance(key, str) for key in targets)
+    state = rb"|\x59\x03\xb2(?P<normal>..)\x53" if named or b"\xbc\x0a" not in body else b""
+    for m in re.finditer(caption + state + rb"|\xb7..\x3a(?P<local>.)", body, re.S):
+        if state and m["normal"]:
+            if image := images.get(_field(pool, m["normal"])):
+                layers.append((0, 0, image))
+        elif m[1]:
             image = images.get(_field(pool, m[1]))
             if not m[5]:
                 layers.clear()
@@ -358,6 +386,19 @@ def _page_buttons(pool, body, images, targets):
             local[m["local"]] = tuple(dict.fromkeys(key for _, _, key in sorted(layers)))
             layers.clear()
     if not local:
+        return
+    if named:
+        # The renderer pairs control names and widget references by array position.
+        key = rb"\x59" + _PUSH + _LITERAL + rb"\x53"
+        ref = rb"\x59" + _PUSH + rb"([\x2a-\x2d]|\x19.)\x53"
+        table = (_PUSH + rb"\xbd..((?:" + key + rb")+)\xb5..\x2a" +
+                 _PUSH + rb"\xbd..((?:" + ref + rb")+)\xb5..")
+        for match in re.finditer(table, body, re.S):
+            keys = {_number(m[1]): _literal(pool, m[2]) for m in re.finditer(key, match[2], re.S)}
+            refs = {_number(m[1]): local.get(m[2][1:]) for m in re.finditer(ref, match[6], re.S)}
+            if (len(set(keys.values())) == _number(match[1]) == _number(match[5])
+                    and keys.keys() == refs.keys() == set(range(len(keys)))):
+                yield {k: refs[i] for i, k in keys.items() if k in targets}
         return
     item = re.compile(rb"\x59" + _PUSH + rb"\x19(.)\x53", re.S)
     # Layouts may omit trailing navigation controls, never a playback button.
@@ -372,7 +413,7 @@ def _page_buttons(pool, body, images, targets):
             buttons[_number(m[1])] = local.get(m[2])
             pos = m.end()
         if len(buttons) == count:
-            yield tuple(buttons.get(i) for i in range(count))
+            yield buttons
 
 
 def _extra_buttons(classes, images, extras, language_rank):
@@ -381,8 +422,10 @@ def _extra_buttons(classes, images, extras, language_rank):
     layouts = defaultdict(set)
     pages = {}
     create = re.compile(rb"\x59" + _PUSH + rb"(\xbb..)\x59[\x2a-\x2d]+\xb7..\x53", re.S)
+    # Pages use integer position arrays or per-button arrays of image states.
+    markers = (b"\xbc\x0a", b"\x59\x03\xb2")
     for raw in classes:
-        if not (b"\xbc\x0a" in raw or create.search(raw) or b"\x59\x2a" in raw and b"\xc0" in raw):
+        if not (any(m in raw for m in markers) or create.search(raw) or b"\x59\x2a" in raw and b"\xc0" in raw):
             continue
         try:
             pool, body = _constants(raw)
@@ -390,7 +433,7 @@ def _extra_buttons(classes, images, extras, language_rank):
                 actions.extend(_playlist_pages(pool, body, extras))
             for m in create.finditer(body):
                 layouts[_number(m[1])].add(_literal(pool, m[2]))
-            if b"\xbc\x0a" in body:
+            if any(m in body for m in markers):
                 pages[pool[pool[int.from_bytes(body[2:4], "big")]]] = pool, body
         except (KeyError, IndexError, TypeError, ValueError, struct.error):
             continue
@@ -400,7 +443,7 @@ def _extra_buttons(classes, images, extras, language_rank):
         for page in layouts[index].intersection(pages):
             try:
                 for buttons in _page_buttons(*pages[page], images, targets):
-                    for i, layers in enumerate(buttons):
+                    for i, layers in buttons.items():
                         if layers and targets.get(i) in extras:
                             bindings[targets[i]].add(layers)
             except (KeyError, IndexError, ValueError, TypeError, struct.error):
@@ -561,15 +604,82 @@ def compiled_episode_titles(classes, count, preferred):
     return ()
 
 
+def _collection_order(classes, programs):
+    """Cross-check a returned playlist array with the ordered playback calls."""
+    arrays = set()
+    calls = set()
+    item = re.compile(rb"\x59" + _PUSH * 2 + rb"\x4f", re.S)
+    invoke = rb"\xb6.." + _PUSH * 2 + rb"\xb9(..)\x03\x00"
+    for raw in classes:
+        if b"\xbc\x0a" not in raw and b"\xb9" not in raw:
+            continue
+        try:
+            _, body = _constants(raw)
+        except (IndexError, ValueError, struct.error):
+            continue
+        # A localized presentation can be a field holding an array of
+        # playlist IDs. Confirm the same program role at the field's use.
+        fields = {m[1] for m in re.finditer(rb"\xbb..\x59\xb2(..)\x06\xb2..\xb8..", body, re.S)}
+        for match in re.finditer(_PUSH + rb"\xbc\x0a", body, re.S):
+            pos = match.end()
+            names = []
+            while (entry := item.match(body, pos)) and _number(entry[1]) == len(names):
+                names.append(f"{_number(entry[2]):05d}")
+                pos = entry.end()
+            if len(set(names)) != len(names) or len(names) != _number(match[1]):
+                continue
+            if body[pos:pos + 1] == b"\xb0" and len(names) >= 4:
+                arrays.add(tuple(names))
+            elif body[pos:pos + 1] == b"\xb3" and body[pos + 1:pos + 3] in fields:
+                programs.update(names)
+        groups = defaultdict(list)
+        for match in re.finditer(invoke, body, re.S):
+            groups[match[3], match[2]].append(f"{_number(match[1]):05d}")
+        calls.update(tuple(group) for group in groups.values())
+    orders = {order for order in arrays & calls if programs.issuperset(order)}
+    return orders.pop() if len(orders) == 1 else ()
+
+
+def _slide_pages(groups, playlists):
+    """Match the manual and timed variants by page counts at each menu index."""
+    slides = set()
+    variants = defaultdict(list)
+    for role, group in groups.items():
+        if role in (1, 2, 3, 9):
+            continue
+        indices, names = zip(*sorted(group))
+        rows = [playlists[n] for n in names]
+        if not all(len(p.items) >= 3 and p.chapters >= len(p.items) - 1
+                   and len(set(p.items)) == len(p.items)
+                   and all({t.slot for t in item.tracks} == {"V1"} for item in p.items) for p in rows):
+            continue
+        # A non-indexed slideshow still needs an explicit button action.
+        slides.update(names)
+        if len(names) < 2 or indices != tuple(range(len(names))) or len(set(names)) != len(names):
+            continue
+        modes = {"Still" in p.features for p in rows}
+        if len(modes) == 1:
+            variants[tuple(len(p.items) for p in rows), modes.pop()].append(names)
+    pairs = set()
+    for (sizes, held), manuals in variants.items():
+        timed = variants.get((sizes, False), ())
+        if held and len(manuals) == len(timed) == 1:
+            pairs.add(tuple(zip(timed[0], manuals[0])))
+    return slides, pairs
+
+
 def compiled_programs(classes, playlists):
     """Read typed playlist tables in compiled menus with no exported project XML."""
-    from .project_resources import menu_background
+    from .project_resources import label_role, menu_background
 
     credits, extras, features = set(), set(), {}
+    collection_programs = set()
+    galleries = set()
     # Each row constructs a record from the playlist number, role, optional
-    # flags, format, time and language. The numeric roles are application-local.
+    # variant index, format, time and language. The numeric roles are application-local.
     # A long constant can use lconst_0 / lconst_1 instead of ldc2_w.
-    row = rb"\xbb(..)\x59" + _PUSH * 2 + rb"\x03?\xb2..(?:\x14..|[\x09\x0a])\xb2(..)"
+    row = (rb"\xbb(..)\x59" + _PUSH + rb"(?:" + _PUSH + rb"|" + _LITERAL +
+           rb")" + _PUSH + rb"?\xb2..(?:\x14..|[\x09\x0a])\xb2(..)")
     for raw in classes:
         if b"org/bluray/ti/CodingType" not in raw:
             continue
@@ -578,21 +688,48 @@ def compiled_programs(classes, playlists):
         except (IndexError, ValueError, struct.error):
             continue
         tables = defaultdict(lambda: defaultdict(dict))
+        pages = defaultdict(lambda: defaultdict(list))
         for match in re.finditer(row, body, re.S):
             name = f"{_number(match[2]):05d}"
-            if name in playlists:
-                tables[match[1]][_number(match[3])][name] = match[4]
-        for roles in tables.values():
+            if name not in playlists:
+                continue
+            if match[3]:
+                role = _number(match[3])
+            else:
+                # Earlier tables store symbolic roles. VAM denotes value-added material.
+                try:
+                    value = _literal(pool, match[4])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                role = 3 if value.casefold().startswith("vam") else {
+                    "Main feature": 1, "Top menu": 2}.get(label_role(value))
+            # Indexed variants are not additional features. A slide menu can
+            # declare parallel tables of timed and manually advanced pages.
+            if match[5] and role is not None:
+                index = _number(match[5])
+                pages[match[1]][role].append((index, name))
+                if index:
+                    continue
+            tables[match[1]][role][name] = match[6]
+        for table, roles in tables.items():
+            if not roles[1] and any("Repeated clips" in playlists[n].features for n in roles[2]):
+                collection_programs.update(roles[3])
+                continue
             # Confirm this table's feature and menu against the disc itself
             # before using the bonus program (3) and localized dub-card (9) roles.
             # A menu can hold its final frame indefinitely instead of looping.
             menus = (playlists[n] for n in roles[2])
-            if not any(menu_background(p) or (len(p.items) == 1 and p.items[0].still == 2
-                       and {t.slot for t in p.items[0].tracks} == {"V1", "A1"}) for p in menus):
+            if not any(menu_background(p) or (p.items and p.items[-1].still == 2
+                       and {t.slot for t in p.items[-1].tracks} == {"V1", "A1"}
+                       and all(not item.still and replace(item, connection=p.items[-1].connection, still=2)
+                               == p.items[-1] for item in p.items[:-1])) for p in menus):
                 continue
             if not any(playlists[n].duration >= 600 * 45000 for n in roles[1]):
                 continue
             extras.update(roles[3])
+            slides, pairs = _slide_pages(pages[table], playlists)
+            extras.update(slides)
+            galleries.update(pairs)
             try:
                 fields = {n: _field(pool, ref) for n, ref in roles[1].items()}
                 features.update(_picture_languages(classes, fields) if len(fields) > 1 else dict.fromkeys(fields, ""))
@@ -603,7 +740,8 @@ def compiled_programs(classes, playlists):
                 if pl.items and pl.duration <= 90 * 45000 and all(
                         t.slot.startswith(("V", "MVC", "DV")) for item in pl.items for t in item.tracks):
                     credits.add(name)
-    return sorted(credits), extras, features
+    order = _collection_order(classes, collection_programs) if not features and len(collection_programs) >= 4 else ()
+    return sorted(credits), extras, features, order, galleries
 
 
 def setup_track(name):
@@ -692,7 +830,8 @@ def read_tiles(folder, entries, check, backups):
             break
         else:
             continue
-        for key, (x, y, w, h) in rectangles:
+        for key, box in rectangles:
+            x, y, w, h = box if box is not None else (0, 0, *bitmap.size)
             if check:
                 check()
             if not (0 <= x < x + w <= bitmap.width and 0 <= y < y + h <= bitmap.height and w * h <= 1048576):

@@ -269,6 +269,12 @@ def _inventory(disc, check_cancel, image):
                   or path.parent.name in ("PLAYLIST", "CLIPINF", "BDJO")
                   and path.suffix.lower() in (".mpls", ".clpi", ".bdjo")):
                 files[relative] = path
+    for folder in (disc.root, disc.root / "BACKUP"):
+        for name in ("index.bdmv", "MovieObject.bdmv"):
+            path = folder / name
+            key = path.relative_to(disc.root).as_posix()
+            if key not in files and (actual := disc_files.navigation_path(path)):
+                files[key] = actual
     return files
 
 

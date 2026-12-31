@@ -13,6 +13,7 @@ import pycountry
 
 from src.core import disc_files
 from src.core.media_language import normalize_track_language
+from .access_points import VIDEO_FRAME_RATES
 from .auto_selection import compilation_parts
 from .chapter import PTS_HZ, scene_starts
 from .control_data import Reader
@@ -20,7 +21,7 @@ from .project_resources import (
     ResourceTitle, feature_tag, label_role, menu_background, playback_key, playlist_resources, project_documents,
     project_files, project_marks, project_records, properties,
 )
-from .track_names import TrackName, _compatible, _language
+from .track_names import TrackName, _compatible, _language, commentary
 
 
 @dataclass
@@ -136,6 +137,9 @@ class MenuProject:
                 if label and label.confidence is None and total:
                     self.conflicts.append((name, "BD-J", "Track mismatch", f"{slot} · {label.text}"))
                 self.tracks.pop((name, slot), None)
+            # A menu can reuse an audio description template for commentary.
+            # A verified caption for the slot supersedes that template hint.
+            if supported * 2 <= total or label and label.accepted(92) and commentary(label.text):
                 self.descriptions.get(name, set()).discard(slot)
 
 
@@ -282,7 +286,7 @@ def _binary_role(title, playlist, chapter):
             return "Black screen"
         if "warn" in tokens:
             return "Playback notice"
-    if key.startswith(("sf gallery ", "sf gal inst ")):
+    if re.match(r"sf (?:gallery\d*|gal inst) ", key):
         return "Image gallery"
     if key.startswith(("seg menuselectorpage", "seg ultraplaypage", "seg resume ", "menuselectorpage",
                        "ultraplaypage", "resumepage", "tmpl splash", "tmpl loop")):
@@ -345,6 +349,15 @@ def _binary(project, source, data, playlists, chapters, check):
                     items = items[:1]
             if count != len(items) and not (count == 1 and tag is not None):
                 reason = "Clip mismatch"
+                # A gallery can be one authored reel split into contiguous
+                # PlayItems at the page boundaries. Verify the whole clock.
+                if (role == "Image gallery" and count == 1 and name in chapters
+                        and abs(playlist.duration / 45000 - seconds) <= .1
+                        and all((a.clip, a.stc, a.end) == (b.clip, b.stc, b.start)
+                                for a, b in zip(items, items[1:]))):
+                    clock, mismatch, _ = _binary_tracks(data, position, typed, count, items)
+                    if clock and not mismatch and _chapter_match(clock, position, typed, chapters[name]):
+                        reason = ""
                 # A reauthored menu may shorten or extend only the repeated tail.
                 # The count difference must account for the full duration difference.
                 if role == "Top menu" and count and all(_window(i) == _window(items[-1]) for i in items[count:]):
@@ -686,6 +699,7 @@ def _xml_metadata(project, files, playlists, chapters, tables, documents):
     tables = tables.get(roots.pop(), {}) if len(roots) == 1 else {}
     features = {}
     numbered = defaultdict(set)
+    scene_tables = defaultdict(dict)
     movies = defaultdict(set)
     moments = _buttons(tables.get("tblMoments_res.qct", {}))
     buttons = _buttons(tables.get("tblMain_res.qct", {}))
@@ -702,9 +716,14 @@ def _xml_metadata(project, files, playlists, chapters, tables, documents):
         parts = re.findall(r"[a-z]+|\d+", text.casefold())
         if (name in chapters and (attrs.get("key") or entry.source.lower().endswith("/disc.xml"))
                 and count.isdecimal() and len(count) <= 5):
-            actual = len(_entry_times(chapters[name]))
+            marks = _entry_times(chapters[name])
+            actual = len(marks)
             if actual != int(count):
-                project.conflicts.append((name, entry.source, "Chapter mismatch", f"{text} · {count} → {actual}"))
+                # A published scene count can exclude the terminal stop.
+                # This tolerance alone does not establish a feature binding.
+                if not (actual > 1 and int(count) == actual - 1
+                        and 0 < chapters[name].timeline.duration - marks[-1] <= 2 * PTS_HZ):
+                    project.conflicts.append((name, entry.source, "Chapter mismatch", f"{text} · {count} → {actual}"))
             elif (entry.reason in ("", "Unverified reference") and actual > 1
                   and len(parts) == 2 and parts[0] == "feature" and parts[1].isdecimal()):
                 # A multi-film disc can bind its individual features by
@@ -747,6 +766,9 @@ def _xml_metadata(project, files, playlists, chapters, tables, documents):
                                 abs(tick / 90 - (int(stamp) - int(values[0]))) > 2
                                 for tick, stamp in zip(marks, values)):
                             project.conflicts.append((name, entry.source, "Chapter mismatch", text))
+                        else:
+                            directory = entry.source.partition("/")[0].removesuffix(".jar")
+                            scene_tables[directory][name] = scene_starts(chapter)
             elif len(parts) >= 3 and parts[0] == "mt" and parts[1].isdecimal():
                 index = int(parts[1])
                 if (0 < index < len(moments) and moments[0].casefold() == "play all"
@@ -787,6 +809,7 @@ def _xml_metadata(project, files, playlists, chapters, tables, documents):
             if title and title in extras and (children := _buttons(table)):
                 labels.extend(f"{title} - {child}" for child in children if child)
         project.match_bonus_buttons([TrackName(" ".join(t.split()), "BD-J menu") for t in labels if t], extras)
+    return scene_tables
 
 
 def _states(project, files, playlists):
@@ -851,6 +874,74 @@ def _states(project, files, playlists):
 
 def _window(item):
     return item.clip, item.stc, item.start, item.end, item.angles, item.angle_stcs
+
+
+def _feature_properties(files, playlists, preferred):
+    """Distinguish a default feature from edits for specific menu languages."""
+    groups = set()
+    for path, data in files.items():
+        if not path.lower().endswith(".properties"):
+            continue
+        fields = properties(data)
+        branches = {}
+        for key, value in fields.items():
+            parts = key.split(".")
+            if (len(parts) not in (2, 3) or parts[0] != "feature" or not parts[1].isdecimal()
+                    or not value.isdecimal() or len(value) > 5):
+                continue
+            tag = parts[2] if len(parts) == 3 else ""
+            if tag and (len(tag) != 3 or not pycountry.languages.get(alpha_3=tag)):
+                continue
+            name = value.zfill(5)
+            playlist = playlists.get(name)
+            clock = fields.get(key + ".duration", "")
+            if not playlist or not re.fullmatch(r"[0-9]{2}(?::[0-9]{2}){3}", clock):
+                continue
+            rates = {item.video_format[1] if item.video_format else None for item in playlist.items}
+            rate = VIDEO_FRAME_RATES.get(rates.pop()) if len(rates) == 1 else None
+            h, m, s, f = map(int, clock.split(":"))
+            if not rate or m >= 60 or s >= 60 or f >= round(rate):
+                continue
+            # Non-drop timecode counts nominal frames, including at 23.976 fps.
+            frames = ((h * 60 + m) * 60 + s) * round(rate) + f
+            if round(playlist.duration / 45000 * rate) == frames:
+                branches.setdefault(parts[1], {})[tag] = name
+        if len(branches) != 1:
+            continue
+        choices, = branches.values()
+        if "" not in choices or len(choices) < 2:
+            continue
+        # Identical picture windows can have a more complete stream table
+        # under another ID. Leave that choice to normal playlist ranking.
+        if len({tuple(map(_window, playlists[n].items)) for n in choices.values()}) > 1:
+            groups.add(tuple(sorted(choices.items())))
+    if len(groups) == 1:
+        choices = dict(groups.pop())
+        return [(choices.get(preferred, choices[""]), ""), *((n, tag) for tag, n in choices.items() if tag)]
+    return []
+
+
+def _shared_scenes(project, playlists, chapters):
+    """Carry only scene pictures across copies with the same video and chapter boundaries."""
+    if not project.scenes:
+        return
+    groups = defaultdict(list)
+    for name, playlist in playlists.items():
+        if name not in chapters or playlist.duration < 600 * 45000:
+            continue
+        starts = scene_starts(chapters[name])
+        if len(starts) < 3:
+            continue
+        windows = tuple((_window(i), next((t.pid for t in i.tracks if t.slot == "V1"), None))
+                        for i in playlist.items)
+        if all(pid is not None for _, pid in windows):
+            groups[windows, starts].append(name)
+    for names in groups.values():
+        pictures = [project.scenes[n] for n in names if n in project.scenes]
+        if pictures and all(p == pictures[0] for p in pictures):
+            for name in names:
+                if name not in project.scenes:
+                    project.scenes[name] = pictures[0].copy()
 
 
 def _assembled_feature(project, playlists, chapters):
@@ -1041,8 +1132,8 @@ def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred="", r
     _states(project, files, playlists)
     documents = dict(project_documents(files))
     _stream_menus(project, bdmv, files, documents, playlists, preferred, check)
-    _xml_metadata(project, files, playlists, chapters,
-                  {k: {name: rows for name, (_, rows) in t.items()} for k, t in tables.items()}, documents)
+    localized = {k: {name: rows for name, (_, rows) in t.items()} for k, t in tables.items()}
+    scene_tables = _xml_metadata(project, files, playlists, chapters, localized, documents)
     for source, data in files.items():
         if source.lower().endswith("/bluray_project.bin"):
             features, layout = _binary(project, source, data, playlists, chapters, check)
@@ -1078,7 +1169,11 @@ def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred="", r
                         lang = pycountry.languages.get(alpha_3=code)
                         if suffix and lang:
                             project.add_track(name, slot, TrackName(f"{lang.name} {suffix}", "BD-J menu"))
-    programs = project_artwork(project, folder, files, bindings, playlists, chapters, ocr, check, preferred, documents)
+    programs = project_artwork(project, folder, files, bindings, playlists, chapters, ocr, check, preferred,
+                               documents, scene_tables)
+    if not project.branches and not project.episodes and not project.movies:
+        project.branches.extend(_feature_properties(files, playlists, preferred))
+    _shared_scenes(project, playlists, chapters)
     _assembled_feature(project, playlists, chapters)
     _segments(project, playlists)
     _compilations(project, playlists, chapters, programs or set())

@@ -422,18 +422,30 @@ def playlist_notes(disc, series, t, threshold):
         if (not title or title.playlist in contents or disc.audio_roles.get(title.playlist)
                 or title.heading.casefold() in menu_vocabulary().get("controls", ())
                 or group_kinds.get(title.playlist) == "compilation"
-                or title.playlist not in chapters_by_name or len(scene_starts(chapters_by_name[title.playlist])) > 1):
+                or title.playlist not in chapters_by_name):
             continue
         original = disc.structures[title.playlist]
         primary = [next((t for t in item.tracks if t.slot == "A1"), None) for item in original.items]
         if not all(primary) or original.pip or any(item.still for item in original.items):
             continue
+        starts = scene_starts(chapters_by_name[title.playlist])
         for name in group:
             other = disc.structures[name]
-            if (name not in titles and name not in contents and name not in disc.popup_free and not other.pip
-                    and name in chapters_by_name and len(scene_starts(chapters_by_name[name])) <= 1
-                    and not disc.audio_roles.get(name) and not any(item.still for item in other.items)
-                    and all(track in item.tracks for track, item in zip(primary, other.items))):
+            if (name in titles or name in contents or name in disc.popup_free or other.pip
+                    or name not in chapters_by_name or disc.audio_roles.get(name)
+                    or any(item.still for item in other.items)):
+                continue
+            scenes = scene_starts(chapters_by_name[name])
+            if len(starts) <= 1 and len(scenes) <= 1:
+                if all(track in item.tracks for track, item in zip(primary, other.items)):
+                    titles[name].append(title)
+            # A chaptered extra can have a second presentation without
+            # interactive graphics. Keep its own chapter table and controls.
+            elif (scenes == starts and len(original.items) == len(other.items)
+                  and all(kind == 3 for p in (original, other) for kind, _ in p.subpaths)
+                  and all(replace(a, mask=b.mask, tracks=tuple(t for t in a.tracks if not t.slot.startswith('IG')))
+                          == replace(b, tracks=tuple(t for t in b.tracks if not t.slot.startswith('IG')))
+                          for a, b in zip(original.items, other.items))):
                 titles[name].append(title)
     positions = {}
     if series and mains:

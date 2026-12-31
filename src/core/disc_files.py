@@ -165,6 +165,18 @@ def backup_path(path):
     return None
 
 
+def navigation_path(path):
+    """Prefer the exact spelling and accept only an unambiguous case variant."""
+    if isfile(path):
+        return path
+    try:
+        matches = [n for n in listdir(path.parent) if n.casefold() == path.name.casefold()
+                   and isfile(path.parent / n)]
+    except OSError:
+        return None
+    return path.parent / matches[0] if len(matches) == 1 else None
+
+
 def read_control(path, parse):
     """Keep the logical disc path for associations, returning the actual source for extraction."""
     path = Path(path)
@@ -173,6 +185,8 @@ def read_control(path, parse):
         return parse(read_bytes(path)), path
     except errors as primary:
         backup = backup_path(path)
+        if backup is not None and path.name.lower() in ("index.bdmv", "movieobject.bdmv"):
+            backup = navigation_path(backup)
         if backup is None or not isfile(backup):
             raise
         try:

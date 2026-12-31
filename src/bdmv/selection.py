@@ -131,7 +131,7 @@ def _complete_cut(primary, ranked, issues, chapters):
     return matches[0] if len(matches) == 1 else primary
 
 
-def _scene_index(navigation, name, chapter):
+def _scene_index(navigation, name, chapter, program=None):
     """Match scene previews and HDMV jumps to visible chapters, ignoring a terminal stop."""
     starts = scene_starts(chapter)
     if len(starts) < 3:
@@ -144,7 +144,18 @@ def _scene_index(navigation, name, chapter):
             index = chapter.mark_chapters[play.mark]
             if index is not None:
                 indexed.add(index + 1)
-    return indexed.issuperset(range(1, len(starts) + 1))
+    if indexed.issuperset(range(1, len(starts) + 1)):
+        return True
+    # A richer presentation may append unindexed notices. Require the complete
+    # source program and all its scene jumps, allowing one tick on the MPLS clock.
+    if program is None:
+        return False
+    original = scene_starts(program)
+    count = len(original)
+    return (3 <= count < len(starts) and starts[count] == program.timeline.duration
+            and indexed.issuperset(range(1, count + 1))
+            and source_ranges(chapter)[:len(program.in_out_time)] == source_ranges(program)
+            and all(abs(a - b) <= 2 for a, b in zip(starts, original)))
 
 
 def _feature_over_extras(primary, ranked, navigation, chapters, menu_minimum):
@@ -188,6 +199,12 @@ def _feature_over_extras(primary, ranked, navigation, chapters, menu_minimum):
         if (not other.lossless or other.height < 720
                 or candidate.unique_ticks < max(30 * 60 * 45000, primary.unique_ticks / 2)):
             continue
+        # Multiple long loops can inflate even a score weighted by the
+        # distinct item count. Compare the actual source coverage instead.
+        if (longer and not primary.windows and candidate.windows and other.surround
+                and primary.unique_ticks * 8 <= primary.duration * 45000
+                and primary.unique_ticks < menu_minimum and other > current):
+            return candidate
         if 0 < current.height < 720:
             return candidate
         stronger_mix = (compilation and other.surround and other.subtitles
@@ -215,7 +232,25 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
         buttons = {navigation.feature}
     elif navigation.info.project.movies:
         buttons = set(navigation.info.project.movies)
-    target = next((c for c in ranked if c.name in buttons and c.unique_ticks >= menu_minimum), None)
+    # A season finale can be shorter than a documentary on the same disc.
+    # Only an authored episode sequence can bypass the menu duration floor.
+    episodes = navigation.info.project.episodes
+    verified = episodes if episodes in navigation.sequences else ()
+    target = next((c for c in ranked if c.name in buttons
+                   and (c.unique_ticks >= menu_minimum or c.name in verified)), None)
+    # A long documentary can be the only qualifying group button. The
+    # chapter grid may jump straight to marks, bypassing the group entirely.
+    if (target and chapters and not navigation.feature and not navigation.sequences
+            and not navigation.info.project.movies and target.name in chapters
+            and (current := navigation.info.quality.get(target.name))
+            and not _scene_index(navigation, target.name, chapters[target.name])):
+        indexed = [c for c in ranked if c.unique_ticks >= target.unique_ticks and c.name in chapters
+                   and (quality := navigation.info.quality.get(c.name)) and quality > current
+                   and quality.lossless and quality.surround and quality.height >= 720
+                   and _scene_index(navigation, c.name, chapters[c.name], chapters[target.name])]
+        if len(indexed) == 1:
+            target, = indexed
+            buttons.add(target.name)
     primary = target or ranked[0]
     initial = primary.name
     if not target and chapters and navigation.info.validation:

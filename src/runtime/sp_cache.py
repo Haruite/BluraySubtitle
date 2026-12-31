@@ -86,6 +86,8 @@ class ExtraCache:
         parameters = [request.seconds, request.startup, request.card_time]
         if request.patch_channel is not None:
             parameters.append(request.patch_channel)
+        if request.patch_series:
+            parameters.append("patch series")
         sampling = json.dumps(parameters).encode()
         return source, sha256(source + sampling).digest() if request.recognize else source
 

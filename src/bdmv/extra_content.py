@@ -49,7 +49,14 @@ def calibration_patch(frame, channel, ocr):
             return ExtraContent()
     if any(max(frame.getpixel((x, h // 2))) > 16 for x in (w // 4, w * 3 // 4)):
         return ExtraContent()
-    for line in ocr.read(frame):
+    # Dim measurement text on an HDR card can be much darker than
+    # the patch. Stretch only the margin, preserving the original preview.
+    lines = ocr.read(frame)
+    if not any(line.score >= .92 and "(" in line.text for line in lines):
+        from PIL import ImageOps
+        margin = frame.crop((0, h * 3 // 4, w, h))
+        lines = ocr.read(ImageOps.autocontrast(margin.convert("L")).convert("RGB"))
+    for line in lines:
         if line.score < .92:
             continue
         if match := re.search(r"\((\d{1,5}),\s*(\d{1,5}),\s*(\d{1,5})\)", line.text):

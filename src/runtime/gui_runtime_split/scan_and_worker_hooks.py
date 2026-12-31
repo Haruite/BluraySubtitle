@@ -256,7 +256,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                     row['representative'] = os.path.join(stream_dir, longest.stem + '.m2ts')
                 if not protected and (0 < seconds <= 75 or len(m2ts_paths) > 4):
                     row['durations'] = clip_durations(stream_dir, playlist.chapter.timeline.items)
-                elif not protected and len(playlist.chapter.timeline.items) == 1:
+                elif not protected and len(m2ts_paths) == 1:
                     row['notice_chapter'] = playlist.chapter
 
         if not rows:

@@ -32,9 +32,10 @@ class ClipRequest:
     streams: tuple = field(default=(), compare=False, repr=False)
     card_time: float | None = None
     patch_channel: int | None = None
+    patch_series: bool = False
 
     def format_only(self):
-        return replace(self, seconds=0, recognize=False, startup=False)
+        return replace(self, seconds=0, recognize=False, startup=False, patch_series=False)
 
 
 @dataclass
@@ -45,6 +46,7 @@ class Picture:
     sample: bytes | None = None
     frame: object = None
     complete: bool = True
+    patches: tuple = ()
 
 
 def _still_sample(path, cancel):
@@ -61,6 +63,28 @@ def _still_sample(path, cancel):
     if len(result.stdout) not in (size, size * 2):
         raise ValueError("Incomplete still image sample")
     return len(result.stdout) == size, result.stdout[:size]
+
+
+def _patch_frames(path, cancel):
+    """Sample distinct keyframes of a compact, video-only calibration stream."""
+    from PIL import Image
+
+    # Without MPLS marks the length of a card is unknown. Skip duplicate
+    # keyframes and allow one black leader before the three primary colors.
+    with media_input(path) as url:
+        result = run_command([
+            tool_path("FFMPEG_PATH"), "-v", "error", "-nostdin", "-threads", "2", "-skip_frame", "nokey",
+            "-i", url, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", "trim=end_frame=64,scale=768:432,mpdecimate",
+            "-frames:v", "4", "-fps_mode", "passthrough", "-pix_fmt", "rgb24", "-threads", "1", "-f", "rawvideo", "-",
+        ], capture_output=True, check=True, timeout=15, cancel_event=cancel)
+    size = 768 * 432 * 3
+    if len(result.stdout) not in (3 * size, 4 * size):
+        return ()
+    frames = [Image.frombytes("RGB", (768, 432), result.stdout[i:i + size])
+              for i in range(0, len(result.stdout), size)]
+    if max(high for _, high in frames[0].getextrema()) <= 12:
+        frames.pop(0)
+    return tuple(frames[:3]) if len(frames) >= 3 else ()
 
 
 def _decode(request, cancel):
@@ -103,7 +127,9 @@ def _decode(request, cancel):
                                      and {str(s.get("pid")) for s in videos} == {"4113", "4117"}):
             return picture
         picture.streams = streams
-        if not picture.sample and 0 < request.seconds <= 75:
+        if request.patch_series and not picture.still:
+            picture.patches = _patch_frames(path, cancel)
+        elif not picture.sample and 0 < request.seconds <= 75:
             check()
             if request.card_time is not None:
                 picture.frame = _frame(path, request.card_time, cancel, 1)
@@ -133,8 +159,10 @@ def _requests(row, disabled, payload, recognize):
     durations = row.get("durations") or {}
     # A playlist's STN can hide physical tracks. Reuse only an actual clip PMT.
     streams = tuple(row.get("clip_tracks") or ()) if len(paths) == 1 else ()
+    patches = (inspect and still and seconds > 75 and len(streams) == 1
+               and streams[0].get("codec_type") == "video" and not row.get("mpls_path"))
     return tuple(ClipRequest(p, still, inspect, durations.get(p, seconds) if inspect else 0,
-                             inspect and bool(row.get("startup")), streams)
+                             inspect and bool(row.get("startup")), streams, patch_series=patches)
                  for p in (sorted(paths, key=lambda p: -durations.get(p, 0)) if inspect else paths))
 
 
@@ -152,17 +180,24 @@ def _notice_reel(row, requests):
         starts = timeline.marks
         if len(starts) < 8 or starts[0] or len(row["m2ts_paths"]) != 1:
             return ()
+        # One file can be split into one PlayItem per card. Offsets from
+        # the first IN time are valid only on a continuous source clock.
+        items = timeline.items
+        if not items or any(a.stem != b.stem or a.stc != b.stc or a.source_in + a.end - a.start != b.source_in
+                            for a, b in zip(items, items[1:])):
+            return ()
         if timeline.duration - starts[-1] < PTS_HZ / 2:
             starts = starts[:-1]
         lengths = [(end - start) / PTS_HZ for start, end in zip(starts, (*starts[1:], timeline.duration))]
-    elif len(requests) >= 8 and requests[0].still_check:
+    elif len(requests) >= 5 and requests[0].still_check:
+        # Require five distinct samples even after dropping a short tail.
         durations = row.get("durations", {})
         lengths = [durations.get(request.path, 0) for request in requests]
         if 0 < lengths[-1] < .5:
             lengths.pop()
     else:
         return ()
-    if min(lengths) < 1 or max(lengths) > 15:
+    if len(lengths) < 5 or min(lengths) < 1 or max(lengths) > 15:
         return ()
     calibration = max(lengths) - min(lengths) > .1
     if calibration:
@@ -216,7 +251,12 @@ def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
         picture = await initial
         check()
         content = ExtraContent()
-        if request.patch_channel is not None:
+        if picture.patches:
+            for channel, frame in enumerate(picture.patches):
+                content = calibration_patch(frame, channel, ocr)
+                if not content.omit:
+                    break
+        elif request.patch_channel is not None:
             if picture.frame is not None:
                 content = calibration_patch(picture.frame, request.patch_channel, ocr)
         elif request.recognize and picture.black:
@@ -307,7 +347,9 @@ def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
                 special = "single_frame" if len(requests) == 1 else "multi_frame"
             if recognize and still and black and len(requests) > 1:
                 payload["content"] = ExtraContent("Black screen", True)
-            elif first.recognize:
+            elif first.recognize and not payload["content"].omit:
+                # A format probe of the whole stream cannot invalidate the
+                # independently verified cards at authored chapter positions.
                 content = extra_content(cards, startup=first.startup, count=len(requests))
                 if not row.get("protected") or content.label == "Black screen":
                     payload["content"] = content

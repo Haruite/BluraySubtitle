@@ -1,6 +1,6 @@
 {
   "volume_suffix": "(?:[\\s._-]*(?:(?<![a-z])(?:vol(?:ume)?|disc|disk|bd|d|blu[ -]?ray(?:[ ._-]+box)?|box)[\\s._-]*\\d+|(?<![a-z])(?:episodes?|ep)[ ._-]*\\d+\\s*[-~〜–]\\s*\\d+|本編ディスク|第?\\d+[話话](?:\\s*[~〜\\-–]\\s*第?\\d+[話话])?|(?:第?[一二三四五六七八九十\\d]+|[上下中])[巻卷松](?:\\s+\\d{1,3})?|(?<=\\s)[上下中]|(?:特典|bonus|special|extras?)\\s*(?:disc|disk|ディスク|bd)\\s*\\d*))+$",
-  "season_label": "(?:(?<![a-z])season\\s*\\d+|\\d+(?:st|nd|rd|th)\\s+season\\b|第[一二三四五六七八九十\\d]+期|シーズン\\s*\\d*)",
+  "season_label": "(?:(?<![a-z])(?:season|series)\\s*\\d+|\\d+(?:st|nd|rd|th)\\s+season\\b|第[一二三四五六七八九十\\d]+期|シーズン\\s*\\d*)",
   "bonus_disc": "特典\\s*\\([^()]*disc\\)$|(?:特典|映像特典|ボーナス)\\s*(?:ディスク|disc|disk|bd|盘|盤)|(?:^|[\\s._\\[(-])(?:bonus|special|extras?)[ ._-]*(?:disc|disk|blu-ray|bd)(?:\\b|\\d)|(?:^|[ ._-])(?:bonus|extras?|sp|特典|tokuten[ ._-]+(?:bd|disc|disk))(?:[ ._-]*\\d+)?$",
   "episode_cardinals": {
     "eng": ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"],

@@ -71,11 +71,18 @@ def menu_background(playlist):
     if not playlist or len(playlist.items) < 20 or playlist.duration < 600 * 45000:
         return False
     loop = playlist.items[-1]
-    if not 5 * 45000 <= loop.end - loop.start <= 180 * 45000:
+    if loop.end - loop.start < 5 * 45000:
         return False
     slots = {track.slot for track in loop.tracks}
     if not {"V1", "A1"} <= slots or slots - {"V1", "A1", "DV1", "MVC1"}:
         return False
+    # For long backgrounds require an exact repetition of the entire
+    # presentation, including its soundtrack, without an intro or angles.
+    if loop.end - loop.start > 180 * 45000:
+        # Only the first item lacks an incoming seamless connection.
+        first, *repeats = playlist.items
+        return (not loop.angles and replace(first, connection=loop.connection) == loop
+                and all(item == loop for item in repeats))
     for repeats, item in enumerate(reversed(playlist.items)):
         if item.angles or (item.clip, item.start, item.end, item.stc) != (loop.clip, loop.start, loop.end, loop.stc):
             intro = playlist.duration - repeats * (loop.end - loop.start)
@@ -102,16 +109,24 @@ def project_records(data):
         end = start + match[1][0]
         if end + 4 > len(data):
             continue
-        typed = data[end + 6:end + 10] in (b"\x00\x022D", b"\x00\x023D")
+        # Typed projects store a length-prefixed asset ID before the
+        # four-byte playlist number. An empty ID takes only its length.
+        size = int.from_bytes(data[end:end + 2], "big")
+        pos = end + 2 + size
+        typed = data[pos + 4:pos + 8] in (b"\x00\x022D", b"\x00\x023D")
         try:
             title = data[start:end].decode("utf-8")
+            if typed and size and not data[end + 2:pos].decode("utf-8").isprintable():
+                continue
         except UnicodeDecodeError:
             continue
         if not title.isprintable():
             continue
         # The wider playlist number predates the 2D/3D tag. Its PlayItems
         # still use the legacy layout. Locate the clock before choosing a width.
-        for width in ((6,) if typed else (4, 6)):
+        if typed:
+            end = pos
+        for width in ((4,) if typed else (4, 6)):
             number = int.from_bytes(data[end:end + width], "big")
             if number > 99999 or end + width > len(data):
                 continue

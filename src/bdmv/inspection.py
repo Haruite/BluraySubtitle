@@ -381,6 +381,8 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
 
     def control(name, parse, default):
         path = bdmv / name
+        if path.parent == bdmv:
+            path = disc_files.navigation_path(path) or path
         try:
             if inventory is not None and path in inventory.navigation_files:
                 try:

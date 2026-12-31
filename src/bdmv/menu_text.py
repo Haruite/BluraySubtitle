@@ -1188,7 +1188,11 @@ def button_text(button, lines, mark=None, *, ocr=None):
     # OCR may return the right half first. Adjacent lines can overlap at their edges.
     if len(boxes) > 1:
         row = next(text_rows(boxes))
-        if len(row) == len(boxes) and all(a.right <= b.left for a, b in zip(row, row[1:])):
+        # A detector can include the edge of the next word. Preserve the
+        # reading order when only the margins of distinct words overlap.
+        if len(row) == len(boxes) and all(
+                4 * (a.right - b.left) <= min(a.right - a.left, b.right - b.left)
+                for a, b in zip(row, row[1:])):
             boxes = row
     text = " ".join(b.text.strip() for b in boxes).lstrip(bullets + " ").strip("<> ")
     # A quoted Play button can launch the entire program at mark zero.
@@ -1955,6 +1959,20 @@ def chapter_label_areas(marks, page, headings=None):
                 anchors.setdefault((name, h), {})[number] = offset
     verified = {key: min(offsets.values()) - 4 for key, offsets in anchors.items()
                 if len(offsets) >= 2 and max(offsets.values()) - min(offsets.values()) <= 8}
+    # Some pages place the counters below the active rectangles. Confirm
+    # their column positions against the jumps before treating the buttons
+    # as pictures. Text inside a film still is not its chapter caption.
+    strips = set()
+    for key, buttons in rows.items():
+        _, y, h = key
+        if len(buttons) < 3 or h < 32 or any(b["size"][0] <= h for b, _ in buttons):
+            continue
+        numbers = {n for b, n in buttons for line in lines
+                   if y + h <= line.top < y + h * 1.5 and line.score >= .92 and line.text.isdecimal()
+                   and len(line.text) <= 4 and int(line.text) == n + 1
+                   and abs(line.left + line.right - 2 * b["x"] - b["size"][0]) < b["size"][0] / 4}
+        if len(numbers) * 2 > len(buttons):
+            strips.add(key)
     label_rows = _chapter_label_rows(rows, lines, headings)
     # Some scene menus print the actual title between a thumbnail and
     # a generic chapter counter. Verify the counter against the jump.
@@ -1976,6 +1994,9 @@ def chapter_label_areas(marks, page, headings=None):
     for button, target in marks:
         w, h = button.get("size", (0, 0))
         x, y = button["x"], button["y"]
+        if (target[0], y, h) in strips and not button.get("thumbnail"):
+            yield dict(button, thumbnail=Line("", 0, x, y, x + w, y + h, page["source"])), target
+            continue
         row = label_rows.get((target[0], y, h, target[1]))
         if len(counters) >= 2 and target in counters:
             title = counters[target]
