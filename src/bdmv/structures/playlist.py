@@ -17,14 +17,29 @@ class PlayList(InfoDict):
         self["NumberOfPlayItems"] = unpack_bytes(data, 6, 2)
         self["NumberOfSubPaths"] = unpack_bytes(data, 8, 2)
         read_index = 10
-        for _ in range(self["NumberOfPlayItems"]):
+        recovered = False
+        gap = max(0, len(data) - self["Length"] - 4)
+        for index in range(self["NumberOfPlayItems"]):
             item_length = unpack_bytes(data, read_index, 2)
-            self["PlayItems"].append(PlayItem.from_bytes(data[read_index: read_index + item_length + 2]))
-            read_index += item_length + 2
+            end = read_index + item_length + 2
+            extra = b""
+            if gap and index + 1 == self["NumberOfPlayItems"] and end + gap <= len(data):
+                extra = data[end:end + gap]
+            item = PlayItem.from_bytes(data[read_index:end], extra=extra)
+            self["PlayItems"].append(item)
+            if item["Length"] != item_length:
+                recovered = True
+                self["Length"] += gap
+            read_index += item["Length"] + 2
         for _ in range(self["NumberOfSubPaths"]):
             item_length = unpack_bytes(data, read_index, 4)
-            self["SubPaths"].append(SubPath.from_bytes(data[read_index: read_index + item_length + 4]))
+            path = SubPath.from_bytes(data[read_index: read_index + item_length + 4])
+            if recovered:
+                tuple(path.play_items(exact=True))
+            self["SubPaths"].append(path)
             read_index += item_length + 4
+        if recovered and read_index != len(data):
+            raise ValueError("Invalid recovered playlist length")
         return self
 
     def calculate_display_size(self):

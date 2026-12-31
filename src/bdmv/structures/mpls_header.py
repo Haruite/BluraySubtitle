@@ -23,9 +23,13 @@ class MPLSHeader(InfoDict):
         playlist_display_size = unpack_bytes(data, self["PlayListStartAddress"], 4)
         playlist_mark_display_size = unpack_bytes(data, self["PlayListMarkStartAddress"], 4)
         self["AppInfoPlayList"] = AppInfoPlayList.from_bytes(data[40: 40 + appinfo_display_size + 4])
-        self["PlayList"] = PlayList.from_bytes(
-            data[self["PlayListStartAddress"]: self["PlayListStartAddress"] + playlist_display_size + 4]
-        )
+        start = self["PlayListStartAddress"]
+        end = start + playlist_display_size + 4
+        # A read-only scan can use the next section as an independent boundary.
+        # Editing still requires the declared lengths.
+        if not strict and end < self["PlayListMarkStartAddress"] <= len(data):
+            end = self["PlayListMarkStartAddress"]
+        self["PlayList"] = PlayList.from_bytes(data[start:end])
         self["PlayListMark"] = PlayListMark.from_bytes(
             data[self["PlayListMarkStartAddress"]: self["PlayListMarkStartAddress"] + playlist_mark_display_size + 4]
         )

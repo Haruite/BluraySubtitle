@@ -118,9 +118,10 @@ def _decode(request, cancel):
                 picture.complete = False
         if not request.recognize or picture.black:
             return picture
-        # High-bitrate logo reels can be large. Only sample those when the
-        # physical stream table confirms there is no audio or subtitle track.
-        if len(streams) != len(videos) and disc_files.getsize(path) > MAX_SP_PROBE_BYTES:
+        # A short interactive prompt can carry audio over a high-bitrate
+        # background. Limit large clips with sound to confirmed IG streams.
+        if (len(streams) != len(videos) and disc_files.getsize(path) > MAX_SP_PROBE_BYTES
+                and not (0 < request.seconds <= 75 and any(s.get("codec_name") == "igs" for s in streams))):
             return picture
         # Dolby Vision carries its enhancement layer alongside the base picture.
         if len(videos) != 1 and not (len(videos) == 2 and all(s.get("codec_name") == "hevc" for s in videos)

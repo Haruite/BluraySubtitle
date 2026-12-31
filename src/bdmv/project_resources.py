@@ -66,6 +66,21 @@ def playback_key(item):
     return replace(item, tracks=()), tracks
 
 
+def timed_cards(playlist):
+    """Recognize a silent sequence of equal-length video cards with an optional stop frame."""
+    items = playlist.items
+    if not items or any(item.angles or item.still or not any(t.slot == "V1" for t in item.tracks)
+                        or any(not t.slot.startswith(("V", "MVC", "DV")) for t in item.tracks) for item in items):
+        return False
+    if 0 < items[-1].end - items[-1].start < 45000 / 2:
+        items = items[:-1]
+    if len(items) < 2 or playlist.chapters < len(items):
+        return False
+    length = items[0].end - items[0].start
+    return (45000 <= length <= 15 * 45000 and all(i.end - i.start == length for i in items)
+            and len({(i.clip, i.stc, i.start) for i in items}) == len(items))
+
+
 def menu_background(playlist):
     """A long loop with one soundtrack, optionally preceded by a splash and intro."""
     if not playlist or len(playlist.items) < 20 or playlist.duration < 600 * 45000:

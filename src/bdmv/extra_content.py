@@ -639,6 +639,7 @@ async def inspect_extra(path, seconds, streams, ocr, *, still, startup, cancel, 
         visible = None
         incomplete = False
         video_only = all(s.get("codec_type") == "video" for s in streams)
+        interactive = any(s.get("codec_name") == "igs" for s in streams)
         logos = []
         for index, fraction in enumerate(fractions):
             if fraction == 0 and visible is not None:
@@ -660,6 +661,14 @@ async def inspect_extra(path, seconds, streams, ocr, *, still, startup, cancel, 
             if max(hi for _, hi in image.getextrema()) <= 12:
                 continue
             lines = ocr.read(image)
+            if not lines and index == 0 and ocr.enabled and (interactive or video_only):
+                # Dim lettering over a picture can disappear after HDR decoding.
+                # Retry only for explicit notices and keep the original preview.
+                from PIL import ImageOps
+
+                contrast = ImageOps.autocontrast(image.convert("L"), cutoff=1)
+                if label := notice_label(ocr.read(contrast.convert("RGB"))):
+                    return ExtraContent(label, True, _preview_png(image))
             if label := notice_label(lines, card=still or 0 < seconds <= 15):
                 return ExtraContent(label, True, _preview_png(image))
             if video_only and len(lines) == 2:

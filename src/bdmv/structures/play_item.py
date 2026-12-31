@@ -6,7 +6,7 @@ from .uo_mask_table import UOMaskTable
 
 class PlayItem(InfoDict):
     @classmethod
-    def from_bytes(cls, data, **kwargs):
+    def from_bytes(cls, data, *, extra=b"", **kwargs):
         self = cls()
         self["Length"] = unpack_bytes(data, 0, 2)
         self["ClipInformationFileName"] = data[2:7].decode("utf-8")
@@ -38,7 +38,17 @@ class PlayItem(InfoDict):
             for _ in range(self["NumberOfAngles"] - 1):
                 self["Angles"].append(MultiClipEntry.from_bytes(data[read_index: read_index + 10]))
                 read_index += 10
-        self["STNTable"] = STNTable.from_bytes(data[read_index:])
+        table = data[read_index:]
+        # Remuxing can grow the final STN without updating either enclosing
+        # length. Accept only the exact growth accounted for by its entries.
+        growth = unpack_bytes(table, 0, 2) + 2 - len(table) if extra and len(table) >= 2 else 0
+        recovered = growth > 0 and growth == len(extra)
+        if recovered:
+            table += extra
+            self["Length"] += growth
+        self["STNTable"] = STNTable.from_bytes(table)
+        if recovered and (self["Length"] > 0xffff or self.calculate_display_size() != self["Length"]):
+            raise ValueError("Invalid recovered stream table length")
         return self
 
     def calculate_display_size(self):

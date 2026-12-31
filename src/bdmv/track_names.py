@@ -377,11 +377,17 @@ def _compatible(text, stream):
     return True
 
 
-def _combine(values):
+def _combine(values, language):
     # Multiple states of a button can repeat a caption. Disagreement is a hint only.
     best = max(values, key=lambda v: (not v.uncertain, v.confidence if v.confidence is not None else 100))
     if len({normalize("NFKC", v.text).casefold().replace(" ", "") for v in values}) > 1:
-        return replace(best, uncertain=True)
+        # Localized menus can spell the same language differently. Require
+        # bare names matching the stream. Chinese codes group distinct
+        # spoken varieties, and qualifiers can distinguish track roles.
+        pattern = menu_vocabulary().get("track_languages", {}).get(language)
+        if (not pattern or language == "zho" or any(v.uncertain or not re.fullmatch(
+                pattern, normalize("NFKC", v.text).strip(), re.I) for v in values)):
+            return replace(best, uncertain=True)
     return best
 
 
@@ -414,9 +420,9 @@ def playlist_track_names(nav, playlists, mains, roles):
                 label = replace(label, text=_menu_spelling(label.text, stream.coding))
             if duration * 2 <= sum(counts.values()) or not _compatible(label.text, stream):
                 label = replace(label, uncertain=True)
-            candidates[slot].append(label)
-        for slot, values in candidates.items():
-            result[main.name][slot] = _combine(values)
+            candidates[slot, stream].append(label)
+        for (slot, stream), values in candidates.items():
+            result[main.name][slot] = _combine(values, normalize_track_language(stream.language))
 
     labels = dict(nav.menu_labels)
     for title in nav.menu_titles:

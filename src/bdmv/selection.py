@@ -176,8 +176,12 @@ def _feature_over_extras(primary, ranked, navigation, chapters, menu_minimum):
         return primary
     chapter = chapters.get(primary.name) if chapters else None
     stills = "Still" in info.presentations.get(primary.name, ())
-    compilation = (chapter and len(chapter.in_out_time) > 1 and not current.subtitles
-                   and {i.start for i in chapter.timeline.items}.issubset(chapter.timeline.marks))
+    indexed_items = (chapter and len(chapter.in_out_time) > 1
+                     and {i.start for i in chapter.timeline.items}.issubset(chapter.timeline.marks))
+    # A subtitled play-all can outrank the film on sheer STN and mark count.
+    # Require each complete source interval to be independently playable.
+    play_all = (indexed_items and len(primary.windows) >= 3 and primary.unique_ticks < menu_minimum
+                and set(primary.windows) <= {c.windows[0] for c in ranked if len(c.windows) == 1})
     # A gallery can outrank both the film and a long making-of compilation.
     # Prefer a complete scene index over the first audible fallback.
     if chapters and primary.unique_ticks < menu_minimum:
@@ -207,7 +211,12 @@ def _feature_over_extras(primary, ranked, navigation, chapters, menu_minimum):
             return candidate
         if 0 < current.height < 720:
             return candidate
-        stronger_mix = (compilation and other.surround and other.subtitles
+        if (play_all and other.surround and other.height >= current.height and other.codec >= current.codec
+                and candidate.unique_ticks >= max(menu_minimum, 2 * primary.unique_ticks)
+                and candidate.name in chapters and len(scene_starts(chapters[candidate.name])) >= 3
+                and not candidate.overlap(primary)):
+            return candidate
+        stronger_mix = (indexed_items and not current.subtitles and other.surround and other.subtitles
                         and longer and primary.unique_ticks < menu_minimum)
         if other.codec > current.codec and (candidate.unique_ticks >= 2 * primary.unique_ticks or stronger_mix):
             return candidate

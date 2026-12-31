@@ -11,7 +11,7 @@ from unicodedata import category, normalize, numeric
 import numpy as np
 
 from src.core.app_config import application_support_directory
-from .menu_ocr import Line, caption_image, caption_preview, numbered_preview
+from .menu_ocr import Line, caption_image, caption_preview, numbered_preview, option_preview
 
 
 def _features(mask):
@@ -464,6 +464,28 @@ def printed_episode_line(line):
 def chapter_headings(page, marks, ocr):
     """Separate story headings from the chapter controls beside or below them."""
     lines = list(page.get("lines", ()))
+    # On a grid of captioned stills, a number inside one caption cannot
+    # name the whole panel. Confirm a repeated badge above the caption band.
+    tiles = {}
+    for button, (name, number) in marks:
+        w, h = button.get("size", (0, 0))
+        if not 100 <= h < w <= 2 * h:
+            continue
+        x, y = button["x"], button["y"]
+        boxes = button_lines(button, lines)
+        for tag in boxes:
+            if tag.right > x + w / 3 or tag.bottom > y + h / 3:
+                continue
+            key = "".join(c for c in tag.text.casefold() if c.isalpha())
+            captions = [b for b in boxes if b.top > y + .55 * h and not b.text.isdecimal()]
+            if len(key) >= 2 and captions:
+                tiles.setdefault((name, key), {})[number] = button, boxes, captions
+    for group in tiles.values():
+        if len(group) < 3:
+            continue
+        for button, boxes, captions in group.values():
+            button["scene_labels"] = captions
+            lines = [line for line in lines if line not in boxes]
     # A nearby event button can mention several episodes without naming
     # the chapter grid below it. Its lettering belongs to another playlist.
     destinations = {name for _, (name, _) in marks}
@@ -1160,10 +1182,100 @@ def _button_spelling(text):
     return _correct_ordinal(text)
 
 
+def _arrow_icon(line):
+    """Distinguish a filled navigation triangle from a one-character title."""
+    if len(line.text.strip()) != 1 or not line.source:
+        return False
+    import cv2
+
+    crop = caption_image(line.source, line.left - 4, line.top - 3, line.right + 4, line.bottom + 3)
+    if crop is None:
+        return False
+    _, mask = cv2.threshold(np.asarray(crop.convert("L")), 0, 255, cv2.THRESH_OTSU)
+    if cv2.countNonZero(mask) * 2 > mask.size:
+        mask = cv2.bitwise_not(mask)
+    contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    if len(contours) != 1:
+        return False
+    contour = contours[0]
+    _, _, w, h = cv2.boundingRect(contour)
+    points = cv2.approxPolyDP(contour, .05 * cv2.arcLength(contour, True), True)
+    return (len(points) == 3 and min(w, h) >= 10 and .65 < w / h < 1.55
+            and .4 < cv2.contourArea(contour) / (w * h) < .57
+            and cv2.contourArea(contour) >= .9 * cv2.contourArea(cv2.convexHull(contour)))
+
+
+def _play_caption(line, ocr):
+    """Retry a label beside an outlined play icon, keeping the other text rows intact."""
+    if not line.source or line.bottom - line.top < 16 or line.right - line.left < 80:
+        return line
+    import cv2
+
+    # Text recognition can treat the circle as a letter. Require a second
+    # contour with a vertical base and a centered point on the right.
+    crop = caption_image(line.source, line.left, line.top, line.right, line.bottom)
+    if crop is None:
+        return line
+    edges = cv2.Canny(np.asarray(crop.convert("L"))[:, :crop.width // 2], 50, 100)
+    contours, tree = cv2.findContours(edges, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+    for index, contour in enumerate(contours):
+        x, y, w, h = cv2.boundingRect(contour)
+        if (min(w, h) < 14 or abs(w - h) > w * .15 or x > crop.width / 3 or 4 * w > crop.width
+                or not .63 < cv2.contourArea(contour) / (w * h) < .83):
+            continue
+        child = tree[0, index, 2]
+        while child >= 0:
+            shape = contours[child]
+            child = tree[0, child, 2]
+            points = cv2.approxPolyDP(shape, .08 * cv2.arcLength(shape, True), True)
+            if len(points) != 3:
+                continue
+            (left, a), (base, b), (tip, c) = sorted(points.reshape(-1, 2).tolist())
+            if (base - left > w / 6 or tip - base < w / 4 or abs(a - b) < h * .35
+                    or abs(c - (a + b) / 2) > h / 6 or abs((a + b) / 2 - y - h / 2) > h / 6):
+                continue
+            region = replace(line, left=line.left + x + w + 4, top=line.top + max(0, y - h // 2),
+                             bottom=min(line.bottom, line.top + y + h * 3 // 2))
+            retry = _read_strip(ocr, [region])
+            original = line.text.strip()
+            if (retry and retry.score >= .92 and len(retry.text) >= .7 * len(original)
+                    and (retry.score >= line.score or not original[:1].isalpha())):
+                # A tighter crop can fuse words even when every letter agrees.
+                if (len(retry.text.split()) < len(original.split())
+                        and "".join(retry.text.split()) == "".join(original.split())):
+                    return line
+                return retry
+            return line
+    return line
+
+
+def missing_play_line(button, page, ocr):
+    """The detector can miss a highlighted first row and return just a footer or continuation."""
+    if not button.get("ink") or not ocr or not ocr.enabled or not page.get("source"):
+        return
+    boxes = button_lines(button, page.get("lines", ()))
+    if len(boxes) != 1:
+        return
+    left, top, right, bottom = button["ink"]
+    row = boxes[0]
+    if row.top - top < 20:
+        return
+    region = Line("", 0, left - 4, top - 4, right + 4, min(row.top, bottom + 4), page["source"])
+    title = _play_caption(region, ocr)
+    if not title.text:
+        return
+    if row.top >= bottom:
+        return [title]
+    if abs(row.left - title.left) < row.bottom - row.top and (row.top + row.bottom) / 2 < bottom:
+        return [title, row]
+
+
 def button_text(button, lines, mark=None, *, ocr=None):
     """Accept a caption only when the text boxes belong to this playback button."""
     boxes = _caption_lines(button, lines)
     if not boxes or len(boxes) > 5:
+        return "", "", 0
+    if len(boxes) == 1 and button.get("destination") and _arrow_icon(boxes[0]):
         return "", "", 0
     # A list bullet can have a separate, low-confidence OCR box. Identify
     # it by its position, even when the detector returned the text first.
@@ -1185,6 +1297,8 @@ def button_text(button, lines, mark=None, *, ocr=None):
         boxes = [_verify_title_line(b, ocr) for b in boxes]
         if len(next(text_rows(boxes))) < len(boxes):
             boxes = [_verify_title_line(b, ocr, inset=True) if b.score < .92 else b for b in boxes]
+    if mark is None and ocr and ocr.enabled and button.get("destination"):
+        boxes[0] = _play_caption(boxes[0], ocr)
     # OCR may return the right half first. Adjacent lines can overlap at their edges.
     if len(boxes) > 1:
         row = next(text_rows(boxes))
@@ -1540,7 +1654,73 @@ def _whole_button(button, page, boxes, ocr):
         return replace(line, text=text), caption_preview([region])
 
 
-def extra_button_rows(page, buttons, ocr):
+def _audio_option_columns(page, buttons, playlists):
+    """Match titles above thumbnails to repeated soundtrack choices below them."""
+    lines = page.get("lines", ())
+    columns = {}
+    for button in buttons:
+        targets = button.get("destination", ())
+        if len(targets) != 1 or button.get("chapter") or not button.get("size"):
+            continue
+        program = playlists.get(targets[0])
+        if not program or len(program.items) != 1:
+            continue
+        item = program.items[0]
+        tracks = [t for t in item.tracks if t.slot.startswith("A")]
+        boxes = button_lines(button, lines)
+        if len(tracks) != 1 or len(boxes) != 1 or not boxes[0].source or boxes[0].score < .9:
+            continue
+        key = item.clip, item.stc, item.start, item.end
+        columns.setdefault(key, []).append((button, boxes[0], tracks[0]))
+
+    # Require the same pair of captions and audio formats on separate clips.
+    # A single-option column must use one of these verified choices.
+    pairs = {}
+    for column in columns.values():
+        if len(column) != 2:
+            continue
+        column.sort(key=lambda row: row[1].top)
+        (_, upper, first), (_, lower, second) = column
+        if (first.pid == second.pid or first.stream.audio_format == second.stream.audio_format
+                or upper.text == lower.text or lower.top < upper.bottom - 4
+                or abs(upper.left + upper.right - lower.left - lower.right) > upper.bottom - upper.top):
+            continue
+        pair = tuple((line.text, track.stream.audio_format) for _, line, track in column)
+        pairs.setdefault(pair, []).append(column)
+    repeated = [(pair, group) for pair, group in pairs.items() if len(group) >= 2]
+    if len(repeated) != 1:
+        return
+    pair, group = repeated[0]
+    group.extend(c for c in columns.values()
+                 if len(c) == 1 and (c[0][1].text, c[0][2].stream.audio_format) in pair)
+    top = min(c[0][1].top for c in group)
+    headers = {}
+    for column in group:
+        _, line, _ = column[0]
+        h = line.bottom - line.top
+        if line.top - top > h / 2:
+            continue
+        labels = [b for b in lines if b.bottom <= top and top - b.top <= 7 * h
+                  and abs(b.left + b.right - line.left - line.right) <= h
+                  and b.score >= .9 and any(c.isalpha() for c in b.text)]
+        if not 1 <= len(labels) <= 2 or any(b.get("commands") and button_lines(b, labels) for b in buttons):
+            continue
+        labels.sort(key=lambda b: b.top)
+        text = " ".join(b.text.strip() for b in labels)
+        headers.setdefault(text, []).append((column, labels))
+    if len(headers) < 2:
+        return
+    for heading, choices in headers.items():
+        if len(choices) != 1:
+            continue
+        column, labels = choices[0]
+        for button, option, _ in column:
+            boxes = [*labels, option]
+            yield button["id"], (f"{heading} {option.text}", content_label([b.text for b in labels]),
+                                 min(b.score for b in boxes), option_preview(labels, top, option))
+
+
+def extra_button_rows(page, buttons, ocr, playlists):
     """Split a shared line of bonus titles at its authored selection boundaries."""
     if not ocr or not ocr.enabled:
         return {}
@@ -1669,7 +1849,11 @@ def extra_button_rows(page, buttons, ocr):
             label = label or content_label([heading.text])
             readings[button["id"]] = (f"{heading.text} {text}", label, min(score, heading.score),
                                       numbered_preview(None, heading, line))
-    return readings
+    if playlists and len(buttons) >= 4:
+        readings.update(_audio_option_columns(page, buttons, playlists))
+    # A partial reading can contain just the paired brackets around a missing word.
+    return {key: value for key, value in readings.items()
+            if any(not c.isspace() and category(c) not in ("Ps", "Pe") for c in value[0])}
 
 
 def credit_grid_labels(page, buttons, playlists):
@@ -1940,6 +2124,56 @@ def _chapter_label_rows(rows, lines, headings):
     return result
 
 
+def counter_pictures(panels):
+    """Locate stills above small chapter counters by comparing the same grid on successive pages."""
+    import cv2
+
+    # Ignore static artwork. The same picture bounds must explain every
+    # counter with no shared cells and no competing labels inside the buttons.
+    buttons = panels[0][1]
+    height = max(b["size"][1] for b in buttons)
+    left = min(b["x"] for b in buttons) - 2 * height
+    top = min(b["y"] for b in buttons) - 3 * height
+    right = max(b["x"] + b["size"][0] for b in buttons) + 2 * height
+    bottom = max(b["y"] for b in buttons) + height
+    for page, _ in panels:
+        source, x, y = page["source"]
+        left, top = max(x, left), max(y, top)
+        right, bottom = min(x + source.width, right), min(y + source.height, bottom)
+    low = high = None
+    for page, _ in panels:
+        crop = caption_image(page["source"], left, top, right, bottom)
+        if crop is None:
+            return
+        pixels = np.asarray(crop.convert("L"))
+        low = pixels if low is None else np.minimum(low, pixels)
+        high = pixels if high is None else np.maximum(high, pixels)
+    mask = cv2.morphologyEx((high - low >= 15).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    tiles = {}
+    for shape in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, w, h = cv2.boundingRect(shape)
+        if h < 40 or not 1.2 * h < w < 2.5 * h or cv2.contourArea(shape) < .65 * w * h:
+            continue
+        x += left
+        y += top
+        matches = [i for i, b in enumerate(buttons)
+                   if abs(2 * x + w - 2 * b["x"] - b["size"][0]) < w / 3
+                   and abs(y + h - b["y"]) <= b["size"][1] / 2]
+        if len(matches) == 1:
+            if matches[0] in tiles:
+                return
+            tiles[matches[0]] = x, y, w, h
+    if len(tiles) != len(buttons):
+        return
+    _, _, widths, heights = zip(*tiles.values())
+    if any(max(axis) > 1.15 * min(axis) for axis in (widths, heights)):
+        return
+    for page, row in panels:
+        for i, button in enumerate(row):
+            x, y, w, h = tiles[i]
+            button["chapter_preview"] = Line("", 0, x, y, x + w, y + h, page["source"])
+
+
 def chapter_label_areas(marks, page, headings=None):
     """Exclude shared episode headings and text inside numbered chapter thumbnails."""
     anchors = {}
@@ -2187,6 +2421,9 @@ def _retry_chapter_label(button, page, ocr, strip, boxes, text):
 
 def chapter_button_text(button, page, ocr, *, panel=False):
     """Chapter buttons may legitimately say Opening, Ending or A-Part."""
+    if labels := button.get("scene_labels"):
+        text = " ".join(b.text.strip() for row in text_rows(labels) for b in row)
+        return text, min(b.score for b in labels), button_preview(button, page)
     boxes = _caption_lines(button, page.get("lines", ()))
     if button.get("thumbnail") and all(b.text.isdecimal() for b in boxes):
         return "", 0, caption_preview([button["thumbnail"]])
@@ -2370,8 +2607,11 @@ def read_button_title(button, page, ocr):
     number = re.sub(r"\s+", "", normalize("NFKC", line.text))
     if re.fullmatch(r"#\d+", number):
         return _numbered_extra(button, page, replace(line, text=number), ocr)
-    text, label, score = button_text(button, [line])
+    caption = _play_caption(line, ocr)
+    text, label, score = button_text(button, [caption])
     if text:
+        if caption is not line:
+            return text, label, score, caption_preview([caption])
         return text, label, score, caption_preview([cell]) if cell else button_preview(button, page)
     return None
 
@@ -2567,6 +2807,8 @@ def _part_row_title(button, page, ocr):
 
 def program_caption(button, page, ocr, pages=()):
     """Read a whole program. A Play All control can take the name of its incoming page link."""
+    if button.get("navigation_strip"):
+        return "", 0, ""
     if colored := _colored_caption(button, page, ocr):
         return colored
     lines = page.get("lines", ())

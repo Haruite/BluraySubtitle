@@ -381,8 +381,14 @@ def _stereo_tracks(data, items, paths):
             pos += 1 + length
             if not length or pos > end:
                 raise ValueError("STN_table_SS")
-            ref = entry["RefToSubPathID"]
-            sources = tuple(w[0] for w in paths[ref][1] if w[3] == number)
+            # A type 1 entry carries the dependent view in the main
+            # transport stream. Only external views reference a SubPath.
+            if entry["StreamType"] == 1:
+                ref = None
+                sources = (pi["ClipInformationFileName"], *(a["ClipInformationFileName"] for a in pi["Angles"]))
+            else:
+                ref = entry["RefToSubPathID"]
+                sources = tuple(w[0] for w in paths[ref][1] if w[3] == number)
             yield number, Track(f"MVC{index}", entry["RefToStreamPID"], Stream(coding), sources, ref)
         pos = end
 
@@ -572,7 +578,7 @@ def _link(disc, playlist):
         for clip in (item.clip, *item.angles):
             disc.references[clip].add(name)
         for track in item.tracks:
-            if track.stream.coding == 0x20:
+            if track.stream.coding == 0x20 and track.subpath is not None:
                 if len(track.sources) != 1:
                     disc.findings.append(Finding("Cannot resolve MVC view", track.slot, name, number, item.clip, True))
                 elif disc.ssif_sizes:

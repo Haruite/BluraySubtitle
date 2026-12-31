@@ -19,7 +19,7 @@ from .chapter import PTS_HZ, scene_starts
 from .control_data import Reader
 from .project_resources import (
     ResourceTitle, feature_tag, label_role, menu_background, playback_key, playlist_resources, project_documents,
-    project_files, project_marks, project_records, properties,
+    project_files, project_marks, project_records, properties, timed_cards,
 )
 from .track_names import TrackName, _compatible, _language, commentary
 
@@ -700,6 +700,12 @@ def _xml_metadata(project, files, playlists, chapters, tables, documents):
     features = {}
     numbered = defaultdict(set)
     scene_tables = defaultdict(dict)
+    # The same descriptor can be copied to every language directory.
+    # playlist_resources reads identical files once. Keep their VFS bindings.
+    directories = defaultdict(set)
+    for path in documents:
+        if path.lower().endswith("/playlists.xml"):
+            directories[files[path]].add(path.partition("/")[0].removesuffix(".jar"))
     movies = defaultdict(set)
     moments = _buttons(tables.get("tblMoments_res.qct", {}))
     buttons = _buttons(tables.get("tblMain_res.qct", {}))
@@ -733,10 +739,14 @@ def _xml_metadata(project, files, playlists, chapters, tables, documents):
         if entry.reason in ("", "Track mismatch") and entry.source.lower().endswith("/playlists.xml"):
             playlist = playlists[name]
             chapter = chapters.get(name)
-            # OnQ numbers individual features in playback order. A suffix such
-            # as BLO identifies an alternative presentation of the same episode.
+            if (not entry.reason and len(parts) == 2 and parts[0] == "dub"
+                    and (code := normalize_track_language(parts[1])) != "und" and pycountry.languages.get(alpha_3=code)
+                    and timed_cards(playlist)):
+                entry = replace(entry, role="Dub credits")
             if entry.role in ("Interactive menu", "Dub credits", "Distributor logo", "Playback notice"):
                 entry = replace(entry, caption="")
+            # OnQ numbers individual features in playback order. A suffix such
+            # as BLO identifies an alternative presentation of the same episode.
             # Some tools append a cut identifier directly to "Feature".
             # Confirm a full program from its chapter table, not the suffix.
             edition = (parts and parts[0].startswith("feature") and not parts[0].startswith("featurette")
@@ -767,8 +777,9 @@ def _xml_metadata(project, files, playlists, chapters, tables, documents):
                                 for tick, stamp in zip(marks, values)):
                             project.conflicts.append((name, entry.source, "Chapter mismatch", text))
                         else:
-                            directory = entry.source.partition("/")[0].removesuffix(".jar")
-                            scene_tables[directory][name] = scene_starts(chapter)
+                            starts = scene_starts(chapter)
+                            for directory in directories[files[entry.source]]:
+                                scene_tables[directory][name] = starts
             elif len(parts) >= 3 and parts[0] == "mt" and parts[1].isdecimal():
                 index = int(parts[1])
                 if (0 < index < len(moments) and moments[0].casefold() == "play all"
@@ -921,21 +932,28 @@ def _feature_properties(files, playlists, preferred):
     return []
 
 
+def scene_key(playlist, chapter):
+    """Only share scene artwork across the same video windows and chapter starts."""
+    if playlist.duration < 600 * 45000:
+        return None
+    starts = scene_starts(chapter)
+    if len(starts) < 3:
+        return None
+    windows = tuple((_window(i), next((t.pid for t in i.tracks if t.slot == "V1"), None))
+                    for i in playlist.items)
+    if windows and all(pid is not None for _, pid in windows):
+        return windows, starts
+    return None
+
+
 def _shared_scenes(project, playlists, chapters):
     """Carry only scene pictures across copies with the same video and chapter boundaries."""
     if not project.scenes:
         return
     groups = defaultdict(list)
     for name, playlist in playlists.items():
-        if name not in chapters or playlist.duration < 600 * 45000:
-            continue
-        starts = scene_starts(chapters[name])
-        if len(starts) < 3:
-            continue
-        windows = tuple((_window(i), next((t.pid for t in i.tracks if t.slot == "V1"), None))
-                        for i in playlist.items)
-        if all(pid is not None for _, pid in windows):
-            groups[windows, starts].append(name)
+        if name in chapters and (key := scene_key(playlist, chapters[name])):
+            groups[key].append(name)
     for names in groups.values():
         pictures = [project.scenes[n] for n in names if n in project.scenes]
         if pictures and all(p == pictures[0] for p in pictures):

@@ -12,6 +12,7 @@ from xml.etree import ElementTree as ET
 from src.core import disc_files
 from src.core.media_language import normalize_track_language
 from .auto_selection import compilation_parts
+from .bdj_project import scene_key
 from .bdj_tracks import (
     _archives, button_id, button_images, button_label, compiled_episode_titles, compiled_menu, compiled_programs,
     compiled_tiles, interactive_pages, menu_layouts, read_tiles, setup_track, track_images,
@@ -209,7 +210,7 @@ def _episode_badges(images, titles, ocr):
                                    confidence=min(title.confidence, round(digits[0].score * 100, 2)))
 
 
-def _state_buttons(project, folder, files, chapters, ocr, check, preferred):
+def _state_buttons(project, folder, files, playlists, chapters, ocr, check, preferred):
     """Read the actual selection commands and inclusive atlas coordinates."""
     states = defaultdict(set)
     for entry in project.resources:
@@ -219,6 +220,26 @@ def _state_buttons(project, folder, files, chapters, ocr, check, preferred):
     name = next(iter(mains)) if len(mains) == 1 else ""
     if not mains and not (ocr and ocr.enabled and (project.episode_states or project.bonus_states)):
         return
+
+    def scene_target(names):
+        if len(names) == 1:
+            return next(iter(names))
+        # One playback state may name several copies with different audio.
+        # Resolve only the artwork, leaving stream choices tied to their own MPLS.
+        if not names or not all(n in playlists and n in chapters for n in names):
+            return ""
+        keys = {scene_key(playlists[n], chapters[n]) for n in names}
+        if len(keys) == 1 and None not in keys:
+            return min(names)
+        return ""
+
+    scene_states = {state: scene_target(names) for state, names in states.items()}
+    shared = scene_target(mains)
+    # SceneSelectionButtonHelper counts every mark, including link marks.
+    # Require the same index mapping on all copies before sharing its artwork.
+    marks = chapters[shared].mark_chapters if shared in chapters else ()
+    if marks and any(chapters[n].mark_chapters != marks for n in mains):
+        marks = ()
     sheets = []
     for source, data in files.items():
         directory, _, leaf = source.rpartition("/")
@@ -268,11 +289,14 @@ def _state_buttons(project, folder, files, chapters, ocr, check, preferred):
                     # Alternate cuts can reuse chapter numbers and have
                     # separate thumbnails. Follow the button's playback state.
                     state = args.partition(",")[2].strip().casefold()
-                    targets = states.get(state, ()) if state else mains
-                    if len(targets) == 1:
-                        target, = targets
-                        if target in chapters and 0 < int(ordinal) <= len(chapters[target].timeline.marks):
-                            tiles[target, int(ordinal)] = tile
+                    target = scene_states.get(state) if state else shared
+                    if target in chapters and 0 < int(ordinal) <= len(chapters[target].timeline.marks):
+                        tiles[target, int(ordinal)] = tile
+                    continue
+                if action == "sceneselectionbuttonhelper":
+                    if (ordinal.isdecimal() and len(ordinal) <= 5 and 0 < int(ordinal) <= len(marks)
+                            and (index := marks[int(ordinal) - 1]) is not None):
+                        tiles[shared, index + 1] = tile
                     continue
                 if name not in chapters:
                     # Each episode button names the MPLS and invokes a playback
@@ -311,12 +335,7 @@ def _state_buttons(project, folder, files, chapters, ocr, check, preferred):
                     ordinal = command.strip()
                 if not ordinal.isdecimal() or len(ordinal) > 5 or not int(ordinal):
                     continue
-                if action == "sceneselectionbuttonhelper":
-                    # The helper counts every mark, including non-chapter link marks.
-                    marks = chapters[name].mark_chapters
-                    if int(ordinal) <= len(marks) and (index := marks[int(ordinal) - 1]) is not None:
-                        tiles[name, index + 1] = tile
-                elif action in ("selectaudio", "selectsubtitle") and ocr and ocr.enabled:
+                if action in ("selectaudio", "selectsubtitle") and ocr and ocr.enabled:
                     slot = ("A" if action == "selectaudio" else "PG") + ordinal
                     tiles[slot] = tile
         for target, choices in bonus.items():
@@ -593,7 +612,7 @@ def _onq_buttons(project, folder, files, scene_tables, ocr, check, preferred):
             directory = record[3].decode("ascii")
             box = struct.unpack_from(">4I", record[1]) if record[1] else None
             tile = record[4].decode("utf-8", "replace"), box
-            if tables:
+            if tables or directory in scene_tables:
                 images[directory][key] = tile
             if not recognize or box is None:
                 continue
@@ -610,6 +629,10 @@ def _onq_buttons(project, folder, files, scene_tables, ocr, check, preferred):
                     episodes[directory, tuple(numbers[:-1])][numbers[-1]] = tile
             elif parts[0] == "sf":
                 tiles[directory][tuple(parts)] = tile
+        # A shared resource archive can point at a localized directory
+        # with its own verified playlist descriptor.
+        if not tables and len(images) == 1:
+            tables = scene_tables[next(iter(images))]
         if tables and images:
             _onq_scenes(project, folder, images, tables, check)
         if not recognize:
@@ -1167,7 +1190,7 @@ def project_artwork(project, folder, files, bindings, playlists, chapters, ocr, 
     if candidates:
         _onq_buttons(project, folder, files, scene_tables, ocr, check, preferred)
     if candidates or project.bonus_states:
-        _state_buttons(project, folder, files, chapters, ocr, check, preferred)
+        _state_buttons(project, folder, files, playlists, chapters, ocr, check, preferred)
     if not candidates and not bindings:
         return
     if candidates:

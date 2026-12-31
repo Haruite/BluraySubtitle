@@ -115,6 +115,27 @@ def caption_preview(boxes):
     return _preview_png(crop)
 
 
+def option_preview(labels, top, option):
+    """Keep the original column heading, thumbnail and only the chosen soundtrack row."""
+    from PIL import Image
+
+    boxes = [*labels, option]
+    left = min(b.left for b in boxes) - 4
+    right = max(b.right for b in boxes) + 4
+    end = max(b.bottom for b in labels) + 3
+    # Choose contrast from the lettering separately from the opaque picture.
+    bands = ((labels[0].top - 3, end), (end, top - 3), (option.top - 3, option.bottom + 3))
+    parts = [crop for y, stop in bands if (crop := caption_image(option.source, left, y, right, stop))]
+    if not parts:
+        return ""
+    image = Image.new("RGB", (parts[0].width, sum(p.height for p in parts)))
+    offset = 0
+    for part in parts:
+        image.paste(part, (0, offset))
+        offset += part.height
+    return _preview_png(image)
+
+
 def numbered_preview(heading, title, number):
     """Include the original title and only the selected number in a shared row."""
     from PIL import Image

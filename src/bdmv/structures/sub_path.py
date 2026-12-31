@@ -32,7 +32,7 @@ class SubPath(InfoDict):
         for item in self.play_items():
             yield item.window(clip)
 
-    def play_items(self):
+    def play_items(self, *, exact=False):
         raw = self["raw"]
         offset = 6
         for _ in range(raw[5]):
@@ -56,6 +56,8 @@ class SubPath(InfoDict):
             yield SubPlayItem(tuple(clips), unpack_bytes(raw, offset + 16, 4), unpack_bytes(raw, offset + 20, 4),
                               unpack_bytes(raw, offset + 24, 2), unpack_bytes(raw, offset + 26, 4))
             offset += size + 2
+        if exact and offset != len(raw):
+            raise ValueError("Invalid recovered subpath length")
 
     def calculate_display_size(self):
         return len(self.get("raw", b""))

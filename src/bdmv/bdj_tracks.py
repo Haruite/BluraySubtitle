@@ -239,22 +239,32 @@ def _image_arrays(classes, fields):
             continue
         try:
             pool, body = _constants(raw)
+            rows = []
             values = []
             end = None
             for match in item.finditer(body):
                 index = _number(match[1])
                 if match.start() != end or index != len(values):
                     if len(values) >= 2:
-                        yield tuple(values)
+                        rows.append(tuple(values))
                     values = []
                 if index == len(values):
                     key = _field(pool, match[2])
                     values.append(fields.get(key))
                 end = match.end()
             if len(values) >= 2:
-                yield tuple(values)
+                rows.append(tuple(values))
         except (KeyError, IndexError, TypeError, ValueError, struct.error):
             continue
+        yield from rows
+        # A page may build a separate normal/focused/activated array for
+        # each button. Only use the ordered, distinct choices when all share
+        # a normal image and repeat the focused image on activation.
+        if len(rows) >= 4 and all(len(row) == 3 and row[0] and row[0] == rows[0][0]
+                                  and row[1] and row[1] != row[0] and row[1] == row[2] for row in rows):
+            choices = tuple(row[1] for row in rows)
+            if len(set(choices)) == len(choices):
+                yield choices
 
 
 def _playlist_pages(pool, body, extras):
@@ -670,7 +680,7 @@ def _slide_pages(groups, playlists):
 
 def compiled_programs(classes, playlists):
     """Read typed playlist tables in compiled menus with no exported project XML."""
-    from .project_resources import label_role, menu_background
+    from .project_resources import label_role, menu_background, timed_cards
 
     credits, extras, features = set(), set(), {}
     collection_programs = set()
@@ -737,8 +747,12 @@ def compiled_programs(classes, playlists):
                 pass
             for name in roles[9]:
                 pl = playlists[name]
-                if pl.items and pl.duration <= 90 * 45000 and all(
-                        t.slot.startswith(("V", "MVC", "DV")) for item in pl.items for t in item.tracks):
+                # Long localized credits can span many individually marked cards.
+                if pl.duration > 90 * 45000:
+                    if timed_cards(pl):
+                        credits.add(name)
+                elif pl.items and all(t.slot.startswith(("V", "MVC", "DV"))
+                                      for item in pl.items for t in item.tracks):
                     credits.add(name)
     order = _collection_order(classes, collection_programs) if not features and len(collection_programs) >= 4 else ()
     return sorted(credits), extras, features, order, galleries

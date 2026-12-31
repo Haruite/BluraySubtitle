@@ -27,7 +27,7 @@ class ExtraCache:
             if not ffmpeg:
                 return self
             # Bump the revision when the sampling or interpretation rules change.
-            version = json.dumps([1, ffmpeg, disc_files.signature(ffmpeg), menu_vocabulary()], sort_keys=True)
+            version = json.dumps([2, ffmpeg, disc_files.signature(ffmpeg), menu_vocabulary()], sort_keys=True)
             self.version = sha256(version.encode() + getattr(self.ocr, "version", b"")).digest()
             folder = recognition_cache_directory()
             folder.mkdir(parents=True, exist_ok=True)
