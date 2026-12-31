@@ -150,18 +150,28 @@ def _audio_maps(pids):
     return [arg for pid in pids for arg in ("-map", f"0:i:{pid}")] or ["-map", "0:a?"]
 
 
-def _black_and_silent(path, audio_pids, cancel):
+def _black_and_silent(path, audio_pids, cancel, overlay=None):
     # Check every decoded frame and every audio stream. A fade to black, an
     # audio presentation, or an incomplete probe must not suppress an extra.
+    video = "format=yuv420p,blackframe=amount=0:threshold=24"
+    if overlay:
+        # Count the original pixels as well as the frame outside the verified
+        # timecode. A title card or moving picture must fail either check.
+        x, y, w, h = overlay
+        video += f",drawbox=x=iw*{x}:y=ih*{y}:w=iw*{w}:h=ih*{h}:color=black:t=fill,blackframe=amount=0:threshold=24"
     # Small UHD placeholders can take longer than real time to decode.
     with media_input(path) as url:
         result = run_command([
             tool_path("FFMPEG_PATH"), "-nostdin", "-hide_banner", "-nostats", "-xerror", "-threads", "2",
             "-i", url, "-map", "0:v:0", *_audio_maps(audio_pids),
-            "-vf", "format=yuv420p,blackframe=amount=0:threshold=24", "-af", "volumedetect", "-f", "null", "-",
+            "-vf", video, "-af", "volumedetect", "-f", "null", "-",
         ], capture_output=True, check=True, timeout=60, cancel_event=cancel)
     black = re.findall(rb"\bpblack:(\d+)", result.stderr)
     volumes = re.findall(rb"max_volume: (-?[\d.]+) dB", result.stderr)
+    if overlay:
+        if len(black) % 2 or any(value not in (b"99", b"100") for value in black[::2]):
+            return False
+        black = black[1::2]
     return (bool(black) and all(value == b"100" for value in black)
             and len(volumes) >= len(audio_pids) and all(float(value) <= -90 for value in volumes))
 
@@ -624,9 +634,50 @@ def _still_heading(lines, width, height):
         return line
 
 
+async def _timecode_slate(path, seconds, streams, ocr, initial, cancel, decode):
+    """Verify a running production clock over an otherwise empty, silent clip."""
+    if not ocr.enabled or any(s.get("codec_type") not in ("video", "audio") for s in streams):
+        return None
+    stamps = []
+    for fraction in (.4, .12, .72):
+        image = initial if not stamps else await decode(_frame, path, seconds, cancel, fraction)
+        w, h = image.size
+        rows, cols = np.nonzero(np.asarray(image.convert("L")) > 12)
+        if not len(rows) or len(rows) > w * h / 100:
+            return None
+        bounds = int(cols.min()), int(rows.min()), int(cols.max()), int(rows.max())
+        left, top, right, bottom = bounds
+        if (right - left > w / 3 or bottom - top > h / 10 or top < h * .8 and bottom > h * .2):
+            return None
+        if stamps and any(abs(a - b) > 4 for a, b in zip(bounds, previous)):
+            return None
+        previous = bounds
+        clocks = [m for line in ocr.read(image) if line.score >= .92
+                  and (m := re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d):([0-5]\d)[:;][0-5]\d", line.text.strip()))]
+        if len(clocks) != 1:
+            return None
+        hours, minutes, ticks = map(int, clocks[0].groups())
+        stamps.append(hours * 3600 + minutes * 60 + ticks - seconds * fraction)
+    if max(stamps) - min(stamps) > 2:
+        return None
+    overlay = max(0, left - 6) / w, max(0, top - 6) / h, (right - left + 13) / w, (bottom - top + 13) / h
+    audio = [s["pid"] for s in streams if s["codec_type"] == "audio"]
+    if await decode(_black_and_silent, path, audio, cancel, overlay):
+        return ExtraContent("Test patterns", True, _preview_png(initial))
+
+
 async def inspect_extra(path, seconds, streams, ocr, *, still, startup, cancel, sample, initial, decode, check_canceled):
     """Use the prefetched first picture, decoding later positions only when needed."""
     try:
+        # Long compact clips can be timed placeholders. Never apply the
+        # short notice heuristics to an ordinary long video.
+        if not still and not sample and initial is not None and not startup and seconds >= 10:
+            if disc_files.getsize(path) <= MAX_SP_PROBE_BYTES:
+                slate = await _timecode_slate(path, seconds, streams, ocr, initial, cancel, decode)
+                if slate:
+                    return slate
+            if seconds > 75:
+                return ExtraContent(preview=_preview_png(initial))
         # Rights cards and logos can share a clip even when the startup route is unknown.
         fractions = (.12, .4, .72) if startup else (.4, .12, .72)
         if sample:

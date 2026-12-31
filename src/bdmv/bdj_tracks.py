@@ -678,6 +678,18 @@ def _slide_pages(groups, playlists):
     return slides, pairs
 
 
+def _held_menu(playlist):
+    """Match a menu that holds its last frame, including a repeated silent intro."""
+    if not playlist.items or playlist.items[-1].still != 2:
+        return False
+    last = playlist.items[-1]
+    slots = {t.slot for t in last.tracks}
+    if slots != {"V1", "A1"} and not (len(playlist.items) > 1 and {"V1"} <= slots <= {"V1", "DV1", "MVC1"}):
+        return False
+    return all(not item.still and replace(item, connection=last.connection, still=2) == last
+               for item in playlist.items[:-1])
+
+
 def compiled_programs(classes, playlists):
     """Read typed playlist tables in compiled menus with no exported project XML."""
     from .project_resources import label_role, menu_background, timed_cards
@@ -727,12 +739,7 @@ def compiled_programs(classes, playlists):
                 continue
             # Confirm this table's feature and menu against the disc itself
             # before using the bonus program (3) and localized dub-card (9) roles.
-            # A menu can hold its final frame indefinitely instead of looping.
-            menus = (playlists[n] for n in roles[2])
-            if not any(menu_background(p) or (p.items and p.items[-1].still == 2
-                       and {t.slot for t in p.items[-1].tracks} == {"V1", "A1"}
-                       and all(not item.still and replace(item, connection=p.items[-1].connection, still=2)
-                               == p.items[-1] for item in p.items[:-1])) for p in menus):
+            if not any(menu_background(playlists[n]) or _held_menu(playlists[n]) for n in roles[2]):
                 continue
             if not any(playlists[n].duration >= 600 * 45000 for n in roles[1]):
                 continue

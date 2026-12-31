@@ -1720,6 +1720,55 @@ def _audio_option_columns(page, buttons, playlists):
                                  min(b.score for b in boxes), option_preview(labels, top, option))
 
 
+def _numbered_row(page, buttons, row, ocr):
+    """Read each number from its own button beside or beneath a shared bonus heading."""
+    if len(row) < 2 or not page.get("source") or len({b["destination"] for b in row}) != len(row):
+        return
+    if any(w > 2 * h for w, h in (b["size"] for b in row)):
+        return
+    row = sorted(row, key=lambda b: b["x"])
+    x, y = row[0]["x"], row[0]["y"]
+    height = row[0]["size"][1]
+    labels = [line for line in page.get("lines", ()) if 0 <= y - line.bottom <= height
+              and x - height <= line.left and line.score >= .92 and not _control(line.text)]
+    if labels:
+        if abs(min(l.left for l in labels) - x) > height or len(list(text_rows(labels))) != 1:
+            return
+        if any(b["commands"] and button_lines(b, labels) for b in buttons):
+            return
+        labels.sort(key=lambda l: l.left)
+        if any(b.left - a.right > height for a, b in zip(labels, labels[1:])):
+            return
+        text = " ".join(line.text.strip() for line in labels)
+        heading = replace(labels[0], text=text, top=min(l.top for l in labels), bottom=max(l.bottom for l in labels),
+                          right=labels[-1].right, score=min(l.score for l in labels))
+    else:
+        # The heading and every option can form one OCR line. Read the
+        # prefix independently and require the complete numbered sequence.
+        end = row[-1]["x"] + row[-1]["size"][0] / 2
+        lines = [l for l in page.get("lines", ()) if l.score >= .92 and l.left < x - height
+                 and l.right >= end and l.top <= y + height / 2 < l.bottom]
+        if len(lines) != 1:
+            return
+        heading = _read_strip(ocr, [replace(lines[0], right=x)])
+        if not heading or heading.score < .92 or not any(c.isalpha() for c in heading.text):
+            return
+        text = heading.text
+        expected = text + "".join(str(i) for i in range(1, len(row) + 1))
+        if ("".join(c for c in normalize("NFKC", lines[0].text) if c.isalnum())
+                != "".join(c for c in normalize("NFKC", expected) if c.isalnum())):
+            return
+    numbers = []
+    for index, button in enumerate(row, 1):
+        number = _read_strip(ocr, [_button_strip(button, page["source"])])
+        if not number or number.score < .92 or normalize("NFKC", number.text) != str(index):
+            return
+        numbers.append(number)
+    for button, number in zip(row, numbers):
+        yield button["id"], (f"{text} {number.text}", content_label([text]), min(heading.score, number.score),
+                             numbered_preview(None, heading, number))
+
+
 def extra_button_rows(page, buttons, ocr, playlists):
     """Split a shared line of bonus titles at its authored selection boundaries."""
     if not ocr or not ocr.enabled:
@@ -1790,6 +1839,7 @@ def extra_button_rows(page, buttons, ocr, playlists):
                 text = matches[0] + suffix
                 readings[button["id"]] = text, vocabulary[text], line.score, caption_preview([line])
     for (top, height), row in groups.items():
+        readings.update(_numbered_row(page, buttons, row, ocr))
         if len(row) < 2:
             continue
         row.sort(key=lambda b: b["x"])
@@ -2124,6 +2174,59 @@ def _chapter_label_rows(rows, lines, headings):
     return result
 
 
+def numbered_pictures(page, buttons, *, captioned=False):
+    """Match consecutive chapter jumps to individual opaque scene pictures."""
+    source, left, top = page["source"]
+    if source.mode != "RGBA":
+        return False
+    # Some discs print the same word followed by the chapter number
+    # below every picture. Verify the whole row without assuming a language.
+    captions = []
+    if captioned:
+        prefixes = set()
+        for button in buttons:
+            lines = button_lines(button, page.get("lines", ()))
+            if len(lines) != 1 or lines[0].score < .92:
+                return False
+            match = re.fullmatch(r"(\D+?)[ .#-]*(\d{1,4})", normalize("NFKC", lines[0].text.strip()))
+            if not match or int(match[2]) != button["chapter"][1] + 1:
+                return False
+            prefixes.add(match[1])
+            captions.append(lines[0].top)
+        if len(prefixes) != 1:
+            return False
+    import cv2
+
+    alpha = np.asarray(source.getchannel("A"))
+    boxes = []
+    for shape in cv2.findContours(np.uint8(alpha >= 128), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, w, h = cv2.boundingRect(shape)
+        if h >= 40 and 1.2 * h < w < 2.5 * h and cv2.contourArea(shape) >= .9 * w * h:
+            boxes.append((left + x, top + y, w, h))
+    tiles = []
+    for index, button in enumerate(buttons):
+        x, y = button["x"], button["y"]
+        w, h = button["size"]
+        if captioned:
+            choices = [(a, b, width, height) for a, b, width, height in boxes
+                       if x <= a and a + width <= x + w and y <= b and b + height <= captions[index] + 2
+                       and height >= .65 * h and width >= .85 * w]
+        else:
+            # The selectable area can be just a corner of the picture.
+            choices = [(a, b, width, height) for a, b, width, height in boxes
+                       if a <= x and x + w <= a + width and b <= y and y + h <= b + height
+                       and height >= 2 * h and width >= 3 * w]
+        if len(choices) != 1:
+            return False
+        tiles.append(choices[0])
+    _, _, widths, heights = zip(*tiles)
+    if len(set(tiles)) != len(tiles) or any(max(axis) > 1.15 * min(axis) for axis in (widths, heights)):
+        return False
+    for button, (x, y, w, h) in zip(buttons, tiles):
+        button["chapter_preview"] = Line("", 0, x, y, x + w, y + h, page["source"])
+    return True
+
+
 def counter_pictures(panels):
     """Locate stills above small chapter counters by comparing the same grid on successive pages."""
     import cv2
@@ -2132,9 +2235,16 @@ def counter_pictures(panels):
     # counter with no shared cells and no competing labels inside the buttons.
     buttons = panels[0][1]
     height = max(b["size"][1] for b in buttons)
-    left = min(b["x"] for b in buttons) - 2 * height
-    top = min(b["y"] for b in buttons) - 3 * height
-    right = max(b["x"] + b["size"][0] for b in buttons) + 2 * height
+    centers = [b["x"] + b["size"][0] // 2 for b in buttons]
+    if any(abs(b["x"] + b["size"][0] // 2 - x) > height // 2
+           for _, row in panels[1:] for x, b in zip(centers, row)):
+        return
+    # Compact digits can be several times smaller than the picture above.
+    step = min(b - a for a, b in zip(centers, centers[1:]))
+    margin = max(2 * height, step // 2)
+    left = min(b["x"] for b in buttons) - margin
+    top = min(b["y"] for b in buttons) - max(3 * height, step)
+    right = max(b["x"] + b["size"][0] for b in buttons) + margin
     bottom = max(b["y"] for b in buttons) + height
     for page, _ in panels:
         source, x, y = page["source"]
@@ -2158,7 +2268,7 @@ def counter_pictures(panels):
         y += top
         matches = [i for i, b in enumerate(buttons)
                    if abs(2 * x + w - 2 * b["x"] - b["size"][0]) < w / 3
-                   and abs(y + h - b["y"]) <= b["size"][1] / 2]
+                   and abs(y + h - b["y"]) <= b["size"][1]]
         if len(matches) == 1:
             if matches[0] in tiles:
                 return
@@ -2509,9 +2619,17 @@ def chapter_button_text(button, page, ocr, *, panel=False):
             and (score < .92 or not chapter_label(text))):
         if retry := _retry_chapter_label(button, page, ocr, strip, boxes, text):
             return retry
-    if (not text.isdecimal() and _control(text, chapter=True)
-            or re.fullmatch(r"(?:CHAPTER|CH|SCENE)\s*[.#-]?\s*\d*", text, re.I)
-            or len(boxes) > 5):
+    counter = re.fullmatch(r"(?:CHAPTER|CH|SCENE)\s*[.#-]?\s*(\d*)", text, re.I)
+    if (counter and len(boxes) == 1 and score >= .92 and button.get("chapter") and button.get("size")
+            and counter[1] == str(button["chapter"][1] + 1) and page.get("source")):
+        x, y = button["x"], button["y"]
+        w, h = button["size"]
+        # A border can join the picture and caption on the same opaque layer.
+        if w > h >= 100 and boxes[0].top >= y + h * .7:
+            picture = Line("", 0, x, y, x + w, boxes[0].top, page["source"])
+            if preview := caption_preview([picture]):
+                return "", 0, preview
+    if (not text.isdecimal() and _control(text, chapter=True) or counter or len(boxes) > 5):
         return None
     return text, score, caption_preview([strip] if strip else boxes)
 
@@ -2602,6 +2720,13 @@ def read_button_title(button, page, ocr):
             line, cell = retry, None
     if not line:
         return None
+    # A small hotspot inside a word can return a confident fragment of
+    # the surrounding heading when read in isolation.
+    if not boxes and not cell and line.text.isalpha() and any(
+            b.score >= .92 and b.text.isalpha() and line.text.casefold() in b.text.casefold()[1:-1]
+            and b.left < strip.left and b.right > strip.right and b.top <= strip.top and b.bottom >= strip.bottom
+            for b in page.get("lines", ())):
+        return None
     if not boxes and (group := _grouped_extra(button, page, line, ocr)):
         return group
     number = re.sub(r"\s+", "", normalize("NFKC", line.text))
@@ -2638,6 +2763,9 @@ def submenu_extras(pages, ocr):
             if (len(playback[index]) == 1
                     and len({b["chapter"] for b in choices if b.get("chapter")}) > 1):
                 chapters[index] = next(iter(playback[index]))
+            # Play can run an intro before the feature. Its chapter link
+            # still refers to a program accessible on the parent page.
+            playback[index].update(b["following"] for b in choices if b.get("following"))
         targets = {b.get("whole_title") for b in choices}
         if len(targets) != 1 or None in targets or not page.get("source"):
             continue

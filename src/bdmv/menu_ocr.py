@@ -110,7 +110,9 @@ def caption_preview(boxes):
                          max(b.right for b in boxes) + 4, max(b.bottom for b in boxes) + 3)
     if crop is None:
         return ""
-    if all(low == high for low, high in crop.convert("RGB").getextrema()):
+    # Nearly transparent navigation hotspots can leave a few levels of
+    # rounding noise after compositing, without any readable artwork.
+    if all(high - low < 8 for low, high in crop.convert("RGB").getextrema()):
         return ""
     return _preview_png(crop)
 

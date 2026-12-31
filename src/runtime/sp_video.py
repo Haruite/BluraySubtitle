@@ -130,7 +130,7 @@ def _decode(request, cancel):
         picture.streams = streams
         if request.patch_series and not picture.still:
             picture.patches = _patch_frames(path, cancel)
-        elif not picture.sample and 0 < request.seconds <= 75:
+        elif not picture.sample and request.seconds > 0 and (request.seconds <= 75 or not request.still_check):
             check()
             if request.card_time is not None:
                 picture.frame = _frame(path, request.card_time, cancel, 1)
@@ -148,13 +148,15 @@ def _requests(row, disabled, payload, recognize):
     if not paths:
         return ()
     # Still export is a format decision even when optional content recognition is off.
+    seconds = float(row.get("duration") or 0)
     try:
-        still = not payload["has_audio"] and (len(paths) > 1 or disc_files.getsize(paths[0]) <= 10 * 1024 * 1024)
+        compact = (len(paths) == 1 and (not payload["has_audio"] or recognize and seconds > 75)
+                   and disc_files.getsize(paths[0]) <= 10 * 1024 * 1024)
+        still = not payload["has_audio"] and (len(paths) > 1 or compact)
     except OSError:
         return ()
-    seconds = float(row.get("duration") or 0)
     inspect = bool(recognize and not row.get("duplicate") and (not row.get("protected") or row.get("check_padding"))
-                   and len(paths) <= 4 and (0 < seconds <= 75 or still and len(paths) == 1))
+                   and len(paths) <= 4 and (0 < seconds <= 75 or compact and (still or seconds > 75)))
     if not still and not inspect:
         return ()
     durations = row.get("durations") or {}
@@ -262,7 +264,7 @@ def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
                 content = calibration_patch(picture.frame, request.patch_channel, ocr)
         elif request.recognize and picture.black:
             content = ExtraContent("Black screen", True)
-        elif picture.streams and (picture.sample or 0 < request.seconds <= 75):
+        elif picture.streams and (picture.sample or picture.frame is not None or 0 < request.seconds <= 75):
             content = await inspect_extra(request.path, request.seconds, picture.streams, ocr,
                                           still=picture.still or request.card_time is not None,
                                           startup=request.startup, cancel=cancel,

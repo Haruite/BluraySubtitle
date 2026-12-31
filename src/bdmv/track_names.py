@@ -14,7 +14,7 @@ from src.core.media_naming import technical_fields
 from .hdmv import PSR
 from .menu_ocr import caption_preview, numbered_preview, track_button_page
 from .menu_text import (
-    _read_strip, button_lines, button_preview, chapter_button_text, menu_vocabulary, recheck_caption, text_rows,
+    _button_strip, _read_strip, button_lines, button_preview, chapter_button_text, menu_vocabulary, recheck_caption, text_rows,
 )
 from .structures import STNTable
 
@@ -192,6 +192,34 @@ def _language(text):
         if re.search(pattern, text, re.I):
             return lang
     return ""
+
+
+def audio_choice_heading(page, pair, program, ocr):
+    """Use a shared heading only when both language choices match their actual audio slots."""
+    if not ocr or not ocr.enabled or not page.get("source"):
+        return
+    left, right = sorted(pair, key=lambda b: b["x"])
+    x, y = left["x"], left["y"]
+    w, h = left["size"]
+    end = right["x"] + right["size"][0]
+    if abs(x + w - right["x"]) > 4 or abs(h - right["size"][1]) > 4:
+        return
+    streams = {t.slot: normalize_track_language(t.stream.language) for t in program.items[0].tracks}
+    labels = [l for l in page.get("lines", ()) if l.score >= .92 and x - 4 <= l.left and l.right <= end + 4
+              and -4 <= y - l.bottom <= h and any(c.isalpha() for c in l.text)]
+    if len(labels) != 1 or any(b["commands"] and button_lines(b, labels) for g in page["bogs"] for b in g["buttons"]):
+        return
+    languages = set()
+    for b in pair:
+        line = _read_strip(ocr, [_button_strip(b, page["source"])])
+        if not line or line.score < .92 or not (language := _language(line.text)):
+            return
+        if streams.get(f'A{b["play_audio"]}') != language:
+            return
+        languages.add(language)
+    if len(languages) == 2:
+        heading, = labels
+        return heading.text, "", heading.score, caption_preview(labels)
 
 
 def _set_stream(button):
