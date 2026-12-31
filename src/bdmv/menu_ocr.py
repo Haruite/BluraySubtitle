@@ -328,8 +328,8 @@ def gallery_heading(source, ocr, threshold):
     return ""
 
 
-def _thumbnail_end(image):
-    """Locate a solid picture separated from the lettering below by transparent rows."""
+def _thumbnail(image):
+    """Locate a picture or its outline above a separate caption."""
     mask = image.getchannel("A").point(lambda v: 255 if v >= 128 else 0)
     rows = mask.getprojection()[1]
     if 1 not in rows:
@@ -341,9 +341,19 @@ def _thumbnail_end(image):
     if end - top < image.height / 3 or 1 not in rows[end:]:
         return
     band = mask.crop((0, top, image.width, end))
-    tile = band.crop(band.getbbox())
-    if tile.width > tile.height and tile.histogram()[255] > tile.width * tile.height * .9:
-        return end
+    bounds = band.getbbox()
+    tile = band.crop(bounds)
+    if tile.width <= tile.height:
+        return
+    fill = tile.histogram()[255] / (tile.width * tile.height)
+    if fill > .9:
+        return end, None
+    # Some discs put the stills in the video and draw only their selection frames in IG.
+    if fill < .2 and tile.height >= 64:
+        w, h = tile.size
+        edges = ((0, 0, w, 1), (0, h - 1, w, h), (0, 0, 1, h), (w - 1, 0, w, h))
+        if all(tile.crop(box).histogram()[255] >= .8 * max(box[2] - box[0], box[3] - box[1]) for box in edges):
+            return end, (bounds[0], top, bounds[2], end)
 
 
 def track_button_page(button, page, ocr):
@@ -362,7 +372,7 @@ def track_button_page(button, page, ocr):
     return dict(page, source=source, lines=lines)
 
 
-def page_lines(page, pictures, palettes, ocr, size):
+def page_lines(page, pictures, palettes, ocr, size, *, state="normal"):
     """A heading can straddle several buttons. Preserve the authored page coordinates."""
     if find_spec("PIL") is None:
         return []
@@ -383,7 +393,7 @@ def page_lines(page, pictures, palettes, ocr, size):
             if all(cards):
                 page.setdefault("cards", []).append((palette, cards))
         for button in buttons:
-            obj = pictures.get(button["states"]["normal"]["start"])
+            obj = pictures.get(button["states"][state]["start"])
             if not obj:
                 continue
             width, height, data = obj
@@ -401,8 +411,11 @@ def page_lines(page, pictures, palettes, ocr, size):
             bitmap.putpalette(palette, rawmode="RGBA")
             normal = bitmap.convert("RGBA")
             canvas.alpha_composite(normal, pos)
-            if ocr.enabled and button["commands"] and (end := _thumbnail_end(normal)):
+            if ocr.enabled and button["commands"] and (thumbnail := _thumbnail(normal)):
+                end, frame = thumbnail
                 button["caption_top"] = pos[1] + end
+                if frame:
+                    button["frame"] = frame
             # A button can paint part of the shared header as well as its
             # own caption. A text-only color change isolates the actual label.
             focus = pictures.get(button["states"]["selected"]["start"])

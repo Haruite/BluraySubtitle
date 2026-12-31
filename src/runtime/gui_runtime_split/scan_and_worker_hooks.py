@@ -237,6 +237,11 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
             row = {'row': r, 'm2ts_paths': m2ts_paths, 'mpls_path': mpls_path, 'sp_key': sp_key,
                    'force_disabled': force_disabled, 'duration': seconds, 'protected': protected,
                    'startup': startup and not protected, 'duplicate': duplicate}
+            # The title catalog can list unused trailer slots filled with black padding.
+            if (note and note.content == 'Promotional video' and len(m2ts_paths) == 1
+                    and len(note.titles) == 1 and not note.titles[0].preview
+                    and any(play and label == note.titles[0].text for label, play in note.sources)):
+                row['check_padding'] = True
             if sel_item is not None:
                 row['disc_root'] = sel_item.disc_root
                 row['track_choices'] = sel_item.track_choices

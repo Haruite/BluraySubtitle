@@ -43,16 +43,31 @@ class Route:
         return tuple(dict.fromkeys(p.playlist for p in self.plays))
 
 
+class _Bits(NamedTuple):
+    """Masks of bits that must be set and bits that may be set in one GPR."""
+    ones: int
+    possible: int
+
+
+def _bits(value):
+    if isinstance(value, _Bits):
+        return value
+    return _Bits(0, UINT_MAX) if value is None else _Bits(value, value)
+
+
 def _calculate(op, left, right):
     if op == 1:
         return right
-    if right is None or op == 8:  # Random numbers must not decide a playlist.
-        return None
-    if op in (6, 7) and not right:
+    if op in (6, 7) and right == 0:
         return UINT_MAX
-    if op == 9 and right == 0:
-        return 0
-    if left is None:
+    if not isinstance(left, int) or not isinstance(right, int):
+        # A menu can set one flag in an otherwise unknown GPR and test it
+        # through a mask. AND, OR and fixed bit operations preserve bit inclusion.
+        if op in (9, 10) or (op in (12, 13, 14, 15) and isinstance(right, int)):
+            a, b = _bits(left), _bits(right)
+            ones = _calculate(op, a.ones, b.ones)
+            possible = _calculate(op, a.possible, b.possible)
+            return ones if ones == possible else _Bits(ones, possible)
         return None
     if op == 3:
         return min(UINT_MAX, left + right)
@@ -78,7 +93,7 @@ def _calculate(op, left, right):
         return (left << right) & UINT_MAX if right < 32 else 0
     if op == 15:
         return left >> right if right < 32 else 0
-    return None
+    return None  # Random numbers and unsupported operations cannot decide a playlist.
 
 
 def _system(op, flags, dst, src, registers, disabled, read):
@@ -165,8 +180,9 @@ class HDMV:
         while pending:
             obj, pc, regs, stack, plays, disabled, visits = pending.pop()
 
-            def read(key):
-                return regs.get(key, 0 if (first or reset) and key < 4096 else None)
+            def read(key, partial=False):
+                value = regs.get(key, 0 if (first or reset) and key < 4096 else None)
+                return None if not partial and isinstance(value, _Bits) else value
 
             uncertain = False
             continuation = None
@@ -190,8 +206,8 @@ class HDMV:
                 opcode, flags, compare, action, dst, src = code[pc]
                 pc += 1
                 group, branch = opcode & 31, flags & 15
-                left = dst if flags & 128 else read(dst)
-                right = src if flags & 64 else read(src)
+                left = dst if flags & 128 else read(dst, group == 16)
+                right = src if flags & 64 else read(src, group == 16)
                 if group == 8:
                     test = compare & 15
                     if not 1 <= test <= 7:
@@ -276,6 +292,10 @@ class HDMV:
                 else:
                     uncertain = True
                     break
+            # Only resolved integers may leave the instruction trace.
+            for key, value in regs.items():
+                if isinstance(value, _Bits):
+                    regs[key] = None
             results.append(Route(plays, regs, uncertain, frozenset(disabled), continuation))
         if len(results) == 1:
             return results[0]

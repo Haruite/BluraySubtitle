@@ -76,6 +76,7 @@ class MenuAction:
     slot: str
     target_page: int | None
     source_item: int | None = None
+    following: str = ""
 
     @property
     def page_label(self):

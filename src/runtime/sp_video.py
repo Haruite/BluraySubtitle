@@ -123,7 +123,7 @@ def _requests(row, disabled, payload, recognize):
     except OSError:
         return ()
     seconds = float(row.get("duration") or 0)
-    inspect = bool(recognize and not row.get("duplicate") and not row.get("protected")
+    inspect = bool(recognize and not row.get("duplicate") and (not row.get("protected") or row.get("check_padding"))
                    and len(paths) <= 4 and (0 < seconds <= 75 or still and len(paths) == 1))
     if not still and not inspect:
         return ()
@@ -242,7 +242,7 @@ def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
             completed[request] = loop.run_until_complete(inflight.pop(request))
         return completed[request]
 
-    def finish(index, disabled, payload, requests, reel):
+    def finish(row, disabled, payload, requests, reel):
         check()
         special = ""
         if reel:
@@ -285,8 +285,10 @@ def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
             if recognize and still and black and len(requests) > 1:
                 payload["content"] = ExtraContent("Black screen", True)
             elif first.recognize:
-                payload["content"] = extra_content(cards, startup=first.startup, count=len(requests))
-        return index, disabled, special, payload
+                content = extra_content(cards, startup=first.startup, count=len(requests))
+                if not row.get("protected") or content.label == "Black screen":
+                    payload["content"] = content
+        return int(row.get("row") or 0), disabled, special, payload
 
     with (ExtraCache(ocr) as cache, closing(asyncio.new_event_loop()) as loop,
           ThreadPoolExecutor(max_workers=workers, thread_name_prefix="SP") as pool):
@@ -297,7 +299,7 @@ def scan_pictures(rows, recognize, ocr, cancel, *, pictures=None):
                 reel = _notice_reel(row, requests) if recognize and ocr.enabled and not disabled else ()
                 if requests or reel:
                     submit((reel or requests)[0])
-                pending.append((int(row.get("row") or 0), disabled, payload, requests, reel))
+                pending.append((row, disabled, payload, requests, reel))
                 if len(pending) >= workers * 2:
                     yield finish(*pending.popleft())
             while pending:

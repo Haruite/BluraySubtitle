@@ -56,10 +56,10 @@
   "bonus_categories": {
     "opening": "\\bNCOP\\b|[ノJ]ン(?:クレ[ジシ]ット|テロップ).*?(?:[O0]P|オープニング)",
     "ending": "\\bNCED\\b|[ノJ]ン(?:クレ[ジシ]ット|テロップ).*?(?:ED|エンデ[ィイ]ング)",
-    "trailer": "(?<![a-z])(?:PV|(?:TV|Web)?CM|TV[- ]*SPOT|(?:kino|original)?trailer|teaser|promo)(?![a-z])|ティザー|予告|特報|告知|トレーラー|プロモーション|预告|預告|番組宣伝|番宣(?:集|スポット)|(?:TV|DVD|BD|Blu-ray)スポット",
+    "trailer": "(?<![a-z])(?:PV|(?:TV|Web)?CM|TV[- ]*SPOT|(?:kino|original)?trailers?|teasers?|promos?|previews?|commercials?)(?![a-z])|ティザー|予告|特報|告知|トレーラー|プロモーション|预告|預告|番組宣伝|番宣(?:集|スポット)|(?:TV|DVD|BD|Blu-ray)スポット",
     "variant": "第\\s*\\d+\\s*話(?:\\s*|.*[「『].*[」』].*)ノン(?:クレジット|テロップ)\\s*(?:ver\\.?|版)|\\b(?:opening|ending)\\s+O\\.?A\\.?\\s*version\\b",
     "featurette": "hinter den kulissen|entstehung einer szene|verpatzte szenen|entfallene (?:und erweiterte )?szenen|behind[- ]the[- ]scenes|making[- ]?of|featurette|interview|メイキング|インタビュー|座談会|舞台挨拶|ドキュメンタリー|访谈|花絮|バックステージ|先行上映|上映会(?:イベント|トーク)|トークショー|完成披露イベント|キャストコメント",
-    "music": "musikvideo|\\b(?:MV|music (?:video|clip)|lyrics? video|concert|live)\\b|ライブ|コンサート|ミュージックビデオ|リリックビデオ",
+    "music": "musikvideo|\\b(?:MV|music (?:video|clip|chapters?)|lyrics? video|concert|live)\\b|ライブ|コンサート|ミュージック(?:ビデオ|チャプター?)|リリックビデオ",
     "episode": "\\b(?:OVA|OAD|extra episode)\\b|番外編|未放送|特別編|映像特典アニメ|特别篇|特別篇|(?:ミニ|新作|ショート(?:エピソード)?)アニメ|ピクチャードラマ|ショートフィルムシリーズ"
   },
   "copyright_card": "^(?:©|ⓒ|\\(c\\)|copyright(?:©|[0-9]))",

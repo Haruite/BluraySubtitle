@@ -291,6 +291,7 @@ class DiscScanWorker(QThread):
             edge_cards = inspect_edges(
                 bdmv, structures.values(), by_name, ocr, self.cancel_event, self.check_canceled,
                 main_names=main_names, menu=navigation.menu,
+                following={a.following for a in navigation.info.buttons if a.following},
                 progress=lambda done, count: stage('Checking opening and closing clips', done, count),
             )
             index_name = navigation.episode_index

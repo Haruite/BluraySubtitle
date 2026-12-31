@@ -13,7 +13,7 @@ from .mpls import selectable_track
 from .track_names import commentary, slot_id
 
 
-def compilation_parts(groups, playlists, buttons=()):
+def compilation_parts(groups, playlists, buttons=(), edge_cards=None):
     """Match a menu play-all to its ordered buttons, including songs split within a clip."""
     # A pop-up IG track can be absent on the play-all tail.
     def media(item):
@@ -22,9 +22,12 @@ def compilation_parts(groups, playlists, buttons=()):
     matches = {}
     pages = {}
     links = set()
+    following = []
     for action in buttons:
         page = action.playlist, action.source_item, action.page
         play = action.play
+        if play and action.following:
+            following.append((page, play.playlist, action.following))
         if play and play.mark is None and play.item is None:
             pages.setdefault(page, []).append(play.playlist)
         elif not play and action.target_page is not None and action.target_page != action.page:
@@ -32,25 +35,36 @@ def compilation_parts(groups, playlists, buttons=()):
     # An extras list can continue on a second page. Require navigation in
     # both directions and verify the full program against both button rows.
     pairs = (pages[a] + pages[b] for a, b in links if a in pages and b in pages and (b, a) in links)
-    for group in chain(groups, pages.values(), pairs):
+    # An unlisted reel reached after the feature must reproduce the other
+    # buttons on that page, in order, with their original tracks.
+    listed = ((None, group) for group in chain(groups, pages.values(), pairs))
+    reels = ((name, (name, *(p for p in pages.get(page, ()) if p != feature))) for page, feature, name in following)
+    for reel, group in chain(listed, reels):
         if len(group) < 3 or len(set(group)) != len(group) or not all(n in playlists for n in group):
             continue
-        whole = max(group, key=lambda name: playlists[name].duration)
+        whole = reel or max(group, key=lambda name: playlists[name].duration)
         parts = [name for name in group if name != whole]
         if any(not playlists[n].items or playlists[n].subpaths != playlists[whole].subpaths for n in group):
             continue
         # Individual entries may each end on the same short silent video
         # while Play All includes it only once. Compare the programs without it.
-        tail = playlists[whole].items[-1]
+        items = playlists[whole].items
+        tail = items[-1]
+        card = (edge_cards or {}).get(tail.clip)
         shared_tail = (0 < tail.end - tail.start <= 2 * 45000 and not tail.still and not tail.angles
-                       and playlists[whole].items.count(tail) == 1
-                       and not any(t.slot.startswith("A") for t in tail.tracks)
+                       and items.count(tail) == 1
+                       and (not any(t.slot.startswith("A") for t in tail.tracks)
+                            or card and card.label == "Black screen")
                        and all(len(playlists[n].items) > 1 and media(playlists[n].items[-1]) == media(tail)
                                for n in parts))
         queue = iter(item for name in parts for item in (
             playlists[name].items[:-1] if shared_tail else playlists[name].items))
         piece = next(queue)
-        for item in (playlists[whole].items[:-1] if shared_tail else playlists[whole].items):
+        for index, item in enumerate(items[:-1] if shared_tail else items):
+            # A verified closing card may occur only on the compilation.
+            if (piece is None and index == len(items) - 1 and card and card.omit and not item.angles and not item.still
+                    and not any(t.slot.startswith(("PG", "SPG")) for t in item.tracks)):
+                continue
             position = item.start
             while piece and piece.clip == item.clip and piece.stc == item.stc and piece.tracks == item.tracks:
                 # Authoring can omit a couple of frames between adjacent song buttons.
@@ -66,8 +80,9 @@ def compilation_parts(groups, playlists, buttons=()):
         else:
             if piece is None:
                 matches[whole] = 'compilation'
-                for name in parts:
-                    matches.setdefault(name, 'part')
+                if not reel:
+                    for name in parts:
+                        matches.setdefault(name, 'part')
     return matches
 
 

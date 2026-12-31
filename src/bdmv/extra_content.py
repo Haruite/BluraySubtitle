@@ -25,6 +25,7 @@ from .menu_text import menu_vocabulary
 
 
 MAX_SP_PROBE_BYTES = 192 * 1024 * 1024
+EDGE_SAMPLE_SIZE = (192, 108)
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,7 @@ class ExtraContent:
     title: str = ""
     confidence: float = 0
     missing: tuple[str, ...] = ()
-    # Black intervals between separately verified static notices, in 90 kHz ticks.
+    # Verified black intervals between or after notices, in 90 kHz ticks.
     notice_gaps: tuple[tuple[int, int], ...] = ()
 
 
@@ -118,19 +119,25 @@ def _empty_pgs(path, subtitles, check_canceled):
     return empty == pids
 
 
-def _black_and_silent(path, audio_count, cancel):
+def _audio_maps(pids):
+    # Require every known PID. A TrueHD stream and its AC-3 core can share
+    # one PID and must not mask a missing second track.
+    return [arg for pid in pids for arg in ("-map", f"0:i:{pid}")] or ["-map", "0:a?"]
+
+
+def _black_and_silent(path, audio_pids, cancel):
     # Check every decoded frame and every audio stream. A fade to black, an
     # audio presentation, or an incomplete probe must not suppress an extra.
     with media_input(path) as url:
         result = run_command([
             tool_path("FFMPEG_PATH"), "-nostdin", "-hide_banner", "-nostats", "-xerror", "-threads", "2",
-            "-i", url, "-map", "0:v:0", "-map", "0:a?", "-vf", "format=yuv420p,blackframe=amount=0:threshold=24",
-            "-af", "volumedetect", "-f", "null", "-",
+            "-i", url, "-map", "0:v:0", *_audio_maps(audio_pids),
+            "-vf", "format=yuv420p,blackframe=amount=0:threshold=24", "-af", "volumedetect", "-f", "null", "-",
         ], capture_output=True, check=True, timeout=15, cancel_event=cancel)
     black = re.findall(rb"\bpblack:(\d+)", result.stderr)
     volumes = re.findall(rb"max_volume: (-?[\d.]+) dB", result.stderr)
     return (bool(black) and all(value == b"100" for value in black)
-            and len(volumes) == audio_count and all(float(value) <= -90 for value in volumes))
+            and len(volumes) >= len(audio_pids) and all(float(value) <= -90 for value in volumes))
 
 
 # A verified prefix belongs only to this clip, STC, source timestamp and duration.
@@ -140,15 +147,50 @@ EdgeCards = dict[str | tuple[str, int, int, int], ExtraContent]
 def _card_label(frame, ocr):
     lines = ocr.read(frame)
     label = notice_label(lines)
-    text = "".join("".join(normalize("NFKC", line.text).split()).casefold()
-                   for line in lines if line.score >= .85)
-    if not label and len(lines) <= 4:
+    if label in ("Rating notice", "Playback notice"):
+        return "", ()
+    # Only an explicit warning can establish a text overlay. Keep logo and
+    # copyright-symbol matches restricted to stationary cards.
+    if label:
+        return label, lines if label in ("Copyright notice", "Legal notice") else ()
+    if len(lines) <= 4:
+        text = "".join("".join(normalize("NFKC", line.text).split()).casefold()
+                       for line in lines if line.score >= .85)
         vocabulary = menu_vocabulary()
         if re.search(vocabulary.get("copyright_card", r"(?!)"), text):
             label = "Copyright notice"
         elif re.search(vocabulary.get("publisher_card", r"(?!)"), text):
             label = "Distributor logo"
-    return label if label not in ("Rating notice", "Playback notice") else ""
+    return label, ()
+
+
+def _notice_fade(images, peak_index, frame, lines):
+    """Verify a notice fading in over a fixed background, then fading out as a whole."""
+    if not lines or peak_index < 2 or peak_index + 1 >= len(images):
+        return False
+    # Only the printed notice may appear over the initial picture. The OCR
+    # boxes and the low-resolution luma samples use different coordinates.
+    width, height = EDGE_SAMPLE_SIZE
+    text = np.zeros((height, width), dtype=bool)
+    for line in lines:
+        if line.score >= .75:
+            left = max(0, line.left * width // frame.width - 1)
+            top = max(0, line.top * height // frame.height - 1)
+            text[top:line.bottom * height // frame.height + 2, left:line.right * width // frame.width + 2] = True
+    changes = images[:peak_index + 1].astype(np.float32) - images[0]
+    overlay = changes[-1]
+    if not overlay.any() or np.any((np.abs(overlay) > 8) & ~text.ravel()):
+        return False
+    # Every pixel must follow the same opacity curve. A cut between stills,
+    # scrolling credits or independent motion must not pass as a fade.
+    opacity = (changes * overlay).sum(axis=1) / (overlay * overlay).sum()
+    if (not np.any((opacity > .1) & (opacity < .9)) or np.any(np.diff(opacity) < -.02)
+            or np.max(np.abs(changes - opacity[:, None] * overlay)) > 8):
+        return False
+    tail = images[peak_index:].astype(np.float32)
+    panel = tail[0]
+    gain = (tail * panel).sum(axis=1) / (panel * panel).sum()
+    return np.all(np.diff(gain) <= .02) and np.max(np.abs(tail - gain[:, None] * panel)) <= 8
 
 
 def _silent_streams(log, count=None):
@@ -163,42 +205,49 @@ def _edge_card(path, seconds, ocr, cancel, *, prefix=False):
     """Only remove silent black padding or a sequence of verified, stationary notices."""
     if not prefix and disc_files.getsize(path) > 128 * 1024 * 1024:
         return None
-    label = ""
+    width, height = EDGE_SAMPLE_SIZE
+    pixels = width * height
+    label, lines = "", ()
     if not prefix:
         frame = _frame(path, seconds, cancel)
         if max(hi for _, hi in frame.getextrema()) > 12:
-            label = _card_label(frame, ocr)
+            label, lines = _card_label(frame, ocr)
             if not label:
                 return None
     with media_input(path) as url:
         result = run_command([
             tool_path("FFMPEG_PATH"), "-nostdin", "-hide_banner", "-nostats", "-xerror", "-threads", "2",
             "-t", f"{seconds:.6f}" if prefix else "33", "-i", url, "-map", "0:v:0", "-vf",
-            "format=yuv420p,blackframe=amount=0:threshold=24,fps=3,scale=192:108:flags=area,format=gray",
+            f"format=yuv420p,blackframe=amount=0:threshold=24,fps=3,scale={width}:{height}:flags=area,format=gray",
             "-threads", "1", "-f", "rawvideo", "-", "-map", "0:a?", "-af", "volumedetect", "-f", "null", "-",
         ], capture_output=True, check=True, timeout=15, cancel_event=cancel)
     if not _silent_streams(result.stderr):
         return None
     black = re.findall(rb"\bpblack:(\d+)", result.stderr)
-    if not black or not result.stdout or len(result.stdout) > 32 * 3 * 192 * 108:
+    if not black or not result.stdout or len(result.stdout) > 32 * 3 * pixels:
         return None
+    # A stop mark may point to the first black frame after the copyright text.
+    # Verify full-rate coverage to the end instead of extending a sampled fade.
+    times = [round(float(t) * PTS_HZ) for t in re.findall(rb"\bpblack:100 .*?\bt:([\d.]+)", result.stderr)]
+    gaps = []
+    if times and 0 < round(seconds * PTS_HZ) - times[-1] <= .042 * PTS_HZ:
+        trailing = next((i for i, value in enumerate(reversed(black)) if value != b"100"), len(black))
+        if 1 < trailing <= len(times) and all(0 < b - a <= .042 * PTS_HZ
+                                             for a, b in zip(times[-trailing:], times[1 - trailing:])):
+            gaps.append((times[-trailing], times[-1]))
     if all(value == b"100" for value in black):
         if prefix:
             from PIL import Image
-            # At 23.976 fps a frame lasts just under 42 ms. Require coverage
-            # from the start through the chapter, even on a damaged stream.
-            times = [float(t) for t in re.findall(rb"\bpblack:100 .*?\bt:([\d.]+)", result.stderr)]
-            if (len(times) != len(black) or times[0] > .001 or not 0 < seconds - times[-1] <= .042
-                    or any(not 0 < b - a <= .042 for a, b in zip(times, times[1:]))):
+            if len(times) != len(black) or not gaps or gaps[0][0] > .001 * PTS_HZ:
                 return None
-            frame = Image.frombytes("L", (192, 108), result.stdout[:192 * 108])
-        return ExtraContent("Black screen", True, _preview_png(frame))
+            frame = Image.frombytes("L", EDGE_SAMPLE_SIZE, result.stdout[:pixels])
+        return ExtraContent("Black screen", True, _preview_png(frame), notice_gaps=tuple(gaps))
     if prefix:
         return None
 
     # Fades can separate distributor and rights cards. Verify every visible group,
     # including when the initial sample landed on the black gap between them.
-    images = np.frombuffer(result.stdout, np.uint8).reshape(-1, 192 * 108)
+    images = np.frombuffer(result.stdout, np.uint8).reshape(-1, pixels)
     levels = images.max(axis=1)
     visible = np.flatnonzero(levels > 18)
     groups = np.split(visible, np.flatnonzero(np.diff(visible) > 1) + 1)
@@ -209,19 +258,24 @@ def _edge_card(path, seconds, ocr, cancel, *, prefix=False):
         peak = levels[group].max()
         if peak < 24:
             return None
-        masks = images[group] > (levels[group, None] * .45)
-        ref = masks[levels[group].argmax()]
-        # Faint edges near black are more sensitive to quantization.
-        tolerance = np.where(levels[group] < peak * .25, .30, .14)
-        if not ref.any() or ref.mean() > .40 or np.any((masks ^ ref).sum(axis=1) > ref.sum() * tolerance):
+        samples = images[group]
+        masks = samples > (levels[group, None] * .45)
+        peak_index = levels[group].argmax()
+        ref = masks[peak_index]
+        if not ref.any() or ref.mean() > .40:
             return None
         if len(groups) == 1 and label:
-            labels.add(label)
-            continue
-        middle = group[len(group) // 2]
-        frame = _frame(path, seconds, cancel, (middle + .5) / len(images))
-        current = _card_label(frame, ocr)
-        if not current:
+            current = label
+        else:
+            middle = group[len(group) // 2]
+            frame = _frame(path, seconds, cancel, (middle + .5) / len(images))
+            current, lines = _card_label(frame, ocr)
+            if not current:
+                return None
+        # Faint edges near black are more sensitive to quantization.
+        tolerance = np.where(levels[group] < peak * .25, .30, .14)
+        if (np.any((masks ^ ref).sum(axis=1) > ref.sum() * tolerance)
+                and not _notice_fade(samples, peak_index, frame, lines)):
             return None
         labels.add(current)
     if len(labels) == 1:
@@ -230,11 +284,9 @@ def _edge_card(path, seconds, ocr, cancel, *, prefix=False):
         label = "Distributor logo and copyright notice"
     else:
         return None
-    gaps = []
     if len(groups) > 1 and "Copyright notice" in labels:
         # A fade within a single card is not a chapter separator. Use the
         # full-rate black-frame timestamps inside each gap in the 3 fps samples.
-        times = [round(float(t) * PTS_HZ) for t in re.findall(rb"\bpblack:100 .*?\bt:([\d.]+)", result.stderr)]
         for left, right in zip(groups, groups[1:]):
             first = (int(left[-1]) + 1) * PTS_HZ // 3
             after = int(right[0]) * PTS_HZ // 3
@@ -274,12 +326,7 @@ def _blank_interval(path, stem, stc, start, end, audio_pids, cancel):
     vf = (window + ",blackframe=amount=100:threshold=25,metadata=mode=select:key=lavfi.blackframe.pblack,"
           "signalstats,metadata=print")
     af = f"atrim=start={start / PTS_HZ:.9f}:end={end / PTS_HZ:.9f},volumedetect"
-    # A missing authored PID must not be masked by another track's embedded core.
-    selection = ["-map", f"0:i:{video.pid}"]
-    for pid in audio_pids:
-        selection.extend(("-map", f"0:i:{pid}"))
-    if not audio_pids:
-        selection.extend(("-map", "0:a?"))
+    selection = ["-map", f"0:i:{video.pid}", *_audio_maps(audio_pids)]
     ffmpeg = [tool_path("FFMPEG_PATH"), "-nostdin", "-hide_banner", "-nostats", "-copyts"]
     with media_input(video.path, offset=video.first_packet * M2TS.frame_size, end=after) as url:
         # Many video-only notices end on a visible card. One non-black picture inside
@@ -418,10 +465,11 @@ def filter_blank_end_chapters(chapters, playlists, cancel, check_cancel, progres
             playlists[name] = replace(playlists[name], chapters=len(timeline.marks))
 
 
-def inspect_edges(bdmv, playlists, chapters, ocr, cancel, check_cancel, *, main_names, menu, progress=None):
+def inspect_edges(bdmv, playlists, chapters, ocr, cancel, check_cancel, *, main_names, menu, following=(), progress=None):
     """Inspect each candidate clip or leading gap once, outside the GUI thread."""
     cards = {}
     candidates = {}
+    short_tails = set()
     if not tool_path("FFMPEG_PATH"):
         return cards
     # Also cover alternate cuts of the same program without decoding a disc's short SP catalogue.
@@ -432,10 +480,19 @@ def inspect_edges(bdmv, playlists, chapters, ocr, cancel, check_cancel, *, main_
             continue
         # Include switchable cuts, but avoid sampling repeated menu loops as alternate features.
         timeline = chapters[playlist.name].timeline
-        if playlist.name not in main_names:
+        intervals = zip(playlist.items, timeline.items)
+        if playlist.name not in main_names and playlist.name not in following:
             if not shortest or timeline.duration < shortest // 2 or len(playlist.clips) < len(playlist.items):
-                continue
-        for index, (item, interval) in enumerate(zip(playlist.items, timeline.items)):
+                # Individual extras and their play-all can share a short
+                # closing clip with a silent soundtrack. Probe it only once.
+                tail = playlist.items[-1]
+                if tail.end - tail.start > 2 * 45000 or not any(t.slot.startswith("A") for t in tail.tracks):
+                    continue
+                if tail.clip not in short_tails:
+                    short_tails.add(tail.clip)
+                    continue
+                intervals = ((tail, timeline.items[-1]),)
+        for index, (item, interval) in enumerate(intervals):
             seconds = (item.end - item.start) / 45000
             if seconds < .25 or item.angles or item.still:
                 continue
@@ -507,8 +564,8 @@ def confirmed_trim(timeline, bounds, cards, trim_logos=False):
                 break
             marks = [m - item.start for m in timeline.trim_marks if item.start < m < item.end - 11 * PTS_HZ // 10]
             if marks:
-                # Preserve chaptered material unless every internal mark falls between
-                # verified silent cards in the complete final PlayItem.
+                # Preserve chaptered material unless every internal mark falls
+                # in verified black padding in the complete final PlayItem.
                 key = item.stem, item.stc, item.source_in, item.end - item.start
                 if (head or item.end != timeline.duration or end != item.end or item.start <= start
                         or cards.get(key) is not card
@@ -602,8 +659,8 @@ async def inspect_extra(path, seconds, streams, ocr, *, still, startup, cancel, 
             subtitles = [s for s in streams if s.get("codec_type") == "subtitle"]
             if subtitles and not await decode(_empty_pgs, path, subtitles, check_canceled):
                 return ExtraContent()
-            audio = sum(s.get("codec_type") == "audio" for s in streams)
-            if (still and not audio and not subtitles) or await decode(_black_and_silent, path, audio, cancel):
+            audio_pids = [s["pid"] for s in streams if s.get("codec_type") == "audio"]
+            if (still and not audio_pids and not subtitles) or await decode(_black_and_silent, path, audio_pids, cancel):
                 return ExtraContent("Black screen", True)
             return ExtraContent()
         if still and (line := _still_heading(lines, *visible.size)):

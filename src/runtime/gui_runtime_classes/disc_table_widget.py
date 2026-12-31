@@ -357,7 +357,7 @@ def playlist_notes(disc, series, t, threshold):
     sources = playlist_sources(nav.info)
     languages = dict(nav.picture_languages)
     contents = dict(nav.menu_labels)
-    group_kinds = compilation_parts(nav.groups, disc.structures, nav.info.buttons)
+    group_kinds = compilation_parts(nav.groups, disc.structures, nav.info.buttons, disc.edge_cards)
     group_kinds.update(nav.info.project.bonus_kinds)
     if nav.alternate and not nav.variant:
         contents.setdefault(nav.alternate, 'Alternate menu version')

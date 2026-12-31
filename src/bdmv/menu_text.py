@@ -198,6 +198,16 @@ def _unquote(text):
     return text
 
 
+def _correct_ordinal(text):
+    # Katakana and kanji can share a glyph. Correct only the numeral in a
+    # complete ordinal, never the spelling of the title that follows it.
+    vocabulary = menu_vocabulary()
+    fixed = text.translate(str.maketrans(vocabulary.get("ordinal_lookalikes", {})))
+    if fixed != text and (pattern := vocabulary.get("episode")) and (prefix := re.match(pattern, fixed, re.I)):
+        return fixed[:prefix.start(3)] + text[prefix.start(3):]
+    return text
+
+
 def numbered_caption(text):
     """Split an already matched menu caption without folding the spelling of its title."""
     text = text.lstrip(" \u25b6\u25b8\u25ba")
@@ -454,6 +464,15 @@ def printed_episode_line(line):
 def chapter_headings(page, marks, ocr):
     """Separate story headings from the chapter controls beside or below them."""
     lines = list(page.get("lines", ()))
+    # A nearby event button can mention several episodes without naming
+    # the chapter grid below it. Its lettering belongs to another playlist.
+    destinations = {name for _, (name, _) in marks}
+    for group in page.get("bogs", ()):
+        for button in group["buttons"]:
+            if button.get("destination") and destinations.isdisjoint(button["destination"]):
+                occupied = button_lines(button, lines)
+                if occupied:
+                    lines = [line for line in lines if line not in occupied]
     edges = {}
     for i, line in enumerate(lines):
         if not numbered_caption(line.text):
@@ -569,7 +588,7 @@ def episode_headings(lines, *, in_button=False, ocr=None):
             if line.score < .75:
                 continue
             if match := re.fullmatch(menu_vocabulary()["quoted_episode"], line.text):
-                if not _control(match[2]) or _punctuation(match[2]):
+                if not _control(match[2], chapter=True) or _punctuation(match[2]):
                     label = line.text[:match.start(2) - 1].strip() if match[1] else ""
                     heading = replace(line, preview=caption_preview([line]))
                     yield heading, _episode_number(match[1]), match[2], line.score, label
@@ -591,12 +610,8 @@ def episode_headings(lines, *, in_button=False, ocr=None):
                 raw = "".join(b.text for b in boxes)
                 match = re.match(pattern, raw, re.I) or re.match(pattern, normalize("NFKC", raw), re.I)
                 if not match and in_button:
-                    # Katakana and kanji can share a glyph. Correct only the
-                    # numeral in a complete ordinal, never the episode's title.
-                    fixed = raw.translate(str.maketrans(menu_vocabulary().get("ordinal_lookalikes", {})))
-                    if fixed != raw and (prefix := re.match(pattern, fixed, re.I)):
-                        raw = fixed[:prefix.start(3)] + raw[prefix.start(3):]
-                        match = re.match(pattern, raw, re.I)
+                    raw = _correct_ordinal(raw)
+                    match = re.match(pattern, raw, re.I)
                 if not match:
                     continue
                 # Keep the printed ordinal independently of the integer used for NC matching.
@@ -695,12 +710,17 @@ def episode_headings(lines, *, in_button=False, ocr=None):
                 if len(boxes) == 1 and not in_button and ocr and (strip := _outlined_strip(line)):
                     if corrected := _outlined_title(*strip, text, confidence, ocr):
                         text, confidence = corrected
-                text = _unquote(text)
+                # A quoted episode name can also be a chapter label. Preserve
+                # that distinction before removing the printed delimiters.
+                unquoted = _unquote(text)
+                quoted = unquoted != text
+                text = unquoted
                 if not any(c in closing for c in text):
                     text = text.lstrip(opening)
                 if not any(c in opening for c in text):
                     text = text.strip(closing)
-                if ((_control(text) and not _punctuation(text)) or re.search(pattern, normalize("NFKC", text), re.I)
+                if ((_control(text, chapter=quoted) and not _punctuation(text))
+                        or re.search(pattern, normalize("NFKC", text), re.I)
                         or menu_vocabulary()["credit_word"] in text
                         or re.fullmatch(r"[A-D][ -]?PART", text, re.I)):
                     break
@@ -731,7 +751,7 @@ def ordinal_heading(line, *, in_button=False):
         label = line.text.strip()
         match = re.fullmatch(pattern, normalize("NFKC", label), re.I)
         if not match and in_button:
-            label = label.translate(str.maketrans(menu_vocabulary().get("ordinal_lookalikes", {})))
+            label = _correct_ordinal(label)
             match = re.fullmatch(pattern, normalize("NFKC", label), re.I)
         if match and not match[3].strip():
             return (replace(line, preview=caption_preview([line])), _episode_number(match[1] or match[2]),
@@ -1092,7 +1112,7 @@ def _caption_lines(button, lines):
         and line.left <= (b.left + b.right) / 2 <= line.right for line in boxes)]
 
 
-def _verify_title_line(line, ocr, *, inset=False):
+def _verify_title_line(line, ocr, *, inset=False, narrow=False):
     """Use two agreeing single-line readings to correct a doubtful title glyph."""
     text = line.text
     if not ocr or not ocr.enabled or not line.source or len(text) < 4:
@@ -1102,13 +1122,20 @@ def _verify_title_line(line, ocr, *, inset=False):
         return line
     # Trim the adjacent counter on chapter cards. On a bilingual button
     # preserve small detached strokes at the outer edges of the caption.
-    crops = ((0, -2, 1), (0, -2, 1.18)) if inset else ((3, 1, .83), (6, 3, .83 if text.isascii() else 1))
+    if narrow:
+        crops = ((0, 0, .85), (0, 0, .75))
+    elif inset:
+        crops = ((0, -2, 1), (0, -2, 1.18))
+    else:
+        crops = ((3, 1, .83), (6, 3, .83 if text.isascii() else 1))
     readings = []
     for pad, dy, scale in crops:
         region = replace(line, top=line.top - dy, bottom=line.bottom + dy)
         result = _read_strip(ocr, [region], pad, pad, scale=scale)
         if not result or result.score < .92 or result.score <= line.score:
             return line
+        if result.text == text:
+            return replace(line, score=result.score)
         readings.append(result)
     first, second = readings
     compact = "".join(first.text.split())
@@ -1124,6 +1151,15 @@ def _verify_title_line(line, ocr, *, inset=False):
     return replace(line, text=max(readings, key=lambda b: b.score).text, score=min(first.score, second.score))
 
 
+def _button_spelling(text):
+    # Widely spaced katakana can be recognized as individual words or as
+    # lookalike kanji. Limit corrections to the adjacent kana run.
+    text = re.sub(r"(?<=[\u30a1-\u30fa])\s+(?=[\u30e3\u30e5\u30e7])", "", text)
+    text = re.sub(r"(?<=[\u30e3\u30e5\u30e7])\s*\u53e3\s*(?=\w)", "\u30ed", text)
+    text = re.sub(r"(?<!\w)\u535c(?=[\u30a1-\u30fa])", "\u30c8", text)
+    return _correct_ordinal(text)
+
+
 def button_text(button, lines, mark=None, *, ocr=None):
     """Accept a caption only when the text boxes belong to this playback button."""
     boxes = _caption_lines(button, lines)
@@ -1136,7 +1172,11 @@ def button_text(button, lines, mark=None, *, ocr=None):
                 and rest[0].top - second.bottom < (second.bottom - second.top) / 2):
             boxes.remove(top)
     if mark is None and len(boxes) > 1 and button.get("destination"):
+        # A multi-line caption can include strokes from the neighbouring
+        # row in its detection box. Retry inside the upper and lower edges.
         boxes = [_verify_title_line(b, ocr) for b in boxes]
+        if len(next(text_rows(boxes))) < len(boxes):
+            boxes = [_verify_title_line(b, ocr, inset=True) if b.score < .92 else b for b in boxes]
     # OCR may return the right half first. Adjacent lines can overlap at their edges.
     if len(boxes) > 1:
         row = next(text_rows(boxes))
@@ -1178,7 +1218,7 @@ def button_text(button, lines, mark=None, *, ocr=None):
                 if normalize("NFKC", retry.text) == normalize("NFKC", text):
                     score = max(score, retry.score)
             text = re.sub(separator, chr(0xff5e), text)
-    return text, label, score
+    return _button_spelling(text), label, score
 
 
 def _credit_heading(line):
@@ -1302,6 +1342,43 @@ def _outlined_label(image, ocr, *, chapter=False):
                 return text, result[0].score
 
 
+def _masked_label(source, x, y, w, h, ocr):
+    """Recover full strokes from opacity, transparent cutouts or a light outline."""
+    import cv2
+    from PIL import Image, ImageOps
+
+    image, left, top = source
+    if image.mode != "RGBA":
+        return
+    cell = image.crop((x - left, y - top, x - left + w, y - top + h))
+    alpha = cell.getchannel("A")
+    low, high = alpha.getextrema()
+    if high - low >= 80:
+        ink = np.array(ImageOps.autocontrast(alpha))
+    else:
+        # Flood from the outside of the outline to leave the letter interiors.
+        rgb = np.asarray(cell.convert("RGB"))
+        outline = (rgb.min(axis=2) > 210) & (np.ptp(rgb, axis=2) < 30)
+        if not outline.any() or outline.mean() > .5:
+            return
+        ink = np.uint8(outline) * 255
+    if high - low < 80 or np.median(ink) > 128:
+        # Ignore the transparent exterior of the button, keeping only
+        # enclosed lettering. A fixed inset would also remove edge glyphs.
+        ink = 255 - ink
+        mask = np.pad(np.uint8(ink > 110), 1, constant_values=1)
+        cv2.floodFill(mask, None, (0, 0), 2)
+        ink[mask[1:-1, 1:-1] == 2] = 0
+    l, t, width, height = cv2.boundingRect(np.uint8(ink > 145))
+    if height < h / 3 or width < 2 * height:
+        return
+    tile = Image.fromarray(255 - ink[t:t + height, l:l + width])
+    result = ocr.read(ImageOps.expand(tile, (7, 4), fill=255).convert("RGB"), single_line=True)
+    if len(result) == 1 and result[0].score >= .92 and chapter_label(result[0].text):
+        line = Line("", 0, x + l, y + t, x + l + width, y + t + height, source)
+        return result[0].text, result[0].score, caption_preview([line])
+
+
 def _color_lettering(button, page, ocr, *, chapter=False):
     """Read a single line of saturated text against a pale patterned background."""
     if not button.get("size") or not page.get("source"):
@@ -1310,6 +1387,10 @@ def _color_lettering(button, page, ocr, *, chapter=False):
     w, h = button["size"]
     if w < 2 * h or h > 80:
         return
+    if chapter and (caption := _masked_label(page["source"], x, y, w, h, ocr)):
+        return caption
+    from PIL import Image, ImageOps
+
     crop = caption_image(page["source"], x, y, x + w, y + h)
     if crop is None:
         return
@@ -1319,8 +1400,6 @@ def _color_lettering(button, page, ocr, *, chapter=False):
     peak = color.max()
     if peak < 80 or (color < peak / 3).mean() < .55:
         return
-    from PIL import Image, ImageOps
-
     # A wider reading separates small detached marks from the main strokes.
     passes = ((.65, 1.4), (.52, 1.5), (.52, 4 / 3)) if chapter else ((.65, 1),)
     for level, scale in passes:
@@ -1379,6 +1458,76 @@ def recheck_caption(line, ocr):
     return line
 
 
+def _whole_button(button, page, boxes, ocr):
+    """Read one full text row when detection clipped, split or misread the lettering."""
+    x, y = button["x"], button["y"]
+    w, h = button["size"]
+    if not boxes or not page.get("source") or w < 3 * h or h > 80:
+        return
+    weak = min(l.score for l in boxes) < .92
+    left, right = min(l.left for l in boxes) - x, max(l.right for l in boxes) - x
+    if not weak and max(left, w - right) < h / 2:
+        return
+    if len(boxes) > 1 and len(next(text_rows(boxes))) != len(boxes):
+        return
+    image = caption_image(page["source"], x, y, x + w, y + h)
+    if image is None:
+        return
+    region = Line("", 0, x, y, x + w, y + h, page["source"])
+    gray = image.convert("L")
+    pixels = np.asarray(gray, dtype=np.int16)
+    # A solid background and separated strokes distinguish a missing word
+    # from a picture or the shared heading of a multi-row panel.
+    ink = np.abs(pixels - pixels[0, 0]) > 20
+    rows, cols = np.nonzero(ink)
+    for box in boxes:
+        ink[:, max(0, box.left - x):box.right - x] = False
+    clipped = (len(cols) and len(cols) < pixels.size * .45 and rows.min() > 0 and rows.max() < h - 1
+               and np.count_nonzero(ink.any(axis=0)) >= h / 3)
+    if not clipped:
+        if not weak:
+            return
+        from PIL import Image, ImageOps
+
+        # Two agreeing readings of the whole control can recover a stylized
+        # word that is incomplete even in the best individual detection box.
+        gray = ImageOps.autocontrast(gray)
+        if np.median(np.asarray(gray)) < 128:
+            gray = ImageOps.invert(gray)
+        readings = {}
+        for tile in (gray.convert("RGB"), image):
+            for scale in (.85, .65):
+                resized = tile.resize((int(tile.width * scale), tile.height), Image.Resampling.LANCZOS)
+                result = ocr.read(resized, single_line=True)
+                if len(result) != 1 or result[0].score < .9 or _control(result[0].text):
+                    continue
+                line = result[0]
+                key = "".join(normalize("NFKC", line.text).split())
+                if key in readings:
+                    best = max(line, readings[key], key=lambda value: value.score)
+                    return replace(region, text=_button_spelling(best.text), score=best.score), caption_preview([region])
+                readings[key] = line
+        return
+    line = _read_strip(ocr, [region])
+    if not line or line.score < .92:
+        # Remove just the outer margin, preserving the original preview.
+        inset = min(int(rows.min()), h - 1 - int(rows.max()), h // 16)
+        if inset:
+            retry = _read_strip(ocr, [replace(region, top=y + inset, bottom=y + h - inset)], -1, -1)
+            if retry and (not line or retry.score > line.score):
+                line = retry
+    if line and not _control(line.text):
+        text = _button_spelling(line.text.strip())
+        if (not weak
+                and len("".join(text.split())) <= sum(len("".join(b.text.split())) for b in boxes)):
+            return
+        if len(boxes) > 1:
+            suffix = max(boxes, key=lambda b: b.left)
+            if text.endswith(suffix.text) and suffix.left - max(b.right for b in boxes if b is not suffix) > h / 2:
+                text = f"{text.removesuffix(suffix.text).rstrip()} {suffix.text}".strip()
+        return replace(line, text=text), caption_preview([region])
+
+
 def extra_button_rows(page, buttons, ocr):
     """Split a shared line of bonus titles at its authored selection boundaries."""
     if not ocr or not ocr.enabled:
@@ -1395,6 +1544,11 @@ def extra_button_rows(page, buttons, ocr):
     for row in groups.values():
         for button in row:
             boxes = button_lines(button, page.get("lines", ()))
+            if recovered := _whole_button(button, page, boxes, ocr):
+                line, preview = recovered
+                text = line.text.strip()
+                readings[button["id"]] = text, content_label([text]), line.score, preview
+                continue
             if len(boxes) == 1 and (colored := _color_lettering(button, page, ocr)):
                 text, score, preview = colored
                 label = content_label([text])
@@ -1470,20 +1624,26 @@ def extra_button_rows(page, buttons, ocr):
             if label == "Clean opening" and text.startswith("0P"):
                 text = "O" + text[1:]
             readings[button["id"]] = text, label, caption.score, caption_preview([strip])
-    # Several bonus grids can share a page. A centered heading belongs
-    # to the contiguous rows below it, up to the next vertical gap.
+    # Several bonus grids can share a page. A full-width control after a
+    # grid starts a new section even if the hit rectangles touch.
     lines = page.get("lines", ())
     heading = None
-    bottom = 0
+    bottom = columns = 0
     for (top, height), row in sorted(groups.items()):
         left = min(b["x"] for b in row)
         right = max(b["x"] + b["size"][0] for b in row)
-        if top != bottom:
-            headers = [l for l in lines if 0 <= top - l.bottom <= height / 2 and l.score >= .92
+        if top != bottom or len(row) != columns:
+            heading = None
+        if len(row) > 1:
+            # A static heading can be split across the first row's button
+            # images. Only the lettering below it changes on focus.
+            ink_top = min(b["ink"][1] if b.get("ink") else top for b in row)
+            headers = [l for l in lines if top - height / 2 <= l.bottom <= ink_top and l.score >= .92
                        and abs(l.left + l.right - left - right) < height and not _control(l.text)
                        and not any(b["commands"] and button_lines(b, [l]) for b in buttons)]
-            heading = headers[0] if len(headers) == 1 and len(row) > 1 else None
-        bottom = top + height
+            if headers:
+                heading = headers[0] if len(headers) == 1 else None
+        bottom, columns = top + height, len(row)
         if not heading or abs(heading.left + heading.right - left - right) > height:
             continue
         for button in row:
@@ -1591,10 +1751,18 @@ def extra_row_heading(button, page):
     if len(left) != 1 or left[0].score < .92:
         return None
     heading = left[0]
-    if not _credit_heading(heading) and not re.fullmatch(
-            menu_vocabulary().get("extra_group", ""), heading.text.strip(), re.I):
+    buttons = [b for group in page["bogs"] for b in group["buttons"] if b["commands"]]
+    if any(button_lines(b, left) for b in buttons) or _control(heading.text):
         return None
-    if not any(b["commands"] and button_lines(b, left) for group in page["bogs"] for b in group["buttons"]):
+    if _credit_heading(heading) or re.fullmatch(menu_vocabulary().get("extra_group", ""), heading.text.strip(), re.I):
+        return heading
+    # A static row heading can name a multi-part extra with arbitrary text.
+    # Verify the neighbouring chapter jumps and the mixed-program menu.
+    target = button.get("chapter")
+    if (target and target[1] == 0 and not numbered_caption(heading.text)
+            and any(b.get("destination") and b["destination"] != (target[0],) for b in buttons)
+            and any(b.get("chapter") and b["chapter"][0] == target[0] and b["chapter"][1] > 0
+                    and b["x"] > x and y <= b["y"] < y + height for b in buttons)):
         return heading
 
 
@@ -1991,6 +2159,8 @@ def _retry_chapter_label(button, page, ocr, strip, boxes, text):
 def chapter_button_text(button, page, ocr, *, panel=False):
     """Chapter buttons may legitimately say Opening, Ending or A-Part."""
     boxes = _caption_lines(button, page.get("lines", ()))
+    if button.get("thumbnail") and all(b.text.isdecimal() for b in boxes):
+        return "", 0, caption_preview([button["thumbnail"]])
     strip = button.get("chapter_strip")
     if not strip and button.get("chapter") and button.get("ink") and page.get("source"):
         # A numbered scene selector can highlight just the still above the counter.
@@ -2026,7 +2196,7 @@ def chapter_button_text(button, page, ocr, *, panel=False):
                 and (cell := _caption_cell(button, page["source"]))):
             # Score the caption alone when the page detector also saw the cursor.
             line = _read_strip(ocr, [cell]) or line
-        boxes = [recheck_caption(line, ocr)]
+        boxes = [recheck_caption(_verify_title_line(line, ocr, narrow=True), ocr)]
     if not boxes and ocr and ocr.enabled and button.get("size"):
         if line := _read_strip(ocr, [strip or _button_strip(button, page["source"])]):
             boxes = [line]
@@ -2073,7 +2243,8 @@ def chapter_button_text(button, page, ocr, *, panel=False):
             and (score < .92 or not chapter_label(text))):
         if retry := _retry_chapter_label(button, page, ocr, strip, boxes, text):
             return retry
-    if (_control(text, chapter=True) or re.fullmatch(r"(?:CHAPTER|CH|SCENE)\s*[.#-]?\s*\d*", text, re.I)
+    if (not text.isdecimal() and _control(text, chapter=True)
+            or re.fullmatch(r"(?:CHAPTER|CH|SCENE)\s*[.#-]?\s*\d*", text, re.I)
             or len(boxes) > 5):
         return None
     return text, score, caption_preview([strip] if strip else boxes)
@@ -2177,16 +2348,27 @@ def read_button_title(button, page, ocr):
 
 
 def submenu_extras(pages, ocr):
-    """Use the parent title of a single-program Play page with a return link."""
+    """Use the incoming button of a single-program submenu with a return link."""
     vocab = menu_vocabulary()
     links = {}
     programs = {}
+    chapters = {}
+    children = {}
+    playback = {}
+    unique_pages = len({p["id"] for p in pages}) == len(pages)
     for page in pages:
         buttons = [b for group in page["bogs"] for b in group["buttons"]]
         for button in buttons:
             if "page_link" in button:
                 links.setdefault(button["page_link"], []).append((page, button))
         choices = [b for b in buttons if b.get("destination")]
+        if unique_pages:
+            index = page["id"]
+            children[index] = {b["page_link"] for b in buttons if "page_link" in b}
+            playback[index] = {name for b in choices for name in b["destination"]}
+            if (len(playback[index]) == 1
+                    and len({b["chapter"] for b in choices if b.get("chapter")}) > 1):
+                chapters[index] = next(iter(playback[index]))
         targets = {b.get("whole_title") for b in choices}
         if len(targets) != 1 or None in targets or not page.get("source"):
             continue
@@ -2199,6 +2381,33 @@ def submenu_extras(pages, ocr):
         parents = {b["page_link"] for b in buttons if "page_link" in b}
         if len(parents) == 1:
             programs[page["id"]] = parents.pop(), targets.pop(), lines
+
+    # A bonus may open its own chapter list, or an index of chapter lists
+    # sharing one playlist. Keep the title on the parent, never on each song.
+    for index, entries in links.items():
+        for page, button in entries:
+            parent = page["id"]
+            if not playback.get(parent) or parent not in children.get(index, ()):
+                continue
+            name = chapters.get(index)
+            if not name and not playback[index]:
+                panels = children[index] - {parent}
+                targets = {chapters.get(p) for p in panels}
+                if len(targets) == 1 and all(index in children.get(p, ()) for p in panels):
+                    name = targets.pop()
+            if not name or name in playback[parent] or not button.get("size") or not page.get("source"):
+                continue
+            text, label, score = button_text(button, page.get("lines", ()), ocr=ocr)
+            if not text or numbered_caption(text):
+                continue
+            preview = button_preview(button, page)
+            if len(button_lines(button, page["lines"])) == 1:
+                x, y = button["x"], button["y"]
+                w, h = button["size"]
+                line = _read_strip(ocr, [Line("", 0, x, y, x + w, y + h, page["source"])])
+                if line and line.score >= .92 and line.text.startswith(text):
+                    text, score, preview = line.text, line.score, caption_preview([line])
+            yield name, text, score, preview, label
 
     for index, (parent, name, lines) in programs.items():
         entries = links.get(index, ())
