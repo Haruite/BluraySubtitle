@@ -1,7 +1,7 @@
 {
   "volume_suffix": "(?:[\\s._-]*(?:(?<![a-z])(?:vol(?:ume)?|disc|disk|bd|d|blu[ -]?ray(?:[ ._-]+box)?|box)[\\s._-]*\\d+|(?<![a-z])(?:episodes?|ep)[ ._-]*\\d+\\s*[-~〜–]\\s*\\d+|本編ディスク|第?\\d+[話话](?:\\s*[~〜\\-–]\\s*第?\\d+[話话])?|(?:第?[一二三四五六七八九十\\d]+|[上下中])[巻卷松](?:\\s+\\d{1,3})?|(?<=\\s)[上下中]|(?:特典|bonus|special|extras?)\\s*(?:disc|disk|ディスク|bd)\\s*\\d*))+$",
   "season_label": "(?:(?<![a-z])(?:season|series)\\s*\\d+|\\d+(?:st|nd|rd|th)\\s+season\\b|第[一二三四五六七八九十\\d]+期|シーズン\\s*\\d*)",
-  "bonus_disc": "特典\\s*\\([^()]*disc\\)$|(?:特典|映像特典|ボーナス)\\s*(?:ディスク|disc|disk|bd|盘|盤)|(?:^|[\\s._\\[(-])(?:bonus|special|extras?)[ ._-]*(?:disc|disk|blu-ray|bd)(?:\\b|\\d)|(?:^|[ ._-])(?:bonus|extras?|sp|特典|tokuten[ ._-]+(?:bd|disc|disk))(?:[ ._-]*\\d+)?$",
+  "bonus_disc": "特典\\s*\\([^()]*disc\\)$|(?:特典|映像特典|ボーナス)\\s*(?:ディスク|disc|disk|bd|盘|盤)|(?:^|[\\s._\\[(-])(?:bonus|special|extras?)(?:[ ._-]+(?:features?|contents?))?[ ._-]*(?:disc|disk|blu-ray|bd)(?:\\b|\\d)|(?:^|[ ._-])(?:bonus|extras?|sp|特典|tokuten[ ._-]+(?:bd|disc|disk))(?:[ ._-]*\\d+)?$",
   "episode_cardinals": {
     "eng": ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"],
     "fra": ["un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze", "douze", "treize", "quatorze", "quinze", "seize", "dix-sept", "dix-huit", "dix-neuf", "vingt"]
@@ -10,7 +10,7 @@
   "movie_disc": "劇場(?:版|アニメ)|剧场版|\\b(?:movie|film)\\b",
   "episode": "^(?:第\\s*([\\d〇零一二三四五六七八九十百壱壹弐貳参參伍拾]{1,4}(?:[.]\\d+)?)\\s*(?:[話话夜]|の怪)|(?:#|ep[.:]?|episode[.:]?|no\\.|lesson\\.?)\\s*(\\d{1,4}(?:[.]\\d+)?)(?![\\da-z]|[.]\\d))\\s*(.*)$",
   "quoted_episode": "^([一二三四五六七八九十]{0,3})ノ.\\s*[「『](.+)[」』]$",
-  "chapter_counter": "^(?:第([\\d〇零一二三四五六七八九十百]{1,4})幕|([一-龥]{2,6})\\s*(\\d{1,3}))$",
+  "chapter_counter": "^(?:第([\\d〇零一二三四五六七八九十百]{1,4})[幕局]|([一-龥]{2,6})\\s*(\\d{1,3}))$",
   "credits": "(?:第(\\d{1,4})話|(?:EP(?:ISODE)?\\.?|#)(\\d{1,4}))クレジット[^A-Z]*ON[^A-Z]*OFF",
   "gallery_heading": "(?:(?:デジタル|イラスト|フォト|アート|画像)?ギャラリー|(?:(?:digital|illustration|photo|picture|image|art)\\s+)?gallery)",
   "audio_drama": "^(?:オーディオドラマ|ボイスドラマ|(?:audio|voice)\\s*drama|广播剧|廣播劇)\\s*",

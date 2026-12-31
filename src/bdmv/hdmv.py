@@ -150,6 +150,23 @@ def _system(op, flags, dst, src, registers, disabled, read):
         registers[PSR + 9] = None
 
 
+def _random_retries(code, pc, register, limit):
+    """Skip side-effect-free redraws without choosing a random result."""
+    # RND writes a value in 1..limit. A comparison followed by a jump
+    # back to the draw can only reject that value. Keep the result unknown.
+    first = pc
+    excluded = set()
+    while pc + 1 < len(code):
+        check, jump = code[pc:pc + 2]
+        if (check[:5] != (0x48, 0x40, 2, 0, register) or jump[:4] != (0x20, 0x81, 0, 0)
+                or jump[4] >= first or any(op != (0, 0, 0, 0, 0, 0) for op in code[jump[4]:first - 1])):
+            break
+        if 1 <= check[5] <= limit:
+            excluded.add(check[5])
+        pc += 2
+    return pc if len(excluded) < limit else first
+
+
 class HDMV:
     """Follow calls, branches and player state, keeping only facts shared by possible paths."""
 
@@ -225,6 +242,8 @@ class HDMV:
                         regs[dst], regs[src] = right, left
                     else:
                         regs[dst] = _calculate(action & 31, left, right)
+                        if action == 8 and flags & 64 and right:
+                            pc = _random_retries(code, pc, dst, right)
                 elif group == 17:
                     if action not in range(1, 12):
                         uncertain = True

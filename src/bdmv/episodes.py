@@ -56,17 +56,25 @@ def _item_starts(timeline: PlaylistTimeline, left: int, right: int) -> tuple[int
     if len(items) < 2 or len({p.stem for p in items}) != len(items):
         return ()
     lengths = [(p.end - p.start) / PTS_HZ for p in items]
-    # A short, unchaptered postroll is part of the final episode, not
-    # another episode candidate. Keep its time in that last chapter.
-    if (len(items) >= 4 and timeline.marks and items[-1].start > timeline.marks[-1]
-            and min(lengths[:-1]) >= 600 and lengths[-1] <= min(lengths[:-1]) * .1):
-        items = items[:-1]
-        lengths[-2] += lengths[-1]
-        lengths.pop()
+    chapters = {pts: i for i, pts in enumerate(timeline.marks, 1)}
+    # Keep a short postroll in the last episode. A marked tail also
+    # requires matching chapter counts and a recurring closing chapter.
+    if (len(items) >= 3 and timeline.marks and min(lengths[:-1]) >= 600
+            and lengths[-1] <= min(lengths[:-1]) * .1):
+        if len(items) >= 4 and items[-1].start > timeline.marks[-1]:
+            items = items[:-1]
+            lengths[-2] += lengths[-1]
+            lengths.pop()
+        elif (items[-1].start == timeline.marks[-1] and max(lengths[:-1]) <= 1.05 * min(lengths[:-1])
+              and all(p.start in chapters and p.end in chapters for p in items[:-1])):
+            counts = {chapters[p.end] - chapters[p.start] for p in items[:-1]}
+            if (len(counts) == 1 and min(counts) >= 3 and all(
+                    87 <= (p.end - timeline.marks[chapters[p.end] - 2]) / PTS_HZ <= 93 for p in items[:-1])):
+                items = items[:-1]
+                lengths.pop()
     typical = median(lengths)
     if not 120 <= typical <= 3600 or max(lengths) > 2.25 * typical:
         return ()
-    chapters = {pts: i for i, pts in enumerate(timeline.marks, 1)}
     if any(chapters.get(p.start, 0) <= 1 for p in items[1:]):
         return ()
     # Two ordinary episodes can corroborate an extended premiere. For uneven
@@ -85,6 +93,29 @@ def _item_starts(timeline: PlaylistTimeline, left: int, right: int) -> tuple[int
         if len(offsets) != 1:
             return ()
     return (1, *(chapters[p.start] for p in items[1:]))
+
+
+def _recurring_credits(lengths):
+    """Match a fixed opening-to-ending clock with variable internal cuts."""
+    if not lengths or not 87 <= lengths[0] <= 93:
+        return ()
+    for stride in range(4, len(lengths) // 3 + 1):
+        # A finale can drop its opening mark. Its ending must still
+        # begin at the same elapsed time and precede a short postroll.
+        if len(lengths) % stride not in (0, stride - 1) or not 87 <= lengths[stride - 2] <= 93:
+            continue
+        elapsed = sum(lengths[:stride - 2])
+        if not 600 <= elapsed <= 3600:
+            continue
+        for offset in range(0, len(lengths), stride):
+            group = lengths[offset:offset + stride]
+            if (len(group) == stride and not 87 <= group[0] <= 93
+                    or not 87 <= group[-2] <= 93 or not 0 < group[-1] <= 120
+                    or abs(sum(group[:-2]) - elapsed) > 5 or max(group[:-2]) < 180):
+                break
+        else:
+            return tuple(range(1, len(lengths) + 1, stride))
+    return ()
 
 
 def structural_starts(timeline: PlaylistTimeline) -> tuple[int, ...]:
@@ -109,7 +140,7 @@ def structural_starts(timeline: PlaylistTimeline) -> tuple[int, ...]:
             continue
         if all(abs(d - ref) <= max(5, ref * .12) for d, ref in zip(lengths[stride:], lengths)):
             return tuple(range(1, len(marks) + 1, stride))
-    return ()
+    return _recurring_credits(lengths)
 
 
 def episode_plan(timeline: PlaylistTimeline, titles: tuple[MenuTitle, ...], *, standalone=False) -> EpisodePlan | None:

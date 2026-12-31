@@ -1866,6 +1866,38 @@ def _numbered_row(page, buttons, row, ocr):
                              numbered_preview(None, heading, number))
 
 
+def _gallery_options(page, row, playlists, ocr):
+    """Match adjacent mode buttons to the heading of a still gallery."""
+    if len(row) != 2 or not playlists:
+        return {}
+    names = {b["destination"][0] for b in row}
+    if len(names) != 2 or not names <= playlists.keys():
+        return {}
+    if not any(len(playlists[n].items) > 1 and all(p.still for p in playlists[n].items) for n in names):
+        return {}
+    left = min(b["x"] for b in row)
+    right = max(b["x"] + b["size"][0] for b in row)
+    y, h = row[0]["y"], row[0]["size"][1]
+    headings = [line for line in page.get("lines", ()) if line.score >= .92 and 0 <= y - line.bottom <= h
+                and abs(line.left - left) <= 2 * h and abs(line.right - right) <= 2 * h]
+    if len(headings) != 1:
+        return {}
+    heading, = headings
+    text = heading.text.strip()
+    if text and category(text[0]).startswith("S"):
+        text = text[1:].lstrip()
+    if not re.fullmatch(menu_vocabulary().get("gallery_heading", "(?!)"), normalize("NFKC", text), re.I):
+        return {}
+    options = {}
+    for button in row:
+        option = read_button_title(button, page, ocr)
+        if not option or option[1] or option[2] < .92 or not option[0]:
+            return {}
+        preview = caption_preview([heading, _button_strip(button, page["source"])])
+        options[button["id"]] = f"{text} {option[0]}", "", min(heading.score, option[2]), preview
+    return options if len({v[0] for v in options.values()}) == 2 else {}
+
+
 def extra_button_rows(page, buttons, ocr, playlists):
     """Split a shared line of bonus titles at its authored selection boundaries."""
     if not ocr or not ocr.enabled:
@@ -1880,6 +1912,9 @@ def extra_button_rows(page, buttons, ocr, playlists):
     credits = {}
     vocabulary = menu_vocabulary().get("labels", {})
     for row in groups.values():
+        if options := _gallery_options(page, row, playlists, ocr):
+            readings.update(options)
+            continue
         for button in row:
             boxes = button_lines(button, page.get("lines", ()))
             if recovered := _whole_button(button, page, boxes, ocr):
@@ -2381,7 +2416,164 @@ def counter_pictures(panels):
             button["chapter_preview"] = Line("", 0, x, y, x + w, y + h, page["source"])
 
 
-def chapter_label_areas(marks, page, headings=None):
+def option_markers(page, lines):
+    """Separate repeated graphic bullets from option names on one menu."""
+    symbols = [t.text[0] for t in lines if t.text and category(t.text[0]).startswith("S")]
+    if len(symbols) < 3 or not page.get("source"):
+        return lines
+    repeated = {c for c in set(symbols) if symbols.count(c) >= 3}
+    if not repeated:
+        return lines
+    trimmed = {}
+    for group in page["bogs"]:
+        for button in group["buttons"]:
+            if not button.get("size") or not button["commands"]:
+                continue
+            x, y = button["x"], button["y"]
+            w, h = button["size"]
+            if not 0 < 2 * h < w:
+                continue
+            boxes = button_lines(button, lines)
+            if not boxes:
+                continue
+            line = min(boxes, key=lambda b: b.left)
+            if (not line.text or abs(line.left - x) > h or line.text[0] not in repeated
+                    and not (len(boxes) > 1 and len(line.text) == 1 and line.text.isdecimal())):
+                continue
+            # A wide marker may also be read as a single digit. Require a
+            # clear gap and lettering taller than the mark in the same key.
+            crop = caption_image(page["source"], x, y, x + w, y + h)
+            if crop is None:
+                continue
+            pixels = np.asarray(crop.convert("L"))
+            mid = (int(pixels.min()) + int(pixels.max())) / 2
+            ink = pixels < mid if pixels.mean() > mid else pixels > mid
+            cols = np.flatnonzero(ink.any(axis=0))
+            gaps = np.flatnonzero(np.diff(cols) > 1)
+            if not len(gaps):
+                continue
+            end, start = map(int, cols[gaps[0]:gaps[0] + 2])
+            height = ink[:, :end + 1].any(axis=1).sum()
+            if (end + 1 - cols[0] >= 1.5 * height and start - end > height / 2
+                    and ink[:, start:].any(axis=1).sum() > 1.5 * height):
+                trimmed[id(line)] = replace(line, text=line.text[1:].lstrip(), left=x + start)
+    if sum(t.text[0] in repeated for t in lines if id(t) in trimmed) < 2:
+        return lines
+    return [v for t in lines if (v := trimmed.get(id(t), t)).text]
+
+
+def _upright_label(button, page, ocr):
+    """Read stacked upright lettering in the center of a narrow chapter key."""
+    from PIL import Image
+
+    x, y = button["x"], button["y"]
+    w, h = button["size"]
+    # Leave out the key border and the shadow below the lettering.
+    crop = caption_image(page["source"], x + w // 4, y, x + w - w // 4, y + 7 * h // 8)
+    if crop is None:
+        return
+    pixels = np.asarray(crop.convert("L"))
+    ink = pixels < 140 if pixels.mean() >= 160 else pixels > 140
+    rows = np.flatnonzero(ink.sum(axis=1) > 1)
+    if not len(rows) or not .03 < ink.mean() < .4 or ink[:, (0, -1)].any():
+        return
+    size = h // 5
+    glyphs = []
+    for group in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1):
+        first, after = int(group[0]), int(group[-1]) + 1
+        if glyphs and after - glyphs[-1][0] <= size:
+            glyphs[-1] = glyphs[-1][0], after
+        else:
+            glyphs.append((first, after))
+    if not 2 <= len(glyphs) <= 6:
+        return
+    tiles = []
+    for first, after in glyphs:
+        cols = np.flatnonzero(ink[first:after].any(axis=0))
+        tile = pixels[first:after, cols[0]:cols[-1] + 1]
+        if max(tile.shape) > size:
+            return
+        if tile.shape[1] < tile.shape[0] * .4:
+            tile = np.rot90(tile)
+        tiles.append(tile)
+    cell = max(max(tile.shape) for tile in tiles)
+    if cell < 10:
+        return
+    # Compare original lettering and a high-contrast rendering.
+    candidates = []
+    for pitch, contrast in ((cell, False), (cell + 2, False), (cell + 2, True)):
+        strip = Image.new("L", (pitch * len(tiles) + 6, pitch + 7), 255)
+        for i, tile in enumerate(tiles):
+            values = tile if pixels.mean() >= 160 else 255 - tile
+            if contrast:
+                values = np.where(values < 140, 0, 255).astype("uint8")
+            glyph = Image.fromarray(values)
+            strip.paste(glyph, (i * pitch + (pitch - glyph.width) // 2 + 3, (strip.height - glyph.height) // 2))
+        lines = ocr.read(strip.convert("RGB"), single_line=True)
+        if len(lines) == 1 and chapter_label(lines[0].text):
+            candidates.append(lines[0])
+            if lines[0].score >= .98:
+                break
+    if candidates and len({line.text for line in candidates}) == 1:
+        line = max(candidates, key=lambda t: t.score)
+        return line.text, line.score, button_preview(button, page)
+
+
+def _column_captions(marks, page, ocr):
+    """Confirm vertical text with several independent chapter keys in one row."""
+    if not ocr or not ocr.enabled or not page.get("source"):
+        return {}
+    rows = {}
+    for button, (name, _) in marks:
+        w, h = button.get("size", (0, 0))
+        if 64 <= w < h < 2 * w and h <= 320 and not button.get("scene_tile"):
+            rows.setdefault((name, button["y"], h), []).append(button)
+    captions = {}
+    for row in rows.values():
+        if len(row) < 3 or len({b["x"] for b in row}) != len(row):
+            continue
+        found = {id(b): label for b in row if (label := _upright_label(b, page, ocr))}
+        if len({text for text, score, _ in found.values() if score >= .92}) >= 2:
+            captions.update(found)
+    return captions
+
+
+def _icon_labels(marks, page, ocr):
+    """Match printed chapter names to a column of focus icons on a loop."""
+    if not page.get("loop_background") or len(marks) < 3:
+        return {}
+    labels = {}
+    for button, target in marks:
+        w, h = button.get("size", (0, 0))
+        x, y = button["x"], button["y"]
+        if not 0 < w < h or target in labels:
+            return {}
+        # Ignore small phonetic guides above the lettering.
+        boxes = [line for line in page["lines"] if x + w <= line.left < x + w + h
+                 and y < (line.top + line.bottom) / 2 < y + h and line.bottom - line.top > h / 3
+                 and chapter_label(line.text)]
+        if len(boxes) > 1 or boxes and boxes[0] in labels.values():
+            return {}
+        labels[target] = boxes[0] if boxes else None
+    # Require a majority of readable captions before retrying isolated rows.
+    reliable = [line for line in labels.values() if line and line.score >= .92]
+    if len(reliable) * 2 <= len(marks):
+        return {}
+    width = max(line.right - line.left for line in reliable)
+    for button, target in marks:
+        if not labels[target] or labels[target].score < .92:
+            w, h = button["size"]
+            x, y = button["x"] + w, button["y"]
+            strip = Line("", 0, x + h // 8, y + 2 * h // 5, x + width + h // 2, y + h, page["source"])
+            retry = _read_strip(ocr, [strip])
+            if retry and chapter_label(retry.text) and (not labels[target] or retry.score > labels[target].score):
+                labels[target] = retry
+            elif not labels[target]:
+                labels[target] = strip
+    return labels
+
+
+def chapter_label_areas(marks, page, headings=None, ocr=None):
     """Exclude shared episode headings and text inside numbered chapter thumbnails."""
     anchors = {}
     rows = {}
@@ -2414,6 +2606,8 @@ def chapter_label_areas(marks, page, headings=None):
                    and abs(line.left + line.right - 2 * b["x"] - b["size"][0]) < b["size"][0] / 4}
         if len(numbers) * 2 > len(buttons):
             strips.add(key)
+    icons = _icon_labels(marks, page, ocr)
+    columns = {} if icons else _column_captions(marks, page, ocr)
     label_rows = _chapter_label_rows(rows, lines, headings)
     # Some scene menus print the actual title between a thumbnail and
     # a generic chapter counter. Verify the counter against the jump.
@@ -2435,6 +2629,14 @@ def chapter_label_areas(marks, page, headings=None):
     for button, target in marks:
         w, h = button.get("size", (0, 0))
         x, y = button["x"], button["y"]
+        if id(button) in columns:
+            yield dict(button, vertical_caption=columns[id(button)]), target
+            continue
+        if target in icons:
+            line = icons[target]
+            yield dict(button, x=line.left, y=line.top, size=(line.right - line.left, line.bottom - line.top),
+                       scene_labels=[line]), target
+            continue
         if (target[0], y, h) in strips and not button.get("thumbnail"):
             yield dict(button, thumbnail=Line("", 0, x, y, x + w, y + h, page["source"])), target
             continue
