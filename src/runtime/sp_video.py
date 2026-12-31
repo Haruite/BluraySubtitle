@@ -155,7 +155,10 @@ def _requests(row, disabled, payload, recognize):
         still = not payload["has_audio"] and (len(paths) > 1 or compact)
     except OSError:
         return ()
-    inspect = bool(recognize and not row.get("duplicate") and (not row.get("protected") or row.get("check_padding"))
+    # A menu can label an unused slot that points to a fraction of a
+    # second of padding. Only a verified black screen overrides metadata.
+    padding = row.get("check_padding") or len(paths) == 1 and 0 < seconds < 1 and not payload["has_audio"]
+    inspect = bool(recognize and not row.get("duplicate") and (not row.get("protected") or padding)
                    and len(paths) <= 4 and (0 < seconds <= 75 or compact and (still or seconds > 75)))
     if not still and not inspect:
         return ()

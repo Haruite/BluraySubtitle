@@ -223,6 +223,38 @@ def _feature_over_extras(primary, ranked, navigation, chapters, menu_minimum):
     return primary
 
 
+def _linked_program(navigation, ranked, chapters, target):
+    """Match a Play shortcut to chapter marks on a page it opens."""
+    pages = {}
+    for action in navigation.info.buttons:
+        if action.playlist == navigation.menu and not action.slot:
+            pages.setdefault((action.source_item, action.page), []).append(action)
+    confirmed = set()
+    for (item, _), controls in pages.items():
+        linked = [a.play for b in controls if b.target_page is not None
+                  for a in pages.get((item, b.target_page), ()) if a.play]
+        if not linked:
+            continue
+        direct = {a.play.playlist for a in controls if a.play and a.play.item in (None, 0)
+                  and a.play.mark in (None, 0) and a.play.audio is None}
+        if target.name in direct:
+            continue
+        for program in ranked:
+            if program.name not in direct or program.name not in chapters:
+                continue
+            marks = {p.mark for p in linked if p.playlist == program.name and p.mark is not None}
+            if 0 not in marks or len(marks) < 3:
+                continue
+            # A character index can give the same film a much denser mark
+            # table. A longer extra on a sibling page needs a complete scene
+            # index on the program before it can be displaced.
+            if (program.windows and program.windows == target.windows
+                    or program.duration >= 600 and any(p.playlist == target.name for p in linked)
+                    and _scene_index(navigation, program.name, chapters[program.name])):
+                confirmed.add(program.name)
+    return confirmed.pop() if len(confirmed) == 1 else ""
+
+
 def rank_playlists(candidates, navigation: Navigation, chapters=None) -> PlaylistRanking:
     """Retain the exact decisions used by both series and movie selection."""
     ranked = tuple(sorted((c for c in candidates if c.score > 0), key=lambda c: (-c.score, c.path)))
@@ -249,6 +281,7 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
                    and (c.unique_ticks >= menu_minimum or c.name in verified)), None)
     # A long documentary can be the only qualifying group button. The
     # chapter grid may jump straight to marks, bypassing the group entirely.
+    linked = ""
     if (target and chapters and not navigation.feature and not navigation.sequences
             and not navigation.info.project.movies and target.name in chapters
             and (current := navigation.info.quality.get(target.name))
@@ -257,7 +290,11 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
                    and (quality := navigation.info.quality.get(c.name)) and quality > current
                    and quality.lossless and quality.surround and quality.height >= 720
                    and _scene_index(navigation, c.name, chapters[c.name], chapters[target.name])]
-        if len(indexed) == 1:
+        linked = _linked_program(navigation, ranked, chapters, target)
+        if linked:
+            target = next(c for c in ranked if c.name == linked)
+            buttons.add(linked)
+        elif len(indexed) == 1:
             target, = indexed
             buttons.add(target.name)
     primary = target or ranked[0]
@@ -290,7 +327,7 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
         commentary = {name for name, label in navigation.menu_labels if label == "Audio commentary"}
         if related:
             primary = max(related, key=lambda c: (
-                c.name == preferred, c.name == navigation.feature,
+                c.name == preferred, c.name == navigation.feature, c.name == linked,
                 c.name != navigation.audio_description and c.name not in commentary and c.name != navigation.alternate,
                 bool(chapters and c.name in chapters and len(scene_starts(chapters[c.name])) > 1),
                 c.name not in pip or c.name in buttons, quality[c.name], c.name in buttons,

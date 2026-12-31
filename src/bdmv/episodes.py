@@ -56,6 +56,13 @@ def _item_starts(timeline: PlaylistTimeline, left: int, right: int) -> tuple[int
     if len(items) < 2 or len({p.stem for p in items}) != len(items):
         return ()
     lengths = [(p.end - p.start) / PTS_HZ for p in items]
+    # A short, unchaptered postroll is part of the final episode, not
+    # another episode candidate. Keep its time in that last chapter.
+    if (len(items) >= 4 and timeline.marks and items[-1].start > timeline.marks[-1]
+            and min(lengths[:-1]) >= 600 and lengths[-1] <= min(lengths[:-1]) * .1):
+        items = items[:-1]
+        lengths[-2] += lengths[-1]
+        lengths.pop()
     typical = median(lengths)
     if not 120 <= typical <= 3600 or max(lengths) > 2.25 * typical:
         return ()

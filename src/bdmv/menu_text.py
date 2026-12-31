@@ -210,7 +210,7 @@ def _correct_ordinal(text):
 
 def numbered_caption(text):
     """Split an already matched menu caption without folding the spelling of its title."""
-    text = text.lstrip(" \u25b6\u25b8\u25ba")
+    text = text.lstrip(" \u25a0\u25b6\u25b8\u25ba")
     pattern = menu_vocabulary().get("episode")
     if not pattern:
         return None
@@ -920,6 +920,24 @@ def _outlined_heading(line, ocr):
     title = ocr.read(mask.crop((x, 0, crop.width, crop.height)), single_line=True)
     if len(title) == 1 and not _control(title[0].text):
         return replace(line, preview=caption_preview([line])), ordinal[1], title[0].text, title[0].score, ordinal[4]
+
+
+def selector_heading(button, lines):
+    """Read an isolated counter and title on a button that opens a chapter panel."""
+    boxes = button_lines(button, lines)
+    if len(boxes) == 1:
+        line, = boxes
+        if parts := numbered_caption(line.text.lstrip("\u300c\u300e")):
+            number, label, title = parts
+            return replace(line, preview=caption_preview(boxes)), number, title, line.score, label
+    if len(boxes) == 2:
+        upper, lower = sorted(boxes, key=lambda line: line.top)
+        label = upper.text.strip("-\u2010\u2013\u2014 ")
+        match = re.fullmatch(r"[a-zA-Z]{2,12}[-\s]+(\d{1,3})", label)
+        overlap = upper.bottom - lower.top
+        if (match and 3 * overlap <= min(upper.bottom - upper.top, lower.bottom - lower.top)
+                and not numbered_caption(lower.text) and not _control(lower.text)):
+            return counter_heading(replace(upper, text=label), int(match[1]), lower)
 
 
 def episode_button(button, lines, ocr):
