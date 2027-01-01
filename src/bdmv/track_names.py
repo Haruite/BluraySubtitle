@@ -275,15 +275,61 @@ def _subtitle_switches(pages):
     return switches
 
 
+def _audio_row_labels(page):
+    """Split a shared language caption only at verified audio buttons."""
+    rows = defaultdict(list)
+    for group in page["bogs"]:
+        for button in group["buttons"]:
+            if button.get("audio_row"):
+                rows[button["y"], button["size"][1]].append(button)
+    labels = defaultdict(list)
+    for (y, height), buttons in rows.items():
+        buttons.sort(key=lambda b: b["x"])
+        for line in page.get("lines", ()):
+            if line.score < .92 or not y <= (line.top + line.bottom) / 2 < y + height:
+                continue
+            cells = [b for b in buttons if min(line.right, b["x"] + b["size"][0]) - max(line.left, b["x"]) > height / 3]
+            # A wide leading button can extend under the row heading.
+            if cells == [buttons[0]] and line.right < buttons[0]["x"] + buttons[0]["size"][0] - height:
+                continue
+            words = [word.strip() for word in line.text.split("/") if word.strip()]
+            if len(cells) != len(words) or any(not word.isalpha() for word in words):
+                continue
+            for b, word in zip(cells, words):
+                strip = replace(line, left=max(line.left, b["x"]), right=min(line.right, b["x"] + b["size"][0]))
+                labels[id(b)].append(TrackName(word, "Menu stream command", round(line.score * 100, 2),
+                                               caption_preview([strip])))
+    return {key: v[0] for key, v in labels.items() if len(v) == 1}
+
+
 def menu_track_buttons(pages, ocr):
     """Read only buttons whose destination is a stream, without changing navigation choices."""
     vocabulary = menu_vocabulary()
     switches = _subtitle_switches(pages)
+    # A two-state audio switch can display the same heading on both
+    # pages. The shared label describes the control, not the two tracks.
+    toggles = {}
+    for page in pages:
+        for group in page["bogs"]:
+            for b in group["buttons"]:
+                target = b.get("page_link")
+                if target is None or target == page["id"] or not b.get("size"):
+                    continue
+                slot = _set_stream(b)
+                if slot not in ("A1", "A2"):
+                    continue
+                boxes = button_lines(b, page.get("lines", ()))
+                if len(boxes) == 1 and not _language(boxes[0].text):
+                    key = (page.get("ig_clip"), page.get("menu_item"), b["x"], b["y"], b["size"], boxes[0].text)
+                    toggles[page["id"], target, key, slot] = b
+    shared = {id(b) for (source, target, key, slot), b in toggles.items()
+              if (target, source, key, "A2" if slot == "A1" else "A1") in toggles}
     seen = set()
     for page in pages:
         if not page.get("source"):
             continue
         lines = page.get("lines", ())
+        row_labels = _audio_row_labels(page)
         headings = [line for line in lines if commentary(line.text)]
         for group in page["bogs"]:
             choices = []
@@ -307,6 +353,25 @@ def menu_track_buttons(pages, ocr):
                 # distinct stream numbers need their own layer at the same position.
                 panel = panels.get(id(button), page)
                 boxes = button_lines(button, panel.get("lines", ()))
+                if button.get("audio_row"):
+                    if id(button) in row_labels:
+                        yield button, slot, row_labels[id(button)]
+                    continue
+                if id(button) in shared and len(boxes) == 1:
+                    if slot == "A2":
+                        line, = boxes
+                        height = line.bottom - line.top
+                        if not commentary(line.text) and button["y"] + button["size"][1] - line.bottom >= height:
+                            # A missing second line can contain the actual
+                            # commentary label above the ON/OFF indicators.
+                            band = replace(line, top=line.bottom - height // 5, bottom=line.bottom + height * 3 // 5,
+                                           left=line.left - height // 8, right=button["x"] + button["size"][0] - height // 5)
+                            if line := _read_strip(ocr, [band]):
+                                line = recheck_caption(line, ocr)
+                        if line and line.score >= .92 and commentary(line.text):
+                            yield button, slot, TrackName(line.text, "Commentary switch", round(line.score * 100, 2),
+                                                          caption_preview([line]))
+                    continue
                 # An ON/OFF pair can share a single graphic. The heading, not the switch, is the name.
                 if (slot == "A2" and len(headings) == 1 and
                         {b.text.upper() for b in boxes} in ({"ON"}, {"ON", "OFF"}) and

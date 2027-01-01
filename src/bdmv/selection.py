@@ -159,10 +159,44 @@ def _scene_index(navigation, name, chapter, program=None):
             and all(abs(a - b) <= 2 for a, b in zip(starts, original)))
 
 
+def _uninterrupted_cut(primary, ranked, navigation, chapters):
+    """Match a first-play program split by inserts also offered as a separate reel."""
+    segments = primary.windows[::2]
+    inserts = primary.windows[1::2]
+    if (len(inserts) < 2 or len(segments) != len(inserts) + 1
+            or any(end - start > 180 * 45000 for _, start, end in inserts)
+            or any(end - start < 600 * 45000 for _, start, end in segments)
+            or any(a[0] != b[0] or a[2] != b[1] for a, b in zip(segments, segments[1:]))
+            or any(clip == segments[0][0] for clip, _, _ in inserts)):
+        return primary
+    siblings = {name for group in navigation.groups if primary.name in group for name in group}
+    if not any(c.name in siblings and c.windows == inserts for c in ranked):
+        return primary
+    matches = []
+    for c in ranked:
+        if (c.name not in navigation.first_play or c.name not in chapters
+                or (c.name,) not in navigation.groups or not c.windows
+                or len(c.windows) > 2 or len(c.windows) == 2 and c.windows[1][2] - c.windows[1][1] > 30 * 45000
+                or navigation.info.quality.get(c.name) != navigation.info.quality.get(primary.name)):
+            continue
+        # Removing the inserts must join the entire source. Some editions
+        # add the same short hold at every chapter boundary and at the end.
+        clip, start, end = c.windows[0]
+        offset = end - segments[-1][2]
+        if (clip, start) != segments[0][:2] or not 0 <= offset <= 2 * 45000:
+            continue
+        marks = chapters[c.name].mark_info.get(0, ())
+        if all(point + offset in marks for _, point, _ in segments[1:]):
+            matches.append(c)
+    return matches[0] if len(matches) == 1 else primary
+
+
 def _single_pass(primary, ranked, navigation, chapters):
     """Match the first-play cut when another menu edition repeats entire episodes."""
-    if primary.windows or primary.name in navigation.first_play or primary.name not in chapters:
+    if primary.name in navigation.first_play or primary.name not in chapters:
         return primary
+    if primary.windows:
+        return _uninterrupted_cut(primary, ranked, navigation, chapters)
     extended = chapters[primary.name]
     if extended.angle_count != 1:
         return primary
@@ -219,6 +253,40 @@ def _interrupted_program(extended, program):
             if index < len(parts):
                 position = parts[index][1]
     return index == len(parts)
+
+
+def _menu_edition(primary, ranked, navigation):
+    """Distinguish a menu's playback target from an overlapping alternate cut."""
+    if not navigation.menu or primary.duration < 600 or navigation.groups or navigation.sequences:
+        return ""
+    quality = navigation.info.quality
+    current = quality.get(primary.name)
+    if not current:
+        return ""
+    choices = {}
+    for action in navigation.info.buttons:
+        play = action.play
+        if (play and action.playlist == navigation.menu and play.item is None and play.mark is None
+                and (not action.slot or action.slot.startswith("A"))):
+            choices.setdefault(play.playlist, set()).add(action.slot)
+    matches = []
+    for c in ranked:
+        if (c.name == primary.name or c.name not in choices or not (other := quality.get(c.name))
+                or other < current or abs(primary.duration - c.duration) > primary.duration * .01
+                or c.overlap(primary) < .9):
+            continue
+        # A switch can substitute a credited opening at identical times.
+        # Only one edition has an actual Play command in the initial state.
+        if (len(choices) == 1 and len(c.windows) == 1 and len(primary.windows) == 2
+                and c.duration == primary.duration and primary.windows[1][0] == c.windows[0][0]
+                and primary.windows[1][2] == c.windows[0][2] and primary.windows[0][2] == primary.windows[1][1]):
+            matches.append(c.name)
+        # Multiple explicit audio choices on a longer cut corroborate its
+        # richer stream table, even when the shorter cut has more marks.
+        elif (primary.name in choices and c.duration > primary.duration and other.surround and not current.surround
+              and other.audio_tracks > current.audio_tracks and len(choices[c.name] - {""}) >= 2):
+            matches.append(c.name)
+    return matches[0] if len(matches) == 1 else ""
 
 
 def _feature_over_extras(primary, ranked, navigation, chapters, menu_minimum):
@@ -480,7 +548,11 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
     quality = navigation.info.quality
     if primary.name in quality:
         if not target:
-            primary = _feature_over_extras(primary, ranked, navigation, chapters, menu_minimum)
+            linked = _menu_edition(primary, ranked, navigation)
+            if linked:
+                primary = next(c for c in ranked if c.name == linked)
+            else:
+                primary = _feature_over_extras(primary, ranked, navigation, chapters, menu_minimum)
         # Tiny differences in duration and table padding do not make a reduced STN better.
         language = navigation.info.preferences.menu
         localized = {name for name, lang in navigation.picture_languages if language and lang == language}
