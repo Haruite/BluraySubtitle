@@ -406,13 +406,33 @@ def _linked_program(navigation, ranked, chapters, target):
         if action.playlist == navigation.menu and not action.slot:
             pages.setdefault((action.source_item, action.page), []).append(action)
     confirmed = set()
+    if navigation.random_menus:
+        # Randomized versions of the same top menu can each expose one
+        # complete chapter index plus a separate jump to the beginning.
+        for program in ranked:
+            if program.name not in chapters or program.duration < 600:
+                continue
+            count = len(scene_starts(chapters[program.name]))
+            if count < 4:
+                continue
+            for menu in navigation.random_menus:
+                marks = [a.play.mark for a in navigation.info.buttons if a.playlist == menu and not a.slot
+                         and a.play and a.play.playlist == program.name]
+                if marks.count(0) < 2 or not set(range(count)) <= set(marks):
+                    break
+            else:
+                confirmed.add(program.name)
     for (item, _), controls in pages.items():
         linked = [a.play for b in controls if b.target_page is not None
                   for a in pages.get((item, b.target_page), ()) if a.play]
         if not linked:
             continue
         direct = {a.play.playlist for a in controls if a.play and a.play.item in (None, 0)
-                  and a.play.mark in (None, 0) and a.play.audio is None}
+                  and a.play.mark in (None, 0) and (a.play.audio is None or (
+                      # Explicitly selecting the only available audio slot
+                      # is equivalent to leaving the default track in place.
+                      a.play.audio == 1 and (quality := navigation.info.quality.get(a.play.playlist))
+                      and quality.audio_tracks == 1))}
         if target.name in direct:
             continue
         for program in ranked:
