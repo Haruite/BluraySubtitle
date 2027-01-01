@@ -265,7 +265,7 @@ class MenuOCR:
         if self.db:
             self.db.close()
 
-    def background(self, bdmv, item, *, loop=False):
+    def background(self, bdmv, item, *, loop=False, after_intro=False):
         """Read a bounded prefix of a menu still or a verified looping menu background."""
         from PIL import Image
         from src.core import disc_files
@@ -277,8 +277,14 @@ class MenuOCR:
             return None
         try:
             with disc_files.open_binary(bdmv / "STREAM" / (clip + ".m2ts")) as stream:
-                packet = stream.read(4 * 1024 * 1024)
-            frame = run_command([ffmpeg, "-v", "error", "-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0",
+                # A loop can start with an animated logo while the cursor
+                # is already active. Limit both the prefix and decode time.
+                delayed = loop and after_intro
+                packet = stream.read((16 if delayed else 4) * 1024 * 1024)
+            offset = min(8, (item["OUTTime"] - item["INTime"]) / (3 * 45000)) if delayed else 0
+            seek = ["-ss", str(offset)] if offset > 0 else []
+            frame = run_command([ffmpeg, "-v", "error", "-threads", "2", "-f", "mpegts", "-i", "pipe:0",
+                                 *seek, "-map", "0:v:0",
                                  "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"],
                                 input=packet, capture_output=True, check=True, timeout=12)
             with Image.open(BytesIO(frame.stdout)) as image:
@@ -475,14 +481,18 @@ def page_lines(page, pictures, palettes, ocr, size, *, state="normal"):
         buttons = bog["buttons"]
         # A scene selector can swap an entire stack of thumbnails in one
         # position. Keep the alternatives until the chapter jumps are known.
-        if (ocr.enabled and len(buttons) >= 2 and not any(b["commands"] for b in buttons)
+        if (ocr.enabled and len(buttons) >= 2
                 and len({(b["x"], b["y"], b.get("size")) for b in buttons}) == 1):
-            # A chapter caption can be one of several images at the same
-            # coordinates. Paint the enabled one before suppressing duplicates.
-            buttons = sorted(buttons, key=lambda b: b["id"] != bog.get("enabled"))
-            cards = [pictures.get(b["states"]["normal"]["start"]) for b in buttons]
-            if len(cards) >= 3 and all(cards):
-                page.setdefault("cards", []).append((palette, {b["id"]: obj for b, obj in zip(buttons, cards)}))
+            # A static status overlay can hide the actual program name.
+            # Several actionable layers may instead select distinct tracks
+            # at the same position. Keep their original order for track OCR.
+            actions = sum(bool(b["commands"]) for b in buttons)
+            if actions <= 1:
+                buttons = sorted(buttons, key=lambda b: b["id"] != bog.get("enabled"))
+            if len(buttons) >= 3 and not actions:
+                cards = [pictures.get(b["states"]["normal"]["start"]) for b in buttons]
+                if all(cards):
+                    page.setdefault("cards", []).append((palette, {b["id"]: obj for b, obj in zip(buttons, cards)}))
         for button in buttons:
             obj = pictures.get(button["states"][state]["start"])
             if not obj:

@@ -419,6 +419,14 @@ def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled, ch
         # playback chain or menu group still supplies the other episodes.
         group = navigation.episode_sequence(primary.name)
         numbered = group and group == navigation.info.project.episodes
+        # A complete Play All route plus a direct shortcut for each
+        # episode through the same exit card also proves the full order.
+        if not numbered and len(group) >= 3 and group in navigation.sequences:
+            exits = {}
+            for action in navigation.info.buttons:
+                if action.play and action.following:
+                    exits.setdefault(action.following, set()).add(action.play.playlist)
+            numbered = any(set(group) <= names for names in exits.values())
         target = episode_seconds or DEFAULT_APPROX_EPISODE_DURATION_SECONDS
         infer = (not group and primary.name != navigation.episode_index
                  and 0.8 * target <= primary.duration <= 1.2 * target)

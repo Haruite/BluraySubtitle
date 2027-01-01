@@ -12,7 +12,9 @@ UINT_MAX = (1 << 32) - 1
 
 
 def _initial(preferences):
-    registers = {PSR + 3: 1}
+    # The initial interactive graphics stream and angle are both one-based.
+    # A later SetStream can replace either value before a menu jump.
+    registers = {PSR: 1, PSR + 3: 1}
     for number, code in enumerate((preferences.audio, preferences.subtitle, preferences.menu, preferences.country), 16):
         if code:
             registers[PSR + number] = int.from_bytes(code.encode("ascii"), "big")

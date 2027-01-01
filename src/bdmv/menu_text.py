@@ -261,6 +261,24 @@ def chapter_counters(lines):
     return labels
 
 
+def numbered_cursor(button, stop, lines):
+    """Read the number beside a row cursor and the centered caption below it."""
+    w, h = button.get("size", (0, 0))
+    x, y = button["x"] + w, button["y"] + h / 2
+    if not w or not h:
+        return
+    numbers = [l for l in lines if l.top <= y <= l.bottom and abs(l.left - x) <= w
+               and l.score >= .92 and 1 <= len(l.text) <= 3 and l.text.isdecimal()]
+    if len(numbers) != 1 or not int(numbers[0].text):
+        return
+    label, = numbers
+    center = (label.left + label.right) / 2
+    below = [l for l in lines if label.bottom < (l.top + l.bottom) / 2 < stop and l.left < center < l.right]
+    if len(below) == 1 and not _control(below[0].text):
+        return counter_heading(label, int(label.text), below[0])
+    return counter_heading(label, int(label.text))
+
+
 def chapter_panel_heading(page, linked, controls):
     """Match the active static heading above or beside one group of chapter controls."""
     lines = page.get("lines", ())
@@ -324,6 +342,47 @@ def chapter_panel_heading(page, linked, controls):
             if (max(numbers) - min(numbers) + 1 == len(numbers) and len(titles) == 1
                     and not _control(titles[0].text)):
                 return counter_heading(label, number, titles[0])
+
+
+def column_counters(lines, columns, ocr):
+    """Confirm a row of aligned numbers above columns of chapter buttons."""
+    known = []
+    for i, button in enumerate(columns):
+        x, y = button["x"], button["y"]
+        width, height = button["size"]
+        numbers = [line for line in lines if line.score >= .92 and re.fullmatch(r"\d{1,3}", line.text)
+                   and x <= (line.left + line.right) / 2 < x + width and 0 < y - line.bottom <= 5 * height]
+        if len(numbers) > 1:
+            return []
+        if numbers:
+            known.append((i, numbers[0]))
+    if len(known) < min(3, len(columns)):
+        return []
+    # The detector can drop the narrow leading digit. Retry only the
+    # position indicated by an independently corroborated sequence.
+    offsets = [int(line.text) - i for i, line in known]
+    starts = {v for v in offsets if offsets.count(v) >= min(3, len(columns))}
+    if len(starts) != 1 or min(starts) < 1:
+        return []
+    first = starts.pop()
+    anchors = [(i, line) for i, line in known if int(line.text) == first + i]
+    top = min(line.top for _, line in anchors)
+    height = max(line.bottom - line.top for _, line in anchors)
+    if any(line.top - top > height / 2 for _, line in anchors):
+        return []
+    left = min(line.left - columns[i]["x"] for i, line in anchors)
+    width = max(line.right - line.left for _, line in anchors)
+    result = dict(anchors)
+    for i, button in enumerate(columns):
+        if i not in result:
+            x = button["x"] + max(0, left - height // 4)
+            box = replace(anchors[0][1], left=x, right=x + width + height // 4, top=top, bottom=top + height)
+            retry = _read_strip(ocr, [box])
+            if (not retry or retry.score < .92 or not re.fullmatch(r"\d{1,3}", retry.text)
+                    or int(retry.text) != first + i):
+                return []
+            result[i] = retry
+    return [result[i] for i in range(len(columns))]
 
 
 def counter_heading(line, number, title=None):
@@ -548,9 +607,38 @@ def printed_episode_line(line):
     return replace(line, text=frame[0] + "".join(chars) + frame[1] + title)
 
 
+def _chapter_row_headers(lines, marks):
+    """An episode title can double as the first chapter button in each row."""
+    if len(marks) < 6 or len({name for _, (name, _) in marks}) != 1:
+        return
+    left = min(b["x"] for b, _ in marks)
+    headers = sorted(((b, n) for b, (_, n) in marks if b["x"] == left), key=lambda row: row[0]["y"])
+    if len(headers) < 2:
+        return
+    results = []
+    covered = []
+    for button, first in headers:
+        width, height = button.get("size", (0, 0))
+        mid = button["y"] + height / 2
+        row = sorted((b["x"], n) for b, (_, n) in marks if b.get("size") and b["y"] <= mid < b["y"] + b["size"][1])
+        if (len(row) < 3 or width < 3 * height or row[1][0] < left + width
+                or [n for x, n in row] != list(range(first, first + len(row)))):
+            return
+        boxes = sorted(button_lines(button, lines), key=lambda line: line.left)
+        if len(boxes) != 2 or not (ordinal := ordinal_heading(boxes[0])) or _control(boxes[1].text):
+            return
+        results.append(counter_heading(boxes[0], ordinal[1], boxes[1]))
+        covered.extend(n for x, n in row)
+    if (covered == list(range(covered[0], covered[0] + len(marks)))
+            and all(b[1] == a[1] + 1 for a, b in zip(results, results[1:]))):
+        return results
+
+
 def chapter_headings(page, marks, ocr):
     """Separate story headings from the chapter controls beside or below them."""
     lines = list(page.get("lines", ()))
+    if headers := _chapter_row_headers(lines, marks):
+        return headers
     # On a grid of captioned stills, a number inside one caption cannot
     # name the whole panel. Confirm a repeated badge above the caption band.
     tiles = {}
@@ -1167,6 +1255,8 @@ def panel_headings(lines):
 
 
 def button_lines(button, lines):
+    if (label := button.get("cursor_label")) and label in lines:
+        return [label]
     width, height = button.get("size", (0, 0))
     x, y = button["x"], button["y"]
     boxes = [b for b in lines if b.left >= x - 10 and b.right <= x + width + 10
@@ -2096,6 +2186,25 @@ def extra_button_rows(page, buttons, ocr, playlists):
             label = label or content_label([heading.text])
             readings[button["id"]] = (f"{heading.text} {text}", label, min(score, heading.score),
                                       numbered_preview(None, heading, line))
+    # A slash-separated line can span several adjacent hit areas. Only
+    # the highlighted ink, not the clickable padding, belongs to a title.
+    for line in lines:
+        parts = re.split(r"[/\uff0f]", line.text.strip(" /\uff0f"))
+        if len(parts) < 2 or not all(part.strip() for part in parts):
+            continue
+        cells = [b for row in groups.values() for b in row if b.get("ink")
+                 and line.left <= sum(b["ink"][::2]) / 2 <= line.right
+                 and line.top <= sum(b["ink"][1::2]) / 2 <= line.bottom]
+        if len(cells) != len(parts) or len({b["destination"] for b in cells}) != len(cells):
+            continue
+        for button in cells:
+            left, top, right, bottom = button["ink"]
+            pad = (bottom - top) // 6
+            box = replace(line, left=left - pad, right=right + pad, top=top - pad, bottom=bottom + pad)
+            caption = _read_strip(ocr, [box])
+            if caption and caption.text and caption.score >= .75 and not _control(caption.text):
+                readings[button["id"]] = (caption.text, content_label([caption.text]), caption.score,
+                                          caption_preview([box]))
     if playlists and len(buttons) >= 4:
         readings.update(_audio_option_columns(page, buttons, playlists))
     # A partial reading can contain just the paired brackets around a missing word.
@@ -2604,8 +2713,27 @@ def _column_captions(marks, page, ocr):
 
 
 def _icon_labels(marks, page, ocr):
-    """Match printed chapter names to a column of focus icons on a loop."""
-    if not page.get("loop_background") or len(marks) < 3:
+    """Match printed chapter names to a column of focus icons."""
+    if len(marks) < 3:
+        return {}
+    # Some IG buttons paint just a cursor. The label starts beside its
+    # right edge, outside the rectangle used to move the highlight.
+    adjacent = {}
+    for button, target in marks:
+        w, h = button.get("size", (0, 0))
+        x, y = button["x"] + w, button["y"] + h / 2
+        if not 0 < h <= w or target in adjacent:
+            break
+        lines = [line for line in page.get("lines", ()) if line.top <= y <= line.bottom
+                 and abs(line.left - x) <= w / 2 and line.right - line.left > w
+                 and line.bottom - line.top >= h and line.score >= .75]
+        if len(lines) != 1 or lines[0] in adjacent.values():
+            break
+        adjacent[target] = lines[0]
+    else:
+        if len({l.text for l in adjacent.values() if l.score >= .92 and chapter_label(l.text)}) >= 2:
+            return adjacent
+    if not page.get("loop_background"):
         return {}
     labels = {}
     for button, target in marks:
@@ -3370,6 +3498,46 @@ def _part_row_title(button, page, ocr):
     if number and number[0] == numbered_caption(ordinal.text)[0] and not number[2]:
         preview = caption_preview([Line("", 0, 0, 0, region.width, region.height, (region, 0, 0))])
         return lines[0].text + " " + lines[1].text, min(l.score for l in lines), preview
+
+
+def program_counters(shortcuts, page, ocr):
+    """Separate dark episode counters from light titles on the same row."""
+    if not ocr or not ocr.enabled or not page.get("source"):
+        return
+    entries = []
+    for index, (name, button) in enumerate(shortcuts):
+        x, y = button["x"], button["y"]
+        w, h = button["size"]
+        image = caption_image(page["source"], x, y, x + w, y + h)
+        if image is None or w < 3 * h:
+            return
+        pixels = np.asarray(image.convert("RGB"))
+        base = np.median(pixels, axis=(0, 1))
+        if np.ptp(base) < 60:
+            return
+        # Both sets of strokes must be separate, with the counter to
+        # the right of every title line including wrapped continuations.
+        dark_y, dark_x = np.nonzero(pixels.max(axis=2) < base.max() * .45)
+        bright = np.flatnonzero((pixels.min(axis=2) > base.min() + .7 * (255 - base.min())).any(axis=0))
+        if not len(dark_x) or not len(bright) or dark_x.min() <= max(.65 * w, bright[-1]):
+            return
+        edge = x + int(dark_x.min())
+        boxes = [line for line in button_lines(button, page.get("lines", ())) if line.left < edge - h / 4]
+        if not boxes:
+            return
+        box = Line("", 0, edge - 2, y + int(dark_y.min()) - 2, x + int(dark_x.max()) + 3,
+                   y + int(dark_y.max()) + 3, page["source"])
+        counter = _read_strip(ocr, [box])
+        if not counter or counter.score < .92 or not re.fullmatch(r"\d{1,4}", counter.text):
+            continue
+        text, _, score = button_text(button, boxes, ocr=ocr)
+        if text:
+            entries.append((index, name, button, counter.text, text, min(score, counter.score),
+                            caption_preview(boxes + [box])))
+    offsets = {int(number) - i for i, _, _, number, *_ in entries}
+    if len(entries) >= 3 and len(offsets) == 1 and min(offsets) > 0:
+        for _, *entry in entries:
+            yield entry
 
 
 def program_caption(button, page, ocr, pages=()):

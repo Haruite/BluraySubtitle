@@ -12,7 +12,7 @@ import subprocess
 from src.bdmv import M2TS
 from src.bdmv.chapter import PTS_HZ, chapter_play_item_file_ranges
 from src.bdmv.extra_content import (
-    MAX_SP_PROBE_BYTES, ExtraContent, calibration_patch, extra_content, inspect_extra, _frame,
+    MAX_SP_PROBE_BYTES, ExtraContent, calibration_patch, extra_content, inspect_extra, _black_and_silent, _frame,
 )
 from src.core import disc_files
 from src.core.disc_stream import media_input
@@ -135,7 +135,18 @@ def _decode(request, cancel):
             if request.card_time is not None:
                 picture.frame = _frame(path, request.card_time, cancel, 1)
             else:
-                picture.frame = _frame(path, request.seconds, cancel, .12 if request.startup else .4)
+                try:
+                    picture.frame = _frame(path, request.seconds, cancel, .12 if request.startup else .4)
+                except OSError:
+                    # An edited playlist can still declare the original duration of
+                    # a tiny replacement clip. A failed seek alone proves nothing.
+                    if (request.seconds <= 75 or disc_files.getsize(path) > MAX_SP_PROBE_BYTES or len(videos) != 1
+                            or any(s.get("codec_type") not in ("audio", "video") for s in streams)):
+                        raise
+                    audio = [s["pid"] for s in streams if s["codec_type"] == "audio"]
+                    if not _black_and_silent(path, audio, cancel):
+                        raise
+                    picture.black = True
     except (OSError, ValueError, TypeError, KeyError, IndexError, struct.error, subprocess.SubprocessError, ImportError):
         picture.complete = False
     return picture
@@ -155,9 +166,9 @@ def _requests(row, disabled, payload, recognize):
         still = not payload["has_audio"] and (len(paths) > 1 or compact)
     except OSError:
         return ()
-    # A menu can label an unused slot that points to a fraction of a
-    # second of padding. Only a verified black screen overrides metadata.
-    padding = row.get("check_padding") or len(paths) == 1 and 0 < seconds < 1 and not payload["has_audio"]
+    # A menu can label an unused slot. A nominal second of padding at
+    # 24000/1001 fps lasts 1.001 s. Only confirmed black overrides a title.
+    padding = row.get("check_padding") or len(paths) == 1 and 0 < seconds <= 1.001 and not payload["has_audio"]
     inspect = bool(recognize and not row.get("duplicate") and (not row.get("protected") or padding)
                    and len(paths) <= 4 and (0 < seconds <= 75 or compact and (still or seconds > 75)))
     if not still and not inspect:
