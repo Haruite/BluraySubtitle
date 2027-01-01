@@ -4,10 +4,13 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from dataclasses import replace
 from itertools import groupby, zip_longest
+from io import BytesIO
 import re
 import struct
 from statistics import median
 from xml.etree import ElementTree as ET
+from zipfile import BadZipFile, ZipFile
+import zlib
 
 from src.core import disc_files
 from src.core.media_language import normalize_track_language
@@ -440,6 +443,86 @@ def _chapter_sheets(project, folder, files, candidates, chapters, check, documen
             tiles = {i + start: entries[i][1] for i in sorted(entries)}
             for number, image in read_tiles(folder / directory, tiles, check, project.backups):
                 project.scenes.setdefault(targets[0], {})[number] = _preview_png(image)
+
+
+def _episode_rows(sheet, count, ocr):
+    """Match three button states across every row of a transparent title sheet."""
+    import numpy as np
+    from PIL import Image
+
+    if (sheet.format != "PNG" or sheet.width % 3 or sheet.height % count
+            or not 32 <= sheet.height // count <= 256 or not 300 <= sheet.width // 3 <= 1920
+            or sheet.width * sheet.height > 4096 * 4096):
+        return
+    alpha = sheet.convert("RGBA").getchannel("A")
+    # Ignore faint reflections below the baseline and the glow on focused text.
+    states = np.split(np.asarray(alpha) >= 165, 3, axis=1)
+    normal = states[0]
+    if not .005 <= normal.mean() <= .35 or any(
+            (normal & state).sum() < .6 * (normal | state).sum() for state in states[1:]):
+        return
+    height = sheet.height // count
+    width = sheet.width // 3
+    rows = []
+    for y in range(0, sheet.height, height):
+        ys, xs = np.nonzero(normal[y:y + height])
+        if not len(xs) or ys.min() == 0 or ys.max() == height - 1 or np.ptp(xs) < 2 * (ys.max() - ys.min()):
+            return
+        box = (max(0, int(xs.min()) - 8), y + max(0, int(ys.min()) - 4),
+               min(width, int(xs.max()) + 9), y + min(height, int(ys.max()) + 5))
+        image = alpha.crop(box).convert("RGB")
+        words = ocr.read(image, single_line=True)
+        if len(words) != 1 or words[0].score < .92:
+            return
+        line, = words
+        parsed = numbered_caption(line.text)
+        if not parsed or not parsed[2] or rows and parsed[0] != rows[-1][0] + 1:
+            return
+        rows.append((parsed[0], TrackName(line.text, "BD-J menu", round(line.score * 100, 2), _preview_png(image))))
+    return [title for _, title in rows]
+
+
+def packed_episode_titles(project, folder, objects, chapters, ocr, check):
+    """Only one chapter-aligned program may correspond to the numbered rows in a BD-J archive."""
+    if not ocr or not ocr.enabled or not objects or project.episodes or project.movies or project.scene_titles:
+        return
+    from PIL import Image
+    from .episodes import structural_starts
+
+    programs = {name: starts for name, chapter in chapters.items()
+                if len(chapter.timeline.items) >= 3 and len(starts := structural_starts(chapter.timeline)) >= 3}
+    if len(programs) != 1:
+        return
+    name, starts = next(iter(programs.items()))
+    archives = {ref + ".jar" for obj in objects if not obj.playlists or name in obj.playlists
+                for kind, ref, _ in obj.cache if kind == 1}
+    remaining = 16 * 1024 * 1024
+    match = None
+    for leaf in jar_entries(folder):
+        if leaf not in archives or not re.fullmatch(r"[0-9]{5}[.]jar", leaf):
+            continue
+        path = folder / leaf
+        try:
+            if disc_files.getsize(path) > 32 * 1024 * 1024:
+                continue
+            with disc_files.open_binary(path) as stream, ZipFile(stream) as jar:
+                for entry in jar.infolist():
+                    if (entry.flag_bits & 1 or not entry.filename.lower().endswith(".png")
+                            or not 0 < entry.file_size <= min(remaining, 4 * 1024 * 1024)):
+                        continue
+                    if check:
+                        check()
+                    remaining -= entry.file_size
+                    with Image.open(BytesIO(jar.read(entry))) as sheet:
+                        if rows := _episode_rows(sheet, len(starts), ocr):
+                            if match is not None and rows != match:
+                                return
+                            match = rows
+        except (OSError, ValueError, EOFError, BadZipFile, NotImplementedError, zlib.error, Image.DecompressionBombError):
+            continue
+    if match:
+        for index, title in zip(starts, match):
+            project.scene_titles[name, index] = title
 
 
 def _mapped_tiles(data):

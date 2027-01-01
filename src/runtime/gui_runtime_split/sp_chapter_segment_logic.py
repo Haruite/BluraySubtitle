@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QTableWidgetItem, QToolButton, QComboBox, QTableWidg
 
 from src.bdmv import M2TS
 from src.bdmv.chapter import Chapter, PTS_HZ
-from src.bdmv.auto_selection import bonus_category, select_tracks
+from src.bdmv.auto_selection import bonus_category, select_tracks, short_first_play
 from src.bdmv.extra_content import confirmed_trim
 from src.bdmv.disc import mvc_files, playlist_metadata
 from src.core import disc_files
@@ -1027,7 +1027,7 @@ class SpChapterSegmentLogicMixin(BluraySubtitleGuiBase):
                     matching_whole_main_paths = whole_main_by_detail.get(sp_detail_saved, [])
                     note = getattr(info, 'playlist_notes', {}).get(mpls_file)
                     kind = M2TS.classify_tracks_type(playlist.tracks) if playlist else ''
-                    startup = (0 < dur <= 60 and name in getattr(info, 'first_play', ())
+                    startup = (short_first_play(name, dur, getattr(info, 'first_play', ()))
                                and not (note and note.has_sp_metadata))
                     category = bonus_category(note, None, '', kind, variant=False, segment=False, startup=startup,
                                               threshold=self.table1.ocr_threshold)

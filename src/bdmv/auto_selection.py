@@ -482,6 +482,11 @@ def _title_category(titles, threshold):
     return fallback
 
 
+def short_first_play(name, seconds, first_play):
+    """Include a nominal minute of material played at 24000/1001 or 30000/1001 fps."""
+    return name in first_play and 0 < seconds <= 60 * 1001 / 1000
+
+
 def bonus_category(note, content, special, kind, *, variant, segment, startup, threshold):
     """Use authored navigation before OCR. A duration alone does not prove a clip is an OP or ED."""
     if variant:

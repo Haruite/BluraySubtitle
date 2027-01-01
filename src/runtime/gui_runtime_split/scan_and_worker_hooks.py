@@ -16,7 +16,7 @@ from PyQt6.QtCore import QSignalBlocker, QTimer, QThread, Qt
 from PyQt6.QtWidgets import QTableWidget, QTableWidgetItem, QToolButton
 
 from src.core import ENCODE_SP_LABELS
-from src.bdmv.auto_selection import bonus_category
+from src.bdmv.auto_selection import bonus_category, short_first_play
 from src.runtime.gui_runtime_classes.custom_table_widget import READ_ONLY_HINT_ROLE, StyledComboBox
 from src.runtime.gui_runtime_classes.scan_progress_dialog import ScanProgressDialog
 from src.runtime.gui_runtime_classes.sp_table_items import SP_STANDALONE_TRACKS_ROLE, SpSelectionItem
@@ -233,7 +233,7 @@ class ScanWorkerHooksMixin(BluraySubtitleGuiBase):
                              or hasattr(output, 'notice') or hasattr(output, 'angle_part')
                              or note and note.has_sp_metadata)
             duplicate = bool(note and note.identical_to)
-            startup = name in getattr(source, 'first_play', ()) and 0 < seconds <= 60
+            startup = short_first_play(name, seconds, getattr(source, 'first_play', ()))
             row = {'row': r, 'm2ts_paths': m2ts_paths, 'mpls_path': mpls_path, 'sp_key': sp_key,
                    'force_disabled': force_disabled, 'duration': seconds, 'protected': protected,
                    'startup': startup and not protected, 'duplicate': duplicate}

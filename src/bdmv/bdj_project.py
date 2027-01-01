@@ -1173,7 +1173,7 @@ def _compilations(project, playlists, chapters, bonus_programs):
 
 
 def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred="", resource_suffix=""):
-    from .bdj_artwork import mapped_scenes, project_artwork
+    from .bdj_artwork import mapped_scenes, packed_episode_titles, project_artwork
 
     project = MenuProject()
     folder = bdmv / "JAR"
@@ -1240,6 +1240,7 @@ def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred="", r
     if not project.branches and not project.episodes and not project.movies:
         project.branches.extend(_feature_properties(files, playlists, preferred))
     mapped_scenes(project, folder, files, objects, playlists, chapters, check)
+    packed_episode_titles(project, folder, objects, chapters, ocr, check)
     _shared_scenes(project, playlists, chapters)
     _assembled_feature(project, playlists, chapters)
     _segments(project, playlists)
