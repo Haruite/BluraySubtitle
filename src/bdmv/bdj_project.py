@@ -1173,7 +1173,7 @@ def _compilations(project, playlists, chapters, bonus_programs):
 
 
 def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred="", resource_suffix=""):
-    from .bdj_artwork import project_artwork
+    from .bdj_artwork import mapped_scenes, project_artwork
 
     project = MenuProject()
     folder = bdmv / "JAR"
@@ -1202,7 +1202,8 @@ def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred="", r
     for source, data in files.items():
         if source.lower().endswith("/bluray_project.bin"):
             features, layout = _binary(project, source, data, playlists, chapters, check)
-            bindings[source.split("/")[0].removesuffix(".jar")] = features, layout
+            # Shared chapter tiles must have stable playlist order across scans.
+            bindings[source.split("/")[0].removesuffix(".jar")] = sorted(features), layout
             for name, labels in layout.items():
                 actual = defaultdict(Counter)
                 for item in playlists[name].items:
@@ -1238,6 +1239,7 @@ def read_project(bdmv, objects, playlists, chapters, ocr, check, preferred="", r
                                documents, scene_tables)
     if not project.branches and not project.episodes and not project.movies:
         project.branches.extend(_feature_properties(files, playlists, preferred))
+    mapped_scenes(project, folder, files, objects, playlists, chapters, check)
     _shared_scenes(project, playlists, chapters)
     _assembled_feature(project, playlists, chapters)
     _segments(project, playlists)

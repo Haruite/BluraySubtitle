@@ -978,6 +978,66 @@ def printed_episode_line(line):
     return replace(line, text=frame[0] + "".join(chars) + frame[1] + title)
 
 
+def chapter_row_heading(lines, button, ocr):
+    """Match the title beside a printed episode number on the chapter row."""
+    top = button["y"]
+    height = button["size"][1]
+    row = sorted((b for b in lines if top <= (b.top + b.bottom) / 2 < top + height
+                  and b.right <= button["x"]), key=lambda b: b.left)
+    for i, line in enumerate(row[:-1]):
+        if not line.text.isalpha() or line.score < .92:
+            continue
+        label = line
+        if row[i + 1].text.isdecimal() and row[i + 1].left - line.right <= height / 2:
+            digit = row[i + 1]
+            label = replace(line, text=line.text + " " + digit.text, right=digit.right,
+                            top=min(line.top, digit.top), score=min(line.score, digit.score))
+        elif row[i + 1].left - line.right > height:
+            # Oversized numerals can extend above the baseline of the label.
+            label = _read_strip(ocr, [replace(line, top=line.top - height // 4)], 2, height * 2 // 3)
+        if not label or label.score < .92 or not (ordinal := ordinal_heading(label)):
+            continue
+        names = [b for b in row if b.left > label.right and b.top <= (line.top + line.bottom) / 2 < b.bottom]
+        if len(names) == 1 and not _control(names[0].text, chapter=True):
+            return counter_heading(label, ordinal[1], names[0])
+
+
+def side_program_heading(lines, ocr):
+    """Match a printed ordinal with the aligned title immediately below it."""
+    rows = list(text_rows(lines))
+    if len(rows) < 2 or len(rows[0]) > 2:
+        return
+    header = rows[0]
+    line = header[0]
+    height = line.bottom - line.top
+    if len(header) > 1 and header[1].left - line.right > height:
+        return
+    label = " ".join(b.text.strip() for b in header)
+    ordinal = numbered_caption(label)
+    if not ordinal and len(header) == 1 and line.text.isalpha():
+        # A detached last digit can be missed by the page detector.
+        retry = _read_strip(ocr, header, 3, round(height * 1.5))
+        if retry and retry.score >= .92 and retry.text.startswith(label):
+            header = [retry]
+            ordinal = numbered_caption(retry.text)
+    if not ordinal or ordinal[2] or min(b.score for b in header) < .85:
+        return
+    captions = []
+    for row in rows[1:]:
+        if (abs(row[0].left - header[0].left) > height / 2 or row[0].top - line.bottom > height
+                or any(b.left - a.right > height for a, b in zip(row, row[1:]))
+                or _control(row[0].text, chapter=True)):
+            break
+        # A second language often follows the wrapped original in quotes.
+        if captions and _unquote(row[0].text) != row[0].text:
+            break
+        line = row[0]
+        captions.extend(row)
+    if captions and len(captions) <= 3:
+        text = " ".join(b.text for b in captions)
+        return ordinal[0], ordinal[1], text, min(b.score for b in captions), caption_preview(header + captions)
+
+
 def _chapter_row_headers(lines, marks, ocr):
     """An episode title can double as the first chapter button in each row."""
     if len(marks) < 6 or len({name for _, (name, _) in marks}) != 1:
@@ -3509,6 +3569,53 @@ def _background_grid(marks, lines, ocr):
             line = retry
         readings[mark] = line.text, line.score, caption_preview([region])
     return readings
+
+
+def short_program_labels(buttons, lines, ocr):
+    """Match one independently numbered thumbnail and caption per short program."""
+    cells = []
+    for button in buttons:
+        boxes = sorted(button_lines(button, lines), key=lambda t: t.top)
+        if not boxes or boxes[0].score < .9:
+            return
+        label = boxes[0]
+        counter = re.fullmatch(r"(#|[A-Za-z]{1,4})\s*([0-9]{1,4})", normalize("NFKC", label.text))
+        if not counter or not int(counter[2]):
+            return
+        cells.append((counter[1], int(counter[2]), boxes))
+    if len({(prefix, number - i) for i, (prefix, number, _) in enumerate(cells)}) != 1:
+        return
+    outside = all(len(boxes) == 1 for _, _, boxes in cells)
+    readings = []
+    for button, (_, number, boxes) in zip(buttons, cells):
+        label, *titles = boxes
+        if outside:
+            # The counter is on the thumbnail and its title is printed
+            # just below. Adjacent captions can share one OCR rectangle.
+            x, y = button["x"], button["y"]
+            w, h = button["size"]
+            if label.top < y + h / 2:
+                return
+            titles = [t for t in lines if 0 <= t.top - label.bottom <= t.bottom - t.top
+                      and min(t.right, x + w) - max(t.left, x) > min(w, t.right - t.left) / 2]
+            if len(titles) != 1:
+                return
+            title, = titles
+            if (title.left < x - 12 or title.right > x + w + 12) and title.right - title.left > 1.5 * w:
+                pad = title.bottom - title.top
+                region = replace(title, left=max(x - pad // 2, title.left), right=min(x + w + pad, title.right))
+                retry = _read_strip(ocr, [region])
+                if not retry or retry.text not in title.text or retry.score < .92:
+                    return
+                titles = [retry]
+        if (not titles or any(t.top < label.bottom or not t.text or _control(t.text) for t in titles)
+                or any(a.bottom - b.top > (a.bottom - a.top) / 3 for a, b in zip(titles, titles[1:]))):
+            return
+        text = " ".join(t.text for t in titles)
+        readings.append((number, label.text, text, min(t.score for t in [label, *titles]),
+                         caption_preview([label, *titles])))
+    if len({v[2] for v in readings}) == len(readings):
+        return readings
 
 
 def chapter_grid_labels(marks, page, ocr):

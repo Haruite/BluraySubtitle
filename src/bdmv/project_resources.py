@@ -258,7 +258,7 @@ def _loose_descriptors(folder, check, suffix):
             if logical != leaf and (logical in entries or not logical.lower().endswith((".xml", ".properties"))):
                 logical = leaf
             if (logical.lower().endswith((".xml", ".properties", ".prop", ".qct", ".qcd"))
-                    or leaf.lower() in ("bluray_project.bin", "images.txt", "language_streams.txt", "dictionary.txt")
+                    or leaf.lower() in ("bluray_project.bin", "images.txt", "language_streams.txt", "dictionary.txt", "map.txt")
                     or leaf.lower().endswith(".txt") and leaf[:-4].casefold() in pictures) and disc_files.isfile(child):
                 yield child, path / logical
             elif depth < 3 and disc_files.isdir(child):

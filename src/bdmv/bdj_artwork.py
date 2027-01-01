@@ -442,6 +442,103 @@ def _chapter_sheets(project, folder, files, candidates, chapters, check, documen
                 project.scenes.setdefault(targets[0], {})[number] = _preview_png(image)
 
 
+def _mapped_tiles(data):
+    """Read a sheet table followed by six-line image, sheet and rectangle records."""
+    lines = data.decode("utf-8-sig", "replace").splitlines()
+    if not lines or not lines[0].isascii() or not lines[0].isdecimal() or len(lines[0]) > 3:
+        return
+    count = int(lines[0])
+    if not 0 < count <= 64 or len(lines) < count + 2:
+        return
+    sheets = lines[1:count + 1]
+    records = lines[count + 2:]
+    if len(records) % 6 or lines[count + 1] != str(len(records) // 6):
+        return
+    groups = defaultdict(dict)
+    for i in range(0, len(records), 6):
+        leaf = records[i].rsplit("/", 1)[-1]
+        match = re.fullmatch(r"([^0-9]{0,40})([0-9]{1,3})_normal[.]png", leaf, re.I)
+        if not match:
+            continue
+        try:
+            sheet, x, y, w, h = map(int, records[i + 1:i + 6])
+        except ValueError:
+            return
+        if not 0 <= sheet < count or h < 60 or not h <= w <= 3 * h:
+            continue
+        tiles = groups[match[1]]
+        number = int(match[2])
+        if number in tiles:
+            return
+        tiles[number] = sheets[sheet], (x, y, w, h)
+    for tiles in groups.values():
+        if len(tiles) >= 5 and sorted(tiles) == list(range(1, len(tiles) + 1)):
+            yield tiles
+
+
+def _mapped_programs(order, count, playlists):
+    """Confirm a row of individual titles against the cut with shared credits removed."""
+    if len(order) <= count or len(set(order[:count + 1])) != count + 1:
+        return
+    if not all(name in playlists and playlists[name].items for name in order[:count + 1]):
+        return
+    parts = [playlists[name].items for name in order[:count]]
+    whole = playlists[order[count]].items
+    # The premiere can have a separate opening. Every later episode
+    # shares one opening, retained only once in the continuous cut.
+    def span(item):
+        return item.clip, item.stc, item.start, item.end
+
+    opening = parts[1][0]
+    if (not 30 * 45000 <= opening.end - opening.start <= 120 * 45000
+            or any(span(items[0]) != span(opening) for items in parts[1:])
+            or len(parts[0]) != 2 or any(len(items) != 3 for items in parts[1:-1])
+            or len(parts[-1]) < 2):
+        return
+    bodies = [parts[0][0], *(items[1] for items in parts[1:])]
+    if (len({item.clip for item in bodies}) != count or min(i.end - i.start for i in bodies) < 300 * 45000
+            or any(not 0 < items[-1].end - items[-1].start <= 120 * 45000 for items in parts[:-1])):
+        return
+    joined = [bodies[0], opening, *bodies[1:], *parts[-1][2:]]
+    if list(map(span, whole)) == list(map(span, joined)):
+        return order[:count]
+
+
+def mapped_scenes(project, folder, files, objects, playlists, chapters, check):
+    """Bind numbered menu thumbnails only to an unambiguous BD-J playback table."""
+    for path, data in files.items():
+        directory, _, leaf = path.partition("/")
+        if not directory.isdecimal() or leaf.lower() != "map.txt":
+            continue
+        orders = {obj.playlists for obj in objects if obj.identifier == directory and obj.playlists}
+        if len(orders) != 1:
+            continue
+        order, = orders
+        groups = list(_mapped_tiles(data))
+        if not groups or len({len(tiles) for tiles in groups}) != 1:
+            continue
+        count = len(groups[0])
+        targets = [n for n in order if n in chapters and chapters[n].timeline.duration >= 600 * PTS_HZ
+                   and len(scene_starts(chapters[n])) == count]
+        episodes = _mapped_programs(order, count, playlists) if len(groups) == 2 else ()
+        if not episodes and len(targets) != 1:
+            continue
+        tiles = {(i, j): tile for i, group in enumerate(groups) for j, tile in group.items()}
+        images = {key: _preview_png(image) for key, image in read_tiles(folder / directory, tiles, check, project.backups)}
+        if (len(images) != len(tiles) or len(set(images.values())) != count
+                or any(images[i, j] != images[0, j] for i, j in images)):
+            continue
+        pictures = {j: images[0, j] for j in range(1, count + 1)}
+        if len(targets) == 1 and not episodes:
+            project.scenes.setdefault(targets[0], pictures)
+        elif episodes and not (targets or project.episodes or project.movies or project.branches):
+            project.episodes = episodes
+            for number, name in enumerate(episodes, 1):
+                project.printed_episodes[name] = number
+                project.scenes.setdefault(name, {1: pictures[number]})
+                project.playlist_titles.setdefault(name, TrackName("", "BD-J menu", preview=pictures[number]))
+
+
 def atlas_index(data):
     """Preserve array positions, even when a member has no usable rectangle."""
     images = {}

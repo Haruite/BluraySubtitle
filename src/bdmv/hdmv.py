@@ -359,6 +359,10 @@ class HDMV:
                                     read(PSR + 1), pg & 4095 if pg is not None and pg & PSR else None, read(PSR + 3))
                     if play in plays:
                         break
+                    # A chaptered Play All can revisit the same dispatcher
+                    # for every episode. Limit loops between playback steps,
+                    # while the overall play and instruction limits still apply.
+                    visits.clear()
                     plays += (play,)
                     regs[PSR + 6] = left
                     regs[PSR + 7] = play.item if branch else 0
