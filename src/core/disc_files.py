@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import threading
 
+from .i18n import translate_text
 from .udf import UdfImage
 
 
@@ -125,6 +126,30 @@ def isdir(path) -> bool:
             return True
     except FileNotFoundError:
         return False
+
+
+def structure_entries(bdmv: Path, image: UdfImage | None, check_cancel):
+    """Walk the authored tree, including empty directories and optional certificates."""
+    def visit(folder):
+        check_cancel()
+        if image:
+            children = image.entries(folder)
+        else:
+            children = ((path, path.is_dir()) for path in folder.iterdir())
+        for path, directory in children:
+            check_cancel()
+            if not image and (path.is_symlink() or not (directory or path.is_file())):
+                raise ValueError(translate_text("Unsupported disc entry: {path}").format(path=path))
+            yield path, directory
+            if directory:
+                yield from visit(path)
+
+    for folder in (bdmv, bdmv.parent / "CERTIFICATE"):
+        if not image and folder.is_symlink():
+            raise ValueError(translate_text("Unsupported disc entry: {path}").format(path=folder))
+        if isdir(folder):
+            yield folder, True
+            yield from visit(folder)
 
 
 def isfile(path) -> bool:

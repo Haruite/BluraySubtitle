@@ -21,6 +21,7 @@ from .project_resources import (
     ResourceTitle, feature_tag, label_role, menu_background, playback_key, playlist_resources, project_documents,
     project_files, project_marks, project_records, properties, timed_cards,
 )
+from .scan_cache import current_scan
 from .track_names import TrackName, _compatible, _language, commentary
 
 
@@ -655,6 +656,8 @@ def _notice_copies(bdmv, playlists, entries, check):
         for names in copies.values():
             original = next((entries[n] for n in names if n in entries), None)
             if original:
+                if (scan := current_scan.get()) and any(n not in entries for n in names):
+                    scan.navigation_files.update(playlists[n].items[0].clip + ".m2ts" for n in names)
                 for name in names:
                     entries.setdefault(name, original)
 

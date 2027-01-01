@@ -11,6 +11,7 @@ from src.core import BDMV_LABELS, EPISODE_LABELS, SUBTITLE_LABELS, MKV_LABELS, R
     MPLS_INFO_LABELS, MPLS_INFO_TRACKS_LABELS
 from src.core.app_config import TABLE_HEIGHT_RANGE
 from src.runtime.gui_runtime_classes.chapter_dialog import export_chapters
+from src.runtime.gui_runtime_classes.disc_export import export_disc_archive
 from src.runtime.gui_runtime_classes.episode_subtitle import EpisodeSubtitleEdit
 from .gui_base import BluraySubtitleGuiBase
 
@@ -386,6 +387,16 @@ class TableLayoutHeadersMixin(BluraySubtitleGuiBase):
             export = QPushButton(self.t('Export all chapter files'), section)
             export.clicked.connect(lambda: export_chapters(self))
             header.addWidget(export)
+            # The shared table for the other pages is built before the task editors.
+            if (tasks := getattr(self, 'disc_tasks', None)) and tasks.page:
+                archive = QPushButton(self.t('Archive disc structure'), section)
+                archive.setToolTip(self.t(
+                    'Save the checked discs in this task as one ZIP for navigation and menu analysis.'
+                ))
+                archive.setEnabled(False)
+                table.verticalHeader().sectionCountChanged.connect(lambda _, count: archive.setEnabled(count > 0))
+                archive.clicked.connect(lambda: export_disc_archive(self, table))
+                header.addWidget(archive)
             layout.addLayout(header)
         else:
             layout.addWidget(hint)

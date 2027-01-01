@@ -664,28 +664,6 @@ def _write_clip(tool, path, changes, work, before, cancel_event, progress, compa
     return media, media.with_suffix(".clpi"), after
 
 
-def _files(disc, image, cancel):
-    """Keep the navigation tree, including empty directories and certificate files."""
-    def visit(folder):
-        cancel()
-        if image:
-            children = image.entries(folder)
-        else:
-            children = ((path, path.is_dir()) for path in folder.iterdir())
-        for path, directory in children:
-            cancel()
-            if not image and (path.is_symlink() or not (directory or path.is_file())):
-                raise ValueError(translate_text("Unsupported disc entry: {path}").format(path=path))
-            yield path, directory
-            if directory:
-                yield from visit(path)
-
-    for folder in (disc.root, disc.root.parent / 'CERTIFICATE'):
-        if disc_files.isdir(folder):
-            yield folder, True
-            yield from visit(folder)
-
-
 def _free_id(used):
     for index in range(100000):
         name = f"{index:05}"
@@ -887,7 +865,7 @@ def _publish_disc(request, cancel_event, progress, checked, context, compared, e
         folder = work / "output" / "BDMV"
         media = folder / "STREAM"
         media.mkdir(parents=True)
-        inventory = list(_files(disc, image, cancel))
+        inventory = list(disc_files.structure_entries(disc.root, image, cancel))
         used = {p.stem for p, _ in inventory if p.suffix.lower() in ('.clpi', '.m2ts')}
         font_ids = {path.stem for path, _ in inventory if path.suffix.lower() == '.otf'}
         font_id = _free_id(font_ids) if any(edit.text for edit in request.edits) else ""

@@ -19,7 +19,9 @@ from src.bdmv.disc import Playlist, PlayItem, Stream, Track
 from src.bdmv.episodes import episode_plan
 from src.bdmv.hdmv import HDMV, PSR, Playback, Route
 from src.bdmv.inspection import DiscInfo, Title, navigation_checks
-from src.bdmv.structures.sub_path import SubPath
+from src.bdmv.structures.sub_path import SubPath, SubPlayItem
+from src.runtime import TaskCancelled
+from src.runtime.disc_archive import ArchiveDisc, plan_disc_archive, write_disc_archive
 from src.runtime.subpath_export import candidates, export_subpaths, plan_exports
 from threading import Event
 from src.bdmv.mpls import MPLS
@@ -63,6 +65,62 @@ def bdjo():
 
 
 class NavigationTests(unittest.TestCase):
+    def test_disc_archive_keeps_menu_sources_separate_across_volumes(self):
+        base = playlist("00001")
+        ig = Track("IG1", 0x1400, Stream(0x91), ("00001",), None)
+        item = replace(base.items[0], tracks=base.items[0].tracks + (ig,))
+        embedded = replace(base, items=(item,))
+        menu = SubPlayItem((("00002", 0), ("00003", 0)), 0, 45000, 0, 0)
+        separate = replace(base, subpaths=((3, (menu.window(),)),), sub_items=((menu,),))
+        with TemporaryDirectory() as folder:
+            source = Path(folder) / "BDMV"
+            discs = []
+            for group, structure in (("A", embedded), ("B", separate)):
+                root = source / group / "Disc"
+                bd = root / "BDMV"
+                (bd / "PLAYLIST").mkdir(parents=True)
+                (bd / "PLAYLIST/00001.mpls").write_bytes(group.encode())
+                (bd / "STREAM/SSIF").mkdir(parents=True)
+                (bd / "STREAM/SSIF/00001.ssif").write_bytes(b"3D")
+                for name in ("00001.m2ts", "00002.M2TS", "00003.m2ts", "00004.m2ts"):
+                    (bd / "STREAM" / name).write_bytes(name.encode())
+                (root / "other.txt").write_bytes(b"outside")
+                info = read_navigation(bd, playlists={structure.name: structure}).info
+                discs.append(ArchiveDisc(root, frozenset({"00001.mpls"}), info.menu_files))
+            cert = discs[0].root / "CERTIFICATE"
+            cert.mkdir()
+            (cert / "id.bdmv").write_bytes(b"cert")
+            output = Path(folder) / "task.zip"
+            plan = plan_disc_archive(source, tuple(discs), output)
+            write_disc_archive(plan, Event(), lambda _: None)
+            with ZipFile(output) as archive:
+                self.assertEqual({name for name in archive.namelist() if not name.endswith("/")}, {
+                    "A/Disc/BDMV/PLAYLIST/00001.mpls", "B/Disc/BDMV/PLAYLIST/00001.mpls",
+                    "A/Disc/CERTIFICATE/id.bdmv", "A/Disc/BDMV/STREAM/00001.m2ts",
+                    "B/Disc/BDMV/STREAM/00002.M2TS", "B/Disc/BDMV/STREAM/00003.m2ts",
+                })
+                self.assertIn("B/Disc/BDMV/STREAM/SSIF/", archive.namelist())
+                self.assertEqual(archive.read("A/Disc/BDMV/PLAYLIST/00001.mpls"), b"A")
+                self.assertEqual(archive.read("B/Disc/BDMV/PLAYLIST/00001.mpls"), b"B")
+
+    def test_archive_cancellation_and_racing_output(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder) / "Disc"
+            bd = root / "BDMV"
+            (bd / "PLAYLIST").mkdir(parents=True)
+            (bd / "PLAYLIST/00001.mpls").write_bytes(b"playlist")
+            disc = ArchiveDisc(root, frozenset({"00001.mpls"}), frozenset())
+            output = Path(folder) / "disc.zip"
+            plan = plan_disc_archive(bd, (disc,), output)
+            cancel = Event()
+            with self.assertRaises(TaskCancelled):
+                write_disc_archive(plan, cancel, lambda _: cancel.set())
+            self.assertFalse(output.exists())
+            output.write_bytes(b"another task")
+            with self.assertRaises(FileExistsError):
+                write_disc_archive(plan, Event(), lambda _: None)
+            self.assertEqual(output.read_bytes(), b"another task")
+
     def test_subclip_identity_references_and_raw_export(self):
         # Two subclips share the same window but use different STCs.
         block = struct.pack(">H5s4sIBIIHIB5s4sB", 39, b"00042", b"M2TS", 3, 1, 45000, 135000,

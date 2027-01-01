@@ -14,6 +14,7 @@ import subprocess
 from src.core.app_config import application_support_directory
 from src.core.i18n import translate_text
 from src.core.tool_paths import tool_path
+from .scan_cache import current_scan
 
 
 @dataclass(frozen=True)
@@ -294,7 +295,11 @@ class MenuOCR:
                                  "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"],
                                 input=packet, capture_output=True, check=True, timeout=12)
             with Image.open(BytesIO(frame.stdout)) as image:
-                return image.convert("RGB")
+                background = image.convert("RGB")
+            # Captions can be on a separate video plane, outside the IG SubPath.
+            if scan := current_scan.get():
+                scan.navigation_files.add(clip + ".m2ts")
+            return background
         except (OSError, subprocess.SubprocessError):
             return None
 

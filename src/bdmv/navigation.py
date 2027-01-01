@@ -34,6 +34,7 @@ from .menu_text import (
     read_button_title,
     missing_play_line, option_markers, submenu_extras, tab_counter, tab_heading, text_rows,
 )
+from .scan_cache import current_scan
 from .track_names import TrackName, audio_choice_heading, commentary, episode_commentary_switch, menu_track_buttons
 from .menu_versions import (
     EpisodeVariant, chapter_table, clean_episode_versions, credit_switch, episode_edits, interleaved_episodes,
@@ -2668,6 +2669,9 @@ def _menu_pages(bdmv, items, item, check_canceled, ocr, language="", *, gallery_
     for clip, pids in sources.items():
         with disc_files.open_binary(bdmv / "STREAM" / (clip + ".m2ts")) as stream:
             pages = _read_menu_buttons(stream, pids, check_canceled, ocr)
+        # The fallback MPLS reader can recover a menu absent from the parsed inventory.
+        if pages and (scan := current_scan.get()):
+            scan.navigation_files.add(clip + ".m2ts")
         frames = [b for page in pages for g in page["bogs"] for b in g["buttons"] if b.get("frame")]
         if len(frames) > 1 and (background := ocr.background(bdmv, item)) is not None:
             for button in frames:
@@ -4957,6 +4961,8 @@ def read_navigation(bdmv: Path, check_canceled=None, *, ocr=None, playlists=None
         validation = navigation_checks(bdmv, info, playlists, chapters, check_canceled,
                                        inventory=inventory, backups=backups)
         info = replace(info, validation=tuple(dict.fromkeys(validation)), backups=tuple(backups))
+    if (scan := current_scan.get()) and scan.navigation_files:
+        info = replace(info, menu_files=info.menu_files | scan.navigation_files)
     return _merge_metadata(nav, info, chapters, playlists)
 
 

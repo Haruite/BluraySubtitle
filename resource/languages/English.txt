@@ -2600,3 +2600,8 @@ This source clip belongs to a bonus feature.
 Missing menu files ({count})
 Some chapter and bonus titles may be unavailable. Add these files to BDMV/STREAM and reload the disc.
 Missing interactive menu file
+Archive disc structure
+Save the checked discs in this task as one ZIP for navigation and menu analysis.
+Check at least one disc to archive.
+ZIP archive (*.zip)
+Archiving disc structure…

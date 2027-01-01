@@ -40,6 +40,10 @@ A title entry starts an HDMV or BD-J object, which selects a playlist; each play
 
 ## Files to keep in a reduced disc copy
 
+In Blu-ray Remux or Encode, **Archive disc structure** saves all checked volumes in the current task to one ZIP. It keeps each volume’s `BDMV` and any `CERTIFICATE` folder at their original relative paths. Within a collection, each ISO expands into a folder with its full filename, including `.iso`.
+
+The ZIP keeps the M2TS clips that carry interactive graphics, including separate menu SubPaths, and any additional clips used to read menu backgrounds or match BD-J notices. It omits SSIF video. A clip that also contains video is kept in full and can be large. Extract the ZIP and load the folder to inspect the navigation.
+
 To add chapters to an existing BDRip, you can skip most of the disc download. The `.m2ts` files needed to identify menus and chapter names are usually **10 MB or smaller** each. You can initially skip larger `.m2ts` files and files outside `BDMV`. Keep the original directory layout for each volume.
 
 Some discs store interactive menus and background video together in a large file. If **Missing menu files** appears below the disc type, click it to view and copy the filenames for that volume. Add the files to its `BDMV/STREAM` directory and reload the disc.

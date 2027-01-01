@@ -129,6 +129,7 @@ class DiscInfo:
     disc_type: int = 0
     missing_menu_files: tuple[str, ...] = ()
     presentations: dict[str, frozenset[str]] = field(default_factory=dict, compare=False, repr=False)
+    menu_files: frozenset[str] = frozenset()
 
 
 def _track_change(name, previous, index, item, track):
@@ -485,7 +486,7 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
         project = MenuProject()
     quality = {name: _quality(p) for name, p in playlists.items() if p.items}
     missing = ()
-    missing_menu_files = ()
+    menu_files = set()
     streams = bdmv / "STREAM"
     if playlists:
         try:
@@ -497,17 +498,15 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
         referenced.update(clip + ".m2ts" for p in playlists.values() for path in p.sub_items
                           for item in path for clip, _ in item.clips)
         missing = tuple(sorted(referenced - present))
-        if missing:
-            # IG may share a video clip or use a separate presentation
-            # SubPath (type 3). A missing background alone is not a missing menu.
-            menu_clips = {clip for p in playlists.values() for item in p.items
-                          for track in item.tracks if track.slot.startswith("IG") for clip in track.sources}
-            menu_clips.update(clip for p in playlists.values() for (kind, _), path in zip(p.subpaths, p.sub_items)
-                              if kind == 3 for item in path for clip, _ in item.clips)
-            missing_menu_files = tuple(name for name in missing if name.removesuffix(".m2ts") in menu_clips)
+        # IG can share a video clip or use a separate presentation SubPath (type 3).
+        # Include every subclip, even when a language has no selected STN slot.
+        menu_files.update(clip + ".m2ts" for p in playlists.values() for item in p.items
+                          for track in item.tracks if track.slot.startswith("IG") for clip in track.sources)
+        menu_files.update(clip + ".m2ts" for p in playlists.values() for (kind, _), path in zip(p.subpaths, p.sub_items)
+                          if kind == 3 for item in path for clip, _ in item.clips)
     info = DiscInfo(catalog, preferences, version, video >> 4, video & 15, flags, tuple(entries),
                     tuple(java.values()), tuple(project.resources), sounds, tuple(backups), tuple(issues), quality,
                     missing, project=project, provider=provider, disc_type=disc_type,
-                    missing_menu_files=missing_menu_files,
+                    menu_files=frozenset(menu_files), missing_menu_files=tuple(n for n in missing if n in menu_files),
                     presentations={name: p.features for name, p in playlists.items()})
     return info, first, titles, objects, vm

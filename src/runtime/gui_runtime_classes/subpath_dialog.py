@@ -1,11 +1,9 @@
 """Explicit, per-playlist auxiliary outputs for the selected disc."""
-from contextvars import copy_context
 from pathlib import Path
 import struct
 import subprocess
-from threading import Event
 
-from PyQt6.QtCore import QThread, Qt, pyqtSignal
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView, QFormLayout, QHBoxLayout, QLabel, QPushButton, QTableWidgetItem, QVBoxLayout,
 )
@@ -15,38 +13,13 @@ from src.bdmv.m2ts import M2TS
 from src.bdmv.track_names import playlist_key
 from src.core import disc_files
 from src.exports.utils import get_time_str
-from src.runtime import TaskCancelled
 from src.runtime.subpath_export import candidates, export_subpaths, plan_exports
 from .custom_box import PathEdit
 from .custom_table_widget import SelectionTableWidget, StyledComboBox
+from .disc_export import DiscExportWorker
 from .file_dialog import choose_path
-from .scan_progress_dialog import ScanProgressDialog
 from .track_details import main_ranges
 from .widget_animations import AnimatedMessageBox, MediaDetailsDialog
-
-
-class _Exporter(QThread):
-    progress = pyqtSignal(int)
-
-    def __init__(self, jobs):
-        super().__init__()
-        self.context = copy_context()
-        self.jobs = jobs
-        self.cancel = Event()
-        self.completed = 0
-        self.error = ""
-
-    def run(self):
-        try:
-            self.context.run(self.write)
-        except TaskCancelled:
-            pass
-        except Exception as error:
-            self.error = str(error)
-
-    def write(self):
-        for _ in export_subpaths(self.jobs, self.cancel, self.progress.emit):
-            self.completed += 1
 
 
 class SubpathDialog(MediaDetailsDialog):
@@ -170,20 +143,18 @@ class SubpathDialog(MediaDetailsDialog):
         except (OSError, RuntimeError, KeyError, ValueError, IndexError, struct.error, AssertionError, subprocess.SubprocessError) as error:
             self.gui._show_error_dialog(str(error))
             return
+        completed = []
+
+        def write(cancel, progress):
+            completed.extend(export_subpaths(jobs, cancel, progress))
+
         t = self.gui.t
-        worker = _Exporter(jobs)
-        progress = ScanProgressDialog(self, self.windowTitle(), t("Cancel"), show_delay_ms=None)
-        progress.bar.setRange(0, 1000)
-        progress.cancel_requested.connect(worker.cancel.set)
-        worker.progress.connect(progress.bar.setValue)
-        worker.finished.connect(progress.finish)
-        worker.start()
-        progress.exec()
-        worker.wait()
+        worker = DiscExportWorker(write)
+        worker.execute(self, self.windowTitle(), t("Cancel"))
         if worker.error:
             self.gui._show_error_dialog(worker.error)
         else:
-            text = t("Exported {count} outputs to {folder}.").format(count=worker.completed, folder=jobs[0].output.parent)
-            if worker.completed < len(jobs):
+            text = t("Exported {count} outputs to {folder}.").format(count=len(completed), folder=jobs[0].output.parent)
+            if worker.canceled:
                 text = t("Canceled.") + " " + text
             AnimatedMessageBox.information(self, self.windowTitle(), text)

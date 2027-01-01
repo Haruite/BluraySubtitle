@@ -13,6 +13,7 @@ class ScanCache:
         self.clip_lock = Lock()
         self.jar_entries = {}
         self.branches = {}
+        self.navigation_files = set()
 
 
 current_scan = ContextVar("bdmv_scan", default=None)
