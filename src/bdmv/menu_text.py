@@ -306,6 +306,28 @@ def aligned_heading(lines, ocr):
         return counter_heading(heading[0], heading[1], title)
 
 
+def _repeated_tab(lines, top, left, right):
+    """Match the active tab to its second appearance beside a chapter panel title."""
+    tabs = [line for line in lines if line.right < left and line.bottom < top and line.score >= .92]
+    row = sorted((line for line in lines if left <= line.left < line.right <= right and line.bottom < top),
+                 key=lambda line: line.left)
+    if len(tabs) != 1 or not 1 <= len(row) <= 2 or max(t.top for t in row) >= min(t.bottom for t in row):
+        return
+    label = tabs[0].text
+    counter = re.fullmatch(r"[^\W\d_]+[. ]+(\d{1,4})", normalize("NFKC", label))
+    if not counter and not (label.isalpha() and len(label) >= 2 and row[0].text == label):
+        return
+    if len(row) == 2 and row[0].text == label:
+        text = row[1].text
+    elif len(row) == 1 and row[0].text.startswith(label):
+        text = row[0].text[len(label):].strip()
+    else:
+        return
+    if text and not text[0].isdecimal() and not _control(text):
+        line = replace(row[0], preview=caption_preview(row))
+        return line, int(counter[1]) if counter else 0, text, min(t.score for t in [*tabs, *row]), label
+
+
 def chapter_panel_heading(page, linked, controls, ocr=None):
     """Match the active static heading above or beside one group of chapter controls."""
     lines = page.get("lines", ())
@@ -314,6 +336,10 @@ def chapter_panel_heading(page, linked, controls, ocr=None):
     top = min(b["y"] for b in controls)
     left = min(b["x"] for b in controls)
     bottom = max(b["y"] + b["size"][1] for b in controls)
+    if len(controls) >= 3 and len({b["y"] for b in controls}) == 1:
+        right = max(b["x"] + b["size"][0] for b in controls)
+        if heading := _repeated_tab(lines, top, left, right):
+            return heading
     # A tall first chapter key can enclose a centered episode heading,
     # its wrapped title and the label of the first chapter itself.
     if len(controls) >= 3 and len({b["x"] for b in controls}) == 1:
@@ -539,6 +565,48 @@ def tab_counter(label, title, ocr):
         check = _read_strip(ocr, [region], height // 4, height // 4)
         if check and check.score >= .92 and check.text == retry.text:
             return match[1], int(match[2]), retry.text
+
+
+def stacked_tab(button, page, ocr):
+    """Read a wrapped tab in isolation when OCR joins text across neighbouring tabs."""
+    x, y = button["x"], button["y"]
+    w, h = button["size"]
+    crop = caption_image(page["source"], x, y, x + w, y + h)
+    if crop is None:
+        return
+    lines = sorted(ocr.read(crop), key=lambda l: l.top)
+    pattern = menu_vocabulary().get("chapter_counter")
+    if not pattern or len(lines) not in (2, 3):
+        return
+    label = lines[0]
+    counter = re.fullmatch(pattern, normalize("NFKC", label.text))
+    title = lines[1:]
+    boxes = button_lines(button, page.get("lines", ()))
+    if not counter:
+        # A clipped counter may be complete on the full page.
+        above = [l for l in boxes if l.bottom <= y + h / 2 and re.fullmatch(pattern, normalize("NFKC", l.text))]
+        if len(above) != 1:
+            return
+        if label.top >= h / 4:
+            title = lines
+        elif not above[0].text.startswith(label.text):
+            return
+        label = above[0]
+        counter = re.fullmatch(pattern, normalize("NFKC", label.text))
+    if not counter[1] or label.score < .75:
+        return
+    number = _episode_number(counter[1])
+    preview = button_preview(button, page)
+    # A missing lower line can be a single glyph. Retain the tab and
+    # episode number rather than suggesting a clipped title as a filename.
+    if len(title) != 2 or any(t.score < .75 or _control(t.text) for t in title):
+        return number, label.text, "", label.score, preview
+    words = []
+    for line in title:
+        center = max(y, page["source"][2]) + (line.top + line.bottom) / 2
+        full = [v for v in boxes if v.top <= center < v.bottom and v.score >= .92 and v.text.startswith(line.text)]
+        words.append(full[0] if len(full) == 1 and len(full[0].text) > len(line.text) else line)
+    return number, label.text, "".join(t.text for t in words), min(t.score for t in [label, *words]), preview
 
 
 def tab_heading(button, page, lines, counters, ocr):

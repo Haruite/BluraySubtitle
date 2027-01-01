@@ -732,7 +732,23 @@ def _story_arc(title: str, root: str) -> str:
     return ""
 
 
-def is_bonus_disc(title: str, root: str, navigation: Navigation, primary: str) -> bool:
+def _first_play_feature(name, chapters, navigation):
+    """Distinguish a feature edition from a bonus volume with a similar suffix."""
+    if (name not in navigation.first_play or name not in chapters
+            or not any(seq[0] == name for seq in navigation.sequences if seq)):
+        return False
+    # Require an independent play button, a scene menu and a single feature.
+    direct = {a.play.playlist for a in navigation.info.buttons if a.play and not a.slot
+              and a.play.mark in (None, 0) and a.play.item in (None, 0)}
+    if name not in direct or len(direct) < 3:
+        return False
+    scenes = {t.start for t in navigation.chapter_titles if t.playlist == name and t.text and t.usable}
+    duration = chapters[name].get_total_time()
+    return (duration >= 3600 and len(scenes) >= 6 and len(scenes) * 2 >= len(scene_starts(chapters[name]))
+            and all(chapters[n].get_total_time() < 600 for n in direct if n != name and n in chapters))
+
+
+def is_bonus_disc(title: str, root: str, navigation: Navigation, primary: str, chapters) -> bool:
     if navigation.program == "bonus":
         return True
     # A CD bonus disc can itself be authored as one directly playable feature.
@@ -757,7 +773,8 @@ def is_bonus_disc(title: str, root: str, navigation: Navigation, primary: str) -
     bonus = vocabulary.get("bonus_disc")
     # A release folder can put the volume designation immediately before its video format.
     volume = re.split(r"[ ._-]+\d{3,4}[ip](?:[ ._-]|$)", label, maxsplit=1)[0]
-    return bool(bonus and any(re.search(bonus, text) for text in (_volume_text(title), label, volume)))
+    return bool(bonus and any(re.search(bonus, text) for text in (_volume_text(title), label, volume))
+                and not _first_play_feature(Path(primary).stem, chapters, navigation))
 
 
 def _archive_disc(main, chapters, navigation):
@@ -797,8 +814,6 @@ def _gallery_disc(main, chapters, navigation):
         return False
     if _archive_disc(main, chapters, navigation):
         return True
-    if "Still" not in presentations.get(main, ()) and main not in navigation.first_play:
-        return False
     # A gallery can have hundreds of marks and outrank every short video.
     # Require separate menu choices and a single frame per marked item.
     choices = {b.play.playlist for b in navigation.info.buttons if b.play and not b.slot}
@@ -809,9 +824,22 @@ def _gallery_disc(main, chapters, navigation):
                 and tuple(item.start for item in timeline.items) == tuple(timeline.marks)
                 and all(0 < item.end - item.start <= PTS_HZ // 20 for item in timeline.items)):
             galleries.add(name)
+    if len(galleries) < 3:
+        return False
+    if main not in galleries and main not in navigation.first_play:
+        # A collection of selectable galleries can also offer short video
+        # extras. A highly chaptered trailer is not an authored feature.
+        project = navigation.info.project
+        if (navigation.sequences or project.movies or project.episodes or main not in choices
+                or any(t.playlist == main for t in navigation.chapter_titles)):
+            return False
+        programs = {b.play.playlist for b in navigation.info.buttons if b.play} - galleries
+        others = chapters.keys() - galleries - navigation.menu_playlists
+        return (3 <= len(programs) < len(galleries) and others <= programs | set(navigation.first_play)
+                and all(chapters[n].get_total_time() < 600 for n in others))
     # When all selectable collections are stills, the preferred
     # motion title can be the unselectable first-play introduction.
-    if len(galleries) < 3 or main not in galleries and (main not in navigation.first_play or main in choices):
+    if main not in galleries and main in choices:
         return False
     # A brief motion sample may accompany the stills. Do not demote a
     # separate film, even if it is only accessible from First Playback.
@@ -824,7 +852,7 @@ def disc_profile(title: str, root: str, chapters: dict[str, Chapter], navigation
     """Use positive bonus labels, authored episodes, then the structure of the primary timeline."""
     arc = _story_arc(title, root)
     identity = series_identity(arc or title, root)
-    if not series_main or is_bonus_disc(title, root, navigation, series_main[0]):
+    if not series_main or is_bonus_disc(title, root, navigation, series_main[0], chapters):
         return DiscProfile(title, "bonus", identity)
     main = Path(series_main[0]).stem
     if _gallery_disc(main, chapters, navigation):

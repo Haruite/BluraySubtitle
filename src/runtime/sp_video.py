@@ -169,11 +169,22 @@ def _requests(row, disabled, payload, recognize):
     # A menu can label an unused slot. A nominal second of padding at
     # 24000/1001 fps lasts 1.001 s. Only confirmed black overrides a title.
     padding = row.get("check_padding") or len(paths) == 1 and 0 < seconds <= 1.001 and not payload["has_audio"]
+    durations = row.get("durations") or {}
     inspect = bool(recognize and not row.get("duplicate") and (not row.get("protected") or padding)
-                   and len(paths) <= 4 and (0 < seconds <= 75 or compact and (still or seconds > 75)))
+                   and (0 < seconds <= 75 or compact and (still or seconds > 75)))
+    if inspect and len(paths) > 4:
+        # A placeholder reel can carry silent audio and empty PGS in every
+        # clip. Bound the total work and require a verdict for every part.
+        # Keep the independent still and notice sampling paths for galleries.
+        inspect = (not still and not row.get("startup") and all(0 < durations.get(p, 0) <= 15 for p in paths)
+                   and sum(durations[p] < 1 for p in paths) <= 1)
+        if inspect:
+            try:
+                inspect = sum(disc_files.getsize(p) for p in paths) <= MAX_SP_PROBE_BYTES
+            except OSError:
+                return ()
     if not still and not inspect:
         return ()
-    durations = row.get("durations") or {}
     # A playlist's STN can hide physical tracks. Reuse only an actual clip PMT.
     streams = tuple(row.get("clip_tracks") or ()) if len(paths) == 1 else ()
     patches = (inspect and still and seconds > 75 and len(streams) == 1

@@ -45,9 +45,12 @@ def caption_image(source, left, top, right, bottom):
         # Keep the original ink. Transparent buttons can be intended for
         # either a dark or a light menu background.
         alpha = crop.getchannel("A")
-        peak = alpha.getextrema()[1]
-        if not peak:
+        # Some invisible hotspots only paint two opposite corners to
+        # define their bounds. They contain no lettering or thumbnail.
+        counts = alpha.histogram()
+        if alpha.width * alpha.height - counts[0] <= 2:
             return None
+        peak = next(value for value in range(255, 0, -1) if counts[value])
         # ImageStat counts every nonzero mask pixel equally. A broad translucent
         # shadow must not outweigh the opaque lettering when choosing contrast.
         ink = alpha.point(lambda value: 255 if value * 2 >= peak else 0)
@@ -547,6 +550,13 @@ def page_lines(page, pictures, palettes, ocr, size, *, state="normal"):
     if not ocr.enabled:
         return []
     image = Image.new("RGB", crop.size, (90, 90, 90))
-    image.paste(crop, mask=crop.getchannel("A"))
+    alpha = crop.getchannel("A")
+    image.paste(crop, mask=alpha)
+    # Opaque lettering can match the neutral OCR backdrop. A faint focus
+    # overlay must still defer to the underlying menu video.
+    if alpha.getextrema()[1] >= 128 and all(high - low < 8 for low, high in image.getextrema()):
+        contrast = caption_image(page["source"], *box)
+        if contrast is not None:
+            image = contrast
     from .menu_text import printed_episode_line
     return [printed_episode_line(line.offset(*box[:2], crop)) for line in ocr.read(image)]

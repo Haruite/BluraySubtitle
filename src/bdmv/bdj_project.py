@@ -704,6 +704,39 @@ def _stream_menus(project, bdmv, files, documents, playlists, preferred, check):
                 _stream_tracks(project, playlists[name], streams, group["template"][1], labels)
 
 
+def _script_gallery(document, playlists):
+    """Match the script page table to a unique sequence of video stills."""
+    if document.tag != "ScriptData" or len(document) < 2:
+        return
+    spans = set()
+    for index, row in enumerate(document):
+        if row.tag != "Script":
+            return
+        try:
+            number, first, count = (int(row.attrib[key]) for key in ("Index", "HeadPi", "PiCount"))
+        except (KeyError, ValueError):
+            return
+        if number != index or first < 0 or count <= 0:
+            return
+        spans.add((first, first + count))
+    # Several script sections can share the same page. Distinct ranges
+    # must cover the entire reel after an optional introduction.
+    ordered = sorted(spans)
+    start, stop = ordered[0][0], ordered[-1][1]
+    if start > 1 or len(ordered) < 2 or any(a[1] != b[0] for a, b in zip(ordered, ordered[1:])):
+        return
+    matches = []
+    for name, playlist in playlists.items():
+        if len(playlist.items) != stop:
+            continue
+        pages = playlist.items[start:]
+        if (len({item.clip for item in pages}) == len(pages)
+                and all(item.still and len(item.tracks) == 1 and item.tracks[0].slot == "V1" for item in pages)):
+            matches.append(name)
+    if len(matches) == 1:
+        return matches[0]
+
+
 def _xml_metadata(project, files, playlists, chapters, tables, documents):
     records = playlist_resources(files, playlists, documents)
     roots = {r.source.split("/")[0].removesuffix(".jar") for r, _ in records
@@ -715,9 +748,11 @@ def _xml_metadata(project, files, playlists, chapters, tables, documents):
     # The same descriptor can be copied to every language directory.
     # playlist_resources reads identical files once. Keep their VFS bindings.
     directories = defaultdict(set)
-    for path in documents:
+    for path, document in documents.items():
         if path.lower().endswith("/playlists.xml"):
             directories[files[path]].add(path.partition("/")[0].removesuffix(".jar"))
+        if gallery := _script_gallery(document, playlists):
+            project.resources.append(ResourceTitle(gallery, "", path, "Script gallery", caption=""))
     movies = defaultdict(set)
     moments = _buttons(tables.get("tblMoments_res.qct", {}))
     buttons = _buttons(tables.get("tblMain_res.qct", {}))

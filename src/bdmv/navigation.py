@@ -32,7 +32,7 @@ from .menu_text import (
     episode_tiles, extra_button_rows, extra_row_heading, numbered_extras,
     item_heading, menu_vocabulary, numbered_caption, ordinal_heading, panel_headings, program_caption, program_counters,
     read_button_title,
-    missing_play_line, option_markers, submenu_extras, tab_counter, tab_heading, text_rows,
+    missing_play_line, option_markers, stacked_tab, submenu_extras, tab_counter, tab_heading, text_rows,
 )
 from .scan_cache import current_scan
 from .track_names import TrackName, audio_choice_heading, commentary, episode_commentary_switch, menu_track_buttons
@@ -340,7 +340,9 @@ def _linked_headings(pages, ocr=None):
                          if op == 0x51c00003 and dst & 0x80000000}
                 if len(links) != 1 or page["id"] in links:
                     continue
-                dst = links.pop()
+                # A transition page can automatically open the chapter panel.
+                # Use its traced destination so an inactive tab cannot name the panel.
+                dst = button.get("page_link", links.pop())
                 lines = button_lines(button, page.get("lines", ()))
                 headings = list(episode_headings(lines, in_button=True, ocr=ocr))
                 if not headings and len(lines) == 2:
@@ -818,7 +820,10 @@ def _still_heading(bdmv, page, marks, buttons, ocr):
     above = all(b["y"] + b["size"][1] <= top for b in tabs)
     if not above and not all(b["y"] >= bottom for b in tabs):
         return
-    # A changing IG stream can carry the full episode panel itself.
+    # A changing IG stream can carry the whole chapter page, even when
+    # several independently numbered panels share a single PlayItem.
+    if "menu_item" in page and page.get("lines") and (heading := _loop_heading(page, marks, marks[0][1][0], ocr)):
+        return heading
     image = source[0] if full_panel else ocr.background(bdmv, page["still_item"])
     if image is None:
         return
@@ -831,6 +836,14 @@ def _still_heading(bdmv, page, marks, buttons, ocr):
             and "menu_item" in page and len(tabs) >= 3)
     if not side and (not left or not right or len(left) + len(right) != len(controls)):
         return
+    # An unreadable episode heading does not invalidate the chapter artwork.
+    # Require the still to supply distinct labels inside actual jump buttons.
+    if not full_panel and "menu_item" in page:
+        labels = ocr.read(image)
+        matched = {line.text for b in controls for line in button_lines(b, labels)
+                   if line.score >= .92 and chapter_label(line.text)}
+        if len(matched) >= 3:
+            page["chapter_still"] = image
     # Page selectors occupy the opposite edge. Ignore pronunciation
     # guides and the smaller episode number above the main line.
     start, stop = (2 * h // 3, h) if above else (0, min(top, h // 3))
@@ -901,12 +914,30 @@ def _loop_index(panels, chapters):
     for name, ranges in panels.items():
         timeline = chapters[name].timeline
         spans = sorted(ranges)
-        if len(spans) < 2 or spans[0][0] != 0 or any(a[1] != b[0] for a, b in zip(spans, spans[1:])):
-            continue
-        if spans[-1][1] > len(timeline.marks) or any(len(v) > 1 for v in ranges.values()):
+        marks = timeline.marks
+        if (len(spans) < 2 or spans[0][0] != 0 or any(not 0 <= a < b <= len(marks) for a, b in spans)
+                or any(len(v) > 1 for v in ranges.values())):
             continue
         entries = [next(iter(ranges[span]), None) for span in spans]
-        if None in entries:
+        if any(a[1] != b[0] for a, b in zip(spans, spans[1:])):
+            # A menu can omit a short pause after every preview. Only extend
+            # consecutive numbered panels aligned to all long PlayItems.
+            if not all(t and t.text and t.usable for t in entries):
+                continue
+            starts = [p.start for p in timeline.items if p.end - p.start >= 600 * PTS_HZ]
+            numbered = entries if entries[-1].episode else entries[:-1]
+            if (not numbered[0].episode or len({t.episode - i for i, t in enumerate(numbered)}) != 1
+                    or not entries[-1].episode and not entries[-1].episode_label.isalpha()
+                    or [marks[a] for a, _ in spans] != starts
+                    or any(end + 1 != start or marks[start] - marks[end] > 5 * PTS_HZ
+                           for (_, end), (start, _) in zip(spans, spans[1:]))
+                    or spans[-1][1] < len(marks) and timeline.duration - marks[spans[-1][1]] > 30 * PTS_HZ):
+                continue
+            # A separately labelled finale can lack a sequence number.
+            # Keep its printed title without manufacturing an ordinal.
+            ends = [a for a, _ in spans[1:]] + [len(marks)]
+            entries = [replace(t, end=end + 1) for t, end in zip(entries, ends)]
+        elif None in entries:
             # One illegible caption need not discard its verified chapter
             # panel. Require matching ordinals on both sides of the gap.
             known = [(i, t) for i, t in enumerate(entries) if t]
@@ -968,10 +999,50 @@ def _loop_heading(page, marks, name, ocr):
                                       number, label)
 
 
+def _ordinal_columns(lines, marks, name, chapter):
+    """Match controls of varying widths centered under consecutive episode numbers."""
+    timeline = chapter.timeline
+    top = min(b["y"] for b, _ in marks)
+    headers = sorted((h for line in lines if line.bottom <= top and (h := ordinal_heading(line))),
+                     key=lambda h: h[0].left)
+    if (len(headers) < 2 or not headers[0][1] or len({h[1] - i for i, h in enumerate(headers)}) != 1
+            or max(h[0].top for h in headers) >= min(h[0].bottom for h in headers)):
+        return
+    groups = []
+    for line, *_ in headers:
+        center = (line.left + line.right) / 2
+        column = sorted((b["y"], mark) for b, (_, mark) in marks
+                        if b["x"] <= center < b["x"] + b["size"][0])
+        if len(column) < 3 or len({y for y, _ in column}) != len(column):
+            return
+        groups.append([mark for _, mark in column])
+    jumps = [mark for group in groups for mark in group]
+    if (len(jumps) != len(marks) or jumps != sorted(set(jumps)) or jumps[0]
+            or jumps[-1] != len(scene_starts(chapter)) - 1):
+        return
+    starts = [group[0] for group in groups]
+    joins = {item.start for item in timeline.items}
+    lengths = []
+    entries = []
+    for (line, number, _, score, label), group, after in zip(headers, groups, starts[1:] + [len(timeline.marks)]):
+        first = group[0]
+        if (timeline.marks[first] not in joins or group[-1] + 1 - first > len(group) + 1
+                or any(timeline.marks[i] not in joins for i in range(first, group[-1]) if i not in group)):
+            return
+        start, end = timeline.chapter_range(first + 1, after + 1)
+        lengths.append(end - start)
+        entries.append(MenuTitle.from_ocr(name, "", score, line.preview, first + 1, after + 1, number, label))
+    if min(lengths) >= 600 * PTS_HZ and max(lengths) <= min(lengths) * 1.15:
+        return entries
+
+
 def _numbered_columns(page, marks, chapters, ocr):
     """Match repeated chapter columns even when a PlayItem spans multiple episodes."""
     name = marks[0][1][0]
     if name not in chapters or any(other != name or not b.get("size") for b, (other, _) in marks):
+        return
+    if entries := _ordinal_columns(page["lines"], marks, name, chapters[name]):
+        yield from entries
         return
     columns = {}
     for button, (_, mark) in marks:
@@ -1008,6 +1079,63 @@ def _numbered_columns(page, marks, chapters, ocr):
         box = replace(line, left=x, right=x + button["size"][0], bottom=button["y"])
         yield MenuTitle.from_ocr(name, "", line.score, caption_preview([box]), first + 1, after + 1,
                                  int(line.text), line.text)
+
+
+def _captioned_rows(lines, marks, chapters):
+    """Match aligned local counters above chapter strips on a continuous stream."""
+    if len(marks) < 6 or not chapters or any(not b.get("size") for b, _ in marks):
+        return
+    name = marks[0][1][0]
+    if name not in chapters or any(n != name for _, (n, _) in marks):
+        return
+    timeline = chapters[name].timeline
+    if len(timeline.items) != 1:
+        return
+    rows = []
+    for button, (_, mark) in sorted(marks, key=lambda pair: pair[0]["y"]):
+        if not rows or rows[-1][0][0]["y"] + rows[-1][0][0]["size"][1] <= button["y"]:
+            rows.append([])
+        rows[-1].append((button, mark))
+    # A separate Play All control can duplicate the first chapter.
+    rows = [r for r in rows if len(r) != 1 or r[0][1]]
+    if len(rows) < 2 or min(map(len, rows)) < 3:
+        return
+    entries = []
+    common = None
+    prefix = None
+    first = 0
+    lengths = []
+    for row in rows:
+        row.sort(key=lambda pair: pair[0]["x"])
+        after = first + len(row)
+        if after > len(timeline.marks) or [mark for _, mark in row] != list(range(first, after)):
+            return
+        left = row[0][0]["x"]
+        right = row[-1][0]["x"] + row[-1][0]["size"][0]
+        top = min(b["y"] for b, _ in row)
+        bottom = max(b["y"] + b["size"][1] for b, _ in row)
+        height = bottom - top
+        above = [l for l in lines if l.score >= .92 and abs(l.left - left) < height / 2
+                 and abs(l.bottom - top) < height / 3 and l.right <= right]
+        if len(above) != 1:
+            return
+        line, = above
+        match = re.fullmatch(r"([^\W\d_]+)[. ]+(\d{1,4})", normalize("NFKC", line.text))
+        if not match or prefix and prefix != match[1]:
+            return
+        prefix = match[1]
+        words = {word for l in lines if top <= (l.top + l.bottom) / 2 < bottom and left <= l.left < l.right <= right
+                 for word in l.text.split() if chapter_label(word)}
+        common = words if common is None else common & words
+        start, end = timeline.chapter_range(first + 1, after + 1)
+        lengths.append(end - start)
+        entries.append(MenuTitle.from_ocr(name, "", line.score, caption_preview([line]),
+                                          first + 1, after + 1, int(match[2]), line.text))
+        first = after
+    if (len(common) >= 2 and first >= len(timeline.marks) - 1 and timeline.duration - end <= 3 * PTS_HZ
+            and min(lengths) >= 600 * PTS_HZ and max(lengths) <= min(lengths) * 1.15
+            and all(b.episode == a.episode + 1 for a, b in zip(entries, entries[1:]))):
+        return entries
 
 
 def _counter_rows(lines, marks, chapters):
@@ -1286,6 +1414,35 @@ def _column_episodes(page, marks, chapters):
     return tuple(_loop_index({name: entries}, chapters))
 
 
+def _side_chapter_column(marks, linked, headings):
+    """Match a linked chapter column beside a persistent episode list and Play All button."""
+    if len(marks) < 4 or any(not b.get("size") for b, _ in marks):
+        return
+    play, (name, mark) = min(marks, key=lambda pair: pair[0]["y"])
+    column = sorted(((b, t) for b, t in marks if b is not play), key=lambda pair: pair[0]["y"])
+    top, (_, first) = column[0]
+    right = max(b["x"] + b["size"][0] for b, _ in column)
+    if (mark or play["y"] + play["size"][1] > top["y"] or play["x"] < right
+            or len({b["x"] for b, _ in column}) != 1
+            or any(t != (name, first + i) for i, (_, t) in enumerate(column))):
+        return
+    if linked and linked[1] and linked[2]:
+        line, number, text, score, label = linked
+    else:
+        # Inactive tabs can disagree on a glyph. Retain the ordinal and
+        # preview only when the first chapter aligns with a unique row.
+        rows = sorted(headings, key=lambda h: h[0].top)
+        if (len(rows) < 2 or any(h[0].left < right for h in rows)
+                or len({h[1] - i for i, h in enumerate(rows)}) != 1):
+            return
+        matches = [h for h in rows if top["y"] <= (h[0].top + h[0].bottom) / 2 < top["y"] + top["size"][1]]
+        if len(matches) != 1:
+            return
+        line, number, _, score, label = matches[0]
+        text = ""
+    return MenuTitle.from_ocr(name, text, score, line.preview, first + 1, first + len(column) + 1, number, label)
+
+
 def _printed_chapters(page, buttons, titles, objects, switch, linked=None, *, ocr=None, chapters=None, marks=None,
                       headings=None):
     """Match each heading with its row of chapter buttons, or the single chapter panel."""
@@ -1299,6 +1456,21 @@ def _printed_chapters(page, buttons, titles, objects, switch, linked=None, *, oc
         return
     if headings is None:
         headings = chapter_headings(page, marks, ocr)
+    if linked and linked[1] and chapters and len(marks) >= 4:
+        # A hidden shortcut to the next episode is not part of this
+        # chapter panel. Require the visible buttons to span one PlayItem.
+        visible = [(b, target) for b, target in marks if b.get("size")]
+        hidden = [target for b, target in marks if not b.get("size")]
+        if len(hidden) == 1 and _contiguous({t for _, t in visible}):
+            name, first = min(t for _, t in visible)
+            after = max(t[1] for _, t in visible) + 1
+            if (hidden[0] == (name, after) and name in chapters
+                    and (first, after) in _episode_items(chapters[name].timeline)):
+                marks = visible
+    if linked or len(headings) >= 2:
+        if entry := _side_chapter_column(marks, linked, headings):
+            yield entry
+            return
     if not headings and lines and (entries := _column_episodes(page, marks, chapters)):
         yield from entries
         return
@@ -1315,6 +1487,9 @@ def _printed_chapters(page, buttons, titles, objects, switch, linked=None, *, oc
     xs, ys = zip(*[(b["x"], b["y"]) for b, _ in marks])
     single_panel = max(xs) - min(xs) < 160 or max(ys) - min(ys) < 20
     if not single_panel and not headings and not linked and chapters:
+        if lines and (strips := _captioned_rows(lines, marks, chapters)):
+            yield from strips
+            return
         if lines and (columns := tuple(_numbered_columns(page, marks, chapters, ocr))):
             yield from columns
             return
@@ -1499,6 +1674,54 @@ def _playlist_ordinals(buttons, page):
     return {}
 
 
+def _sidebar_tabs(page, buttons, panels, pages, chapters, name):
+    """Match a persistent two-line episode index to its returning chapter pages."""
+    tabs = sorted(((b, panels[key]) for b in buttons
+                   if (key := (page.get("ig_clip"), b.get("page_link"))) in panels), key=lambda v: v[0]["y"])
+    if (len(tabs) < 3 or len({b["x"] for b, _ in tabs}) != 1
+            or any(t[0] != name for _, (t, _) in tabs)
+            or any(a["y"] + a["size"][1] > b["y"] for (a, _), (b, _) in zip(tabs, tabs[1:]))):
+        return
+    left = tabs[0][0]["x"]
+    top = tabs[0][0]["y"]
+    bottom = tabs[-1][0]["y"] + tabs[-1][0]["size"][1]
+    # The entire index becomes a single return button on a chapter page.
+    # Read each row across those pages to discard focus and cursor artifacts.
+    copies = [p for p in pages if p.get("ig_clip") == page.get("ig_clip")
+              and any(b.get("page_link") == page["id"] and b.get("size") and b["x"] == left
+                      and b["y"] <= top and b["y"] + b["size"][1] >= bottom
+                      for g in p["bogs"] for b in g["buttons"])]
+    if not {b["page_link"] for b, _ in tabs} <= {p["id"] for p in copies}:
+        return
+    ranges = {}
+    offsets = []
+    for i, (button, ((_, first), after)) in enumerate(tabs):
+        titles = []
+        labels = {}
+        for panel in [page, *copies]:
+            lines = sorted(button_lines(button, panel.get("lines", ())), key=lambda line: line.top)
+            if len(lines) != 2 or lines[1].top - lines[0].top < button["size"][1] / 3:
+                continue
+            if lines[1].score >= .92:
+                titles.append(lines[1])
+            if counter := ordinal_heading(lines[0]):
+                labels[counter[1]] = counter[4]
+        if len(titles) < 2 or len({t.text for t in titles}) != 1 or len(labels) > 1:
+            return
+        title = max(titles, key=lambda t: t.score)
+        number, label = next(iter(labels.items()), (0, ""))
+        # Check the ordinals as a sequence, independently of the repeated
+        # title text. Leave an unreadable ordinal blank even inside a run.
+        if number:
+            offsets.append(number - i)
+        entry = MenuTitle.from_ocr(name, title.text, title.score, button_preview(button, page),
+                                   first + 1, after + 1, number, label)
+        ranges[first, after] = {replace(entry, indexed=True)}
+    if (len(ranges) == len(tabs) and len(offsets) >= max(3, len(tabs) - 1) and len(set(offsets)) == 1
+            and list(ranges) == sorted(ranges)):
+        yield from _loop_index({name: ranges}, chapters)
+
+
 def _chapter_tabs(page, buttons, panels, pages, chapters, name, ocr):
     """Match named links to chapter pages with a return button in the same position."""
     rows = []
@@ -1551,8 +1774,43 @@ def _chapter_tabs(page, buttons, panels, pages, chapters, name, ocr):
     yield from _loop_index({name: ranges}, chapters)
 
 
+def _wrapped_tabs(page, buttons, panels, chapters, ocr):
+    """A row of tabs can open a separate complete chapter strip for each episode."""
+    if not ocr or not page.get("source"):
+        return
+    tabs = sorted(((b, panels[key]) for b in buttons
+                   if (key := (page.get("ig_clip"), b.get("page_link"))) in panels), key=lambda v: v[0]["x"])
+    if (len(tabs) < 3 or any(a["x"] + a["size"][0] > b["x"] for (a, _), (b, _) in zip(tabs, tabs[1:]))
+            or max(b["y"] for b, _ in tabs) >= min(b["y"] + b["size"][1] for b, _ in tabs)):
+        return
+    name = tabs[0][1][0][0]
+    if name not in chapters or any(target[0] != name for _, (target, _) in tabs):
+        return
+    spans = [(target[1], end) for _, (target, end) in tabs]
+    if spans[0][0] or spans[-1][1] != len(chapters[name].timeline.marks) or any(
+            a[1] != b[0] for a, b in zip(spans, spans[1:])):
+        return
+    # Require independent chapter grids and similar program lengths.
+    # OCR confidence governs naming, never the positions of these jumps.
+    timeline = chapters[name].timeline
+    lengths = [end - start for start, end in (timeline.chapter_range(a + 1, b + 1) for a, b in spans)]
+    if min(lengths) < 600 * PTS_HZ or max(lengths) > min(lengths) * 1.15:
+        return
+    entries = []
+    for (button, _), (first, after) in zip(tabs, spans):
+        entry = stacked_tab(button, page, ocr)
+        if not entry:
+            return
+        number, label, title, score, preview = entry
+        caption = MenuTitle.from_ocr(name, title, score, preview, first + 1, after + 1, number, label)
+        entries.append(replace(caption, indexed=True))
+    if (sum(bool(t.text) for t in entries) >= 2
+            and all(b.episode == a.episode + 1 for a, b in zip(entries, entries[1:]))):
+        yield from entries
+
+
 def _chapter_row_index(pages, chapters, ocr):
-    """Cross-check a vertical play index against its separate chapter panels."""
+    """Cross-check a play index against its separate chapter panels."""
     panels = {}
     for page in pages:
         jumps = {b["chapter"] for g in page["bogs"] for b in g["buttons"] if b.get("chapter")}
@@ -1564,11 +1822,13 @@ def _chapter_row_index(pages, chapters, ocr):
         buttons = [b for g in page["bogs"] for b in g["buttons"] if b.get("size") and not b.get("auto")]
         play = sorted((b for b in buttons if b.get("chapter")), key=lambda b: b["y"])
         if not play:
+            yield from _wrapped_tabs(page, buttons, panels, chapters, ocr)
             continue
         name, start = play[0]["chapter"]
         if start or name not in chapters:
             continue
         if len(play) == 1:
+            yield from _sidebar_tabs(page, buttons, panels, pages, chapters, name)
             yield from _chapter_tabs(page, buttons, panels, pages, chapters, name, ocr)
         if len(play) < 3 or len({b["x"] for b in play}) != 1:
             continue
@@ -3573,6 +3833,49 @@ def _episode_editions(sequences, chapters, playlists, titles):
         yield edition, mapped
 
 
+def _indexed_short_titles(chapters, captions, titles, buttons):
+    """Match a numbered Play All chapter index to individual short programs."""
+    known = {t.playlist for t in titles if t.text or t.start}
+    jumps = {}
+    for button in buttons:
+        play = button.play
+        if play and play.playlist in chapters and not button.slot and play.mark is not None:
+            jumps.setdefault(play.playlist, set()).add(_entry_index(chapters[play.playlist], play.mark))
+    tables = {}
+    for t in captions:
+        if t.usable and t.preview and t.start - 1 in jumps.get(t.playlist, ()):
+            tables.setdefault(t.playlist, {})[t.start] = t
+    matches = {}
+    for parent, rows in tables.items():
+        chapter = chapters[parent]
+        items = chapter.timeline.items
+        if (len(rows) < 3 or len(items) - len(rows) not in (0, 1) or chapter.angle_count != 1
+                or len(rows) > len(chapter.timeline.marks)
+                or sorted(rows) != list(range(1, len(rows) + 1))):
+            continue
+        # Each printed ordinal and chapter jump must agree with the
+        # corresponding item start. A final unindexed return clip is allowed.
+        windows = source_ranges(chapter)
+        if len(set(windows)) != len(windows):
+            continue
+        for number, t in rows.items():
+            label = re.match(r"(\d+)[.\s]+\S", normalize("NFKC", t.text))
+            if (not label or int(label[1]) != number or items[number - 1].start != chapter.timeline.marks[number - 1]
+                    or items[number - 1].end - items[number - 1].start >= 600 * PTS_HZ):
+                break
+        else:
+            for number, t in rows.items():
+                matches.setdefault(windows[number - 1], []).append(t)
+    if matches:
+        for name, chapter in chapters.items():
+            if name in known or name in tables or chapter.angle_count != 1 or len(chapter.in_out_time) != 1:
+                continue
+            window, = source_ranges(chapter)
+            choices = matches.get(window, ())
+            if len(choices) == 1:
+                yield replace(choices[0], playlist=name, start=0, end=0)
+
+
 def _separate_chapter_art(chapters, groups, titles):
     """Keep chapter previews at the same source boundaries when Play All inserts extras."""
     known = {t.playlist for t in titles}
@@ -4699,7 +5002,26 @@ def _language_reels(nav, info, playlists, chapters):
     return sorted(names) if len(languages) >= 3 and len(languages) * 2 > len(names) else ()
 
 
-def _chapter_cycles(captions, chapters, titles):
+def _chapter_page_cycles(name, chapter, buttons, stride):
+    """Check that the menu assigns one complete chapter cycle to each page."""
+    count = len(chapter.timeline.marks)
+    if count < 3 * stride:
+        return False
+    menus = {}
+    for action in buttons:
+        if action.play and action.play.playlist == name and not action.slot:
+            mark = _entry_index(chapter, action.play.mark)
+            if mark:
+                pages = menus.setdefault((action.playlist, action.source_item), {})
+                pages.setdefault(action.page, set()).add(mark)
+    # A persistent Play All button can target mark zero from every page.
+    # Require all other jumps to agree exactly, including each new episode.
+    expected = {frozenset(range(max(1, start), start + stride)) for start in range(0, count, stride)}
+    return any(len(pages) == len(expected) and {frozenset(row) for row in pages.values()} == expected
+               for pages in menus.values())
+
+
+def _chapter_cycles(captions, chapters, titles, buttons):
     """Match complete repeated chapter menus to independently timed episode joins."""
     known = {t.playlist for t in titles if t.start}
     pages = {}
@@ -4711,30 +5033,32 @@ def _chapter_cycles(captions, chapters, titles):
             continue
         timeline = chapters[name].timeline
         marks = timeline.marks
-        if (not marks or marks[0] or len(timeline.items) < 2
-                or sorted(page) != list(range(1, len(marks) + 1))):
+        if not marks or marks[0] or sorted(page) != list(range(1, len(marks) + 1)):
             continue
         labels = [page[i].text for i in sorted(page)]
         if not all(t.usable and chapter_label(t.text) for t in page.values()):
             continue
-        # The same chapter labels alone could belong to two acts of a
-        # film. Require two recurring credit-length slots and a real
-        # PlayItem boundary at every restart of the complete sequence.
+        # A film can have similar chapter labels in several acts.
+        # Require independent confirmation of every restart.
         stride = len(set(labels))
         if stride < 4 or len(labels) % stride or len(labels) < 2 * stride:
             continue
         if len(set(labels[:stride])) != stride or labels[stride:] != labels[:-stride]:
             continue
-        joins = {p.start for p in timeline.items}
-        if not joins.issuperset(marks[::stride]):
-            continue
         lengths = [b - a for a, b in zip(marks, (*marks[1:], timeline.duration))]
-        credits = [i for i in range(stride) if all(87 * PTS_HZ <= v <= 93 * PTS_HZ
-                                                   for v in lengths[i::stride])]
         spans = [sum(lengths[i:i + stride]) for i in range(0, len(lengths), stride)]
-        if (len(credits) != 2 or credits[0] > 1 or credits[1] < stride - 2
-                or min(spans) < 600 * PTS_HZ or max(spans) > min(spans) * 1.05):
+        if min(spans) < 600 * PTS_HZ or max(spans) > min(spans) * 1.05:
             continue
+        if len(timeline.items) == 1:
+            if not _chapter_page_cycles(name, chapters[name], buttons, stride):
+                continue
+        else:
+            joins = {p.start for p in timeline.items}
+            credits = [i for i in range(stride) if all(87 * PTS_HZ <= v <= 93 * PTS_HZ
+                                                       for v in lengths[i::stride])]
+            if (not joins.issuperset(marks[::stride]) or len(credits) != 2
+                    or credits[0] > 1 or credits[1] < stride - 2):
+                continue
         for start in range(1, len(marks) + 1, stride):
             yield MenuTitle(name, "", start, start + stride, usable=False, indexed=True)
 
@@ -4925,7 +5249,7 @@ def _merge_metadata(nav, info, chapters, playlists):
                 title = replace(title, episode=info.project.printed_episodes[name])
             titles.append(title)
     if not nav.episode_index and not nav.variant and not info.project.movies:
-        titles.extend(_chapter_cycles(names.values(), chapters, titles))
+        titles.extend(_chapter_cycles(names.values(), chapters, titles, info.buttons))
     buttons = tuple((name, slot, label) for (name, slot), label in info.project.tracks.items())
     buttons += tuple(("", slot, label) for slot, label in info.project.global_tracks.items())
     return replace(nav, menu=menu, feature=feature, first_play=first, info=info, menu_basis=basis, sequences=sequences,
@@ -5296,8 +5620,13 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
                 if text:
                     remember(MenuTitle.from_ocr(targets[0], text, score, preview), page)
         for caption in _loop_index(loop_panels, chapters):
-            if caption.indexed and not caption.heading:
-                captions.setdefault((caption.playlist, caption.start), set()).add(caption)
+            key = caption.playlist, caption.start
+            current = captions.get(key)
+            if current and caption.episode and all(t.episode == caption.episode and t.end > caption.end for t in current):
+                # A complete panel index supersedes an estimate ending at the next clip.
+                captions[key] = {caption}
+            elif caption.indexed and not caption.heading:
+                captions.setdefault(key, set()).add(caption)
             else:
                 remember(caption)
         chapter_pages = {}
@@ -5497,9 +5826,13 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
             if not any(first for _, first in captions):
                 for caption in _episode_cards(pages, actions, chapters):
                     remember(caption)
-            if not any(first for _, first in captions):
-                for caption in _chapter_row_index(pages, chapters, ocr):
-                    captions.setdefault((caption.playlist, caption.start), set()).add(caption)
+        if not switch and not chapter_pages and chapters:
+            for caption in _chapter_row_index(pages, chapters, ocr):
+                key = caption.playlist, caption.start
+                prior = captions.get(key, ())
+                if not prior or caption.indexed and all(not t.usable or t.episode == caption.episode
+                                                        and caption.text.startswith(t.text) for t in prior):
+                    captions[key] = {caption}
         # A PlayItem can hold several episodes. Prefer a complete set
         # of numbered chapter pages to a heading extended to the next clip.
         for caption in _loop_index(chapter_pages, chapters):
@@ -5723,6 +6056,7 @@ def _read_hdmv(bdmv, check_canceled, ocr, playlists, chapters, first, titles, ob
                 if alternate not in labels:
                     menu_labels += ((alternate, "Alternate feature version"),)
         if playlists and chapters and not switch:
+            menu_titles += tuple(_indexed_short_titles(chapters, chapter_titles, menu_titles, actions))
             for edition, mapped in _episode_editions(tuple(sequences), chapters, playlists, menu_titles):
                 sequences.append(edition)
                 menu_titles = tuple(dict.fromkeys(menu_titles + mapped))
