@@ -457,6 +457,13 @@ def inspect_disc(bdmv, playlists, chapters, preferences, check, *, inventory=Non
         else:
             stop = titles[0] if number else None
             route = vm.trace(target, title=number, initial=startup.registers, first=True, stop=stop)
+            if (not number and route.uncertain and route.continuation and PSR + 36 not in startup.registers
+                    and any(PSR + 36 in cmd[4:] for cmd in vm.objects[target])):
+                # On initial entry there is no title to resume. A backup
+                # title comparison can otherwise merge several chapter bases.
+                cold = vm.trace(target, title=number, initial=startup.registers | {PSR + 36: 0xffff}, first=True)
+                if cold.names == route.names and cold.continuation == route.continuation:
+                    route = cold
             if access & 2 and route.continuation and route.names == ("00000",) and "00000" not in playlists:
                 # A hidden dispatcher may require a playlist number supplied by
                 # its caller. A literal PlayPL 0 must still be checked normally.

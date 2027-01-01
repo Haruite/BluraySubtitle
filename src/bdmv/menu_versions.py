@@ -84,6 +84,61 @@ def chapter_table(pages, info, chapters):
         return evidence[0]
 
 
+def parallel_chapters(chapters, groups, captions):
+    """Match two numbered edits with the same fixed cut in each chapter."""
+    pattern = menu_vocabulary().get("local_counter")
+    if not pattern:
+        return ()
+    rows = {}
+    for t in captions:
+        if t.playlist not in chapters:
+            continue
+        if m := re.fullmatch(pattern, normalize("NFKC", t.text)):
+            cell = replace(t, text=m[4] or "", episode=int(m[2]), episode_label=m[1], indexed=True)
+        elif t.preview and not t.text:
+            cell = replace(t, indexed=True, usable=False)
+        else:
+            continue
+        rows.setdefault(t.playlist, {})[t.start] = cell
+    matches = {}
+    for group in groups:
+        pair = rows.keys() & set(group)
+        if len(pair) != 2:
+            continue
+        full, cut = sorted(pair, key=lambda n: chapters[n].timeline.duration, reverse=True)
+        a, b = rows[full], rows[cut]
+        if len(a) < 4 or a.keys() != b.keys() or sorted(a) != list(range(1, len(a) + 1)):
+            continue
+        entries = [a[i] for i in sorted(a)]
+        counters = [t for t in (*entries, *b.values()) if t.episode]
+        if (len({t.episode - t.start for t in counters}) != 1 or not entries[0].episode
+                or len({t.episode_label[-1] for t in counters}) != 1
+                or sum(t.usable and b[t.start].usable for t in entries) * 3 < 2 * len(entries)):
+            continue
+        lengths = []
+        for name in (full, cut):
+            clock = chapters[name].timeline
+            times = clock.marks
+            spans = [end - start for start, end in zip(times, (*times[1:], clock.duration))]
+            if spans and spans[-1] <= 3 * PTS_HZ:
+                spans.pop()
+            if (not times or times[0] or not len(a) <= len(spans) <= len(a) + 2
+                    or min(spans) < 60 * PTS_HZ or max(spans) > min(spans) * 1.25):
+                break
+            lengths.append(spans)
+        if len(lengths) != 2 or len(lengths[0]) != len(lengths[1]):
+            continue
+        cuts = [long - short for long, short in zip(*lengths)]
+        if min(cuts) < PTS_HZ or max(cuts) - min(cuts) > PTS_HZ:
+            continue
+        # A clipped multiline caption may expose only the same prefix
+        # in several cells. Keep the ordinal and the original preview.
+        repeated = Counter(t.text for t in entries)
+        named = tuple(replace(t, text="" if repeated[t.text] > 1 else t.text) for t in entries)
+        matches[full, cut] = named, len(cuts)
+    return next(iter(matches.values())) if len(matches) == 1 else ()
+
+
 def episode_edits(chapters, jumps, groups):
     """Match play-all cuts that skip portions of the same episodes in the same order."""
     versions = {}

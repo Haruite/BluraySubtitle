@@ -167,6 +167,47 @@ def _random_retries(code, pc, register, limit):
     return pc if len(excluded) < limit else first
 
 
+def _conditional_moves(code, pc, source):
+    """Combine a run of comparisons that only overwrite one independent GPR."""
+    # Chapter ranges can be decoded by a series of tests on the same
+    # unknown PSR. Only the last executed Move survives. Preserve each
+    # possible result and the path where no assignment executes.
+    target = None
+    values = set()
+    start = pc
+    while pc + 1 < len(code) and pc - start < 62:
+        test, move = code[pc:pc + 2]
+        if (test[:2] != (0x48, 0x40) or not 1 <= test[2] <= 7 or test[4] != source
+                or move[:4] != (0x50, 0x40, 0, 1) or move[4] >= 4096 or move[4] == source
+                or target is not None and move[4] != target):
+            break
+        target = move[4]
+        values.add(move[5])
+        pc += 2
+    if pc - start >= 4:
+        return pc, target, values
+
+
+def _optional_stream(code, pc, registers, read):
+    """Merge a conditional SetStream that rejoins the next instruction."""
+    if pc >= len(code) or code[pc][:4] != (0x20, 0x81, 0, 0):
+        return False
+    target = code[pc][4]
+    if target + 1 >= len(code) or code[target + 1][:5] != (0x20, 0x81, 0, 0, pc + 1):
+        return False
+    op, flags, _, action, dst, src = code[target]
+    if op != 0x51 or action != 1:
+        return False
+    # Neither branch can affect the chapter register. Discard only
+    # the stream preferences that differ between the two paths.
+    changed = registers.copy()
+    _system(action, flags, dst, src, changed, set(), read)
+    for key in (PSR, PSR + 1, PSR + 2, PSR + 3):
+        if changed.get(key) != registers.get(key):
+            registers[key] = None
+    return True
+
+
 class HDMV:
     """Follow calls, branches and player state, keeping only facts shared by possible paths."""
 
@@ -178,7 +219,7 @@ class HDMV:
         self.budget = 500_000
 
     def trace(self, entry, *, title=None, initial=None, button=None, page=None, stop=None, first=False, reset=False,
-              resume=None, page_defaults=None):
+              resume=None, page_focus=None, stop_playlists=()):
         if isinstance(entry, bytes):
             commands = tuple(iter_unpack(">BBBBII", entry))
             entry = -1
@@ -230,7 +271,23 @@ class HDMV:
                     if not 1 <= test <= 7:
                         uncertain = True
                         break
+                    # A register compared with itself has a known result,
+                    # even when its value is unknown. Authoring tools use
+                    # this for unconditional jumps and disabled branches.
+                    if not flags & 0xc0 and dst == src:
+                        left = right = 0
                     if left is None or right is None:
+                        if _optional_stream(code, pc, regs, read):
+                            pc += 1
+                            continue
+                        if left is None and (moves := _conditional_moves(code, pc - 1, dst)):
+                            pc, target, values = moves
+                            if len(pending) + len(results) + len(values) > 31:
+                                return Route(uncertain=True)
+                            for value in values:
+                                pending.append((obj, pc, regs | {target: value}, stack, plays,
+                                                disabled.copy(), visits.copy()))
+                            continue
                         if len(pending) + len(results) >= 31:
                             return Route(uncertain=True)
                         pending.append((obj, pc + 1, regs.copy(), stack, plays, disabled.copy(), visits.copy()))
@@ -253,9 +310,8 @@ class HDMV:
                         # SetButtonPage without an explicit focus selects the
                         # destination page's default, not the previous button.
                         target = regs.get(PSR + 11)
-                        if (page_defaults and src & PSR and not dst & PSR and target != page
-                                and target in page_defaults):
-                            regs[PSR + 10] = page_defaults[target]
+                        if page_focus and src & PSR and not dst & PSR and target != page:
+                            regs[PSR + 10] = page_focus(target, regs.get(PSR + 10))
                         break
                 elif group == 0:
                     if branch == 1 and left is not None:
@@ -304,7 +360,7 @@ class HDMV:
                     regs[PSR + 6] = left
                     regs[PSR + 7] = play.item if branch else 0
                     regs[PSR + 5] = regs[PSR + 8] = None
-                    if first or obj == -1:
+                    if first or obj == -1 or play.playlist in stop_playlists:
                         if obj >= 0 and not stack:
                             continuation = obj, pc
                         break

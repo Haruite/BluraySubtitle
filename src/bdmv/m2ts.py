@@ -1336,7 +1336,7 @@ class M2TS:
                 p += 7
                 bogs = []
                 for _ in range(bog_count):
-                    button_count = body[p + 2]
+                    enabled, button_count = struct.unpack_from(">HB", body, p)
                     p += 3
                     buttons = []
                     for _ in range(button_count):
@@ -1358,7 +1358,7 @@ class M2TS:
                             },
                         })
                         p = end
-                    bogs.append({"buttons": buttons})
+                    bogs.append({"buttons": buttons, "enabled": enabled})
                 pages.append({"id": page_id, "palette": palette, "bogs": bogs, "popup": bool(flags & 0x40),
                               "default_button": selected})
             return {"width": width, "height": height, "pages": pages}

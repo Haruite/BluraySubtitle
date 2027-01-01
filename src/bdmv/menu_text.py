@@ -261,6 +261,71 @@ def chapter_counters(lines):
     return labels
 
 
+def chapter_panel_heading(page, linked, controls):
+    """Match the active static heading above or beside one group of chapter controls."""
+    lines = page.get("lines", ())
+    if not lines or any(not b.get("size") for b in controls):
+        return
+    top = min(b["y"] for b in controls)
+    left = min(b["x"] for b in controls)
+    bottom = max(b["y"] + b["size"][1] for b in controls)
+    captions = []
+    for group in page["bogs"]:
+        for button in group["buttons"]:
+            if (button["commands"] or button["id"] != group.get("enabled") or not button.get("size")
+                    or button["y"] + button["size"][1] > top and button["x"] + button["size"][0] > left):
+                continue
+            boxes = button_lines(button, lines)
+            if len(boxes) != 1:
+                continue
+            line, = boxes
+            if _control(line.text):
+                continue
+            if linked and linked[1] and not linked[2] and len(group["buttons"]) > 1:
+                # The ordinal is printed on the incoming tab. The selected
+                # layer of this page supplies only the name.
+                captions.append((line, linked[1], line.text, min(line.score, linked[3]), linked[4]))
+                continue
+            if line.score < .75:
+                continue
+            pattern = menu_vocabulary().get("short_ordinal")
+            if pattern and (m := re.fullmatch(pattern, line.text)) and m[3].strip():
+                captions.append((line, _episode_number(m[2]), m[3].strip(), line.score, m[1]))
+                continue
+            # Series with unnumbered titles can put a banner directly
+            # over a vertical stack of chapter keys. Never accept it alone.
+            width, height = button["size"]
+            if (button["x"] == left and 0 <= top - button["y"] - height < height // 2
+                    and all(b["x"] == left and b["size"][0] < width // 2 for b in controls)
+                    and len({l.text for l in lines if l.score >= .92 and top <= l.top < bottom
+                             and chapter_label(l.text)}) >= 3):
+                captions.append((line, 0, line.text, line.score, ""))
+                continue
+            # A local counter is meaningful only if the matching ordinal
+            # also occurs in the numbered tabs of this page.
+            label, sep, title = normalize("NFKC", line.text).partition(":")
+            if sep and title.strip():
+                for tab, number, _ in chapter_counters(lines):
+                    if normalize("NFKC", tab.text).replace(" ", "") == label.replace(" ", ""):
+                        captions.append((line, number, title.strip(), min(line.score, tab.score), label))
+    if len(captions) == 1:
+        return captions[0]
+    # A large footer may identify the current episode while the top
+    # edge lists the other tabs. Ignore small pronunciation guides.
+    tabs = {o[1] for l in lines if l.bottom <= top and (o := ordinal_heading(l))}
+    if not captions and len(tabs) >= 2:
+        below = [l for l in lines if l.top >= bottom]
+        ordinals = [o for l in below if (o := ordinal_heading(l))]
+        if len(ordinals) == 1 and ordinals[0][1] not in tabs:
+            label, number, *_ = ordinals[0]
+            numbers = tabs | {number}
+            titles = [l for l in below if l.top >= label.bottom and l.bottom - l.top >=
+                      (label.bottom - label.top) * .8 and l.left < (label.left + label.right) / 2 < l.right]
+            if (max(numbers) - min(numbers) + 1 == len(numbers) and len(titles) == 1
+                    and not _control(titles[0].text)):
+                return counter_heading(label, number, titles[0])
+
+
 def counter_heading(line, number, title=None):
     boxes = [line, title] if title else [line]
     return (replace(line, preview=caption_preview(boxes)), number, _unquote(title.text) if title else "",
@@ -1006,7 +1071,7 @@ def item_heading(boxes, *, index=False, linked=None, ocr=None):
         title = raw[len(ordinal[1]):].strip()
         if not title or not _control(title):
             line = replace(boxes[0], preview=caption_preview(boxes))
-            return line, int(ordinal[2]), title, min(b.score for b in boxes), ordinal[1]
+            return line, _episode_number(ordinal[2]), title, min(b.score for b in boxes), ordinal[1]
     headings = list(episode_headings(boxes, in_button=True, ocr=ocr))
     if len(headings) == 1:
         return headings[0]
@@ -2856,6 +2921,43 @@ def _retry_chapter_label(button, page, ocr, strip, boxes, text):
         return "", 0, caption_preview([strip])
 
 
+def chapter_grid_labels(marks, page, ocr):
+    """Read each line under a verified local counter inside its own grid cell."""
+    pattern = menu_vocabulary().get("local_counter")
+    if not pattern or len(marks) < 4:
+        return {}
+    cells = {}
+    for button, (_, mark) in marks:
+        if not button.get("size"):
+            return {}
+        x, y = button["x"], button["y"]
+        w, h = button["size"]
+        boxes = [b for b in page["lines"] if y <= (b.top + b.bottom) / 2 < y + h and b.right > x and b.left < x + w]
+        labels = [(b, m) for b in boxes if b.score >= .9 and x <= (b.left + b.right) / 2 < x + w
+                  and (m := re.fullmatch(pattern, normalize("NFKC", b.text))) and not m[4]]
+        if len(labels) != 1 or mark in cells:
+            return {}
+        line, match = labels[0]
+        cells[mark] = (line, match, boxes, x, x + w)
+    if len({(int(m[2]) - mark, m[3]) for mark, (_, m, *_) in cells.items()}) != 1:
+        return {}
+    readings = {}
+    for mark, (label, _, boxes, left, right) in cells.items():
+        lines = [label]
+        for b in sorted(boxes, key=lambda line: line.top):
+            if b.top < label.bottom or min(b.right, right) - max(b.left, left) < (b.right - b.left) / 5:
+                continue
+            # A detector can join the last line to the next cell's caption.
+            if b.left < left - 8 or b.right > right + 8:
+                b = _read_strip(ocr, [replace(b, left=left, right=right)])
+                if not b or not b.text:
+                    lines = [label]
+                    break
+            lines.append(b)
+        readings[mark] = " ".join(b.text.strip() for b in lines), min(b.score for b in lines), caption_preview(lines)
+    return readings
+
+
 def chapter_button_text(button, page, ocr, *, panel=False):
     """Chapter buttons may legitimately say Opening, Ending or A-Part."""
     if labels := button.get("scene_labels"):
@@ -3032,7 +3134,8 @@ def read_button_title(button, page, ocr):
     if len(boxes) == 1 and (group := _grouped_extra(button, page, boxes[0], ocr)):
         return group
     # A wider crop of a recognized playback control can return only its last glyph.
-    if boxes and all(b.score >= .92 and b.text.casefold() in menu_vocabulary().get("controls", ())
+    if boxes and all(b.score >= .92 and (b.text.casefold() in menu_vocabulary().get("controls", ())
+                     or "".join(normalize("NFKC", b.text).upper().split()) in menu_vocabulary().get("play_all", ()))
                      for b in boxes):
         return None
     cell = _caption_cell(button, page["source"]) if not boxes else None

@@ -585,6 +585,29 @@ def is_bonus_disc(title: str, root: str, navigation: Navigation, primary: str) -
     return bool(bonus and any(re.search(bonus, text) for text in (_volume_text(title), label, volume)))
 
 
+def _gallery_disc(main, chapters, navigation):
+    """Distinguish a menu of still collections from a timed feature with gallery extras."""
+    presentations = navigation.info.presentations
+    if (navigation.program or navigation.feature or "Still" not in presentations.get(main, ())):
+        return False
+    # A gallery can have hundreds of marks and outrank every short video.
+    # Require separate menu choices and a single frame per marked item.
+    choices = {b.play.playlist for b in navigation.info.buttons if b.play and not b.slot}
+    galleries = set()
+    for name, chapter in chapters.items():
+        timeline = chapter.timeline
+        if (name in choices and "Still" in presentations.get(name, ()) and len(timeline.items) >= 3
+                and tuple(item.start for item in timeline.items) == tuple(timeline.marks)
+                and all(0 < item.end - item.start <= PTS_HZ // 20 for item in timeline.items)):
+            galleries.add(name)
+    if main not in galleries or len(galleries) < 3:
+        return False
+    # A brief motion sample may accompany the stills. Do not demote a
+    # separate film, even if it is only accessible from First Playback.
+    others = chapters.keys() - galleries - navigation.menu_playlists
+    return all(chapters[n].get_total_time() <= (60 if n in navigation.first_play else 30) for n in others)
+
+
 def disc_profile(title: str, root: str, chapters: dict[str, Chapter], navigation: Navigation,
                  series_main: list[str], episode_seconds: float | None) -> DiscProfile:
     """Use positive bonus labels, authored episodes, then the structure of the primary timeline."""
@@ -593,6 +616,8 @@ def disc_profile(title: str, root: str, chapters: dict[str, Chapter], navigation
     if not series_main or is_bonus_disc(title, root, navigation, series_main[0]):
         return DiscProfile(title, "bonus", identity)
     main = Path(series_main[0]).stem
+    if _gallery_disc(main, chapters, navigation):
+        return DiscProfile(title, "bonus", identity)
     captions = [t for t in navigation.menu_titles if t.playlist == main]
     titles = [t for t in captions if t.start and (t.heading or t.indexed)]
     if navigation.program == "music" and not any(t.episode for t in titles):

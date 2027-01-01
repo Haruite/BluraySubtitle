@@ -102,6 +102,62 @@ def vertical_chapter(button, background, ocr):
     return "", 0, _preview_png(crop)
 
 
+def vertical_option(button, page, ocr, *, quoted=False):
+    """Read an upright column on a solid IG panel, keeping the original crop."""
+    from PIL import Image, ImageOps
+    import numpy as np
+
+    x, y = button["x"], button["y"]
+    w, h = button["size"]
+    crop = caption_image(page["source"], x, y, x + w, y + h)
+    if crop is None:
+        return
+    gray = crop.convert("L")
+    pixels = np.asarray(gray)
+    background = int(np.median(pixels))
+    ink = pixels > background + 48 if background < 160 else pixels < background - 72
+    rows = np.flatnonzero(ink.sum(axis=1) > 1)
+    cols = np.flatnonzero(ink.any(axis=0))
+    if not len(rows) or not w / 4 <= len(cols) <= .85 * w:
+        return
+    left, right = int(cols[0]), int(cols[-1]) + 1
+    cell = right - left
+    runs = [(int(r[0]), int(r[-1]) + 1) for r in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1)]
+    if quoted:
+        # Vertical corner brackets have facing horizontal bars with
+        # their short stems on opposite sides of the column.
+        if len(runs) < 3:
+            return
+        for (start, end), opening in ((runs[0], True), (runs[-1], False)):
+            bracket = ink[start:end, left:right]
+            if not opening:
+                bracket = bracket[::-1, ::-1]
+            if (not 2 <= len(bracket) < cell / 2 or bracket.sum(axis=1).max() < .7 * cell
+                    or not bracket[-1, cell // 2:].any() or bracket[-1, :cell // 2].any()):
+                return
+        runs = runs[1:-1]
+    glyphs = []
+    for start, end in runs:
+        if glyphs and end - glyphs[-1][0] <= cell:
+            glyphs[-1] = glyphs[-1][0], end
+        else:
+            glyphs.append((start, end))
+    if not 2 <= len(glyphs) <= 24 or any(b - a > cell * 1.4 for a, b in glyphs):
+        return
+    strip = Image.new("L", (cell * len(glyphs) + 8, cell + 8), 255)
+    for i, (start, end) in enumerate(glyphs):
+        tile = ImageOps.autocontrast(gray.crop((left, start, right, end)))
+        if background < 160:
+            tile = ImageOps.invert(tile)
+        if ink[start:end].any(axis=0).sum() < cell / 3:
+            tile = tile.transpose(Image.Transpose.ROTATE_90)
+        strip.paste(tile, (4 + i * cell + (cell - tile.width) // 2, (strip.height - tile.height) // 2))
+    result = ocr.read(strip.convert("RGB"), single_line=True)
+    if len(result) == 1 and len(result[0].text.strip()) == len(glyphs) and result[0].score >= .92:
+        preview = crop.crop((0, max(0, int(rows[0]) - 5), crop.width, int(rows[-1]) + 6))
+        return result[0].text.strip(), result[0].score, _preview_png(preview)
+
+
 def caption_preview(boxes):
     """Crop the input bitmap, including adjacent pieces of a split heading."""
     if not boxes or not boxes[0].source:
@@ -113,7 +169,16 @@ def caption_preview(boxes):
     # Nearly transparent navigation hotspots can leave a few levels of
     # rounding noise after compositing, without any readable artwork.
     if all(high - low < 8 for low, high in crop.convert("RGB").getextrema()):
-        return ""
+        # A low-opacity label can still be legible to the single-line
+        # reader. Only stretch it when the same crop yielded reliable text.
+        if not any(b.text.strip() and b.score >= .92 for b in boxes):
+            return ""
+        from PIL import ImageOps
+        gray = crop.convert("L")
+        low, high = gray.getextrema()
+        if high - low < 2:
+            return ""
+        crop = ImageOps.autocontrast(gray).convert("RGB")
     return _preview_png(crop)
 
 
@@ -410,10 +475,13 @@ def page_lines(page, pictures, palettes, ocr, size, *, state="normal"):
         buttons = bog["buttons"]
         # A scene selector can swap an entire stack of thumbnails in one
         # position. Keep the alternatives until the chapter jumps are known.
-        if (ocr.enabled and len(buttons) >= 3 and not any(b["commands"] for b in buttons)
+        if (ocr.enabled and len(buttons) >= 2 and not any(b["commands"] for b in buttons)
                 and len({(b["x"], b["y"], b.get("size")) for b in buttons}) == 1):
+            # A chapter caption can be one of several images at the same
+            # coordinates. Paint the enabled one before suppressing duplicates.
+            buttons = sorted(buttons, key=lambda b: b["id"] != bog.get("enabled"))
             cards = [pictures.get(b["states"]["normal"]["start"]) for b in buttons]
-            if all(cards):
+            if len(cards) >= 3 and all(cards):
                 page.setdefault("cards", []).append((palette, {b["id"]: obj for b, obj in zip(buttons, cards)}))
         for button in buttons:
             obj = pictures.get(button["states"][state]["start"])
