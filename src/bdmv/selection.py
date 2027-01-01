@@ -5,10 +5,11 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 from pathlib import Path
 
 from src.core import DEFAULT_APPROX_EPISODE_DURATION_SECONDS
-from .chapter import Chapter, PTS_HZ, scene_starts, source_coverage, source_ranges
+from .chapter import Chapter, PTS_HZ, interleaved_programs, scene_starts, source_coverage, source_ranges
 from .episodes import structural_starts
 from .menu_text import menu_vocabulary
 from .metadata import work_label
@@ -158,10 +159,50 @@ def _scene_index(navigation, name, chapter, program=None):
             and all(abs(a - b) <= 2 for a, b in zip(starts, original)))
 
 
+def _interrupted_program(extended, program):
+    """Match an uninterrupted sequence split by repeated inserts on another audio presentation."""
+    parts = program.windows
+    if parts and parts[-1][2] - parts[-1][1] <= 30 * 45000:
+        parts = parts[:-1]
+    if len(parts) < 2 or any(end - start < 600 * 45000 for _, start, end in parts):
+        return False
+    # Removing the inserts must reproduce each complete source interval
+    # in order, without dropping, replacing or repeating a single frame.
+    index = cuts = 0
+    position = parts[0][1]
+    for clip, start, end in extended.windows:
+        if index == len(parts):
+            return False
+        source, first, last = parts[index]
+        if clip != source:
+            if clip in program.intervals or position == first:
+                return False
+            cuts += 1
+            continue
+        if start != position or not start < end <= last:
+            return False
+        position = end
+        if end == last:
+            if cuts < 2:
+                return False
+            index += 1
+            cuts = 0
+            if index < len(parts):
+                position = parts[index][1]
+    return index == len(parts)
+
+
 def _feature_over_extras(primary, ranked, navigation, chapters, menu_minimum):
     """A gallery or play-all can earn a full stream table and mark for every item."""
     info = navigation.info
     current = info.quality[primary.name]
+    if (current.audio_tracks == 1 and not current.surround
+            and "PID changes" in info.presentations.get(primary.name, ())):
+        matches = [c for c in ranked if c.unique_ticks >= menu_minimum and (other := info.quality.get(c.name))
+                   and other.surround and other.audio_tracks > current.audio_tracks and other >= current
+                   and _interrupted_program(primary, c)]
+        if len(matches) == 1:
+            return matches[0]
     # A reel of excerpts inherits the film's stream quality and gets a
     # scoring boost from every cut. Check containment on the same clip clock.
     if (chapters and len(primary.windows) >= 3 and len(primary.intervals) == 1
@@ -260,6 +301,50 @@ def _slide_clips(info):
     return {n for n, clip in info.clip_properties.items() if clip and clip.application in (2, 3)}
 
 
+def _separate_extras(primary, ranked, navigation, chapters):
+    """Recognize a combined menu option that interleaves two independently selectable programs."""
+    group = navigation.episode_sequence(primary.name)
+    if len(group) < 3 or len(primary.windows) < 4 or primary.name == navigation.feature:
+        return primary
+    parts = interleaved_programs(primary.windows, group, chapters)
+    if not parts:
+        return primary
+    long, _ = parts
+    matches = [c for c in ranked if c.name in group and c.windows == long and c.name in chapters
+               and len(structural_starts(chapters[c.name].timeline)) == len(long)]
+    return matches[0] if len(matches) == 1 else primary
+
+
+def _programs_over_loops(ranked, chapters, quality):
+    """Distinguish a reel of looping backgrounds from a complete series."""
+    first = ranked[0]
+    if first.windows or first.name not in chapters or not (current := quality.get(first.name)) or current.surround:
+        return ranked
+    items = source_ranges(chapters[first.name])
+    loops = {item for item, run in groupby(items) if 0 < item[2] - item[1] <= 60 * 45000
+             and sum(1 for _ in run) >= 3}
+    if len(loops) < 2 or first.duration >= 60 * len(items):
+        return ranked
+    # Independent episode encodes can also have regional copies with
+    # fewer tracks. Count each source only once when verifying the set.
+    programs = [c for c in ranked if c.name in chapters and (other := quality.get(c.name))
+                and other.surround and other.audio_tracks >= 2 and other.height >= current.height
+                and len(scene_starts(chapters[c.name])) >= 3 and not c.overlap(first)]
+    if not programs:
+        return ranked
+    best = programs[0]
+    if best.unique_ticks > first.unique_ticks and len(structural_starts(chapters[best.name].timeline)) >= 3:
+        return tuple(c for c in ranked if c.windows or c in programs)
+    if len(best.windows) != 1 or not 600 <= best.duration <= 3600:
+        return ranked
+    episodes = [c for c in programs if len(c.windows) == 1 and abs(c.duration - best.duration) <= best.duration * .1]
+    sources = {c.windows[0][0] for c in episodes}
+    if (len(sources) >= 3 and len(sources) * min(c.unique_ticks for c in episodes) > first.unique_ticks
+            and all(c.unique_ticks <= best.unique_ticks * 1.2 or not c.windows for c in ranked)):
+        return tuple(episodes)
+    return ranked
+
+
 def rank_playlists(candidates, navigation: Navigation, chapters=None) -> PlaylistRanking:
     """Retain the exact decisions used by both series and movie selection."""
     ranked = tuple(sorted((c for c in candidates if c.score > 0), key=lambda c: (-c.score, c.path)))
@@ -285,6 +370,9 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
         programs = tuple(c for c in ranked if motion(c))
         if programs:
             ranked = programs
+    if (chapters and not navigation.feature and not navigation.groups and not navigation.sequences
+            and not navigation.info.project.movies and not navigation.info.project.episodes):
+        ranked = _programs_over_loops(ranked, chapters, navigation.info.quality)
     # An extras page must not override a feature or a complete series playlist.
     menu_minimum = max(c.unique_ticks for c in ranked) * .75
     buttons = {name for group in navigation.sequences + navigation.groups for name in group}
@@ -333,6 +421,8 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
             buttons.add(target.name)
     primary = target or ranked[0]
     initial = primary.name
+    if chapters and not navigation.episode_index and not navigation.info.project.movies:
+        primary = _separate_extras(primary, ranked, navigation, chapters)
     if not target and chapters and navigation.info.validation:
         primary = _complete_cut(primary, ranked, navigation.info.validation, chapters)
     preferred = ""
@@ -453,6 +543,22 @@ def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled, ch
         # playback chain or menu group still supplies the other episodes.
         group = navigation.episode_sequence(primary.name)
         numbered = group and group == navigation.info.project.episodes
+        if group and group in navigation.sequences and chapters:
+            # One playlist can hold the premiere, another the remaining
+            # rows. Compare the verified episodes instead of playlist totals.
+            indexed = [t for t in navigation.menu_titles if t.playlist in group and t.indexed and t.start]
+            if (len(indexed) > len(group) and {t.playlist for t in indexed} == set(group)
+                    and all(not t.text and not t.episode for t in indexed)):
+                numbered = True
+            # A matching menu grid and Play All route can include a
+            # shorter finale. Require independent chaptered programs.
+            if len(group) >= 3 and group in navigation.groups:
+                members = [c for c in ranked if c.name in group and len(c.windows) == 1 and c.name in chapters
+                           and len(scene_starts(chapters[c.name])) >= 3]
+                if (len({c.windows[0][0] for c in members}) == len(group)
+                        and min(c.duration for c in members) >= 600
+                        and max(c.duration for c in members) <= 1.25 * min(c.duration for c in members)):
+                    numbered = True
         # A complete Play All route plus a direct shortcut for each
         # episode through the same exit card also proves the full order.
         if not numbered and len(group) >= 3 and group in navigation.sequences:
@@ -691,7 +797,7 @@ def _gallery_disc(main, chapters, navigation):
         return False
     if _archive_disc(main, chapters, navigation):
         return True
-    if "Still" not in presentations.get(main, ()):
+    if "Still" not in presentations.get(main, ()) and main not in navigation.first_play:
         return False
     # A gallery can have hundreds of marks and outrank every short video.
     # Require separate menu choices and a single frame per marked item.
@@ -703,7 +809,9 @@ def _gallery_disc(main, chapters, navigation):
                 and tuple(item.start for item in timeline.items) == tuple(timeline.marks)
                 and all(0 < item.end - item.start <= PTS_HZ // 20 for item in timeline.items)):
             galleries.add(name)
-    if main not in galleries or len(galleries) < 3:
+    # When all selectable collections are stills, the preferred
+    # motion title can be the unselectable first-play introduction.
+    if len(galleries) < 3 or main not in galleries and (main not in navigation.first_play or main in choices):
         return False
     # A brief motion sample may accompany the stills. Do not demote a
     # separate film, even if it is only accessible from First Playback.

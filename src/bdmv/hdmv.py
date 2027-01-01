@@ -39,6 +39,7 @@ class Route:
     uncertain: bool = False
     disabled: frozenset[int] = frozenset()
     continuation: tuple[int, int] | None = field(default=None, compare=False, repr=False)
+    alternatives: frozenset[Playback] = field(default=frozenset(), compare=False, repr=False)
 
     @property
     def names(self):
@@ -387,5 +388,10 @@ class HDMV:
             shared[key] = options.pop() if len(options) == 1 else None
         uncertain = any(r.uncertain or r.plays != tuple(prefix) for r in results)
         positions = {r.continuation for r in results}
+        # A menu can lead to either its program or a notice. Preserve
+        # complete single-play alternatives without assuming a player setting.
+        alternatives = frozenset()
+        if not prefix and all(not r.uncertain and len(r.plays) == 1 for r in results):
+            alternatives = frozenset(r.plays[0] for r in results)
         return Route(tuple(prefix), shared, uncertain, frozenset.intersection(*(r.disabled for r in results)),
-                     positions.pop() if len(positions) == 1 else None)
+                     positions.pop() if len(positions) == 1 else None, alternatives)

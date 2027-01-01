@@ -3,7 +3,7 @@
 from dataclasses import dataclass, replace
 from statistics import median
 
-from .chapter import PTS_HZ, PlaylistTimeline
+from .chapter import PTS_HZ, PlaylistTimeline, transition_starts
 from .navigation import MenuTitle
 
 
@@ -53,10 +53,12 @@ def _menu_entries(timeline, titles):
 def _item_starts(timeline: PlaylistTimeline, left: int, right: int) -> tuple[int, ...]:
     """Require repeated episode-sized items with real chapter marks at the joins."""
     items = [p for p in timeline.items if left <= p.start and p.end <= right]
+    chapters = {pts: i for i, pts in enumerate(timeline.marks, 1)}
+    if starts := transition_starts(items, chapters):
+        return starts
     if len(items) < 2 or len({p.stem for p in items}) != len(items):
         return ()
     lengths = [(p.end - p.start) / PTS_HZ for p in items]
-    chapters = {pts: i for i, pts in enumerate(timeline.marks, 1)}
     # Keep a short postroll in the last episode. A marked tail also
     # requires matching chapter counts and a recurring closing chapter.
     if (len(items) >= 3 and timeline.marks and min(lengths[:-1]) >= 600

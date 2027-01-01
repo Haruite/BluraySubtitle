@@ -279,7 +279,34 @@ def numbered_cursor(button, stop, lines):
     return counter_heading(label, int(label.text))
 
 
-def chapter_panel_heading(page, linked, controls):
+def aligned_heading(lines, ocr):
+    """Match a right-aligned episode counter and title on a chapter still."""
+    if len(lines) == 3:
+        a, b, title = sorted(lines, key=lambda t: t.top)
+        label, number = sorted((a, b), key=lambda t: t.left)
+        if not number.text.isdecimal() or min(label.bottom, number.bottom) <= max(label.top, number.top):
+            return
+        label = replace(label, text=label.text + " " + number.text, right=number.right,
+                        score=min(label.score, number.score))
+    elif len(lines) == 2:
+        label, title = sorted(lines, key=lambda t: t.top)
+    else:
+        return
+    height = label.bottom - label.top
+    if (title.top < label.bottom - height / 3 or title.top - label.bottom > height
+            or abs(title.right - label.right) > height * 2 or title.score < .75 or _control(title.text)):
+        return
+    heading = ordinal_heading(label)
+    if not heading:
+        # A detached last digit can lie just outside the detected text.
+        retry = _read_strip(ocr, [label], 0, height)
+        if retry and retry.score >= .92:
+            heading = ordinal_heading(retry)
+    if heading:
+        return counter_heading(heading[0], heading[1], title)
+
+
+def chapter_panel_heading(page, linked, controls, ocr=None):
     """Match the active static heading above or beside one group of chapter controls."""
     lines = page.get("lines", ())
     if not lines or any(not b.get("size") for b in controls):
@@ -287,6 +314,40 @@ def chapter_panel_heading(page, linked, controls):
     top = min(b["y"] for b in controls)
     left = min(b["x"] for b in controls)
     bottom = max(b["y"] + b["size"][1] for b in controls)
+    # A tall first chapter key can enclose a centered episode heading,
+    # its wrapped title and the label of the first chapter itself.
+    if len(controls) >= 3 and len({b["x"] for b in controls}) == 1:
+        first, *rest = sorted(controls, key=lambda b: b["y"])
+        if first["size"][1] >= 3 * max(b["size"][1] for b in rest[:-1]):
+            boxes = sorted(button_lines(first, lines), key=lambda t: t.top)
+            if (3 <= len(boxes) <= 4 and chapter_label(boxes[-1].text)
+                    and (ordinal := ordinal_heading(boxes[0], in_button=True))):
+                label, *title, _ = boxes
+                height = label.bottom - label.top
+                center = (label.left + label.right) / 2
+                if (0 <= title[0].top - label.bottom <= height and boxes[-1].top > title[-1].bottom + height
+                        and all(t.left < center < t.right and not _control(t.text) for t in title)):
+                    text = "".join(t.text for t in title)
+                    score = min(t.score for t in boxes[:-1])
+                    return replace(label, preview=caption_preview(boxes[:-1])), ordinal[1], text, score, ordinal[4]
+    # The current episode tab may also be the only return key below
+    # a row of chapter buttons. Require both lines inside that key.
+    others = [b for g in page["bogs"] for b in g["buttons"] if b["commands"] and b not in controls]
+    if len(others) == 1 and len(controls) >= 3 and len({b["y"] for b in controls}) == 1:
+        key, = others
+        if key.get("page_link") is not None and key.get("size") and key["y"] >= bottom:
+            boxes = sorted(button_lines(key, lines), key=lambda line: line.top)
+            if len(boxes) == 2:
+                line, title = boxes
+                ordinal = ordinal_heading(line, in_button=True)
+                if not ordinal and ocr:
+                    pad = round((line.bottom - line.top) / 3)
+                    retry = _read_strip(ocr, [line], pad, pad)
+                    if retry and retry.score >= .92:
+                        ordinal = ordinal_heading(retry)
+                if (ordinal and line.top < title.top and title.score >= .75 and not _control(title.text)
+                        and max(line.left, title.left) < min(line.right, title.right)):
+                    return counter_heading(ordinal[0], ordinal[1], title)
     captions = []
     for group in page["bogs"]:
         for button in group["buttons"]:

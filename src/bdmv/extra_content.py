@@ -741,8 +741,9 @@ async def inspect_extra(path, seconds, streams, ocr, *, still, startup, cancel, 
                         logos.append((name.text.casefold(), words))
             if visible is None:
                 visible = image
-        # A failed timestamp may contain the only warning. Retry on the next scan.
-        if incomplete:
+        # A seek on a compact video-only clip may time out before the
+        # next keyframe. Only a complete decode can clear that uncertainty.
+        if incomplete and (visible is not None or still or not streams or not video_only or not 0 < seconds <= 75):
             return ExtraContent()
         if len(logos) >= 2 and len(set(logos)) == 1:
             return ExtraContent("Distributor logo", True, _preview_png(visible))

@@ -84,6 +84,41 @@ def source_coverage(items):
     return intervals, sum(end - start for spans in intervals.values() for start, end in spans)
 
 
+def interleaved_programs(windows, group, chapters):
+    """Match both partitions of a combined playlist to separate menu choices in exact source order."""
+    long = tuple(w for w in windows if w[2] - w[1] >= 600 * 45000)
+    short = tuple(w for w in windows if w[2] - w[1] <= 180 * 45000)
+    if (len(long) < 2 or len(short) < 2 or len(long) + len(short) != len(windows)
+            or windows[0] != long[0] or windows[-len(short):] == short or len(set(windows)) != len(windows)):
+        return
+    choices = {tuple(source_ranges(chapters[name])) for name in group if name in chapters}
+    if long in choices and short in choices:
+        return long, short
+
+
+def transition_starts(items, chapters):
+    """Match marked episodes separated by repeated short transition clips."""
+    if len(items) < 5 or not len(items) % 2:
+        return ()
+    programs, gaps = items[::2], items[1::2]
+    durations = [p.end - p.start for p in programs]
+    if (len({p.stem for p in programs}) != len(programs)
+            or {p.stem for p in gaps}.intersection(p.stem for p in programs)
+            or len({(p.stem, p.stc, p.source_in) for p in gaps}) == len(gaps)
+            or len({p.end - p.start for p in gaps}) != 1 or not 0 < gaps[0].end - gaps[0].start <= 30 * PTS_HZ
+            or min(durations) < 600 * PTS_HZ or max(durations) > min(3600 * PTS_HZ, 1.15 * min(durations))
+            or programs[0].start not in chapters or any(p.start not in chapters for p in gaps)):
+        return ()
+    # The boundary can be marked just before the transition instead of
+    # after it. Use the same convention throughout, then trim the edges.
+    if len({p.end in chapters for p in gaps}) != 1:
+        return ()
+    starts = [chapters[programs[0].start], *(chapters.get(p.end, chapters[p.start]) for p in gaps)]
+    if any(b - a < 3 for a, b in zip(starts, [*starts[1:], len(chapters) + 1])):
+        return ()
+    return (1, *starts[1:])
+
+
 def scene_starts(chapter):
     """Exclude the short terminal stop when comparing authored scene menus."""
     timeline = chapter.timeline
