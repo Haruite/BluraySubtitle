@@ -374,6 +374,17 @@ def _programs_over_loops(ranked, chapters, quality):
     return ranked
 
 
+def _chaptered_series(group, navigation, ranked, chapters):
+    """Confirm a Play All sequence against the episode grid and separate chaptered programs."""
+    if len(group) < 3 or group not in navigation.groups:
+        return False
+    members = [c for c in ranked if c.name in group and len(c.windows) == 1 and c.name in chapters
+               and len(scene_starts(chapters[c.name])) >= 3]
+    return (len({c.windows[0][0] for c in members}) == len(group)
+            and min(c.duration for c in members) >= 600
+            and max(c.duration for c in members) <= 1.25 * min(c.duration for c in members))
+
+
 def rank_playlists(candidates, navigation: Navigation, chapters=None) -> PlaylistRanking:
     """Retain the exact decisions used by both series and movie selection."""
     ranked = tuple(sorted((c for c in candidates if c.score > 0), key=lambda c: (-c.score, c.path)))
@@ -450,6 +461,15 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
             buttons.add(target.name)
     primary = target or ranked[0]
     initial = primary.name
+    # A compilation of opening or ending credits can outscore a single
+    # episode. Only prefer a uniquely corroborated series on another route.
+    if (target and chapters and not navigation.feature and not navigation.info.project.movies
+            and dict(navigation.menu_labels).get(target.name) in ("Clean opening", "Clean ending")):
+        series = {group for group in navigation.sequences if target.name not in group
+                  and _chaptered_series(group, navigation, ranked, chapters)}
+        if len(series) == 1:
+            group, = series
+            primary = next(c for c in ranked if c.name in group)
     if chapters and not navigation.feature and not navigation.sequences and not navigation.info.project.movies:
         primary = _single_pass(primary, ranked, navigation, chapters)
     if chapters and not navigation.episode_index and not navigation.info.project.movies:
@@ -581,15 +601,18 @@ def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled, ch
             if (len(indexed) > len(group) and {t.playlist for t in indexed} == set(group)
                     and all(not t.text and not t.episode for t in indexed)):
                 numbered = True
-            # A matching menu grid and Play All route can include a
-            # shorter finale. Require independent chaptered programs.
-            if len(group) >= 3 and group in navigation.groups:
-                members = [c for c in ranked if c.name in group and len(c.windows) == 1 and c.name in chapters
-                           and len(scene_starts(chapters[c.name])) >= 3]
-                if (len({c.windows[0][0] for c in members}) == len(group)
-                        and min(c.duration for c in members) >= 600
-                        and max(c.duration for c in members) <= 1.25 * min(c.duration for c in members)):
-                    numbered = True
+            if _chaptered_series(group, navigation, ranked, chapters):
+                numbered = True
+            # Short films may have no interior chapter marks. Require the
+            # same complete order on the menu and in playback, with a
+            # distinct source and an independent shortcut for each film.
+            if not numbered and len(group) >= 4 and group in navigation.groups:
+                films = [c for c in ranked if c.name in group and len(c.windows) == 1]
+                direct = {a.play.playlist for a in navigation.info.buttons if a.play and not a.slot
+                          and a.play.item in (None, 0) and a.play.mark in (None, 0)}
+                numbered = (set(group) <= direct and len({c.windows[0][0] for c in films}) == len(group)
+                            and min(c.duration for c in films) >= 180 and max(c.duration for c in films) < 600
+                            and max(c.duration for c in films) <= 1.25 * min(c.duration for c in films))
         # A complete Play All route plus a direct shortcut for each
         # episode through the same exit card also proves the full order.
         if not numbered and len(group) >= 3 and group in navigation.sequences:

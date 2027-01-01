@@ -416,6 +416,30 @@ def chapter_panel_heading(page, linked, controls, ocr=None):
     bottom = max(b["y"] + b["size"][1] for b in controls)
     if len(controls) >= 3 and len({b["y"] for b in controls}) == 1:
         right = max(b["x"] + b["size"][0] for b in controls)
+        # A horizontal tab bar can keep every episode number visible.
+        # The linked tab selects the centered banner above that bar.
+        if linked and linked[1] and not linked[2]:
+            tabs = [o for line in lines if line.bottom <= top and (o := ordinal_heading(line))]
+            if len(tabs) >= 2 and sum(t[1] == linked[1] for t in tabs) == 1:
+                bar = min(t[0].top for t in tabs)
+                rows = list(text_rows([t for t in lines if 0 <= bar - t.bottom < t.bottom - t.top]))
+                if len(rows) == 1:
+                    row, = rows
+                    height = max(t.bottom - t.top for t in row)
+                    if (abs(row[0].left + row[-1].right - left - right) <= height
+                            and all(b.left - a.right < height for a, b in zip(row, row[1:]))):
+                        title = row[0] if len(row) == 1 else None
+                        if not title or title.score < .92:
+                            # A gap between boxes can be read as punctuation.
+                            # Only accept a strip that reproduces every glyph.
+                            pad = height // 6
+                            retry = _read_strip(ocr, row, pad, pad, scale=1.25 if len(row) > 1 else 1)
+                            printed = normalize("NFKC", "".join(t.text for t in row))
+                            if retry and "".join(normalize("NFKC", retry.text).split()) == "".join(printed.split()):
+                                title = retry
+                        if title and title.score >= .92 and not _control(title.text):
+                            return (replace(title, preview=caption_preview(row)), linked[1], _unquote(title.text),
+                                    min(linked[3], title.score), linked[4])
         if heading := _repeated_tab(lines, top, left, right):
             return heading
     # A tall first chapter key can enclose a centered episode heading,
@@ -643,6 +667,35 @@ def centered_episode(lines, ocr):
             if check and check.score >= .92 and check.text == retry.text:
                 title = retry
     return counter_heading(_confirmed_ordinal(upper, number, ocr), number, title)
+
+
+def stacked_column_headings(lines):
+    """Match a row of episode labels with titles centered immediately below them."""
+    rows = list(text_rows(lines))
+    if len(rows) < 2:
+        return []
+    labels, titles = rows[-2:]
+    if len(labels) < 2 or len(labels) != len(titles):
+        return []
+    headers = []
+    for label, title in zip(labels, titles):
+        height = label.bottom - label.top
+        if (label.score < .92 or title.score < .75 or _control(title.text) or chapter_label(title.text)
+                or abs(title.top - label.bottom) > height / 2
+                or abs(title.left + title.right - label.left - label.right) > height
+                or not title.left < (label.left + label.right) / 2 < title.right):
+            return []
+        if ordinal := ordinal_heading(label):
+            number = ordinal[1]
+        elif (headers and label is labels[-1] and label.text.isalpha() and label.text.endswith(labels[0].text[-1:])
+              and _unquote(title.text) != title.text):
+            # A finale can use a word in the same position as the other
+            # episode numbers. Keep the printed label without inventing an ID.
+            number = 0
+        else:
+            return []
+        headers.append(counter_heading(label, number, title))
+    return headers
 
 
 def counter_heading(line, number, title=None):
@@ -2089,6 +2142,10 @@ def _color_lettering(button, page, ocr, *, chapter=False):
         return
     if not chapter and (label := _outlined_label(crop, ocr)):
         return label[0], label[1], caption_preview([Line("", 0, x, y, x + w, y + h, page["source"])])
+    # The bitmap may start inside the button. Map the ink bounds
+    # back from the clipped crop's origin, as used by caption_image.
+    _, left_edge, top_edge = page["source"]
+    x, y = max(x, left_edge), max(y, top_edge)
     color = np.ptp(np.asarray(crop.convert("RGB")), axis=2)
     peak = color.max()
     if peak < 80 or (color < peak / 3).mean() < .55:
@@ -2391,6 +2448,35 @@ def _gallery_options(page, row, playlists, ocr):
     return options if len({v[0] for v in options.values()}) == 2 else {}
 
 
+def _alternating_labels(rows, lines):
+    """Match a column of printed labels to pointers alternating on either side."""
+    if len(rows) < 4 or any(len(row) != 1 for row in rows):
+        return {}
+    buttons = sorted((row[0] for row in rows), key=lambda b: b["y"])
+    if len({b["destination"][0] for b in buttons}) != len(buttons):
+        return {}
+    sides = sorted((buttons[::2], buttons[1::2]), key=lambda side: side[0]["x"])
+    left = max(b["x"] + b["size"][0] / 2 for b in sides[0])
+    right = min(b["x"] + b["size"][0] / 2 for b in sides[1])
+    if left >= right:
+        return {}
+    labels = {}
+    for button in buttons:
+        y, height = button["y"], button["size"][1]
+        # Smaller pronunciation guides can overlap the lettering.
+        matches = [t for t in lines if left < (t.left + t.right) / 2 < right
+                   and abs(t.top + t.bottom - 2 * y - height) < height / 2
+                   and t.bottom - t.top >= height / 3 and t.score >= .92 and not _control(t.text)]
+        if len(matches) != 1:
+            return {}
+        labels[button["id"]] = matches[0]
+    if max(t.left for t in labels.values()) >= min(t.right for t in labels.values()):
+        return {}
+    names = [t.text for t in labels.values()]
+    return {i: (t.text, content_label([t.text]), t.score, caption_preview([t]))
+            for i, t in labels.items() if names.count(t.text) == 1}
+
+
 def extra_button_rows(page, buttons, ocr, playlists):
     """Split a shared line of bonus titles at its authored selection boundaries."""
     if not ocr or not ocr.enabled:
@@ -2399,6 +2485,8 @@ def extra_button_rows(page, buttons, ocr, playlists):
     for button in buttons:
         if button.get("size") and len(button.get("destination", ())) == 1 and not button.get("chapter"):
             groups.setdefault((button["y"], button["size"][1]), []).append(button)
+    if aligned := _alternating_labels(groups.values(), page.get("lines", ())):
+        return aligned
     readings = {}
     # A cropped kana can be confused in the shared qualifier on two credit buttons.
     # Only resolve a unique one-glyph discrepancy when both OP and ED agree.

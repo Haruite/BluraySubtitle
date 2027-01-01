@@ -104,11 +104,19 @@ def transition_starts(items, chapters):
     durations = [p.end - p.start for p in programs]
     if (len({p.stem for p in programs}) != len(programs)
             or {p.stem for p in gaps}.intersection(p.stem for p in programs)
-            or len({(p.stem, p.stc, p.source_in) for p in gaps}) == len(gaps)
             or len({p.end - p.start for p in gaps}) != 1 or not 0 < gaps[0].end - gaps[0].start <= 30 * PTS_HZ
             or min(durations) < 600 * PTS_HZ or max(durations) > min(3600 * PTS_HZ, 1.15 * min(durations))
             or programs[0].start not in chapters or any(p.start not in chapters for p in gaps)):
         return ()
+    if len({(p.stem, p.stc, p.source_in) for p in gaps}) == len(gaps):
+        # Distinct exit clips can share the same clock. In that case every
+        # join must be marked and each episode must restart the same layout.
+        if (max(durations) > min(durations) * 1.01 or any(p.end not in chapters for p in gaps)
+                or any(p.end not in chapters for p in programs)):
+            return ()
+        counts = {chapters[p.end] - chapters[p.start] for p in programs}
+        if len(counts) != 1 or min(counts) < 4:
+            return ()
     # The boundary can be marked just before the transition instead of
     # after it. Use the same convention throughout, then trim the edges.
     if len({p.end in chapters for p in gaps}) != 1:
