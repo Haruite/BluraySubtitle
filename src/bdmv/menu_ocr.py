@@ -184,15 +184,21 @@ def caption_preview(boxes):
 
 def option_preview(labels, top, option):
     """Keep the original column heading, thumbnail and only the chosen soundtrack row."""
+    end = max(b.bottom for b in labels) + 3
+    bands = ((labels[0].top - 3, end), (end, top - 3), (option.top - 3, option.bottom + 3))
+    return band_preview([*labels, option], bands)
+
+
+def band_preview(boxes, bands):
+    """Choose contrast for transparent lettering independently of an adjacent opaque banner."""
     from PIL import Image
 
-    boxes = [*labels, option]
+    source = boxes[-1].source
+    if not source:
+        return ""
     left = min(b.left for b in boxes) - 4
     right = max(b.right for b in boxes) + 4
-    end = max(b.bottom for b in labels) + 3
-    # Choose contrast from the lettering separately from the opaque picture.
-    bands = ((labels[0].top - 3, end), (end, top - 3), (option.top - 3, option.bottom + 3))
-    parts = [crop for y, stop in bands if (crop := caption_image(option.source, left, y, right, stop))]
+    parts = [crop for y, stop in bands if (crop := caption_image(source, left, y, right, stop))]
     if not parts:
         return ""
     image = Image.new("RGB", (parts[0].width, sum(p.height for p in parts)))

@@ -319,6 +319,16 @@ def chapter_panel_heading(page, linked, controls):
                              and chapter_label(l.text)}) >= 3):
                 captions.append((line, 0, line.text, line.score, ""))
                 continue
+            # A single active tab beside the list can supply the ordinal
+            # for a static banner touching the top of the chapter grid.
+            if (button["y"] + height == top and len(controls) >= 3
+                    and all(button["x"] - height / 4 <= b["x"] and
+                            b["x"] + b["size"][0] <= button["x"] + width + height / 4 for b in controls)):
+                tabs = [o for b in lines if b.right < left and top - height <= b.top < bottom
+                        and (o := ordinal_heading(b))]
+                if len(tabs) == 1 and not chapter_label(line.text):
+                    captions.append(counter_heading(tabs[0][0], tabs[0][1], line))
+                    continue
             # A local counter is meaningful only if the matching ordinal
             # also occurs in the numbered tabs of this page.
             label, sep, title = normalize("NFKC", line.text).partition(":")
@@ -385,10 +395,89 @@ def column_counters(lines, columns, ocr):
     return [result[i] for i in range(len(columns))]
 
 
+def _confirmed_ordinal(line, number, ocr):
+    """Check a faint, detached ordinal without including the neighboring caption."""
+    height = line.bottom - line.top
+    best = line
+    for pad in (height // 4, 2 * height // 3):
+        if best.score >= .92:
+            break
+        retry = _read_strip(ocr, [line], pad, pad)
+        if retry and retry.score > best.score and (label := ordinal_heading(retry)) and label[1] == number:
+            best = retry
+    return best
+
+
+def centered_episode(lines, ocr):
+    """Match one centered title row to the detached ordinal above it."""
+    labels = [h for line in lines if (h := ordinal_heading(line))]
+    if not labels:
+        # The digit between the two printed delimiters can be absent
+        # from both OCR boxes. Require an actual reading of the whole row.
+        for row in text_rows(lines):
+            if len(row) != 2 or row[0].text + row[1].text != menu_vocabulary().get("episode_frame"):
+                continue
+            height = row[0].bottom - row[0].top
+            if 0 < row[1].left - row[0].right <= 3 * height:
+                retry = _read_strip(ocr, row, height // 4, height // 4)
+                if retry and retry.score >= .92 and (label := ordinal_heading(retry)):
+                    labels.append(label)
+    if len(labels) != 1:
+        return
+    upper, number, *_ = labels[0]
+    height = upper.bottom - upper.top
+    rows = []
+    for row in text_rows([l for l in lines if 0 <= l.top - upper.bottom <= 2 * height]):
+        # A detached final word may have dropped out of the detection.
+        # Only extend a single box when the symmetric crop confirms its prefix.
+        if (len(row) == 1 and row[0].left < upper.left and upper.right < row[0].right
+                and (gap := upper.left + upper.right - row[0].left - row[0].right) > height):
+            retry = _read_strip(ocr, row, 0, gap)
+            if retry and retry.score >= .92 and len(retry.text) > len(row[0].text) and retry.text.startswith(row[0].text):
+                row = [retry]
+        if (row[0].left < upper.left and upper.right < row[-1].right
+                and abs(row[0].left + row[-1].right - upper.left - upper.right) <= height
+                and max(b.bottom - b.top for b in row) >= .75 * height
+                and all(b.left - a.right <= height for a, b in zip(row, row[1:]))):
+            rows.append(row)
+    if len(rows) != 1:
+        return
+    row, = rows
+    title = row[0] if len(row) == 1 else _read_strip(ocr, row)
+    if not title or not title.text or chapter_label(title.text):
+        return
+    if title.score < .92:
+        offset = upper.left + upper.right - title.left - title.right
+        strip = replace(title, left=title.left + min(0, offset), right=title.right + max(0, offset))
+        retry = _read_strip(ocr, [strip])
+        if retry and retry.score >= .92 and retry.text and not chapter_label(retry.text):
+            pad = (title.bottom - title.top) // 16
+            check = _read_strip(ocr, [strip], pad, pad)
+            if check and check.score >= .92 and check.text == retry.text:
+                title = retry
+    return counter_heading(_confirmed_ordinal(upper, number, ocr), number, title)
+
+
 def counter_heading(line, number, title=None):
     boxes = [line, title] if title else [line]
     return (replace(line, preview=caption_preview(boxes)), number, _unquote(title.text) if title else "",
             min(b.score for b in boxes), line.text)
+
+
+def tab_counter(label, title, ocr):
+    """Verify an isolated counter printed directly above a highlighted tab."""
+    pattern = r"([^\W\d_]+)\s*(\d{1,4})"
+    if match := re.fullmatch(pattern, normalize("NFKC", label.text)):
+        return match[1], int(match[2]), label.text
+    # The lower edge can include the colored strip behind the title.
+    # Require two matching reads before using an otherwise unreadable number.
+    height = label.bottom - label.top
+    region = replace(label, bottom=min(label.bottom, title.top) - height // 6)
+    retry = _read_strip(ocr, [region])
+    if retry and retry.score >= .92 and (match := re.fullmatch(pattern, normalize("NFKC", retry.text))):
+        check = _read_strip(ocr, [region], height // 4, height // 4)
+        if check and check.score >= .92 and check.text == retry.text:
+            return match[1], int(match[2]), retry.text
 
 
 def tab_heading(button, page, lines, counters, ocr):
@@ -607,7 +696,7 @@ def printed_episode_line(line):
     return replace(line, text=frame[0] + "".join(chars) + frame[1] + title)
 
 
-def _chapter_row_headers(lines, marks):
+def _chapter_row_headers(lines, marks, ocr):
     """An episode title can double as the first chapter button in each row."""
     if len(marks) < 6 or len({name for _, (name, _) in marks}) != 1:
         return
@@ -627,7 +716,8 @@ def _chapter_row_headers(lines, marks):
         boxes = sorted(button_lines(button, lines), key=lambda line: line.left)
         if len(boxes) != 2 or not (ordinal := ordinal_heading(boxes[0])) or _control(boxes[1].text):
             return
-        results.append(counter_heading(boxes[0], ordinal[1], boxes[1]))
+        label = _confirmed_ordinal(boxes[0], ordinal[1], ocr)
+        results.append(counter_heading(label, ordinal[1], boxes[1]))
         covered.extend(n for x, n in row)
     if (covered == list(range(covered[0], covered[0] + len(marks)))
             and all(b[1] == a[1] + 1 for a, b in zip(results, results[1:]))):
@@ -637,7 +727,7 @@ def _chapter_row_headers(lines, marks):
 def chapter_headings(page, marks, ocr):
     """Separate story headings from the chapter controls beside or below them."""
     lines = list(page.get("lines", ()))
-    if headers := _chapter_row_headers(lines, marks):
+    if headers := _chapter_row_headers(lines, marks, ocr):
         return headers
     # On a grid of captioned stills, a number inside one caption cannot
     # name the whole panel. Confirm a repeated badge above the caption band.
@@ -1906,6 +1996,25 @@ def _whole_button(button, page, boxes, ocr):
         return replace(line, text=text), caption_preview([region])
 
 
+def audio_row_title(button, lines, ocr):
+    """Read the printed caption to the left of a row of audio options."""
+    x, y = button["x"], button["y"]
+    height = button["size"][1]
+    boxes = sorted((b for b in lines if b.left < x - height and y <= (b.top + b.bottom) / 2 < y + height),
+                   key=lambda b: b.left)
+    if not boxes or any(b.left - a.right > height for a, b in zip(boxes, boxes[1:])):
+        return
+    if boxes[-1].right > x + height / 2:
+        # The detector joined the title and the audio choices. Rescan
+        # only up to the first option's actual hit region.
+        if not (line := _read_strip(ocr, [replace(boxes[-1], right=x)])):
+            return
+        boxes[-1] = line
+    text = " ".join(b.text.strip() for b in boxes)
+    if match := re.fullmatch(r"([^\d]+?)\s*(\d{1,4})\s*(\D.+)", text):
+        return match[1], match[2], match[3].strip(), min(b.score for b in boxes), caption_preview(boxes)
+
+
 def _audio_option_columns(page, buttons, playlists):
     """Match titles above thumbnails to repeated soundtrack choices below them."""
     lines = page.get("lines", ())
@@ -3049,9 +3158,47 @@ def _retry_chapter_label(button, page, ocr, strip, boxes, text):
         return "", 0, caption_preview([strip])
 
 
+def _background_grid(marks, lines, ocr):
+    """Match text on the loop video when the buttons have positions but no artwork."""
+    xs = sorted({b["x"] for b, _ in marks})
+    ys = sorted({b["y"] for b, _ in marks})
+    if min(len(xs), len(ys)) < 2:
+        return {}
+    width, height = xs[1] - xs[0], ys[1] - ys[0]
+    if (width <= height or any(abs(b - a - width) > 2 for a, b in zip(xs, xs[1:]))
+            or any(abs(b - a - height) > 2 for a, b in zip(ys, ys[1:]))):
+        return {}
+    cells = {}
+    centers = []
+    for button, (_, mark) in marks:
+        x, y = button["x"], button["y"]
+        labels = [l for l in lines if x <= l.left < l.right <= x + width
+                  and y <= (l.top + l.bottom) / 2 < y + height and l.score >= .75]
+        if len(labels) != 1 or mark in cells:
+            return {}
+        line, = labels
+        centers.append((line.left + line.right) / 2 - x)
+        cells[mark] = line, x
+    if (max(centers) - min(centers) > width / 6
+            or len({l.text for l, _ in cells.values() if chapter_label(l.text)}) < 2):
+        return {}
+    readings = {}
+    for mark, (line, x) in cells.items():
+        # Keep room for a missed glyph without crossing into the next cell.
+        pad = max(line.bottom - line.top, height // 2)
+        region = replace(line, left=max(x, line.left - pad), right=min(x + width, line.right + pad))
+        retry = _read_strip(ocr, [region])
+        if retry and retry.score >= .92 and retry.text.startswith(line.text):
+            line = retry
+        readings[mark] = line.text, line.score, caption_preview([region])
+    return readings
+
+
 def chapter_grid_labels(marks, page, ocr):
     """Read each line under a verified local counter inside its own grid cell."""
     pattern = menu_vocabulary().get("local_counter")
+    if len(marks) >= 4 and page.get("loop_background") and all(not b.get("size") for b, _ in marks):
+        return _background_grid(marks, page["lines"], ocr)
     if not pattern or len(marks) < 4:
         return {}
     cells = {}
@@ -3102,6 +3249,19 @@ def chapter_button_text(button, page, ocr, *, panel=False):
                 (not boxes or len(boxes) == 1 and boxes[0].text.isdecimal() and boxes[0].top >= bottom)):
             picture = Line("", 0, left, top, right, bottom, page["source"])
             return "", 0, caption_preview([picture])
+    # Small ornaments can flank the ordinal above an episode name.
+    # Only remove detached symbols on that row, never inside the title.
+    if len(boxes) >= 3 and button.get("chapter"):
+        rows = list(text_rows(boxes))
+        if len(rows) == 2 and len(rows[1]) == 1:
+            upper = [b for b in rows[0] if any(c.isalnum() for c in b.text)]
+            if len(upper) == 1 and (parts := numbered_caption(upper[0].text)) and not parts[2]:
+                label, title = upper[0], rows[1][0]
+                center = (label.left + label.right) / 2
+                if (title.left < center < title.right and not _control(title.text)
+                        and all(b == label or b.right < label.left or b.left > label.right for b in rows[0])):
+                    return (f"{parts[1]} {title.text}", min(label.score, title.score),
+                            caption_preview([label, title]))
     # A numbered episode shortcut may include a page heading or small
     # reading aids. Limit its caption to the row containing the ordinal.
     if len(boxes) >= 2 and ocr and ocr.enabled:

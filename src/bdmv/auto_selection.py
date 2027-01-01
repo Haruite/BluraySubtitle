@@ -446,7 +446,7 @@ def covered_tracks(main, extra, options, attached):
 
 _BONUS_LABELS = {
     'Clean opening': 'opening', 'Clean ending': 'ending', 'Recap': 'recap',
-    'Promotional video': 'trailer', 'Music video': 'music', 'Script gallery': 'gallery',
+    'Promotional video': 'trailer', 'Music video': 'music', 'Script gallery': 'gallery', 'Image gallery': 'gallery',
     'Interactive menu': 'interactive', 'OVA': 'episode', 'Audio commentary': 'commentary',
     'Alternate menu version': 'variant', 'Separate program': 'program',
     'Copyright notice': 'notice', 'Playback notice': 'notice', 'Distributor logo': 'notice',

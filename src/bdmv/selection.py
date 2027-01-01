@@ -255,6 +255,11 @@ def _linked_program(navigation, ranked, chapters, target):
     return confirmed.pop() if len(confirmed) == 1 else ""
 
 
+def _slide_clips(info):
+    """CLPI application types for timed and browsable main-path slide shows."""
+    return {n for n, clip in info.clip_properties.items() if clip and clip.application in (2, 3)}
+
+
 def rank_playlists(candidates, navigation: Navigation, chapters=None) -> PlaylistRanking:
     """Retain the exact decisions used by both series and movie selection."""
     ranked = tuple(sorted((c for c in candidates if c.score > 0), key=lambda c: (-c.score, c.path)))
@@ -264,6 +269,22 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
     index = navigation.episode_index
     if index and any(c.name == index for c in ranked):
         return PlaylistRanking(ranked, frozenset({index}), index, index)
+    # Timed and browsable slide shows can last hours and carry sound.
+    # Use distinct source ranges so repeating a short slide cannot
+    # outweigh a film. Never discard an explicit playback choice.
+    slides = _slide_clips(navigation.info)
+    if slides and not navigation.feature and not navigation.info.project.movies and not navigation.sequences:
+        def motion(candidate):
+            # One picture can accompany a full audio program.
+            if not chapters or candidate.name not in chapters or len(chapters[candidate.name].timeline.marks) < 2:
+                return True
+            ticks = sum(end - start for (clip, _), spans in candidate.intervals.items()
+                        if clip in slides for start, end in spans)
+            return ticks * 2 <= candidate.unique_ticks
+
+        programs = tuple(c for c in ranked if motion(c))
+        if programs:
+            ranked = programs
     # An extras page must not override a feature or a complete series playlist.
     menu_minimum = max(c.unique_ticks for c in ranked) * .75
     buttons = {name for group in navigation.sequences + navigation.groups for name in group}
@@ -273,6 +294,19 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
         buttons = {navigation.feature}
     elif navigation.info.project.movies:
         buttons = set(navigation.info.project.movies)
+    elif chapters and not navigation.sequences:
+        # Parallel audio editions can have different chapter numbering.
+        # A shared episode index establishes the program, leaving the
+        # normal score and track preferences to choose its presentation.
+        indexes = {}
+        for title in navigation.menu_titles:
+            if title.start and title.episode and title.usable and title.playlist in buttons:
+                indexes.setdefault(title.playlist, set()).add((title.episode, title.text))
+        if len(indexes) == 2 and indexes.keys() <= chapters.keys():
+            a, b = indexes
+            if (len(indexes[a]) >= 2 and indexes[a] == indexes[b]
+                    and source_ranges(chapters[a]) == source_ranges(chapters[b])):
+                buttons = set(indexes)
     # A season finale can be shorter than a documentary on the same disc.
     # Only an authored episode sequence can bypass the menu duration floor.
     episodes = navigation.info.project.episodes
@@ -452,6 +486,19 @@ def _select(ranking, navigation, movie_mode, episode_seconds, check_canceled, ch
 def _episode_presentation(selected, primary, chapters, titles):
     """Keep the primary block only when a whole sequence repeats under other clip IDs."""
     titled = {title.playlist for title in titles}
+    # Alternate presentations may be interleaved by episode. A separate
+    # making-of or interview can also fall inside the runtime window.
+    # Require identical chapter clocks for every pair, in three or more
+    # distinct episodes. An explicit playback order never reaches here.
+    plain = [c for c in selected if c.name not in titled]
+    if primary in plain and len(plain) >= 6 and len(plain) % 2 == 0:
+        pattern = menu_vocabulary().get("bonus_categories", {}).get("featurette")
+        events = {t.playlist for t in titles if pattern and t.usable and not t.start and re.search(pattern, t.text, re.I)}
+        clocks = [(chapters[c.name].timeline.duration, scene_starts(chapters[c.name])) for c in plain]
+        if (all(c.name not in titled or c.name in events for c in selected)
+                and all(len(marks) >= 3 for _, marks in clocks) and clocks[::2] == clocks[1::2]
+                and len(set(clocks)) * 2 == len(clocks)):
+            return plain[plain.index(primary) % 2::2]
     if any(c.name in titled for c in selected):
         return selected
     clocks = [(chapters[c.name].timeline.duration, scene_starts(chapters[c.name])) for c in selected]
@@ -587,16 +634,64 @@ def is_bonus_disc(title: str, root: str, navigation: Navigation, primary: str) -
         return False
     folder = _release_folder(root)
     label = _volume_text(folder.stem if folder.suffix.lower() == ".iso" else folder.name)
-    bonus = menu_vocabulary().get("bonus_disc")
+    vocabulary = menu_vocabulary()
+    # A volume can use the menu's category label instead of a disc
+    # designation. Require a fully named menu dominated by different
+    # bonus categories, with no direct feature or chapter index.
+    if not navigation.feature and not navigation.episode_index and any(
+            _volume_text(title).endswith(" " + _volume_text(token)) for token in vocabulary.get("controls", ())):
+        targets = {a.play.playlist for a in navigation.info.buttons if a.play}
+        captions = {t.playlist: t.text for t in navigation.menu_titles if not t.start and t.text}
+        if len(targets) >= 4 and targets <= captions.keys() and Path(primary).stem in targets:
+            patterns = vocabulary.get("bonus_categories", {})
+            matches = [(n, kind) for n in targets for kind in ("featurette", "trailer", "opening", "ending")
+                       if kind in patterns and re.search(patterns[kind], captions[n], re.I)]
+            if len({n for n, _ in matches}) * 2 > len(targets) and len({kind for _, kind in matches}) >= 2:
+                return True
+    bonus = vocabulary.get("bonus_disc")
     # A release folder can put the volume designation immediately before its video format.
     volume = re.split(r"[ ._-]+\d{3,4}[ip](?:[ ._-]|$)", label, maxsplit=1)[0]
     return bool(bonus and any(re.search(bonus, text) for text in (_volume_text(title), label, volume)))
 
 
+def _archive_disc(main, chapters, navigation):
+    """Check for a gallery collection with separate play-all lists of short films."""
+    project = navigation.info.project
+    if navigation.sequences or project.movies or project.episodes or len(chapters[main].in_out_time) < 3:
+        return False
+    slides = _slide_clips(navigation.info)
+    if len(slides) < 3:
+        return False
+    sources = {n: source_ranges(chapter) for n, chapter in chapters.items()}
+    singles = {items[0] for items in sources.values() if len(items) == 1}
+    if not all(item in singles and item[2] - item[1] < 600 * 45000 for item in sources[main]):
+        return False
+    albums = set()
+    for name, items in sources.items():
+        # A separate film can span many short clips. Every long program
+        # must also exist as individual titles on identical source clocks.
+        if not singles.issuperset(items):
+            if source_coverage(items)[1] >= 600 * 45000:
+                return False
+            continue
+        if ("Still" in navigation.info.presentations.get(name, ())
+                and len({clip for (clip, _), _, _ in items if clip in slides}) >= 3):
+            albums.update(items)
+    # Allow short documentaries within the gallery, but never a
+    # feature-length clip or an independent long program outside it.
+    return bool(albums) and all(
+        item[0][0] in slides or item[2] - item[1] < (1800 if item in albums else 600) * 45000
+        for item in singles)
+
+
 def _gallery_disc(main, chapters, navigation):
     """Distinguish a menu of still collections from a timed feature with gallery extras."""
     presentations = navigation.info.presentations
-    if (navigation.program or navigation.feature or "Still" not in presentations.get(main, ())):
+    if navigation.program or navigation.feature or navigation.episode_index:
+        return False
+    if _archive_disc(main, chapters, navigation):
+        return True
+    if "Still" not in presentations.get(main, ()):
         return False
     # A gallery can have hundreds of marks and outrank every short video.
     # Require separate menu choices and a single frame per marked item.
