@@ -8,7 +8,7 @@ import struct
 import sys
 import time
 
-from src.core.bdj_paths import NO_JAVA, jar_directory, java_home
+from src.core.bdj_paths import NO_JAVA, jar_environment, java_home
 
 
 # Public libbluray 1.x ABI, bluray.h and decoders/overlay.h.
@@ -105,12 +105,10 @@ def _runtime(player_dir=None):
     if sys.platform == "win32" and os.path.isabs(library):
         os.add_dll_directory(str(Path(library).parent))
     api = c.CDLL(library)
-    if not os.environ.get("LIBBLURAY_CP"):
-        version = [c.c_int() for _ in range(3)]
-        api.bd_get_version(*(c.byref(part) for part in version))
-        directory = jar_directory(".".join(str(part.value) for part in version), root)
-        if directory:
-            os.environ["LIBBLURAY_CP"] = str(directory) + os.sep
+    # An explicit LIBBLURAY_PATH can select a different version from the player's.
+    version = [c.c_int() for _ in range(3)]
+    api.bd_get_version(*(c.byref(part) for part in version))
+    os.environ.update(jar_environment(".".join(str(part.value) for part in version), root))
 
     def bind(name, result, *args):
         fn = getattr(api, "bd_" + name)

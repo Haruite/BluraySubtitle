@@ -174,8 +174,7 @@ class PlaybackPathsMixin(BluraySubtitleGuiBase):
                 from src.core.bdj_paths import menu_environment
 
                 for key, value in menu_environment(runtime).items():
-                    if not environment.contains(key):
-                        environment.insert(key, value)
+                    environment.insert(key, value)
             if sys.platform.startswith("linux"):
                 data_dir = Path.home() / ".local/share"
                 java = data_dir / "bluray/bdj-java-17"

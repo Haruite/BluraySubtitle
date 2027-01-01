@@ -45,14 +45,16 @@ def java_archives(version: str, directory: Path) -> tuple[Path, Path]:
     return directory / f"libbluray-j2se-{version}.jar", directory / f"libbluray-awt-j2se-{version}.jar"
 
 
-def jar_directory(version: str, runtime: Path | None) -> Path | None:
+def jar_environment(version: str, runtime: Path | None) -> dict[str, str]:
+    """Override an inherited classpath only with a complete pair for this libbluray."""
     directories = [runtime / "share/java"] if runtime else []
     if sys.platform == "win32":
         directories.append(Path.home() / ".bluraysubtitle/bdj")
     for directory in directories:
         if all(path.is_file() for path in java_archives(version, directory)):
-            return directory
-    return None
+            # libbluray treats a path without the trailing separator as a single JAR.
+            return {"LIBBLURAY_CP": str(directory) + os.sep}
+    return {}
 
 
 def menu_environment(runtime: Path) -> dict[str, str]:
@@ -64,12 +66,11 @@ def menu_environment(runtime: Path) -> dict[str, str]:
         else:
             # Windows Desktop setup installs only the player's version record.
             version = json.loads((runtime / "legal/mpv/versions.json").read_text(encoding="utf-8"))["libbluray"]
-        directory = jar_directory(version, runtime)
+        environment = jar_environment(version, runtime)
     except (OSError, ValueError, KeyError, TypeError):
         return {}
-    if not directory:
+    if not environment:
         return {}
-    environment = {"LIBBLURAY_CP": str(directory) + os.sep}
     try:
         environment["JAVA_HOME"] = str(java_home())
     except RuntimeError:
