@@ -517,7 +517,8 @@ def bonus_category(note, content, special, kind, *, variant, segment, startup, t
             return 'gallery'
         if note.content in _BONUS_LABELS:
             return _BONUS_LABELS[note.content]
-    if note and not note.titles and len(note.chapter.in_out_time) > 1:
+    # A button with only a preview is not a title for a looping background.
+    if note and not any(t.heading for t in note.titles) and len(note.chapter.in_out_time) > 1:
         # A soundtrack can loop along with the background. Require a sustained
         # repetition of the same source ranges before excluding an audible clip.
         cycle = note.chapter.loop_clip_count()

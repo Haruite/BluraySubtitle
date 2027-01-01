@@ -1626,6 +1626,13 @@ def episode_headings(lines, *, in_button=False, ocr=None):
         for i, line in enumerate(row):
             if line.score < .75:
                 continue
+            # A number framed by angle brackets can share a box with
+            # the title. OCR sometimes reads the left bracket as a kana.
+            framed = re.fullmatch(r"[<\u304f]\s*#\s*(\d{1,4})\s*>\s*(.+)", line.text)
+            if framed and int(framed[1]) and not _control(framed[2], chapter=True):
+                heading = replace(line, preview=caption_preview([line]))
+                yield heading, int(framed[1]), framed[2], line.score, "#" + framed[1]
+                continue
             if match := re.fullmatch(menu_vocabulary()["quoted_episode"], line.text):
                 if not _control(match[2], chapter=True) or _punctuation(match[2]):
                     label = line.text[:match.start(2) - 1].strip() if match[1] else ""
@@ -2772,6 +2779,39 @@ def audio_row_title(button, lines, ocr):
         return match[1], match[2], match[3].strip(), min(b.score for b in boxes), caption_preview(boxes)
 
 
+def _audio_option_rows(groups, lines, playlists):
+    """Attach the printed row heading to audio choices sharing the same video."""
+    for row in groups:
+        if len(row) != 2:
+            continue
+        a, b = sorted(row, key=lambda button: button["x"])
+        programs = [playlists.get(button["destination"][0]) for button in (a, b)]
+        if any(not p or len(p.items) != 1 for p in programs):
+            continue
+        first, second = (p.items[0] for p in programs)
+        if (first.clip, first.stc, first.start, first.end) != (second.clip, second.stc, second.start, second.end):
+            continue
+        audio = [[t.pid for t in item.tracks if t.slot.startswith("A")] for item in (first, second)]
+        if audio[0] == audio[1] or any(len(pids) != 1 for pids in audio):
+            continue
+        y = a["y"] + a["size"][1] / 2
+        left = a["x"] + a["size"][0] / 2
+        right = b["x"] + b["size"][0] / 2
+        boxes = [t for t in lines if t.top < y < t.bottom and t.score >= .9]
+        labels = [t for t in boxes if t.left < left < right < t.right]
+        headers = [t for t in boxes if t.right < a["x"] and a["x"] - t.right < 4 * (t.bottom - t.top)]
+        if len(labels) != 1 or len(headers) != 1:
+            continue
+        label, heading = labels[0], headers[0]
+        parts = re.split(r"\s*[/\uff0f]\s*", label.text)
+        if len(parts) != 2 or not all(parts) or parts[0] == parts[1]:
+            continue
+        for button, option in zip((a, b), parts):
+            cell = replace(label, left=button["x"], right=button["x"] + button["size"][0])
+            yield button["id"], (heading.text + " " + option, "", min(heading.score, label.score),
+                                 numbered_preview(None, heading, cell))
+
+
 def _audio_option_columns(page, buttons, playlists):
     """Match titles above thumbnails to repeated soundtrack choices below them."""
     lines = page.get("lines", ())
@@ -3034,6 +3074,26 @@ def extra_button_rows(page, buttons, ocr, playlists):
         for button, line in group:
             if len(button.get("destination", ())) == 1 and not _control(line.text):
                 readings[button["id"]] = line.text, content_label([line.text]), line.score, caption_preview([line])
+    # A cursor at the far end of each title moves horizontally with
+    # the text width. Require a complete column of consecutive episodes.
+    rows = []
+    for group in groups.values():
+        if len(group) != 1:
+            break
+        button, = group
+        w, h = button["size"]
+        middle = button["y"] + h / 2
+        adjacent = [t for t in lines if t.top <= middle <= t.bottom and abs(t.right - button["x"]) <= w / 2]
+        if (not h or not .75 * h <= w <= 1.25 * h or len(adjacent) != 1 or adjacent[0].score < .8
+                or not (parts := numbered_caption(adjacent[0].text)) or not parts[2]):
+            break
+        rows.append((button, adjacent[0], parts[0]))
+    else:
+        rows.sort(key=lambda t: t[1].top)
+        if (len(rows) >= 3 and len({n - i for i, (_, _, n) in enumerate(rows)}) == 1
+                and all(abs(t.left - rows[0][1].left) <= t.bottom - t.top for _, t, _ in rows)):
+            for button, line, _ in rows:
+                readings[button["id"]] = line.text, "", line.score, caption_preview([line])
     # A cropped kana can be confused in the shared qualifier on two credit buttons.
     # Only resolve a unique one-glyph discrepancy when both OP and ED agree.
     credits = {}
@@ -3179,6 +3239,22 @@ def extra_button_rows(page, buttons, ocr, playlists):
                                           caption_preview([box]))
     if playlists and len(buttons) >= 4:
         readings.update(_audio_option_columns(page, buttons, playlists))
+        readings.update(_audio_option_rows(groups.values(), lines, playlists))
+        # A Play All entry independently verifies the left-to-right order
+        # of the individual clips below it. Use the captions, not the art.
+        for row in groups.values():
+            if len(row) < 2:
+                continue
+            ordered = sorted(row, key=lambda b: b["x"])
+            choices = [playlists.get(b["destination"][0]) for b in ordered]
+            if any(not p or not p.items for p in choices):
+                continue
+            items = [p.items[0] for p in choices]
+            if (len({(p.clip, p.stc, p.start, p.end) for p in items}) == len(items) and any(
+                    len(p.items) >= len(items) and list(p.items[:len(items)]) == items for p in playlists.values())
+                    and (labels := thumbnail_captions(ordered, lines, ocr, numbered=False))):
+                for b, (_, text, score, preview) in zip(ordered, labels):
+                    readings[b["id"]] = text, content_label([text]), score, preview
     # A partial reading can contain just the paired brackets around a missing word.
     return {key: value for key, value in readings.items()
             if any(not c.isspace() and category(c) not in ("Ps", "Pe") for c in value[0])}
@@ -4097,6 +4173,23 @@ def numbered_still_title(button, number, lines):
 
 def short_program_labels(buttons, lines, ocr):
     """Match one independently numbered thumbnail and caption per short program."""
+    # A numbered picture can have a separately quoted caption just
+    # below its visible artwork, outside the selected layer.
+    quoted = []
+    for button in buttons:
+        boxes = button_lines(button, lines)
+        if len(boxes) != 1 or not button.get("ink") or not (counter := ordinal_heading(boxes[0])):
+            break
+        left, _, right, bottom = button["ink"]
+        matches = [t for t in lines if 0 <= t.top - bottom <= t.bottom - t.top
+                   and t.left < (left + right) / 2 < t.right and t.score >= .92 and _unquote(t.text) != t.text]
+        if len(matches) != 1:
+            break
+        title, = matches
+        quoted.append((counter[1], counter[4], _unquote(title.text), title.score, caption_preview([boxes[0], title])))
+    else:
+        if len({t[0] - i for i, t in enumerate(quoted)}) == 1 and len({t[2] for t in quoted}) == len(quoted):
+            return quoted
     # A thumbnail can have its counter and caption on the same baseline.
     # Combine only the text inside each cell and verify the full grid.
     inline = []
@@ -4155,6 +4248,72 @@ def short_program_labels(buttons, lines, ocr):
                          caption_preview([label, *titles])))
     if len({v[2] for v in readings}) == len(readings):
         return readings
+
+
+def cursor_captions(buttons, lines):
+    """Match a column of cursors to adjacent counters with centered text below."""
+    if len(buttons) < 2 or not lines or len({b["x"] for b in buttons}) != 1:
+        return
+    entries = []
+    for button in buttons:
+        w, h = button.get("size", (0, 0))
+        if not h or not .75 * h <= w <= 1.25 * h:
+            return
+        right = button["x"] + w
+        badges = [o for t in lines if right <= t.left < right + 2 * w and t.score >= .92
+                  and button["y"] <= (t.top + t.bottom) / 2 < button["y"] + h and (o := ordinal_heading(t))]
+        if len(badges) != 1:
+            return
+        line, number, *_ = badges[0]
+        below = [t for t in lines if abs(t.top - line.bottom) < h / 4 and t.score >= .9
+                 and abs(t.left + t.right - line.left - line.right) < w / 2 and not _control(t.text)]
+        if len(below) != 1 or not number or entries and number != entries[-1][0] + 1:
+            return
+        title, = below
+        entries.append((number, line.text + " " + title.text, min(line.score, title.score),
+                        caption_preview([line, title])))
+    return entries
+
+
+def thumbnail_captions(buttons, lines, ocr, *, numbered=True):
+    """Read captions below an ordered row of scene pictures."""
+    if len(buttons) < (4 if numbered else 2) or not lines or any(not b.get("size") for b in buttons):
+        return
+    first = buttons[0]
+    width, height = first["size"]
+    step = buttons[1]["x"] - first["x"]
+    if not height < width <= step or any(
+            b["size"] != first["size"] or b["y"] != first["y"]
+            or abs(b["x"] - first["x"] - i * step) > 2 for i, b in enumerate(buttons)):
+        return
+    top = first["y"] + height
+    entries = []
+    for button in buttons:
+        center = button["x"] + width // 2
+        left, right = center - step // 2, center + step // 2
+        boxes = sorted((t for t in lines if top <= (t.top + t.bottom) / 2 < top + height
+                        and t.left < center < t.right), key=lambda t: t.top)
+        if not 1 <= len(boxes) <= 2:
+            return
+        # Page OCR can join several adjacent captions on one baseline.
+        if boxes[0].right - boxes[0].left > step * 1.5:
+            crop = replace(boxes[0], left=left, right=right)
+            if not (line := _read_strip(ocr, [crop])):
+                return
+            boxes[0] = line
+        text = " ".join(t.text.strip() for t in boxes)
+        score = min(t.score for t in boxes)
+        if not text or score < .9:
+            return
+        number = len(entries) + 1
+        if numbered:
+            parts = re.fullmatch(r"(\d{1,4})[:\uff1a]\s*(.+)", text)
+            if not parts or not int(parts[1]):
+                return
+            number, text = int(parts[1]), parts[2]
+        entries.append((number, text, score, caption_preview(boxes)))
+    if len({n - i for i, (n, *_) in enumerate(entries)}) == 1 and len({t[1] for t in entries}) == len(entries):
+        return entries
 
 
 def chapter_grid_labels(marks, page, ocr):

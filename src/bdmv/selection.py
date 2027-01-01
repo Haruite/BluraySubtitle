@@ -310,6 +310,19 @@ def _feature_over_extras(primary, ranked, navigation, chapters, menu_minimum):
                     and other and other >= current and candidate.overlap(primary) == 1
                     and candidate.name in chapters and len(scene_starts(chapters[candidate.name])) >= 3):
                 return candidate
+    # A long collection of bonus clips can also carry lossless sound.
+    # Require the startup target, a dedicated play button and all scene
+    # jumps to identify the same higher-quality surround feature.
+    if (chapters and not current.surround and len(primary.windows) >= 3
+            and not navigation.sequences and not navigation.info.project.movies
+            and not navigation.feature and primary.name not in navigation.first_play
+            and primary.name in chapters and not _scene_index(navigation, primary.name, chapters[primary.name])):
+        features = [c for c in ranked if c.name in chapters and c.name in navigation.first_play
+                    and (c.name,) in navigation.groups and c.duration >= 3600
+                    and (quality := info.quality.get(c.name)) and quality.lossless and quality.surround
+                    and quality > current and _scene_index(navigation, c.name, chapters[c.name])]
+        if len(features) == 1:
+            return features[0]
     if current.lossless or current.surround:
         return primary
     chapter = chapters.get(primary.name) if chapters else None

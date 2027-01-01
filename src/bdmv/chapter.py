@@ -106,9 +106,16 @@ def transition_starts(items, chapters):
             or {p.stem for p in gaps}.intersection(p.stem for p in programs)
             or len({p.end - p.start for p in gaps}) != 1 or not 0 < gaps[0].end - gaps[0].start <= 30 * PTS_HZ
             or min(durations) < 600 * PTS_HZ or max(durations) > min(3600 * PTS_HZ, 1.15 * min(durations))
-            or programs[0].start not in chapters or any(p.start not in chapters for p in gaps)):
+            or programs[0].start not in chapters):
         return ()
-    if len({(p.stem, p.stc, p.source_in) for p in gaps}) == len(gaps):
+    sources = {(p.stem, p.stc, p.source_in) for p in gaps}
+    # A repeated unmarked spacer can precede every chaptered episode.
+    # Require the same source interval and a marked return every time.
+    if any(p.start not in chapters for p in gaps):
+        if (len(sources) != 1 or any(p.start in chapters or p.end not in chapters for p in gaps)
+                or gaps[0].end - gaps[0].start > 2 * PTS_HZ):
+            return ()
+    if len(sources) == len(gaps):
         # Distinct exit clips can share the same clock. In that case every
         # join must be marked and each episode must restart the same layout.
         if (max(durations) > min(durations) * 1.01 or any(p.end not in chapters for p in gaps)
@@ -121,7 +128,7 @@ def transition_starts(items, chapters):
     # after it. Use the same convention throughout, then trim the edges.
     if len({p.end in chapters for p in gaps}) != 1:
         return ()
-    starts = [chapters[programs[0].start], *(chapters.get(p.end, chapters[p.start]) for p in gaps)]
+    starts = [chapters[programs[0].start], *(chapters[p.end if p.end in chapters else p.start] for p in gaps)]
     if any(b - a < 3 for a, b in zip(starts, [*starts[1:], len(chapters) + 1])):
         return ()
     return (1, *starts[1:])
