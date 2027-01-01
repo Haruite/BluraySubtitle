@@ -507,6 +507,13 @@ def page_lines(page, pictures, palettes, ocr, size, *, state="normal"):
                 cards = [pictures.get(b["states"]["normal"]["start"]) for b in buttons]
                 if all(cards):
                     page.setdefault("cards", []).append((palette, {b["id"]: obj for b, obj in zip(buttons, cards)}))
+        elif (ocr.enabled and len(buttons) >= 2 and all(b.get("size") and not b["commands"] for b in buttons)
+              and len({(b["y"], b["size"][1]) for b in buttons}) == 1
+              and max(b["x"] for b in buttons) < min(b["x"] + b["size"][0] for b in buttons)
+              and any(b["id"] == bog.get("enabled") for b in buttons)):
+            # An overlapping group can switch between titles of different
+            # widths. Only the enabled graphic is visible on this page.
+            buttons = [b for b in buttons if b["id"] == bog.get("enabled")]
         for button in buttons:
             obj = pictures.get(button["states"][state]["start"])
             if not obj:

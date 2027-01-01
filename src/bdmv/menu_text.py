@@ -328,8 +328,86 @@ def _repeated_tab(lines, top, left, right):
         return line, int(counter[1]) if counter else 0, text, min(t.score for t in [*tabs, *row]), label
 
 
+def _counter_column(page, left, top, ocr):
+    """Match the only non-link in a numbered tab column with its quoted banner."""
+    tabs = sorted((b for group in page["bogs"] for b in group["buttons"]
+                   if b.get("size") and b["x"] + b["size"][0] == left and b["commands"]), key=lambda b: b["y"])
+    links = {b.get("page_link") for b in tabs}
+    if (len(tabs) < 3 or len(links) != len(tabs) or None not in links
+            or len({b["x"] for b in tabs}) != 1 or tabs[0]["y"] != top):
+        return
+    lines = page["lines"]
+    labels = set()
+    for i, button in enumerate(tabs):
+        boxes = button_lines(button, lines)
+        if len(boxes) != 1 or boxes[0].score < .75:
+            return
+        line, = boxes
+        match = re.fullmatch(r"([^\W\d_]+)(\d{1,4})([^\W\d_]+)", normalize("NFKC", line.text))
+        if not match:
+            return
+        labels.add((match[1], int(match[2]) - i, match[3]))
+        if button.get("page_link") is None:
+            active, number = line, int(match[2])
+    if len(labels) != 1 or not number:
+        return
+    banners = [t for t in lines if left <= t.left and 0 <= top - t.bottom < t.bottom - t.top
+               and t.score >= .75 and t.text.startswith(("\u300c", "\u300e"))]
+    if len(banners) != 1:
+        return
+    banner, = banners
+    if active.score < .92:
+        pad = (active.bottom - active.top) // 3
+        retry = _read_strip(ocr, [active], pad, pad)
+        if retry and retry.text == active.text and retry.score > active.score:
+            active = retry
+    text = _unquote(banner.text)
+    if text == banner.text:
+        # Keep the counter alone unless a second crop confirms the full
+        # reading and the missing closing delimiter.
+        text = ""
+        for scale in (1, 1.5):
+            retry = _read_strip(ocr, [banner], 3, 3, scale=scale)
+            if (retry and retry.score >= .92 and retry.text[:-1] == banner.text
+                    and _unquote(retry.text) != retry.text):
+                banner, text = retry, _unquote(retry.text)
+                break
+    return replace(banner, preview=caption_preview([banner])), number, text, min(active.score, banner.score), active.text
+
+
+def _chapter_footer(label, title, left, right, ocr):
+    """Read the two centered rows under a grid. The full page cycle must confirm the sequence."""
+    center = (label.left + label.right) / 2
+    height = label.bottom - label.top
+    if (not left < center < right or not title.left < center < title.right or title.score < .75
+            or abs(label.bottom - title.top) >= height / 2 or _control(title.text)):
+        return
+    ordinal = ordinal_heading(label)
+    if not ordinal and label.text.isalpha() and label.score >= .92:
+        # A detached final digit can be joined to the prefix as a letter.
+        # Require two isolated readings and a valid complete counter.
+        glyph = replace(label, left=label.right - height)
+        digit = _read_strip(ocr, [glyph])
+        if digit and digit.score >= .95 and len(digit.text) == 1 and digit.text.isdecimal():
+            retry = _read_strip(ocr, [glyph], 3, 3, scale=1.25)
+            if retry and retry.text == digit.text and retry.score >= .95:
+                label = replace(label, text=label.text[:-1] + " " + digit.text,
+                                score=min(label.score, digit.score, retry.score))
+                ordinal = ordinal_heading(label)
+    if not ordinal or label.score < .92:
+        return
+    # Keep the original artwork with the ordinal if the stylized name
+    # cannot be confirmed independently from its own strip.
+    check = _read_strip(ocr, [title], 3, 3)
+    if check and check.score >= .92:
+        other = title if check.text == title.text else _read_strip(ocr, [title], scale=1.25)
+        if other and other.score >= .92 and other.text == check.text and not _control(check.text):
+            return counter_heading(label, ordinal[1], replace(other, score=min(other.score, check.score)))
+    return replace(label, preview=caption_preview([label, title])), ordinal[1], "", label.score, label.text
+
+
 def chapter_panel_heading(page, linked, controls, ocr=None):
-    """Match the active static heading above or beside one group of chapter controls."""
+    """Match the active static heading around one group of chapter controls."""
     lines = page.get("lines", ())
     if not lines or any(not b.get("size") for b in controls):
         return
@@ -343,6 +421,8 @@ def chapter_panel_heading(page, linked, controls, ocr=None):
     # A tall first chapter key can enclose a centered episode heading,
     # its wrapped title and the label of the first chapter itself.
     if len(controls) >= 3 and len({b["x"] for b in controls}) == 1:
+        if not linked and (heading := _counter_column(page, left, top, ocr)):
+            return heading
         first, *rest = sorted(controls, key=lambda b: b["y"])
         if first["size"][1] >= 3 * max(b["size"][1] for b in rest[:-1]):
             boxes = sorted(button_lines(first, lines), key=lambda t: t.top)
@@ -374,6 +454,12 @@ def chapter_panel_heading(page, linked, controls, ocr=None):
                 if (ordinal and line.top < title.top and title.score >= .75 and not _control(title.text)
                         and max(line.left, title.left) < min(line.right, title.right)):
                     return counter_heading(ordinal[0], ordinal[1], title)
+    if len(controls) >= 3 and len({b["y"] for b in controls}) > 1:
+        footer = sorted((t for t in lines if t.top >= bottom), key=lambda t: t.top)
+        if len(footer) == 2:
+            right = max(b["x"] + b["size"][0] for b in controls)
+            if heading := _chapter_footer(*footer, left, right, ocr):
+                return heading
     captions = []
     for group in page["bogs"]:
         for button in group["buttons"]:
@@ -381,6 +467,20 @@ def chapter_panel_heading(page, linked, controls, ocr=None):
                     or button["y"] + button["size"][1] > top and button["x"] + button["size"][0] > left):
                 continue
             boxes = button_lines(button, lines)
+            # A persistent tab list can put an inactive number on the same
+            # baseline as the quoted title. Use the incoming tab for its
+            # ordinal and only the enabled banner above the chapter column.
+            if linked and linked[4] and not linked[2] and len(controls) >= 3:
+                tab = linked[0]
+                w, h = button["size"]
+                if (tab.right < button["x"] <= left < button["x"] + w
+                        and 0 <= top - button["y"] - h <= 2 * h
+                        and max(b["x"] for b in controls) - left < min(b["size"][1] for b in controls)):
+                    line = boxes[0] if len(boxes) == 1 else _read_strip(ocr, [_button_strip(button, page.get("source"))])
+                    if line and line.score >= .75 and (title := _unquote(line.text)) and title != line.text:
+                        captions.append((replace(line, preview=caption_preview([line])), linked[1], title,
+                                         min(line.score, linked[3]), linked[4]))
+                        continue
             if len(boxes) != 1:
                 continue
             line, = boxes
@@ -3424,6 +3524,18 @@ def chapter_button_text(button, page, ocr, *, panel=False):
             boxes = [line]
     if not boxes:
         return "", 0, caption_preview([strip]) if strip else button_preview(button, page)
+    if len(boxes) == 3 and button.get("chapter") and ocr:
+        # A vertically centered ordinal can merge into the middle line
+        # of a wrapped title. Verify the number in its own left column.
+        first, middle, last = sorted(boxes, key=lambda line: line.top)
+        label = numbered_caption(middle.text)
+        if (label and label[2] and min(first.left, last.left) - middle.left > middle.bottom - middle.top
+                and first.bottom <= (middle.top + middle.bottom) / 2 < last.top
+                and not numbered_caption(first.text) and not numbered_caption(last.text)):
+            gutter = replace(middle, right=min(first.left, last.left))
+            number = _read_strip(ocr, [gutter])
+            if number and number.score >= .92 and (verified := ordinal_heading(number)) and verified[1] == label[0]:
+                return verified[4], number.score, caption_preview(boxes)
     if len(boxes) > 1 and button.get("size"):
         # OCR may treat the pointer beside a chapter as an extra letter.
         first = min(boxes, key=lambda b: b.left)

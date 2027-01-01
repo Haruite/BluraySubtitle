@@ -159,6 +159,35 @@ def _scene_index(navigation, name, chapter, program=None):
             and all(abs(a - b) <= 2 for a, b in zip(starts, original)))
 
 
+def _single_pass(primary, ranked, navigation, chapters):
+    """Match the first-play cut when another menu edition repeats entire episodes."""
+    if primary.windows or primary.name in navigation.first_play or primary.name not in chapters:
+        return primary
+    extended = chapters[primary.name]
+    if extended.angle_count != 1:
+        return primary
+    # Compare authored marks on the source clock, not the playback time
+    # shifted by the repeat. A changed cut or chapter table is a different edit.
+    def parts(chapter):
+        return [(item, tuple(chapter.mark_info.get(i, ()))) for i, item in enumerate(source_ranges(chapter))]
+
+    ordered = []
+    for part in parts(extended):
+        if ordered and part == ordered[-1] and part[0][2] - part[0][1] >= 600 * 45000 and len(part[1]) >= 3:
+            continue
+        ordered.append(part)
+    if len(ordered) == len(extended.in_out_time):
+        return primary
+    quality = navigation.info.quality
+    for candidate in ranked:
+        if (candidate.windows and candidate.name in navigation.first_play and candidate.name in chapters
+                and candidate.unique_ticks == primary.unique_ticks and chapters[candidate.name].angle_count == 1
+                and quality.get(candidate.name) == quality.get(primary.name)
+                and parts(chapters[candidate.name]) == ordered):
+            return candidate
+    return primary
+
+
 def _interrupted_program(extended, program):
     """Match an uninterrupted sequence split by repeated inserts on another audio presentation."""
     parts = program.windows
@@ -421,6 +450,8 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
             buttons.add(target.name)
     primary = target or ranked[0]
     initial = primary.name
+    if chapters and not navigation.feature and not navigation.sequences and not navigation.info.project.movies:
+        primary = _single_pass(primary, ranked, navigation, chapters)
     if chapters and not navigation.episode_index and not navigation.info.project.movies:
         primary = _separate_extras(primary, ranked, navigation, chapters)
     if not target and chapters and navigation.info.validation:

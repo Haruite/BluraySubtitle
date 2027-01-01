@@ -67,11 +67,21 @@ def _item_starts(timeline: PlaylistTimeline, left: int, right: int) -> tuple[int
             items = items[:-1]
             lengths[-2] += lengths[-1]
             lengths.pop()
-        elif (items[-1].start == timeline.marks[-1] and max(lengths[:-1]) <= 1.05 * min(lengths[:-1])
+        elif (items[-1].start == timeline.marks[-1]
               and all(p.start in chapters and p.end in chapters for p in items[:-1])):
-            counts = {chapters[p.end] - chapters[p.start] for p in items[:-1]}
-            if (len(counts) == 1 and min(counts) >= 3 and all(
-                    87 <= (p.end - timeline.marks[chapters[p.end] - 2]) / PTS_HZ <= 93 for p in items[:-1])):
+            runs = [(chapters[p.start] - 1, chapters[p.end] - 1) for p in items[:-1]]
+            counts = {end - first for first, end in runs}
+            regular = max(lengths[:-1]) <= 1.05 * min(lengths[:-1])
+            # A preview can follow the closing credits on every episode.
+            # Confirm both recurring credit slots before treating the final
+            # marked item as a postroll, even with an extended finale.
+            marks = timeline.marks
+            if len(counts) == 1 and min(counts) >= 3 and (
+                    regular and all(87 <= (marks[b] - marks[b - 1]) / PTS_HZ <= 93 for _, b in runs)
+                    or len(runs) >= 3 and min(counts) >= 4 and all(
+                        87 <= (marks[a + 1] - marks[a]) / PTS_HZ <= 93
+                        and 87 <= (marks[b - 1] - marks[b - 2]) / PTS_HZ <= 93
+                        and 0 < marks[b] - marks[b - 1] <= 30 * PTS_HZ for a, b in runs)):
                 items = items[:-1]
                 lengths.pop()
     typical = median(lengths)
