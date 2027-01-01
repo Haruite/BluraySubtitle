@@ -487,7 +487,21 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
     # A known chapter target can fall below the threshold on a disc with a long
     # bonus event. In that case fall back to scoring, not another menu's bonus button.
     if navigation.feature:
-        buttons = {navigation.feature}
+        name = navigation.feature
+        buttons = {name}
+        # A Play All for bonus material can outlast the entire feature.
+        # Require the startup program, chapter controls and numbered
+        # episodes to agree independently before lifting the duration floor.
+        if chapters and name in chapters and name in navigation.first_play and (name,) in navigation.groups:
+            clock = chapters[name].timeline
+            titles = sorted((t for t in navigation.menu_titles if t.playlist == name and t.start),
+                            key=lambda t: t.start)
+            if (len(titles) >= 3 and all(t.episode and t.text and t.usable for t in titles)
+                    and all(b.episode == a.episode + 1 and a.end == b.start for a, b in zip(titles, titles[1:]))
+                    and titles[-1].end == len(clock.marks) + 1
+                    and tuple(t.start for t in titles) == structural_starts(clock)
+                    and _scene_index(navigation, name, chapters[name])):
+                menu_minimum = 0
     elif navigation.info.project.movies:
         buttons = set(navigation.info.project.movies)
     elif chapters and not navigation.sequences:
