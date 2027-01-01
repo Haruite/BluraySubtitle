@@ -173,6 +173,7 @@ class DiscTasks(QWidget):
         self.retry.setSingleShot(True)
         self.retry.timeout.connect(self._advance)
         self.tabs = QTabBar(self)
+        self.tabs.setObjectName('discTaskTabs')
         self.tabs.setExpanding(False)
         self.tabs.setDocumentMode(True)
         self.tabs.setElideMode(Qt.TextElideMode.ElideMiddle)

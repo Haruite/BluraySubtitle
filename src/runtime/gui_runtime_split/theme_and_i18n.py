@@ -250,12 +250,14 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
     primary_text = _accent_text_color(accent).name()
     tab_bar = 'QTabBar#functionTabbar,QDialog QTabBar'
     tab = 'QTabBar#functionTabbar::tab,QDialog QTabBar::tab'
+    task_tab = 'QTabBar#discTaskTabs::tab'
     toggle = 'QTableWidget QToolButton[checkable="true"]'
     control_accent = QColor({'light': '#78a7d6', 'dark': '#66788b', 'colorful': _COLORFUL_ACCENT}[mode])
     field_fill, field_edge = ('#2a2a2a', '#3d3d3d') if dark else ('#f8f9fb', '#dce0e6')
     combo_fill, combo_hover = ('#30353c', '#353b44') if dark else ('#edf4fc', '#e5effa')
     control_edge = editable_table_border_color(dark)
     tab_edge = _blend_color(control_edge, QColor(focus), 0.32)
+    task_edge = _blend_color(tab_edge, QColor(text), 0.22)
     scroll_handle = {'light': '#8b929a', 'dark': '#6e727a', 'colorful': '#a78bfa'}[mode]
     scroll_hover = {'light': '#656d77', 'dark': '#989ca4', 'colorful': _COLORFUL_ACCENT}[mode]
     styles = [
@@ -364,6 +366,13 @@ def _shared_stylesheet(palette: QPalette, mode: str) -> str:
         f'{{background:{tab_hover};}}'
         'QTabBar#functionTabbar::tab:selected,QDialog QTabBar::tab:selected'
         f'{{background:{tab_selected};border-bottom-color:{focus};}}'
+        'QTabBar#discTaskTabs{qproperty-drawBase:false;background:transparent;}'
+        f'{task_tab}{{background:{pane};color:{text};border:1px solid {task_edge};border-radius:5px;'
+        'padding:5px 5px 5px 9px;margin-left:4px;}'
+        f'{task_tab}:first,{task_tab}:only-one{{margin-left:0;}}'
+        f'{task_tab}:disabled{{color:{muted_text};}}'
+        f'{task_tab}:enabled:hover:!selected{{background:{tab_hover};border-color:{focus};}}'
+        f'{task_tab}:selected{{background:{tab_selected};border-color:{focus};border-bottom-width:2px;}}'
         f'QDialog QPushButton{{background:{surface};color:{text};border:1px solid {edge};border-radius:6px;padding:5px 12px;}}'
         f'QDialog QPushButton:hover,QDialog QPushButton:pressed{{background:{selection};border-color:{focus};}}'
         f'QDialog QPushButton:default,QDialog QPushButton:focus{{border-color:{focus};}}'
