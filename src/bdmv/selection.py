@@ -160,7 +160,32 @@ def _scene_index(navigation, name, chapter, program=None):
 
 
 def _uninterrupted_cut(primary, ranked, navigation, chapters):
-    """Match a first-play program split by inserts also offered as a separate reel."""
+    """Match a first-play program split by short inserts in an alternate edition."""
+    # A broadcast cut can interleave bumpers both inside and between
+    # episodes. Require full menu coverage of the clean cut, identical
+    # presentation quality and the same ordered source clocks.
+    if navigation.first_play and not _scene_index(navigation, primary.name, chapters[primary.name]):
+        clean = next((c for c in ranked if c.name == navigation.first_play[-1]), None)
+        if (clean and clean.name in chapters and clean.windows and len(primary.windows) >= len(clean.windows) + 2
+                and navigation.info.quality.get(clean.name) == navigation.info.quality.get(primary.name)
+                and _scene_index(navigation, clean.name, chapters[clean.name])):
+            clips = {clip for clip, _, _ in clean.windows}
+            joined = []
+            inserts = 0
+            for clip, start, end in primary.windows:
+                if clip not in clips and 0 < end - start <= 30 * 45000:
+                    inserts += 1
+                elif joined and joined[-1][0] == clip and joined[-1][2] == start:
+                    joined[-1] = clip, joined[-1][1], end
+                else:
+                    joined.append((clip, start, end))
+            # The clean edition can keep a brief hold at the end of each
+            # episode in place of the transition to the inserted clip.
+            if (inserts >= 2 and len(joined) == len(clean.windows)
+                    and sum(end - start >= 600 * 45000 for _, start, end in joined) >= 2
+                    and all(a[:2] == b[:2] and 0 <= b[2] - a[2] <= 2 * 45000
+                            for a, b in zip(joined, clean.windows))):
+                return clean
     segments = primary.windows[::2]
     inserts = primary.windows[1::2]
     if (len(inserts) < 2 or len(segments) != len(inserts) + 1
@@ -554,6 +579,27 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
         elif len(indexed) == 1:
             target, = indexed
             buttons.add(target.name)
+    # An extras compilation can have its own chapter menu and more
+    # running time than the series. Require the startup route, a separate
+    # play button, printed counters and the source joins to agree.
+    if (target and chapters and target.name not in navigation.first_play and not navigation.feature
+            and not navigation.info.project.movies
+            and target.name in chapters and not structural_starts(chapters[target.name].timeline)):
+        programs = []
+        for candidate in ranked:
+            name = candidate.name
+            if (name not in navigation.first_play or name not in buttons or name not in chapters
+                    or (name,) not in navigation.groups or candidate.overlap(target)):
+                continue
+            starts = structural_starts(chapters[name].timeline)
+            entries = sorted((t for t in navigation.menu_titles if t.playlist == name and t.start),
+                             key=lambda t: t.start)
+            if (len(starts) >= 3 and tuple(t.start for t in entries) == starts
+                    and all(t.episode and t.text for t in entries)
+                    and all(b.episode == a.episode + 1 for a, b in zip(entries, entries[1:]))):
+                programs.append(candidate)
+        if len(programs) == 1:
+            target, = programs
     primary = target or ranked[0]
     initial = primary.name
     # A compilation of opening or ending credits can outscore a single
@@ -1064,7 +1110,8 @@ def disc_profile(title: str, root: str, chapters: dict[str, Chapter], navigation
                         for a, b in zip(openings, openings[1:])))
     vocabulary = menu_vocabulary()
     numbered = re.search(vocabulary.get("episode_disc", r"\bepisode\b"), _volume_text(title))
-    film = re.search(vocabulary.get("movie_disc", r"\bmovie\b"), _volume_text(title))
+    film = (navigation.program == "movie" and navigation.first_play[-1:] == (main,)
+            or re.search(vocabulary.get("movie_disc", r"\bmovie\b"), _volume_text(title)))
     short = not film and (.75 * episode_seconds <= duration <= 1.15 * episode_seconds or 1200 <= duration <= 1620)
     return DiscProfile(title, "series" if numbered or repeated or short else "movie", identity)
 

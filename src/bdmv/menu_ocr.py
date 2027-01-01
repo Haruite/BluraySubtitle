@@ -480,6 +480,95 @@ def track_button_page(button, page, ocr):
     return dict(page, source=source, lines=lines)
 
 
+def _mixed_caption(line, ocr):
+    """Check a short Latin suffix independently when two scripts share a baseline."""
+    text = line.text
+    start = next((i for i, c in enumerate(text) if c.isascii() and c.isupper()), 0)
+    if start < 2 or len(text) - start < 2 or any(c.isascii() for c in text[:start]):
+        return line
+    import cv2
+    import numpy as np
+    from .menu_text import _read_strip
+
+    crop = caption_image(line.source, line.left, line.top, line.right, line.bottom)
+    if crop is None:
+        return line
+    _, mask = cv2.threshold(np.asarray(crop.convert("L")), 0, 255, cv2.THRESH_OTSU)
+    ink = mask > 0 if mask.mean() < 128 else mask == 0
+    cols = np.flatnonzero(ink.any(axis=0))
+    gaps = np.flatnonzero(np.diff(cols) > 1)
+    if len(gaps) != len(text) - 1:
+        return line
+    # Require one isolated glyph per recognized character and a visible
+    # gap before the Latin run. Never substitute a lookalike from a list.
+    i = gaps[start - 1]
+    gap = int(cols[i + 1] - cols[i])
+    if gap < max(4, crop.height / 8):
+        return line
+    tail = replace(line, left=line.left + int(cols[i + 1]))
+    readings = [_read_strip(ocr, [tail], pad, pad) for pad in (gap // 4, gap // 2)]
+    if (not all(t and t.score >= .92 and t.text[:2].isascii() and t.text[:2].isalpha()
+                and t.text[:2].isupper() for t in readings)
+            or readings[0].text != readings[1].text or len(readings[0].text) != len(text) - start
+            or readings[0].text[0] != text[start] or readings[0].text[2:] != text[start + 2:]):
+        return line
+    head = replace(line, right=line.left + int(cols[i]) + 1)
+    prefix = _read_strip(ocr, [head], gap // 2, gap // 2)
+    if not prefix or prefix.text != text[:start]:
+        return line
+    return replace(line, text=prefix.text + readings[0].text,
+                   score=min(max(line.score, prefix.score), *(t.score for t in readings)))
+
+
+def _slanted_rows(page, image, alpha, ocr):
+    """Align parallel menu strips on a shared column of cursor buttons."""
+    controls = [b for g in page["bogs"] for b in g["buttons"] if b["commands"] and b.get("size")]
+    if len(controls) < 2 or any(w > h for w, h in (b["size"] for b in controls)):
+        return []
+    centers = {b["x"] + b["size"][0] // 2 for b in controls}
+    if len(centers) != 1:
+        return []
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    _, x, y = page["source"]
+    anchor = centers.pop() - x
+    mask = np.uint8(np.asarray(alpha) >= 64)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    angles = []
+    for shape in contours:
+        left, _, width, _ = cv2.boundingRect(shape)
+        if left <= anchor < left + width and width >= image.width / 5:
+            _, sides, angle = cv2.minAreaRect(shape)
+            if max(sides) >= 4 * min(sides):
+                angles.append((angle + 45) % 90 - 45)
+    if len(angles) < len(controls) or max(angles) - min(angles) > 1:
+        return []
+    angle = float(np.median(angles))
+    if not 5 <= abs(angle) <= 25:
+        return []
+    # Keep every cursor center fixed. Only the text adjacent to this
+    # column has a reliable mapping back to authored button coordinates.
+    slope = np.tan(np.deg2rad(angle))
+    matrix = np.float32([[1, 0, 0], [-slope, 1, slope * anchor]])
+    aligned = Image.fromarray(cv2.warpAffine(np.asarray(image), matrix, image.size, borderValue=(90, 90, 90)))
+    lines = [t.offset(x, y, aligned) for t in ocr.read(aligned)]
+    matched = []
+    for button in controls:
+        w, h = button["size"]
+        left, top = button["x"], button["y"]
+        row = [t for t in lines if top <= (t.top + t.bottom) / 2 < top + h
+               and min(abs(left - t.right), abs(left + w - t.left)) <= w and t.score >= .7]
+        if len(row) == 1:
+            matched.append((button, _mixed_caption(row[0], ocr)))
+    if len(matched) < 2 or len(matched) * 2 < len(controls) or len({t for _, t in matched}) != len(matched):
+        return []
+    for button, line in matched:
+        button["cursor_label"] = line
+    return [t for _, t in matched]
+
+
 def page_lines(page, pictures, palettes, ocr, size, *, state="normal"):
     """A heading can straddle several buttons. Preserve the authored page coordinates."""
     if find_spec("PIL") is None:
@@ -566,4 +655,5 @@ def page_lines(page, pictures, palettes, ocr, size, *, state="normal"):
         if contrast is not None:
             image = contrast
     from .menu_text import printed_episode_line
-    return [printed_episode_line(line.offset(*box[:2], crop)) for line in ocr.read(image)]
+    lines = [printed_episode_line(line.offset(*box[:2], crop)) for line in ocr.read(image)]
+    return lines if lines or not ocr.enabled else _slanted_rows(page, image, alpha, ocr)

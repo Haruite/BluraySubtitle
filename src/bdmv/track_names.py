@@ -41,6 +41,7 @@ class TrackName:
     preview: str = field(default="", repr=False)
     uncertain: bool = False
     episodes: tuple[int, ...] = ()
+    options: tuple["TrackName", ...] = field(default=(), repr=False)
 
     def accepted(self, threshold):
         return not self.uncertain and (self.confidence is None or self.confidence >= threshold)
@@ -390,6 +391,19 @@ def menu_track_buttons(pages, ocr):
                     yield button, slot, TrackName(text, "Commentary switch", round(score * 100, 2),
                                                   preview, episodes=tuple(map(int, episode)))
                     continue
+                # A toggle can underline the current format while its command
+                # selects the other one. Keep both crops until the owning
+                # playlist's stream table identifies the target.
+                if (len(slots[rect]) == len(boxes) == 2 and all(s.startswith("A") for s in slots[rect])
+                        and all(b.score >= .92 and re.search(vocabulary.get("track_audio_label", r"(?!)"), b.text, re.I)
+                                and not commentary(b.text) for b in boxes)):
+                    left, right = sorted(boxes, key=lambda b: b.left)
+                    if left.right < right.left and left.top <= (right.top + right.bottom) / 2 < left.bottom:
+                        options = tuple(TrackName(b.text, "Menu stream command", round(b.score * 100, 2),
+                                                  caption_preview([b])) for b in (left, right))
+                        yield button, slot, TrackName("", "Menu stream command", preview=caption_preview(boxes),
+                                                      uncertain=True, options=options)
+                        continue
                 result = chapter_button_text(button, panel, ocr)
                 text, score, preview = result or ("", 0, "")
                 if text and len(boxes) == 1 and text == boxes[0].text:
@@ -542,6 +556,18 @@ def playlist_track_names(nav, playlists, mains, roles):
             # One incorrect language tag in a seamless branch must not change an entire title.
             counts = slots[slot]
             stream, duration = counts.most_common(1)[0]
+            if label.options:
+                matches = {}
+                for key, streams in slots.items():
+                    if not key.startswith("A"):
+                        continue
+                    compatible = [option for option in label.options
+                                  if all(_compatible(option.text, s) for s in streams)]
+                    if len(compatible) == 1:
+                        matches[key] = compatible[0]
+                if (slot in matches and len(matches) == len(label.options)
+                        and set(matches.values()) == set(label.options)):
+                    label = matches[slot]
             if label.preview and label.evidence == "BD-J menu":
                 label = replace(label, text=_menu_spelling(label.text, stream.coding))
             if duration * 2 <= sum(counts.values()) or not _compatible(label.text, stream):
