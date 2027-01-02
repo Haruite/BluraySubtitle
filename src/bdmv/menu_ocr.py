@@ -8,6 +8,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 
@@ -106,8 +107,8 @@ def vertical_chapter(button, background, ocr):
     return "", 0, _preview_png(crop)
 
 
-def vertical_option(button, page, ocr, *, quoted=False):
-    """Read an upright column on a solid IG panel, keeping the original crop."""
+def vertical_option(button, page, ocr, *, quoted=False, column_width=0):
+    """Read an upright column on an IG panel or a row of tall video labels."""
     from PIL import Image, ImageOps
     import numpy as np
 
@@ -118,13 +119,22 @@ def vertical_option(button, page, ocr, *, quoted=False):
         return
     gray = crop.convert("L")
     pixels = np.asarray(gray)
-    background = int(np.median(pixels))
-    ink = pixels > background + 48 if background < 160 else pixels < background - 72
-    rows = np.flatnonzero(ink.sum(axis=1) > 1)
-    cols = np.flatnonzero(ink.any(axis=0))
-    if not len(rows) or not w / 4 <= len(cols) <= .85 * w:
-        return
-    left, right = int(cols[0]), int(cols[-1]) + 1
+    if column_width:
+        # Bright outlined letters on a photographic loop can reach both
+        # edges of the key. Use the other columns to exclude ruby text.
+        left, right = 0, min(w, column_width)
+        ink = pixels[:, :right] >= 185
+        rows = np.flatnonzero(ink.sum(axis=1) > 1)
+        if not .05 <= ink.mean() <= .5 or len(rows) < h / 3:
+            return
+    else:
+        background = int(np.median(pixels))
+        ink = pixels > background + 48 if background < 160 else pixels < background - 72
+        rows = np.flatnonzero(ink.sum(axis=1) > 1)
+        cols = np.flatnonzero(ink.any(axis=0))
+        if not len(rows) or not w / 4 <= len(cols) <= .85 * w:
+            return
+        left, right = int(cols[0]), int(cols[-1]) + 1
     cell = right - left
     runs = [(int(r[0]), int(r[-1]) + 1) for r in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1)]
     if quoted:
@@ -140,23 +150,46 @@ def vertical_option(button, page, ocr, *, quoted=False):
                     or not bracket[-1, cell // 2:].any() or bracket[-1, :cell // 2].any()):
                 return
         runs = runs[1:-1]
+    # Tightly cropped keys can include the first stroke of the next
+    # character exactly one cell below the current one.
+    limit = cell - 1 if column_width else cell
     glyphs = []
     for start, end in runs:
-        if glyphs and end - glyphs[-1][0] <= cell:
+        if glyphs and end - glyphs[-1][0] <= limit:
             glyphs[-1] = glyphs[-1][0], end
         else:
             glyphs.append((start, end))
     if not 2 <= len(glyphs) <= 24 or any(b - a > cell * 1.4 for a, b in glyphs):
         return
-    strip = Image.new("L", (cell * len(glyphs) + 8, cell + 8), 255)
-    for i, (start, end) in enumerate(glyphs):
-        tile = ImageOps.autocontrast(gray.crop((left, start, right, end)))
-        if background < 160:
-            tile = ImageOps.invert(tile)
-        if ink[start:end].any(axis=0).sum() < cell / 3:
-            tile = tile.transpose(Image.Transpose.ROTATE_90)
-        strip.paste(tile, (4 + i * cell + (cell - tile.width) // 2, (strip.height - tile.height) // 2))
-    result = ocr.read(strip.convert("RGB"), single_line=True)
+    pitch = cell + 2 if column_width else cell
+    readings = []
+    for mode in (("contrast", "binary") if column_width else ("original",)):
+        strip = Image.new("L", (pitch * len(glyphs) + 8, pitch + 8), 255)
+        for i, (start, end) in enumerate(glyphs):
+            mask = ink[start:end]
+            if mode == "original":
+                tile = ImageOps.autocontrast(gray.crop((left, start, right, end)))
+                if background < 160:
+                    tile = ImageOps.invert(tile)
+            else:
+                values = np.where(mask, 0, 255) if mode == "binary" else np.clip(
+                    (235.0 - pixels[start:end, :cell]) * 2, 0, 255)
+                tile = Image.fromarray(values.astype("uint8"))
+            if mask.any(axis=0).sum() < cell / 3 and (not column_width or tile.height > cell / 2):
+                tile = tile.transpose(Image.Transpose.ROTATE_90)
+            strip.paste(tile, (4 + pitch * i + (pitch - tile.width) // 2, (strip.height - tile.height) // 2))
+        result = ocr.read(strip.convert("RGB"), single_line=True)
+        if column_width:
+            if len(result) != 1 or result[0].score < .94:
+                return
+            readings.append(result[0])
+    if column_width:
+        # A pair of horizontal digits can occupy a single vertical cell.
+        first, second = readings
+        if (first.text == second.text and any(c.isalpha() for c in first.text)
+                and len(re.sub(r"[0-9]{2}", "0", first.text)) == len(glyphs)):
+            return first.text, min(first.score, second.score), _preview_png(crop)
+        return
     if len(result) == 1 and len(result[0].text.strip()) == len(glyphs) and result[0].score >= .92:
         preview = crop.crop((0, max(0, int(rows[0]) - 5), crop.width, int(rows[-1]) + 6))
         return result[0].text.strip(), result[0].score, _preview_png(preview)

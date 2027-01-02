@@ -737,6 +737,20 @@ def _script_gallery(document, playlists):
         return matches[0]
 
 
+def _subtitled_credits(playlist, attrs):
+    """Check a short silent reel carrying one localized credit roll as graphics."""
+    duration = attrs.get("duration_ms", "")
+    if (len(playlist.items) != 1 or not 0 < playlist.duration <= 90 * 45000
+            or not duration.isdecimal() or len(duration) > 5 or not 0 < int(duration) <= 90000
+            or attrs.get("aud") or attrs.get("angles", "1") != "1"):
+        return False
+    item, = playlist.items
+    language = normalize_track_language(attrs.get("sub", ""))
+    return (not item.angles and not item.still and language != "und"
+            and [t.slot for t in item.tracks] == ["V1", "PG1"]
+            and normalize_track_language(item.tracks[1].stream.language) == language)
+
+
 def _xml_metadata(project, files, playlists, chapters, tables, documents):
     records = playlist_resources(files, playlists, documents)
     roots = {r.source.split("/")[0].removesuffix(".jar") for r, _ in records
@@ -765,6 +779,11 @@ def _xml_metadata(project, files, playlists, chapters, tables, documents):
                 time = attrs.get("duration") or attrs.get("duration_ms", "") + " ms"
                 detail += f" · {time} → {playlists[name].duration / 45000:.3f} s"
             project.conflicts.append((name, entry.source, entry.reason, detail))
+            # A localized credit reel can be shortened. Retain the timing
+            # conflict, and recover only the role when the subtitle agrees.
+            if (entry.reason == "Duration mismatch" and entry.role == "Dub credits"
+                    and _subtitled_credits(playlists[name], attrs)):
+                entry = replace(entry, reason="", caption="")
         count = attrs.get("chapters", "")
         parts = re.findall(r"[a-z]+|\d+", text.casefold())
         if (name in chapters and (attrs.get("key") or entry.source.lower().endswith("/disc.xml"))

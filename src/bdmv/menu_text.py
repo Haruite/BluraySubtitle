@@ -11,7 +11,7 @@ from unicodedata import category, normalize, numeric
 import numpy as np
 
 from src.core.app_config import application_support_directory
-from .menu_ocr import Line, _preview_png, caption_image, caption_preview, numbered_preview, option_preview
+from .menu_ocr import Line, _preview_png, caption_image, caption_preview, numbered_preview, option_preview, vertical_option
 
 
 def _features(mask):
@@ -236,7 +236,7 @@ def numbered_caption(text):
         return number, label, title
 
 
-def quoted_item_captions(texts):
+def quoted_item_captions(texts, *, minimum=3):
     """Recognize a shared local counter before a run of individually quoted titles."""
     readings = []
     units = set()
@@ -253,7 +253,7 @@ def quoted_item_captions(texts):
         # A clipped leading numeral need not hide the title. Do not invent it.
         readings.append((number, label if number else "", caption))
     numbers = [n for n, _, _ in readings if n]
-    if len(units) == 1 and len(numbers) >= 3 and all(b == a + 1 for a, b in zip(numbers, numbers[1:])):
+    if len(units) == 1 and len(numbers) >= minimum and all(b == a + 1 for a, b in zip(numbers, numbers[1:])):
         return readings
     return ()
 
@@ -2196,6 +2196,21 @@ def chapter_headings(page, marks, ocr):
             if title and numbered_caption(title.text):
                 lines[i] = title
     headings = list(episode_headings(lines, ocr=ocr))
+    # The counter from one navigation tab and the complete caption of
+    # its neighbour do not form an episode title, even on the same line.
+    if headings:
+        tabs = [b for g in page.get("bogs", ()) for b in g["buttons"]
+                if b.get("page_link") is not None and b.get("size") and not b.get("chapter")]
+        if len(tabs) >= 2:
+            boxes = [button_lines(b, lines) for b in tabs]
+
+            def crosses_tabs(counter, text):
+                origin = [box for box in boxes if any(t.left == counter.left and t.top == counter.top for t in box)]
+                return len(origin) == 1 and any(
+                    t.text == text and t.left > counter.right and t.top < counter.bottom and counter.top < t.bottom
+                    for box in boxes if box is not origin[0] for t in box)
+
+            headings = [h for h in headings if not crosses_tabs(h[0], h[2])]
     if not ocr or not ocr.enabled or not page.get("source"):
         return headings
     import cv2
@@ -2421,6 +2436,20 @@ def episode_headings(lines, *, in_button=False, ocr=None):
                 if len(boxes) == 1 and not in_button and ocr and (strip := _outlined_strip(line)):
                     if corrected := _outlined_title(*strip, text, confidence, ocr):
                         text, confidence = corrected
+                # A wrapped title may continue next to a separate Play
+                # button. Only join an aligned line with the matching close.
+                if text and text[0] in opening and not any(c in closing for c in text):
+                    last = boxes[-1]
+                    height = last.bottom - last.top
+                    close = closing[opening.index(text[0])]
+                    below = [b for b in lines if b.score >= .9 and b.text.endswith(close)
+                             and not any(c in opening for c in b.text)
+                             and abs(b.left - last.left) <= 1.5 * height
+                             and abs(b.top - last.bottom) <= height / 2 and b.top > last.top]
+                    if len(below) == 1:
+                        boxes.extend(below)
+                        text += below[0].text
+                        confidence = min(confidence, below[0].score)
                 # A quoted episode name can also be a chapter label. Preserve
                 # that distinction before removing the printed delimiters.
                 unquoted = _unquote(text)
@@ -3821,6 +3850,25 @@ def _trailer_rows(buttons, lines):
                                  min(heading.score, line.score), numbered_preview(None, heading, line))
 
 
+def _loop_columns(buttons, page, ocr):
+    """Confirm adjacent vertical captions against several independent menu jumps."""
+    if not page.get("loop_background") or not page.get("source"):
+        return {}
+    keys = [b for b in buttons if b.get("size") and 16 <= b["size"][0] <= 90
+            and b["size"][1] >= 3 * b["size"][0] and not button_lines(b, page.get("lines", ()))]
+    if len(keys) < 3:
+        return {}
+    width = sorted(b["size"][0] for b in keys)[len(keys) // 2]
+    top = sorted(b["y"] for b in keys)[len(keys) // 2]
+    keys = sorted((b for b in keys if abs(b["y"] - top) <= 2 * width), key=lambda b: b["x"])
+    if len(keys) < 3 or any(b["x"] + b["size"][0] > c["x"] for b, c in zip(keys, keys[1:])):
+        return {}
+    labels = {id(b): t for b in keys if (t := vertical_option(b, page, ocr, column_width=width))}
+    if len({t[0] for t in labels.values()}) >= 3 and len(labels) * 2 > len(keys):
+        return labels
+    return {}
+
+
 def extra_button_rows(page, buttons, ocr, playlists):
     """Split a shared line of bonus titles at its authored selection boundaries."""
     if not ocr or not ocr.enabled:
@@ -3832,6 +3880,14 @@ def extra_button_rows(page, buttons, ocr, playlists):
     if aligned := _alternating_labels(groups.values(), page.get("lines", ())):
         return aligned
     readings = dict(_trailer_rows((b for row in groups.values() for b in row), page.get("lines", ())))
+    choices = [b for row in groups.values() for b in row if b["destination"][0] in playlists]
+    if len({b["destination"][0] for b in choices}) >= 3:
+        columns = _loop_columns(choices, page, ocr)
+        for b in choices:
+            if reading := columns.get(id(b)):
+                text, score, preview = reading
+                if not _control(text):
+                    readings[b["id"]] = text, content_label([text]), score, preview
     # A cursor may have no normal graphic. Accept only a column of
     # consecutive printed episodes aligned to distinct whole-title jumps.
     columns = {}
@@ -4562,6 +4618,9 @@ def _column_captions(marks, page, ocr):
     """Confirm vertical text with several independent chapter keys in one row."""
     if not ocr or not ocr.enabled or not page.get("source"):
         return {}
+    if len({target for _, target in marks}) >= 3:
+        if labels := _loop_columns((b for b, _ in marks), page, ocr):
+            return labels
     rows = {}
     for button, (name, _) in marks:
         w, h = button.get("size", (0, 0))

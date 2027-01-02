@@ -335,6 +335,29 @@ def _feature_over_extras(primary, ranked, navigation, chapters, menu_minimum):
                     and other and other >= current and candidate.overlap(primary) == 1
                     and candidate.name in chapters and len(scene_starts(chapters[candidate.name])) >= 3):
                 return candidate
+    # A reel with one mark and one STN per short clip can outscore a
+    # whole program. Look for an independent top-menu route, either with
+    # complete scene jumps or with the reel on a separate linked page.
+    if (chapters and len(primary.windows) >= 5 and primary.unique_ticks < menu_minimum
+            and not navigation.feature and not navigation.sequences and not info.project.movies
+            and primary.name not in navigation.first_play and primary.name in chapters
+            and all(end - start <= 60 * 45000 for _, start, end in primary.windows)):
+        reel = chapters[primary.name].timeline
+        if tuple(item.start for item in reel.items) == tuple(reel.marks):
+            actions = [a for a in info.buttons if a.playlist == navigation.menu and not a.slot]
+            pages = {(a.source_item, a.page) for a in actions if a.play and a.play.playlist == primary.name}
+            parents = {(a.source_item, a.page) for a in actions if a.target_page is not None
+                       and (a.source_item, a.target_page) in pages}
+            direct = {a.play.playlist for a in actions if a.play and a.play.mark in (None, 0)
+                      and a.play.item in (None, 0)}
+            linked = {a.play.playlist for a in actions if a.play and (a.source_item, a.page) in parents}
+            features = [c for c in ranked if c.name in chapters and c.name in direct
+                        and c.unique_ticks >= menu_minimum and c.duration >= 600 and not c.overlap(primary)
+                        and len(scene_starts(chapters[c.name])) >= 3
+                        and (_scene_index(navigation, c.name, chapters[c.name])
+                             or len(c.windows) == 1 and c.name in linked and primary.name not in linked)]
+            if len(features) == 1:
+                return features[0]
     # A long collection of bonus clips can also carry lossless sound.
     # Require the startup target, a dedicated play button and all scene
     # jumps to identify the same higher-quality surround feature.
@@ -622,27 +645,37 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
         elif len(indexed) == 1:
             target, = indexed
             buttons.add(target.name)
-    # An extras compilation can have its own chapter menu and more
-    # running time than the series. Require the startup route, a separate
-    # play button, printed counters and the source joins to agree.
+    # A long event can be the only qualifying group button. Some top
+    # menus play the series with a jump to mark zero outside that group.
     if (target and chapters and target.name not in navigation.first_play and not navigation.feature
             and not navigation.info.project.movies
             and target.name in chapters and not structural_starts(chapters[target.name].timeline)):
+        direct = {a.play.playlist for a in navigation.info.buttons if a.playlist == navigation.menu
+                  and not a.slot and a.play and a.play.mark == 0 and a.play.item in (None, 0)}
         programs = []
         for candidate in ranked:
             name = candidate.name
-            if (name not in navigation.first_play or name not in buttons or name not in chapters
-                    or (name,) not in navigation.groups or candidate.overlap(target)):
+            startup = name in navigation.first_play and name in buttons and (name,) in navigation.groups
+            if (not startup and name not in direct) or name not in chapters or candidate.overlap(target):
                 continue
-            starts = structural_starts(chapters[name].timeline)
+            clock = chapters[name].timeline
+            starts = structural_starts(clock)
             entries = sorted((t for t in navigation.menu_titles if t.playlist == name and t.start),
                              key=lambda t: t.start)
-            if (len(starts) >= 3 and tuple(t.start for t in entries) == starts
-                    and all(t.episode and t.text for t in entries)
-                    and all(b.episode == a.episode + 1 for a, b in zip(entries, entries[1:]))):
+            if (len(starts) < 3 or tuple(t.start for t in entries) != starts
+                    or not all(t.episode and t.text for t in entries)
+                    or not all(b.episode == a.episode + 1 for a, b in zip(entries, entries[1:]))):
+                continue
+            # Without startup evidence, require the numbered ranges to cover
+            # the full chapter grid and the disc to expose each scene.
+            if startup or (not navigation.sequences and entries[-1].end == len(clock.marks) + 1
+                           and all(a.end == b.start for a, b in zip(entries, entries[1:]))
+                           and _scene_index(navigation, name, chapters[name])
+                           and not _scene_index(navigation, target.name, chapters[target.name])):
                 programs.append(candidate)
         if len(programs) == 1:
             target, = programs
+            buttons.add(target.name)
     primary = target or ranked[0]
     initial = primary.name
     # A long extra on the same menu can outscore the startup program.

@@ -535,6 +535,7 @@ class RemuxEpisodeLayoutMixin(BluraySubtitleGuiBase):
         table_widget.menu_titles = {}
         table_widget.episode_plans = {}
         table_widget.menu_playlist = disc.navigation.menu
+        table_widget.menu_playlists = disc.navigation.menu_playlists
         table_widget.first_play = disc.navigation.first_play
         table_widget.playlist_notes = {}
         table_widget.subpath_sources = {}
