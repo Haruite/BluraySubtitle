@@ -561,9 +561,13 @@ Under **Settings → Disc parsing**, choose a localized title from disc metadata
 
 ## Dynamic BD-J menu analysis
 
-Open **Disc details → Analyze BD-J menu** and choose **Start analysis** only for a trusted disc. This runs its application in a separate process. Use the on-screen buttons or the arrow keys and Enter to navigate. The log shows title, MPLS, PlayItem, chapter and stream events. The video background and soundtrack are omitted. A disc may reject input during startup or draw parts of its menu in the background video. **Stop** ends the session. Menu choices leave output selections untouched.
+Open **Disc details → Analyze BD-J menu** and choose **Start analysis** only for a trusted disc. The disc application runs in a separate process. The preview shows both BD-J and HDMV menu graphics on mixed discs. It omits the soundtrack and background video, including any text drawn directly into the video. **Stop** ends the session. Menu choices leave output selections untouched.
 
-**Waiting for menu input** means the disc is holding a still image with no time limit. Use the menu controls to continue. Timed stills advance automatically. **End still** skips the remaining wait on a timed still.
+Use the buttons or the arrow keys and Enter to navigate. The status above the buttons explains when **Top menu** or **Pop-up menu** is unavailable. Some discs restrict these actions during startup. If the Java application misses a key, wait for the menu to finish loading and try again.
+
+The log shows titles, playlists, play items, chapters and streams. Navigation still reads M2TS files. On a partial copy, restore any missing clips listed in the log and restart analysis. The analyzer skips isolated unreadable blocks with a warning and stops if too many consecutive blocks fail.
+
+**No time limit** means the disc controls when the still image ends. If a menu is active, use the arrow keys and Enter to continue. Timed stills advance automatically. When available, **End still** skips the remaining wait.
 
 Dynamic analysis requires **Java 17 or 21 with desktop support** for the same architecture as BluraySubtitle. Ordinary disc scans and navigation checks work without Java.
 

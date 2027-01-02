@@ -21,7 +21,18 @@ _KEYS = {10: "Top menu", 11: "Pop-up menu", 12: "↑", 13: "↓", 14: "←", 15:
 _SHORTCUTS = {12: (Qt.Key.Key_Up,), 13: (Qt.Key.Key_Down,), 14: (Qt.Key.Key_Left,), 15: (Qt.Key.Key_Right,),
               16: (Qt.Key.Key_Return, Qt.Key.Key_Enter)}
 _STREAMS = {11: "A", 12: "IG", 13: "PG", 14: "SPG", 15: "SA", 16: "SV"}
-_SWITCHES = {17: "PG", 18: "SPG", 19: "SA", 20: "SV", 29: "Pop-up menu", 30: "Menu"}
+_SWITCHES = {17: "PG", 18: "SPG", 19: "SA", 20: "SV"}
+_REASONS = {
+    bdj.AVAILABLE: "Enabled",
+    bdj.WAITING: "Waiting for the menu",
+    bdj.MASKED: "Restricted during this stage of playback",
+    bdj.NO_TOP: "No top menu available",
+    bdj.AT_TOP: "Already in the top menu",
+    bdj.NO_POPUP: "No pop-up menu here",
+    bdj.NO_STILL: "No timed still to end",
+    bdj.UNHANDLED: "The menu did not handle this input.",
+    bdj.JAVA_UNHANDLED: "The BD-J application did not handle this key. Wait for the menu to accept input.",
+}
 
 
 class JavaMenuDialog(MediaDetailsDialog):
@@ -47,6 +58,9 @@ class JavaMenuDialog(MediaDetailsDialog):
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(500)
         layout.addWidget(self.log, 1)
+        self.availability = QLabel()
+        self.availability.setWordWrap(True)
+        layout.addWidget(self.availability)
         controls = QHBoxLayout()
         layout.addLayout(controls)
         self.start = QPushButton(t("Start analysis"))
@@ -110,11 +124,26 @@ class JavaMenuDialog(MediaDetailsDialog):
             except (EOFError, OSError):
                 self._stop()
 
-    def _message(self, kind, value):
+    def _controls(self, reasons):
+        states = []
+        for key, reason in zip(bdj.KEYS, reasons, strict=True):
+            button = self.keys[key]
+            text = self.t(_REASONS[reason])
+            button.setEnabled(reason == bdj.AVAILABLE)
+            button.setToolTip(text if reason else "")
+            if key in (10, 11):
+                states.append(f"{button.text()} · {text}")
+        self.availability.setText("    ".join(states))
+
+    def _message(self, kind, value, payload):
         t = self.t
         if kind in (bdj.KEY, bdj.REJECTED):
             label = t(_KEYS.get(value, str(value)))
-            return t("Input rejected · {key}").format(key=label) if kind == bdj.REJECTED else "→ " + label
+            return f"{label} · {t(_REASONS[payload[0]])}" if kind == bdj.REJECTED else "→ " + label
+        if kind == 29:
+            return t("Pop-up menu available") if value else t("Pop-up menu unavailable")
+        if kind == 30:
+            return t("Menu visible") if value else t("Menu hidden")
         if kind == 6:
             self.current = f"{value:05d}"
             playlist = self.disc.structures.get(self.current)
@@ -142,7 +171,7 @@ class JavaMenuDialog(MediaDetailsDialog):
         if kind in _SWITCHES:
             return t(_SWITCHES[kind]) + " · " + t("Enabled" if value else "Disabled")
         if kind == bdj.STILL_TIME:
-            return t("Still image") + " · " + (f"{value} s" if value else t("Waiting for menu input"))
+            return t("Still image") + " · " + (f"{value} s" if value else t("No time limit"))
         return ""
 
     def _read(self):
@@ -163,25 +192,30 @@ class JavaMenuDialog(MediaDetailsDialog):
                     image = QImage(raw, value, height, value * 4, QImage.Format.Format_ARGB32)
                     self.preview.setPixmap(QPixmap.fromImage(image).scaled(
                         self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
-                elif kind == bdj.STATUS:
-                    if not value:
-                        self.log.appendPlainText(self.t(data[bdj.MESSAGE.size:].decode("utf-8", "replace")))
-                        self._stop()
-                        return
+                    continue
+                payload = data[bdj.MESSAGE.size:]
+                if kind == bdj.CONTROLS:
+                    self._controls(payload)
+                    continue
+                if kind == bdj.STATUS and value:
                     self.ready = True
-                    for code, button in self.keys.items():
-                        button.setEnabled(code != bdj.END_STILL)
+                    continue
+                if kind in (bdj.STATUS, bdj.WARNING):
+                    message, _, source = payload.decode("utf-8", "replace").partition("\0")
+                    text = self.t(message)
+                    if source:
+                        text = f"{source}   {text}"
                 else:
-                    if kind == bdj.STILL_TIME:
-                        self.keys[bdj.END_STILL].setEnabled(value > 0)
-                    elif kind == bdj.STILL_ENDED or (kind == bdj.KEY and value == bdj.END_STILL):
-                        self.keys[bdj.END_STILL].setEnabled(False)
-                    if text := self._message(kind, value):
-                        self.log.appendPlainText(f"{monotonic() - self.started:6.1f} s   {text}")
+                    text = self._message(kind, value, payload)
+                if text:
+                    self.log.appendPlainText(f"{monotonic() - self.started:6.1f} s   {text}")
+                if kind == bdj.STATUS:
+                    self._stop()
+                    return
             if not self.ready and monotonic() - self.started > 30:
                 self.log.appendPlainText(self.t(bdj.NO_MENU))
                 self._stop()
-        except (OSError, EOFError, ValueError, struct.error):
+        except (OSError, EOFError, ValueError, IndexError, KeyError, struct.error):
             self.log.appendPlainText(self.t("The BD-J session ended unexpectedly."))
             self._stop()
 
@@ -202,7 +236,9 @@ class JavaMenuDialog(MediaDetailsDialog):
                 process.join()
         process.close()
         self.scratch.cleanup()
+        self.availability.clear()
         for button in self.keys.values():
+            button.setToolTip("")
             button.setEnabled(False)
         self.start.setEnabled(True)
         self.stop.setEnabled(False)

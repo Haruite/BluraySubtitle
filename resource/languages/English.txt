@@ -129,19 +129,19 @@ Menu
 Enabled
 Disabled
 End still
-Waiting for menu input
+
 Start runs the disc's Java application in a separate process. Only use trusted discs. The preview shows menu graphics without the background video.
 Installing Eclipse Temurin 17 for BD-J
 Missing JDK download URL or checksum.
 Starting BD-J...
 The BD-J session ended unexpectedly.
-Input rejected · {key}
+
 Could not load libbluray with BD-J support. Check LIBBLURAY_PATH.
 Java was found, but the matching libbluray BD-J and AWT JARs are missing. Check LIBBLURAY_CP.
 This disc has no BD-J titles.
 Set JAVA_HOME to a Java 17 or 21 installation with desktop support.
 The BD-J application did not start.
-The disc could not be read during menu analysis.
+
 Navigation checks
 Invalid PlayItem duration
 Missing or unreadable CLPI
@@ -2605,3 +2605,30 @@ Save the checked discs in this task as one ZIP for navigation and menu analysis.
 Check at least one disc to archive.
 ZIP archive (*.zip)
 Archiving disc structure…
+Waiting for the menu
+Restricted during this stage of playback
+No top menu available
+Already in the top menu
+No pop-up menu here
+No timed still to end
+The menu did not handle this input.
+The BD-J application did not handle this key. Wait for the menu to accept input.
+Pop-up menu available
+Pop-up menu unavailable
+Menu visible
+Menu hidden
+libbluray could not open the disc.
+HDMV navigation failed.
+BD-J navigation failed.
+Disc navigation failed.
+AACS-protected stream cannot be played.
+BD+ protected stream cannot be played.
+Encrypted stream cannot be played.
+Skipping unreadable stream blocks.
+Too many consecutive unreadable stream blocks.
+libbluray could not read the current stream.
+The stream file is empty.
+The stream file is missing.
+The stream file is inaccessible.
+No time limit
+BD-J application error.

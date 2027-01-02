@@ -1,4 +1,5 @@
 """Optional, process-local BD-J session. Only byte messages cross the GUI boundary."""
+from collections import deque
 import ctypes as c
 import ctypes.util
 import os
@@ -10,26 +11,29 @@ import time
 
 from src.core.bdj_paths import NO_JAVA, jar_environment, java_home
 
+from .menu_overlay import ARGB_CALLBACK, HDMV_CALLBACK, MAX_FRAME, MenuCanvas
 
-# Public libbluray 1.x ABI, bluray.h and decoders/overlay.h.
+
+# Public libbluray 1.x ABI, bluray.h.
+class _Title(c.Structure):
+    _fields_ = [
+        ("name", c.c_void_p), ("interactive", c.c_uint8), ("accessible", c.c_uint8),
+        ("hidden", c.c_uint8), ("java", c.c_uint8), ("id", c.c_uint32),
+    ]
+
+
+_TitlePtr = c.POINTER(_Title)
+
+
 class _Disc(c.Structure):
     _fields_ = [
         ("detected", c.c_uint8), ("name", c.c_void_p), ("udf", c.c_void_p), ("id", c.c_uint8 * 20),
         ("unsupported", c.c_uint8), ("first", c.c_uint8), ("top", c.c_uint8), ("count", c.c_uint32),
-        ("titles", c.c_void_p), ("intro", c.c_void_p), ("menu", c.c_void_p), ("counts", c.c_uint32 * 3),
+        ("titles", c.POINTER(_TitlePtr)), ("intro", _TitlePtr), ("menu", _TitlePtr), ("counts", c.c_uint32 * 3),
         ("java", c.c_uint8), ("legacy", c.c_uint8), ("jvm", c.c_uint8), ("handled", c.c_uint8),
     ]
 
 
-class _Overlay(c.Structure):
-    _fields_ = [
-        ("pts", c.c_int64), ("plane", c.c_uint8), ("cmd", c.c_uint8),
-        ("x", c.c_uint16), ("y", c.c_uint16), ("w", c.c_uint16), ("h", c.c_uint16),
-        ("stride", c.c_uint16), ("pixels", c.c_void_p),
-    ]
-
-
-_CALLBACK = c.CFUNCTYPE(None, c.c_void_p, c.POINTER(_Overlay))
 MESSAGE = struct.Struct(">II")
 STILL_TIME = 26  # BD_EVENT_STILL_TIME
 END_STILL = 18  # Dialog command outside the supported BD_VK key range.
@@ -37,40 +41,180 @@ FRAME = 1000
 STATUS = 1001
 KEY = 1002
 REJECTED = 1003
-STILL_ENDED = 1004
-MAX_FRAME = 3840 * 2160 * 4
+CONTROLS = 1004
+WARNING = 1005
+KEYS = (10, 11, 12, 13, 14, 15, 16, END_STILL)
+AVAILABLE, WAITING, MASKED, NO_TOP, AT_TOP, NO_POPUP, NO_STILL, UNHANDLED, JAVA_UNHANDLED = range(9)
+# BD_EVENT_UO_MASK_CHANGED uses libbluray's compressed BLURAY_UO_* flags.
+MENU_CALL, STILL_OFF = 0x1, 0x100
+MOVE_AND_ACTIVATE = (0x1000, 0x2000, 0x4000, 0x8000, 0x20000)
+POPUP_ON, POPUP_OFF = 0x200000, 0x400000
+# Each failed aligned read advances by 6144 bytes. Bound work on a sparse or
+# damaged copy without treating one bad unit as the end of the session.
+MAX_BAD_UNITS = (32 * 1024 * 1024) // 6144
 MISSING = "Could not load libbluray with BD-J support. Check LIBBLURAY_PATH."
 NO_JARS = "Java was found, but the matching libbluray BD-J and AWT JARs are missing. Check LIBBLURAY_CP."
 NO_BDJ = "This disc has no BD-J titles."
 NO_MENU = "The BD-J application did not start."
-READ_ERROR = "The disc could not be read during menu analysis."
 
 
-class _Canvas:
-    """Copy dirty rectangles during the callback. The VM owns the original buffer."""
-    def __init__(self):
-        self.width = self.height = 0
-        self.data = bytearray()
-        self.changed = False
+class _Navigation:
+    """Track libbluray events, including restrictions that can change within a title."""
 
-    def update(self, _, address):
-        if not address:
-            return
-        event = address.contents
-        w, h = event.w, event.h
-        if event.cmd in (0, 1):
-            self.width = w if event.cmd == 0 and w <= 3840 and h <= 2160 else 0
-            self.height = h if self.width else 0
-            self.data = bytearray(self.width * self.height * 4)
-            self.changed = True
-        elif event.cmd == 3 and event.pixels and event.x + w <= self.width and event.y + h <= self.height:
-            if w > event.stride or event.stride > 3840:
-                return
-            for row in range(h):
-                start = ((event.y + row) * self.width + event.x) * 4
-                self.data[start:start + w * 4] = c.string_at(event.pixels + row * event.stride * 4, w * 4)
-        elif event.cmd == 6:
-            self.changed = True
+    def __init__(self, info):
+        self.info = info
+        self.title = self.playlist = self.item = None
+        self.angle = 1
+        self.java = self.menu = self.popup = False
+        self.mask = 0
+        self.still = None
+        self.bad_units = 0
+        self.warned = False
+
+    def event(self, kind, value):
+        if kind == 4:
+            self.angle = value
+        elif kind == 5:
+            self.title = value
+            if value == 65535:
+                title = self.info.intro
+            elif not value:
+                title = self.info.menu
+            elif value <= self.info.count and self.info.titles:
+                title = self.info.titles[value]
+            else:
+                title = None
+            java = bool(title and title.contents.java)
+            if java != self.java:
+                self.menu = self.popup = False
+            self.java = java
+            self.playlist = self.item = None
+        elif kind == 6:
+            self.playlist = value
+            self.item = None
+        elif kind == 7:
+            self.item = value
+        elif kind in (10, 22):  # END_OF_TITLE, PLAYLIST_STOP
+            self.item = None
+        elif kind == 29:
+            self.popup = bool(value)
+        elif kind == 30:
+            self.menu = bool(value)
+        elif kind == 33:
+            self.mask = value
+        if kind in (5, 6, 7):
+            self.warned = False
+            self.bad_units = 0
+
+    def controls(self, drawn):
+        # BD_EVENT_MENU describes an open graphics plane, not permission to
+        # call the top menu. BD_EVENT_POPUP comes from the HDMV controller.
+        visible = self.menu and drawn
+        ready = AVAILABLE if visible or self.item is not None else WAITING
+        if not self.info.top:
+            top = NO_TOP
+        elif self.title == 0:
+            top = AT_TOP
+        else:
+            top = MASKED if self.mask & MENU_CALL else ready
+
+        if self.java:
+            # An open Java plane alone cannot tell us whether a pop-up is
+            # already open. Keep a possible close action available.
+            blocked = self.mask & POPUP_ON and (not visible or self.mask & POPUP_OFF)
+            popup = MASKED if blocked else ready
+        elif self.popup:
+            popup = MASKED if self.mask & (POPUP_OFF if self.menu else POPUP_ON) else AVAILABLE
+        else:
+            popup = NO_POPUP if self.menu else WAITING
+
+        # Java dispatches raw remote keys to the application. An MPEG
+        # playlist can mask every HDMV button while a Java menu is live.
+        if self.java and visible:
+            buttons = [AVAILABLE] * 5
+        else:
+            action = AVAILABLE if visible or self.java and self.still == 0 else WAITING
+            buttons = [MASKED if self.mask & bit else action for bit in MOVE_AND_ACTIVATE]
+        end = MASKED if self.mask & STILL_OFF else AVAILABLE
+        return bytes((top, popup, *buttons, end if self.still else NO_STILL))
+
+    def press(self, api, bd, key):
+        if key == 10:
+            ok = api.bd_menu_call(bd, -1) > 0
+        elif key == END_STILL:
+            ok = api.bd_read_skip_still(bd) > 0
+            if ok:
+                self.still = None
+        else:
+            ok = api.bd_user_input(bd, -1, key) >= 0
+            if not ok and self.java:
+                return JAVA_UNHANDLED
+        return AVAILABLE if ok else UNHANDLED
+
+    def issue(self, channel, root, kind, value, size):
+        if kind == 1:
+            message = {1: "HDMV navigation failed.", 2: "BD-J navigation failed."}.get(value, "Disc navigation failed.")
+        elif kind == 3:
+            message = {3: "AACS-protected stream cannot be played.",
+                       4: "BD+ protected stream cannot be played."}.get(value, "Encrypted stream cannot be played.")
+        elif kind == 2 and size >= 0:
+            self.bad_units += 1
+            if self.bad_units <= MAX_BAD_UNITS:
+                if not self.warned:
+                    self.warned = True
+                    source = self.source(root)[0]
+                    _notice(channel, WARNING, "Skipping unreadable stream blocks.", source)
+                return True
+            message = "Too many consecutive unreadable stream blocks."
+        else:
+            message = "libbluray could not read the current stream."
+        source, problem = self.source(root, check_open=size < 0 and kind not in (1, 3))
+        _notice(channel, STATUS, problem or message, source)
+        return False
+
+    def source(self, root, check_open=False):
+        if self.playlist is None:
+            return root, ""
+        # Resolve only the failing playlist. A failed open does not produce
+        # PLAYITEM, so the last confirmed item may still be its predecessor.
+        from src.core import disc_files
+        from .mpls import MPLS
+
+        bdmv = Path(root) / "BDMV"
+        playlist = f"{self.playlist:05d}.mpls"
+        try:
+            items = MPLS(bdmv / "PLAYLIST" / playlist, strict=False).data["PlayList"]["PlayItems"]
+        except (OSError, ValueError, TypeError, KeyError, IndexError, struct.error, AssertionError):
+            return playlist, ""
+        source = playlist
+        first = self.item or 0
+        count = 2 if check_open and self.item is not None else 1
+        for number in range(first, min(first + count, len(items))):
+            item = items[number]
+            if 1 < self.angle <= len(item["Angles"]) + 1:
+                item = item["Angles"][self.angle - 2]
+            name = item["ClipInformationFileName"]
+            if len(name) != 5 or not name.isascii() or not name.isalnum():
+                continue
+            path = bdmv / "STREAM" / (name + ".m2ts")
+            location = f"{playlist} · PlayItem {number + 1} · {path.name}"
+            if number == first:
+                source = location
+            if check_open:
+                try:
+                    if not disc_files.getsize(path):
+                        return location, "The stream file is empty."
+                except FileNotFoundError:
+                    return location, "The stream file is missing."
+                except OSError:
+                    return location, "The stream file is inaccessible."
+                except ValueError:
+                    break
+        return source, ""
+
+
+def _notice(channel, kind, message, source):
+    channel.send_bytes(MESSAGE.pack(kind, 0) + message.encode() + b"\0" + source.encode())
 
 
 def _runtime(player_dir=None):
@@ -119,7 +263,9 @@ def _runtime(player_dir=None):
     bind("get_disc_info", c.POINTER(_Disc), ptr)
     bind("set_player_setting", c.c_int, ptr, uint, uint)
     bind("set_player_setting_str", c.c_int, ptr, uint, string)
-    bind("register_argb_overlay_proc", None, ptr, ptr, _CALLBACK, ptr)
+    bind("set_debug_handler", None, ptr)
+    bind("register_overlay_proc", None, ptr, ptr, HDMV_CALLBACK)
+    bind("register_argb_overlay_proc", None, ptr, ptr, ARGB_CALLBACK, ptr)
     bind("get_event", c.c_int, ptr, ptr)
     bind("play", c.c_int, ptr)
     bind("read_ext", c.c_int, ptr, ptr, c.c_int, ptr)
@@ -133,8 +279,27 @@ def _runtime(player_dir=None):
 
 def _session(channel, root, preferences, scratch, player_dir):
     api = _runtime(player_dir)
-    canvas = _Canvas()
-    callback = _CALLBACK(canvas.update)
+    canvas = MenuCanvas()
+    argb = ARGB_CALLBACK(canvas.update)
+    hdmv = HDMV_CALLBACK(canvas.update)
+    # A failed Xlet can leave the title running with no BD_EVENT_ERROR.
+    # Keep one diagnostic from the application manager, never use log text
+    # to drive playback or write to the GUI pipe from a Java thread.
+    diagnostics = deque(maxlen=1)
+    stderr = sys.stderr if not os.environ.get("BD_DEBUG_FILE") else None
+
+    @c.CFUNCTYPE(None, c.c_char_p)
+    def log(line):
+        if line.startswith(b"org.videolan.BDJAppProxy:"):
+            detail = line.partition(b": ERROR: ")[2].partition(b"\n")[0]
+            if detail:
+                diagnostics.append(detail[:512].decode("utf-8", "replace"))
+        if stderr:
+            try:
+                stderr.write(line.decode("utf-8", "replace"))
+            except (OSError, ValueError):
+                pass  # The launching terminal may have been closed.
+
     bd = api.bd_init()
     if not bd:
         raise RuntimeError(MISSING)
@@ -148,13 +313,16 @@ def _session(channel, root, preferences, scratch, player_dir):
         for key, name in ((0x200, "storage"), (0x201, "cache")):
             api.bd_set_player_setting_str(bd, key, str(Path(scratch) / name).encode())
         if not api.bd_open_disc(bd, root.encode(), None):
-            raise RuntimeError(READ_ERROR)
+            _notice(channel, STATUS, "libbluray could not open the disc.", root)
+            return
         info = api.bd_get_disc_info(bd).contents
         if not info.java:
             raise RuntimeError(NO_BDJ)
         if not info.handled:
             raise RuntimeError(NO_JARS if info.jvm else NO_JAVA)
-        api.bd_register_argb_overlay_proc(bd, None, callback, None)
+        api.bd_set_debug_handler(log)
+        api.bd_register_overlay_proc(bd, None, hdmv)
+        api.bd_register_argb_overlay_proc(bd, None, argb, None)
         api.bd_get_event(bd, None)
         if not api.bd_play(bd):
             raise RuntimeError(NO_MENU)
@@ -164,57 +332,73 @@ def _session(channel, root, preferences, scratch, player_dir):
         now = time.monotonic()
         next_frame = resume = now
         origin = None
-        still_seconds = None
+        state = _Navigation(info)
+        controls = last_diagnostic = None
         still_deadline = 0.0
         while True:
             now = time.monotonic()
-            if channel.poll():
-                key = int.from_bytes(channel.recv_bytes(4), "big")
-                if key == 0:
-                    return
-                if key == 10:
-                    ok = api.bd_menu_call(bd, -1) > 0
-                elif key == END_STILL:
-                    ok = bool(still_seconds) and api.bd_read_skip_still(bd) > 0
-                    if ok:
-                        still_seconds = None
-                        origin = None
-                else:
-                    ok = api.bd_user_input(bd, -1, key) >= 0
-                channel.send_bytes(MESSAGE.pack(KEY if ok else REJECTED, key))
-                resume = now
-            if canvas.changed and now >= next_frame:
-                canvas.changed = False
-                channel.send_bytes(MESSAGE.pack(FRAME, canvas.width) + canvas.data)
-                next_frame = now + .2
+            if diagnostics:
+                detail = diagnostics.popleft()
+                if detail != last_diagnostic:
+                    _notice(channel, WARNING, "BD-J application error.", detail)
+                    last_diagnostic = detail
             if api.bd_get_event(bd, event):
                 size = 0
-            elif now < resume:
-                time.sleep(.01)
-                continue
             else:
+                # Drain title / mask changes before both advertising and
+                # dispatching keys. A click may be queued across a transition.
+                current = state.controls(canvas.visible)
+                if controls != current:
+                    channel.send_bytes(MESSAGE.pack(CONTROLS, 0) + current)
+                    controls = current
+                if channel.poll():
+                    key = int.from_bytes(channel.recv_bytes(4), "big")
+                    if key == 0:
+                        return
+                    if key not in KEYS:
+                        continue
+                    reason = controls[KEYS.index(key)] or state.press(api, bd, key)
+                    if reason:
+                        channel.send_bytes(MESSAGE.pack(REJECTED, key) + bytes((reason,)))
+                    else:
+                        channel.send_bytes(MESSAGE.pack(KEY, key))
+                        if key == END_STILL:
+                            origin = None
+                        resume = now
+                    continue
+                if now >= next_frame and (frame := canvas.frame()) is not None:
+                    width, data = frame
+                    channel.send_bytes(MESSAGE.pack(FRAME, width) + data)
+                    next_frame = now + .2
+                if now < resume:
+                    time.sleep(.01)
+                    continue
                 size = api.bd_read_ext(bd, buf, len(buf), event)
             kind, value = event
+            if size > 0:
+                state.bad_units = 0
+            state.event(kind, value)
+            # libbluray may queue the fatal event behind a position change.
+            while size < 0 and kind not in (1, 3) and api.bd_get_event(bd, event):
+                kind, value = event
+                state.event(kind, value)
             if size < 0 or kind in (1, 2, 3):
-                raise RuntimeError(READ_ERROR)
+                if not state.issue(channel, root, kind, value, size):
+                    return
             if kind == STILL_TIME:
                 # libbluray repeats this event on every read of the same still.
                 # Zero is an indefinite wait that only disc navigation can end.
-                if value != still_seconds:
-                    still_seconds = value
+                if value != state.still:
+                    state.still = value
                     still_deadline = now + value
                     channel.send_bytes(MESSAGE.pack(STILL_TIME, value))
-                if value and now >= still_deadline:
-                    api.bd_read_skip_still(bd)
-                    channel.send_bytes(MESSAGE.pack(STILL_ENDED, 0))
-                    still_seconds = None
+                if value and now >= still_deadline and api.bd_read_skip_still(bd) > 0:
+                    state.still = None
                 origin = None
                 resume = now + .04
                 continue
-            if kind in (5, 6, 7, 10, 22, 23, 24) or (kind == 25 and not value) or (size > 0 and still_seconds is not None):
-                if still_seconds:
-                    channel.send_bytes(MESSAGE.pack(STILL_ENDED, 0))
-                still_seconds = None
+            if kind in (5, 6, 7, 10, 22, 23, 24) or (kind == 25 and not value) or (size > 0 and state.still is not None):
+                state.still = None
                 origin = None
             # Some BD-J transitions emit END_OF_TITLE repeatedly until the next locator opens.
             if kind in (4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 29, 30):
@@ -228,6 +412,7 @@ def _session(channel, root, preferences, scratch, player_dir):
             elif kind in (0, 10, 28):
                 resume = now + .04
     finally:
+        api.bd_set_debug_handler(None)
         api.bd_close(bd)
 
 
