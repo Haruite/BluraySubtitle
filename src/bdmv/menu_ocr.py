@@ -275,8 +275,8 @@ class MenuOCR:
         if self.db:
             self.db.close()
 
-    def background(self, bdmv, item, *, loop=False, after_intro=False):
-        """Read a bounded prefix of a menu still or a verified looping menu background."""
+    def background(self, bdmv, item, *, loop=False, delay=0):
+        """Read a bounded prefix of a still or verified menu background."""
         from PIL import Image
         from src.core import disc_files
         from src.exports.utils import run_command
@@ -289,9 +289,9 @@ class MenuOCR:
             with disc_files.open_binary(bdmv / "STREAM" / (clip + ".m2ts")) as stream:
                 # A loop can start with an animated logo while the cursor
                 # is already active. Limit both the prefix and decode time.
-                delayed = loop and after_intro
+                delayed = loop and delay > 0
                 packet = stream.read((16 if delayed else 4) * 1024 * 1024)
-            offset = min(8, (item["OUTTime"] - item["INTime"]) / (3 * 45000)) if delayed else 0
+            offset = min(delay, (item["OUTTime"] - item["INTime"]) / (3 * 45000)) if delayed else 0
             seek = ["-ss", str(offset)] if offset > 0 else []
             frame = run_command([ffmpeg, "-v", "error", "-threads", "2", "-f", "mpegts", "-i", "pipe:0",
                                  *seek, "-map", "0:v:0",
