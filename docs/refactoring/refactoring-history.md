@@ -1988,3 +1988,7 @@ Disc Remux and Encode share a planner that splits selected STN slots at format c
 ## BD-J episode order and bonus classification
 
 The scanner uses numbered OnQ playlists and localized image resources for episode order and titles. Menu state files also supply playlist roles, chapter targets and track controls. A navigation test covers different episode lengths and duplicate base-layer versions. Disc scans confirmed four ordered episodes, localized credit sequences and equipment notices.
+
+## Regression samples for Blu-ray disc analysis
+
+The [Blu-ray disc survey](https://sbx.mysmy.top/docs/%E5%8E%9F%E7%9B%98%E7%89%B9%E6%AE%8A%E6%83%85%E5%86%B5%E7%BB%9F%E8%AE%A1-20270102-1541/%E5%8E%9F%E7%9B%98%E7%89%B9%E6%AE%8A%E6%83%85%E5%86%B5%E7%BB%9F%E8%AE%A1.md) of 2 January 2027 covers 198,140 playlists across 9,033 discs from 3,440 torrents. The [accompanying CSV files](https://sbx.mysmy.top/docs/%E5%8E%9F%E7%9B%98%E7%89%B9%E6%AE%8A%E6%83%85%E5%86%B5%E7%BB%9F%E8%AE%A1-20270102-1541/) identify samples with episodes split across files, multiple episodes in one file, mixed HDMV and BD-J navigation, or PID changes within a track. Most samples contain only the disc structure and selected media clips.
