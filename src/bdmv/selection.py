@@ -458,6 +458,29 @@ def _slide_clips(info):
 
 def _separate_extras(primary, ranked, navigation, chapters):
     """Recognize a combined menu option that interleaves two independently selectable programs."""
+    # A Play All button may append all the extras. Prefer the
+    # individual episodes if a complete numbered menu reproduces the
+    # prefix exactly and the rest consists solely of separate shorts.
+    if not navigation.feature and not navigation.sequences and len(primary.windows) >= 5:
+        by_name = {c.name: c for c in ranked}
+        for row in navigation.groups:
+            names = tuple(n for n in row if n != primary.name)
+            if not 3 <= len(names) <= len(primary.windows) - 2 or not all(n in by_name for n in names):
+                continue
+            items = [by_name[n] for n in names]
+            if (not all(c.windows == (w,) for c, w in zip(items, primary.windows))
+                    or min(c.duration for c in items) < 180 or max(c.duration for c in items) >= 600
+                    or max(c.duration for c in items) > min(c.duration for c in items) * 1.1):
+                continue
+            tails = {c.windows[0] for c in ranked if len(c.windows) == 1 and c.duration < 120
+                     and any(c.name in g and not set(names).intersection(g) for g in navigation.groups)}
+            if not set(primary.windows[len(names):]) <= tails:
+                continue
+            captions = {t.playlist: t.text for t in navigation.menu_titles if not t.start and t.usable}
+            labels = [re.fullmatch(r"([^\W\d_]+[:. ]+)(\d{1,4})\s*(\D.+)", captions.get(n, "")) for n in names]
+            if (all(labels) and len({(m[1], int(m[2]) - i) for i, m in enumerate(labels)}) == 1
+                    and len({m[3] for m in labels}) == len(names)):
+                return items[0]
     group = navigation.episode_sequence(primary.name)
     if len(group) < 3 or len(primary.windows) < 4 or primary.name == navigation.feature:
         return primary
@@ -622,6 +645,23 @@ def rank_playlists(candidates, navigation: Navigation, chapters=None) -> Playlis
             target, = programs
     primary = target or ranked[0]
     initial = primary.name
+    # A long extra on the same menu can outscore the startup program.
+    # Require an independent shortcut to every episode, matching the
+    # complete source interval after any brief lead-in.
+    if (chapters and navigation.sequences and not navigation.feature and not navigation.info.project.movies
+            and primary.name not in navigation.first_play):
+        for program in ranked:
+            if (program.name not in navigation.first_play or program.name not in chapters
+                    or len(program.windows) < 2 or not any(s[0] == program.name for s in navigation.sequences if s)
+                    or primary.overlap(program) or min(b - a for _, a, b in program.windows) < 600 * 45000
+                    or len(structural_starts(chapters[program.name].timeline)) != len(program.windows)):
+                continue
+            group = next((g for g in navigation.groups if program.name in g and primary.name in g), ())
+            shortcuts = {c.windows[-1] for c in ranked if c.name in group and c.windows
+                         and sum(b - a for _, a, b in c.windows[:-1]) <= 2 * 45000}
+            if set(program.windows) <= shortcuts:
+                primary = program
+                break
     # A compilation of opening or ending credits can outscore a single
     # episode. Only prefer a uniquely corroborated series on another route.
     if (target and chapters and not navigation.feature and not navigation.info.project.movies

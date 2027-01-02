@@ -109,6 +109,24 @@ def _item_starts(timeline: PlaylistTimeline, left: int, right: int) -> tuple[int
 
 def _recurring_credits(lengths):
     """Match a fixed opening-to-ending clock with variable internal cuts."""
+    # A variable cold open can move every interior cut, while the
+    # closing credits still end on the same clock in every episode.
+    # Require three complete pairs before allowing an unmarked finale.
+    if len(lengths) >= 15 and 87 <= lengths[1] <= 93:
+        for stride in range(5, len(lengths) // 3 + 1):
+            if len(lengths) % stride not in (0, stride - 2) or not 87 <= lengths[stride - 1] <= 93:
+                continue
+            elapsed = sum(lengths[:stride])
+            if not 600 <= elapsed <= 3600:
+                continue
+            for offset in range(0, len(lengths), stride):
+                group = lengths[offset:offset + stride]
+                if (abs(sum(group) - elapsed) > 1 or max(group) < 180
+                        or len(group) == stride and not (87 <= group[1] <= 93 and 87 <= group[-1] <= 93)
+                        or len(group) < stride and any(87 <= d <= 93 for d in group)):
+                    break
+            else:
+                return tuple(range(1, len(lengths) + 1, stride))
     if not lengths or not 87 <= lengths[0] <= 93:
         return ()
     for stride in range(4, len(lengths) // 3 + 1):

@@ -569,6 +569,14 @@ def _slanted_rows(page, image, alpha, ocr):
     return [t for _, t in matched]
 
 
+def _inset_cards(buttons):
+    """Inactive pictures in one overlap group can differ by a one-pixel border."""
+    if len(buttons) < 3 or not all(b.get("size") and not b["commands"] for b in buttons):
+        return False
+    edges = [(b["x"], b["y"], b["x"] + b["size"][0], b["y"] + b["size"][1]) for b in buttons]
+    return all(max(side) - min(side) <= 1 for side in zip(*edges))
+
+
 def page_lines(page, pictures, palettes, ocr, size, *, state="normal"):
     """A heading can straddle several buttons. Preserve the authored page coordinates."""
     if find_spec("PIL") is None:
@@ -585,7 +593,7 @@ def page_lines(page, pictures, palettes, ocr, size, *, state="normal"):
         # A scene selector can swap an entire stack of thumbnails in one
         # position. Keep the alternatives until the chapter jumps are known.
         if (ocr.enabled and len(buttons) >= 2
-                and len({(b["x"], b["y"], b.get("size")) for b in buttons}) == 1):
+                and (len({(b["x"], b["y"], b.get("size")) for b in buttons}) == 1 or _inset_cards(buttons))):
             # A static status overlay can hide the actual program name.
             # Several actionable layers may instead select distinct tracks
             # at the same position. Keep their original order for track OCR.

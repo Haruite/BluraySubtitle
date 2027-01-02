@@ -425,19 +425,52 @@ def chapter_panel_heading(page, linked, controls, ocr=None):
     top = min(b["y"] for b in controls)
     left = min(b["x"] for b in controls)
     bottom = max(b["y"] + b["size"][1] for b in controls)
+    if (linked and linked[1] and not linked[2] and len(controls) >= 3
+            and len({b["x"] for b in controls}) == 1 and (pattern := menu_vocabulary().get("short_ordinal"))):
+        # The selected tab is painted into the panel. Match its number
+        # to the link on a sibling page, where it is still actionable.
+        right = max(b["x"] + b["size"][0] for b in controls)
+        tabs = [b for g in page["bogs"] for b in g["buttons"] if b.get("size") and b["y"] < top
+                and b.get("page_link") is not None and left <= b["x"] < right]
+        counters = [(t, _episode_number(m[2])) for t in lines if t.bottom <= top and t.score >= .75
+                    and left < (t.left + t.right) / 2 < right and (m := re.fullmatch(pattern, t.text)) and not m[3]]
+        if (tabs and len(counters) == len(tabs) + 1 and len({b["page_link"] for b in tabs}) == len(tabs)
+                and len({b["y"] for b in tabs}) == 1):
+            counters.sort(key=lambda t: t[0].left)
+            active = [(t, n) for t, n in counters if not any(
+                b["x"] <= (t.left + t.right) / 2 < b["x"] + b["size"][0]
+                and b["y"] <= (t.top + t.bottom) / 2 < b["y"] + b["size"][1] for b in tabs)]
+            limit = max(c.bottom for c, _ in counters)
+            captions = sorted((t for t in lines if limit <= t.top < t.bottom <= top
+                               and left <= (t.left + t.right) / 2 < right), key=lambda t: t.top)
+            if (len(active) == 1 and active[0][1] == linked[1]
+                    and len({n - i for i, (_, n) in enumerate(counters)}) == 1 and 1 <= len(captions) <= 2
+                    and all(t.score >= .85 and not _control(t.text) for t in captions)
+                    and all(a.top < b.top and b.bottom > a.bottom for a, b in zip(captions, captions[1:]))):
+                preview = caption_preview([active[0][0], *captions])
+                return (replace(active[0][0], preview=preview), linked[1], " ".join(t.text for t in captions),
+                        min(linked[3], *(t.score for t in captions)), linked[4])
     if linked and linked[1] and not linked[2] and len(controls) >= 3:
         # A small two-line heading can sit immediately to the left
         # of the first key in a vertical chapter list. Require both
         # lines to share an axis and the ordinal to come from its tab.
         first = min(controls, key=lambda b: b["y"])
         if max(b["x"] for b in controls) < min(b["x"] + b["size"][0] for b in controls):
-            height = first["size"][1]
+            height = max(b["size"][1] for b in controls)
             side = sorted((t for t in lines if top - 2 * height <= t.top <= top
-                           and first["x"] - height <= t.right <= first["x"] + height / 3
-                           and t.score >= .88 and not chapter_label(t.text)), key=lambda t: t.top)
+                           and first["x"] - height <= t.right <= first["x"] + height / 2
+                           and t.score >= .8 and not chapter_label(t.text)), key=lambda t: t.top)
             if len(side) == 2:
                 upper, lower = side
-                if (height / 2 <= lower.top - upper.top <= height * 1.25
+                if min(upper.score, lower.score) < .88:
+                    # A closing quotation mark beside the next button
+                    # can depress confidence. Verify the entire line,
+                    # allowing only the outer punctuation to disappear.
+                    if _unquote(upper.text + lower.text) != upper.text + lower.text:
+                        retry = _read_strip(ocr, [lower], 4, 4)
+                        if retry and retry.text == lower.text[:-1] and retry.score > lower.score:
+                            lower = replace(lower, score=retry.score)
+                if (min(upper.score, lower.score) >= .88 and height / 2 <= lower.top - upper.top <= height * 1.25
                         and abs(upper.left + upper.right - lower.left - lower.right) < height):
                     text = (upper.text + lower.text).strip("\u300c\u300d")
                     return (replace(upper, preview=caption_preview(side)), linked[1], text,
@@ -1121,6 +1154,33 @@ def paged_button_titles(buttons, lines, ocr=None):
     """Match printed counters and titles to a sequence of episode buttons."""
     if captions := _wrapped_button_titles(buttons, lines, ocr):
         return captions
+    if len(buttons) >= 3 and len({b["x"] for b in buttons}) == 1:
+        # Some lists print the same abbreviated counter above a longer
+        # title inside each button. Require a consecutive run over the
+        # item starts, independent of the language of the lower line.
+        rows = []
+        for button in buttons:
+            bands = list(text_rows(button_lines(button, lines)))
+            if not 2 <= len(bands) <= 3 or len(bands[0]) != 1:
+                break
+            label = bands[0][0]
+            tag = re.fullmatch(r"([\w.]*?[^\W\d_]\.?\s*)([0-9O]{1,4})", label.text)
+            # A bilingual line can be detected as two adjacent boxes.
+            boxes = [t for band in bands for t in band]
+            height = label.bottom - label.top
+            if (not tag or not any(c.isdigit() for c in tag[2]) or min(t.score for t in boxes) < .85
+                    or any(abs(b[0].left - label.left) > height or b[-1].right <= label.right
+                           or any(abs(x.right - y.left) > height for x, y in zip(b, b[1:])) for b in bands[1:])
+                    or any(not a[0].top < b[0].top < a[0].bottom + height / 2 for a, b in zip(bands, bands[1:]))
+                    or any(_control(t.text, chapter=True) for t in boxes[1:])):
+                break
+            rows.append((tag[1].replace("0", "O"), int(tag[2].replace("O", "0")),
+                         " ".join(t.text for t in boxes[1:]), boxes))
+        else:
+            if (rows[0][1] and len({(prefix, n - i) for i, (prefix, n, *_) in enumerate(rows)}) == 1
+                    and len({text for _, _, text, _ in rows}) == len(rows)):
+                return [(n, str(n), text, min(t.score for t in boxes), caption_preview(boxes))
+                        for _, n, text, boxes in rows]
     results = []
     for button in buttons:
         w, h = button["size"]
@@ -1319,6 +1379,73 @@ def _bilingual_tab(button, lines):
             return line, int(label[1]), upper.text, min(upper.score, count.score), count.text
 
 
+def _side_tab_banner(page, right, center, ocr):
+    """Match the dominant title next to the active counter above a row of page shortcuts."""
+    tabs = [b for g in page["bogs"] for b in g["buttons"] if b.get("size") and b["x"] >= right
+            and b.get("page_link") is not None and b["y"] <= center < b["y"] + b["size"][1]]
+    if len({b["page_link"] for b in tabs}) < 2:
+        return
+    labels = [t for t in page.get("lines", ()) if t.left > right and t.bottom <= center and t.score >= .92
+              and len(t.text) <= 4 and t.text.isdecimal() and int(t.text)
+              and t.bottom - t.top > max(b["size"][1] for b in tabs)]
+    if len(labels) != 1 or not labels[0].source:
+        return
+    label, = labels
+    image, x, y = label.source
+    height = label.bottom - label.top
+    if image.mode != "RGBA" or center - label.bottom > height or label.left - right < height:
+        return
+    # Ignore the strip underneath the banner, then separate a smaller
+    # pronunciation guide from the lettering above it by transparent rows.
+    mask = np.asarray(image.getchannel("A"))[max(0, label.top - y):label.bottom - y - height // 6,
+                                             max(0, right - x):label.left - x] > 100
+    cols = np.flatnonzero(mask.any(axis=0))
+    if not len(cols) or mask.shape[1] - cols[-1] > height // 2:
+        return
+    start = np.split(cols, np.flatnonzero(np.diff(cols) > height // 2) + 1)[-1][0]
+    rows = np.flatnonzero(mask[:, start:].any(axis=1))
+    parts = np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1)
+    if len(parts) < 2 or not height / 5 <= len(parts[0]) < height / 2 or len(parts[0]) <= max(map(len, parts[1:])):
+        return
+    title = replace(label, left=max(right, x) + int(start) - 4, right=label.left,
+                    top=label.top + int(parts[0][0]) - 3, bottom=label.top + int(parts[0][-1]) + 4)
+    if (line := _read_strip(ocr, [title])) and line.score >= .8 and line.text and not _control(line.text):
+        return int(label.text), label.text, line.text, min(line.score, label.score), caption_preview([label, line])
+
+
+def cursor_chapter_panel(page, controls):
+    """Match invisible focus positions to a printed column and its active tab."""
+    if len(controls) < 2 or any(b.get("size") for b in controls) or len({b["x"] for b in controls}) != 1:
+        return
+    lines = page.get("lines", ())
+    rows = []
+    for button in controls:
+        matches = [t for t in lines if t.top <= button["y"] <= t.bottom and t.score >= .8
+                   and 0 <= t.left - button["x"] <= t.bottom - t.top]
+        if len(matches) != 1 or rows and rows[-1].bottom >= matches[0].top:
+            return
+        rows.extend(matches)
+    # The selected tab repeats its caption underneath the larger
+    # episode title. Ignore decoration flanking that second copy.
+    above = sorted((t for t in lines if t.bottom < rows[0].top), key=lambda t: t.left)
+    if len(above) != 3 or min(t.score for t in above) < .75:
+        return
+    tab, *banner = above
+    title, counter = sorted(banner, key=lambda t: t.top)
+    label = "".join(tab.text.split())
+    repeated = "".join(counter.text.split())
+    if (len(label) < 2 or label != repeated[1:-1] or repeated[0] != repeated[-1]
+            or tab.right >= min(t.left for t in banner) or not counter.top <= (tab.top + tab.bottom) / 2 <= counter.bottom
+            or abs(title.left + title.right - counter.left - counter.right) > counter.bottom - counter.top
+            or title.bottom - title.top <= 1.5 * (counter.bottom - counter.top)):
+        return
+    digits = re.fullmatch(r"[^\W\d_]+(\d{1,4})[^\W\d_]+", label)
+    if not digits and any(c.isdigit() for c in label):
+        return
+    number = int(digits[1]) if digits else 0
+    return rows, (number, label, title.text, title.score, caption_preview(banner))
+
+
 def chapter_screen_title(page, controls, ocr):
     """Read the banner above a horizontal chapter bar or below a vertical one."""
     if len(controls) < 3 or not all(b.get("size") for b in controls):
@@ -1405,10 +1532,36 @@ def chapter_screen_title(page, controls, ocr):
         # Transparent padding on the middle chapter buttons can cover the
         # title. Use their shared center line instead of the top edge.
         center = min(b["y"] + b["size"][1] / 2 for b in controls)
+        top = min(b["y"] for b in controls)
+        # A slanted chapter strip can have a separately typeset title
+        # on its left. Read only the column below the printed ordinal.
+        if len(controls) >= 4 and len({b["y"] + b["size"][1] for b in controls}) == 1:
+            bottom = controls[0]["y"] + controls[0]["size"][1]
+            side = sorted((t for t in lines if t.right < left and t.bottom < bottom
+                           and t.top > top - 2 * (bottom - top)), key=lambda t: t.top)
+            if 2 <= len(side) <= 3 and (ordinal := ordinal_heading(side[0])):
+                badge = side[0]
+                if (ordinal[1] and not ordinal[2] and min(t.score for t in side) >= .9
+                        and side[-1].bottom > top and left - side[-1].right < bottom - top
+                        and all(abs(t.left + t.right - badge.left - badge.right) <= badge.bottom - badge.top
+                                and not _control(t.text) for t in side[1:])
+                        and all(a.top < b.top <= a.bottom for a, b in zip(side, side[1:]))):
+                    return (ordinal[1], ordinal[4], " ".join(t.text for t in side[1:]),
+                            min(t.score for t in side), caption_preview(side))
+        # A local counting word may be attached to a number at either
+        # edge of a grid. Use the complete heading, including the last
+        # short row, and validate the printed sequence in the index.
+        edge = sorted((t for t in lines if 0 <= top - t.bottom <= 1.5 * (t.bottom - t.top) and t.score >= .85
+                       and left < (t.left + t.right) / 2 < right + 2 * (t.bottom - t.top)), key=lambda t: t.left)
+        if (1 <= len(edge) <= 2 and max(t.top for t in edge) < min(t.bottom for t in edge)
+                and edge[0].left <= right and all(b.left - a.right <= a.bottom - a.top for a, b in zip(edge, edge[1:]))):
+            text = " ".join(t.text for t in edge)
+            match = re.fullmatch(r"([^\W\d_]{2,}\s*(\d{1,4}))\s*([^\d\s].*)", text)
+            if match and int(match[2]) and not _printed_counter(text) and not _control(match[3], chapter=True):
+                return int(match[2]), match[1], match[3], min(t.score for t in edge), caption_preview(edge)
         if any(b["y"] > center for b in controls):
             # A grid of two or more rows may have a centered, detached
             # counter above a single title and no heading on the lower rows.
-            top = min(b["y"] for b in controls)
             above = [t for t in lines if t.bottom <= top and left < (t.left + t.right) / 2 < right
                      and abs(t.left + t.right - left - right) <= t.bottom - t.top and t.score >= .9]
             if len(above) == 2:
@@ -1418,6 +1571,32 @@ def chapter_screen_title(page, controls, ocr):
                         and not _control(title.text) and not ordinal_heading(title)):
                     return label[1], label[4], title.text, min(badge.score, title.score), caption_preview(above)
             return
+        # A compact badge with a number and local counting unit can
+        # sit immediately above a wider, centered line of title text.
+        for badge in lines:
+            if not (badge.score >= .8 and badge.bottom < top
+                    and abs(badge.left + badge.right - left - right) < 2 * (badge.bottom - badge.top)):
+                continue
+            counter = re.fullmatch(r"(\d{1,4})[^\W\d_]{1,3}", badge.text)
+            if not counter or not int(counter[1]):
+                continue
+            height = badge.bottom - badge.top
+            row = sorted((t for t in lines if 0 <= t.top - badge.bottom <= height and t.bottom <= top
+                          and left < (t.left + t.right) / 2 < right), key=lambda t: t.left)
+            if (1 <= len(row) <= 3 and row[0].left < badge.left and badge.right < row[-1].right
+                    and abs(row[0].left + row[-1].right - badge.left - badge.right) <= height
+                    and all(b.left - a.right < 2 * height for a, b in zip(row, row[1:]))):
+                if badge.score < .9:
+                    retry = _read_strip(ocr, [badge], 4, 4, scale=1.25)
+                    if (retry and retry.score > badge.score and len(retry.text) == len(badge.text)
+                            and re.fullmatch(counter[1] + r"[^\W\d_]+", retry.text)):
+                        badge = retry
+                line = _read_strip(ocr, row, 4, 4) if len(row) > 1 else row[0]
+                if line and line.score >= .85 and not _control(line.text):
+                    return (int(counter[1]), counter[1], line.text, min(line.score, badge.score),
+                            caption_preview([badge, *row]))
+        if heading := _side_tab_banner(page, right, center, ocr):
+            return heading
         # A horizontal bar may start with a printed counter and title
         # on the same baseline, outside all chapter hit areas.
         # Unequal transparent padding can displace the center of the button
@@ -1462,6 +1641,17 @@ def chapter_screen_title(page, controls, ocr):
             and _unquote(row[1].text) != row[1].text):
         # A finale or a special can have a printed label but no numeral.
         return 0, row[0].text, _unquote(row[1].text), min(b.score for b in row), caption_preview(row)
+    # The OCR box may include both a local counter and its title.
+    # Require the printed ordinal prefix and a single unit. The other
+    # panels must agree on the same unit and consecutive numbers.
+    frame = menu_vocabulary().get("episode_frame")
+    if frame and row[0].text.startswith(frame[0]) and len(row) <= 2:
+        text = " ".join(b.text.strip() for b in row)
+        match = re.fullmatch(r"(.([0-9]{1,4})[^\W\d_])\s*(\S.*)", text)
+        if (match and int(match[2]) and not numbered_caption(text) and not _control(match[3], chapter=True)
+                and min(t.score for t in row) >= .9 and abs(row[0].left + row[-1].right - left - right)
+                <= row[0].bottom - row[0].top):
+            return int(match[2]), match[1], _unquote(match[3]), min(t.score for t in row), caption_preview(row)
     # Some banners put the episode counter and its name at opposite ends.
     if any(b.left - a.right > a.bottom - a.top for a, b in zip(row, row[1:])):
         if not (ordinal_heading(row[0]) and row[-1].right >= right - (row[0].bottom - row[0].top)
@@ -1474,6 +1664,10 @@ def chapter_screen_title(page, controls, ocr):
         if retry and retry.score > score and (not ordinal_heading(row[0]) or numbered_caption(retry.text)):
             text, score = retry.text, retry.score
             row = [retry]
+    if score < .9 and len(row) == 1 and len(controls) >= 3:
+        retry = recheck_caption(row[0], ocr)
+        if retry.score > score:
+            text, score, row = retry.text, retry.score, [retry]
     if score < .9:
         return
     if parsed := _printed_counter(text):
@@ -2463,6 +2657,19 @@ def button_lines(button, lines):
     x, y = button["x"], button["y"]
     boxes = [b for b in lines if b.left >= x - 10 and b.right <= x + width + 10
              and y <= (b.bottom + b.top) / 2 < y + height]
+    if len(boxes) == 1 and button.get("destination") and not button.get("ink"):
+        # A wrapped line can overhang the highlight on the right. Only
+        # extend a single open quote to its matching close on the next line.
+        first, = boxes
+        for start, end in (("\u300c", "\u300d"), ("\u300e", "\u300f")):
+            if first.text.count(start) == 1 and end not in first.text:
+                lower = [t for t in lines if t.text.endswith(end) and t.score >= .9
+                         and first.top < t.top <= first.bottom + (first.bottom - first.top) / 2
+                         and y <= (t.top + t.bottom) / 2 < y + height and x <= t.left < first.right
+                         and t.right <= x + width + t.bottom - t.top]
+                if len(lower) == 1:
+                    boxes.extend(lower)
+                break
     if len(boxes) > 1 and "caption_top" in button:
         # A screenshot may itself contain readable signs, dates or credits.
         labels = [b for b in boxes if (b.bottom + b.top) / 2 >= button["caption_top"]]
@@ -4339,16 +4546,27 @@ def chapter_card_labels(page, targets, marks, ocr):
     jumps = {b["id"]: mark + 1 for b, (_, mark) in marks}
     links = {}
     for group in page["bogs"]:
+        own = {b["id"] for b in group["buttons"]}
         for button in group["buttons"]:
             commands = button["commands"]
-            if not button.get("auto") or len(commands) != 24:
+            if not button.get("auto") or len(commands) < 24:
                 continue
-            enable, picture, _, focus, target, panel = struct.unpack(">6I", commands)
-            if (enable == 0x31800004 and picture in cards and focus == 0x51c00003
-                    and target & 0x80000000 and not panel and (target & 0xffff) in jumps):
-                number = jumps[target & 0xffff]
-                if links.setdefault(number, picture) != picture:
-                    return {}
+            enable, picture, _, focus, target, panel = struct.unpack_from(">6I", commands, len(commands) - 24)
+            if enable != 0x31800004 or picture not in cards:
+                continue
+            if len(commands) == 24 and focus == 0x51c00003 and target & 0x80000000 and not panel:
+                target &= 0xffff
+            elif focus == 0x31800004 and target != button["id"] and target in own:
+                # Enabling a replacement in the selected overlap group
+                # moves focus to it. Earlier commands may save the focus
+                # and reset other groups, but must not redirect this key.
+                if any(not (op == 0x50000001 or op == 0x31800004 and dst not in own and dst not in cards)
+                       for op, dst, _ in struct.iter_unpack(">III", commands[:-24])):
+                    continue
+            else:
+                continue
+            if target in jumps and links.setdefault(jumps[target], picture) != picture:
+                return {}
     mapped = links.keys() == targets and len(set(links.values())) == len(targets)
     labeled = not any(b.get("size") for b, _ in marks)
     if not mapped and not labeled:
