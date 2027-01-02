@@ -14,7 +14,8 @@ from src.core.media_naming import technical_fields
 from .hdmv import PSR
 from .menu_ocr import caption_preview, numbered_preview, track_button_page
 from .menu_text import (
-    _button_strip, _read_strip, button_lines, button_preview, chapter_button_text, menu_vocabulary, recheck_caption, text_rows,
+    _button_strip, _read_strip, button_lines, button_preview, chapter_button_text, menu_vocabulary, recheck_caption,
+    switch_caption, text_rows,
 )
 from .structures import STNTable
 
@@ -303,10 +304,40 @@ def _audio_row_labels(page):
     return {key: v[0] for key, v in labels.items() if len(v) == 1}
 
 
+def _commentary_rows(pages, ocr):
+    """Confirm a shared commentary label across the two states of a stream switch."""
+    pairs = defaultdict(list)
+    for page in pages:
+        for group in page["bogs"]:
+            for b in group["buttons"]:
+                if not b.get("size") or (slot := _set_stream(b)) not in ("A1", "A2"):
+                    continue
+                boxes = button_lines(b, page.get("lines", ()))
+                if len(boxes) == 1 and commentary(boxes[0].text):
+                    pairs[page.get("ig_clip"), page.get("menu_item"), b["x"], b["size"]].append((b, slot, boxes[0]))
+    labels = {}
+    for rows in pairs.values():
+        if ({s for _, s, _ in rows} != {"A1", "A2"} or len({b["y"] for b, _, _ in rows}) != 2
+                or len({(b["y"], slot) for b, slot, _ in rows}) != 2):
+            continue
+        captions = {}
+        for button, slot, line in rows:
+            if line.text and line.text[0].isalpha() and (reading := switch_caption(line, ocr)):
+                title, state = reading
+                if commentary(title.text) and state == ("ON" if slot == "A2" else "OFF"):
+                    captions[slot] = title
+        if len(captions) == 2 and captions["A1"].text == captions["A2"].text:
+            title = captions["A2"]
+            for button, slot, _ in rows:
+                labels[id(button)] = title if slot == "A2" else None
+    return labels
+
+
 def menu_track_buttons(pages, ocr):
     """Read only buttons whose destination is a stream, without changing navigation choices."""
     vocabulary = menu_vocabulary()
     switches = _subtitle_switches(pages)
+    inline = _commentary_rows(pages, ocr)
     # A two-state audio switch can display the same heading on both
     # pages. The shared label describes the control, not the two tracks.
     toggles = {}
@@ -357,6 +388,11 @@ def menu_track_buttons(pages, ocr):
                 if button.get("audio_row"):
                     if id(button) in row_labels:
                         yield button, slot, row_labels[id(button)]
+                    continue
+                if id(button) in inline:
+                    if line := inline[id(button)]:
+                        yield button, slot, TrackName(line.text, "Commentary switch", round(line.score * 100, 2),
+                                                      caption_preview([line]))
                     continue
                 if id(button) in shared and len(boxes) == 1:
                     if slot == "A2":
